@@ -269,6 +269,7 @@ NOT_ENV_VAR_LITERALS = {
     "TASK_ID": "argparse metavar of journal new --after (journal/cli.py)",
     "AFTER_ID": "argparse metavar of journal after's ids (journal/cli.py)",
     "USER_UNIT": "field of a systemd journal entry (units.py)",
+    "O_PATH": "an os flag's name, looked up with getattr (board_watch.py)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on
@@ -377,6 +378,9 @@ def sandbox_systemd_user(
 
     ``tigerharness.units`` also reads the user's systemd journal, which is
     empty here, and this process's control groups, which name no unit.
+    ``drive_timer``'s report reads its control group's memory counters
+    after a unit runs out of memory: here there is none to read; its tests
+    point it at files of their own.
     """
     import subprocess
 
@@ -415,6 +419,7 @@ def sandbox_systemd_user(
         units, "_journalctl",
         lambda args: subprocess.CompletedProcess(args, 0, "", ""))
     monkeypatch.setattr(units, "_own_cgroup", lambda: "")
+    monkeypatch.setattr(drive_timer, "PROC_CGROUP", sandbox / "no-cgroup")
     return calls
 
 
@@ -511,12 +516,18 @@ def guard_team(team: "Path") -> "Path":
 #: guard goes missing; then it drops those words and runs the rest. A
 #: ``-c`` in a drive's command is claude's ``--continue``, which run
 #: refuses: a test writes ``+c`` for the ``-c`` of the ``python`` or ``sh``
-#: it runs in claude's place, and the shim gives it ``-c``.
+#: it runs in claude's place, and the shim gives it ``-c``. Run as the tool
+#: check's probe (:data:`tigerharness.tool_check.PROBE_FLAGS` last), it
+#: answers as claude 2.1.346 does (:data:`SHIM_PROBE`), and runs nothing.
 _CLAUDE_SHIM = """#!/bin/sh
 case "$1 $2" in
   "--settings {"*hard_limits.py*web_check.py*)
     case "$3 $4 $5 $6" in
       "--strict-mcp-config --agents {"*web-reader*" --append-system-prompt")
+        for word; do a=${b-}; b=${c-}; c=${d-}; d=$word; done
+        if [ "$a $b $c $d" = "--output-format stream-json --verbose --no-session-persistence" ]; then
+          exec PYTHON -I -c 'PROBE' "$@"
+        fi
         shift 7
         if [ "${2-}" = +c ]; then
           program=$1; shift 2; exec "$program" -c "$@"
@@ -527,12 +538,36 @@ esac
 echo "claude shim: the guard, --strict-mcp-config and the web reader were not given first" >&2
 exit 97
 """
+#: The tools claude 2.1.346 offers a guarded drive, the web reader in its
+#: command (the tool check's probe, drive-box A1).
+SHIM_TOOLS = ["Bash", "CronList", "Edit", "EnterWorktree", "ExitWorktree",
+              "McpTaskCheck", "Monitor", "NotebookEdit", "Read",
+              "ReportFindings", "ScheduleWakeup", "Skill", "Task", "TaskStop",
+              "ToolSearch", "WebFetch", "WebSearch", "Write"]
+#: What the shim runs as the probe: the ``SessionStart`` hooks of its
+#: ``--settings``, then the start line, then a wait to be killed.
+SHIM_PROBE = f"""
+import json, subprocess, sys, time
+settings = json.loads(sys.argv[2])
+for entry in settings["hooks"].get("SessionStart", []):
+    for hook in entry["hooks"]:
+        subprocess.run(["/bin/sh", "-c", hook["command"]], check=True)
+print(json.dumps({{"type": "system", "subtype": "init",
+                  "tools": [{", ".join(f'"{t}"' for t in SHIM_TOOLS)}]}}),
+      flush=True)
+time.sleep(60)
+"""
 
 
 def claude_shim(folder: "Path") -> str:
     """The path of :data:`_CLAUDE_SHIM`, written into *folder*."""
+    import shlex
+    import sys
+
+    assert "'" not in SHIM_PROBE
     path = folder / "claude-shim"
-    path.write_text(_CLAUDE_SHIM)
+    path.write_text(_CLAUDE_SHIM.replace("PYTHON", shlex.quote(sys.executable))
+                    .replace("PROBE", SHIM_PROBE))
     path.chmod(0o755)
     return str(path)
 

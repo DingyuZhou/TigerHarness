@@ -15,6 +15,11 @@
   it before starting anything new.
   Text written under `**Answer:**` in `questions.md` is not read: drives
   write that file.
+- **A question that asks to land a commit:** a yes is `--ok <the commit>`,
+  with no words (`tigerharness journal answer <id> --ok <40 hex>`, then
+  the command it prints). A no, a question or a yes with a condition is
+  `--say`, without `--ok`, and lands nothing. [More
+  below](#a-yes-to-landing-a-commit).
 - **Must-not-miss:** a drive never waits for a reply in its session, and
   never runs `journal answer`; a Slack reply answers nothing, since
   nothing reads Slack.
@@ -38,7 +43,7 @@ the Operator reads the question in questions.md
    |
    |  tigerharness journal answer <id> --say '<their answer>'
    |     -> shows the question as the file holds it now, and its digits;
-   |        records nothing
+   |        records no answer yet (but ends a landing OK of yours)
    |  tigerharness journal answer <id> --asked <digits> --say '<their answer>'
    |     -> records the answer, with the sha256 of the question it answers,
    |        in journal/operator/<id>.md (before anything moves)
@@ -75,6 +80,9 @@ driver's `--question` file goes between them word for word.
 ---
 ```
 
+For a question that names a commit to land, that note gives the `--ok`
+command for a yes as well.
+
 A question that can be answered on a phone gives the context in a line or
 two, the options with what each costs, the driver's own pick and why, and
 what it will do if you answer "use your judgment".
@@ -93,34 +101,69 @@ nothing itself: it prints the command the driver tells the Operator with,
 first lines say who asks, about what, and how to answer
 ([notify.md](notify.md#send)).
 
-**`journal answer <id> --asked <digits> --say '<text>' [--note "<text>"] [--ok <40 hex>]`**
+**`journal answer <id> --asked <digits> --say '<text>' [--note "<text>"]`**
 (the Operator) records the answer, then puts the task back. `--say` is
-required; `--say -` reads the words from stdin, for words with an
-apostrophe, which ends a single-quoted `--say` (a quoted heredoc,
-`<<'EOF'`, keeps every character; an empty stdin is refused). `--asked`
-names the question you answer: 32 or more leading hex digits of its
-sha256 (of all of `questions.md` when it holds no `## Q<n> - ` question,
-or of nothing when it is gone). A drive can change `questions.md` after
-you read it, so without `--asked`, or with digits of another question,
-the command records nothing: it shows the question as the file holds it
-now, control characters escaped, and the command with its digits. If
-that is not what you read, leave the task parked. `--note`
-replaces the default `next_action`. It refuses a task that is not parked,
-and refuses inside a drive. If it cannot write `journal/operator/`, it
-moves nothing. If it is killed halfway, run it again: the answer is not
-recorded twice. A task that had used up its
-claims (`max_sessions`) gets one more, or no drive could act on the
-answer. `--ok <40 hex>` makes the answer also your OK to land that
-commit; the question must name the same one, and only it, on a line of
-its own, `tip: <40 hex>`. Copy the commit from the question you read: a
-tip a drive changed in the file afterwards no longer matches yours.
+required, except with `--ok`, which takes no words; `--say -` reads the
+words from stdin, for words with an apostrophe, which ends a
+single-quoted `--say` (a quoted heredoc, `<<'EOF'`, keeps every
+character; an empty stdin is refused). `--asked` names the question you
+answer: 32 or more leading hex digits of its sha256 (of all of
+`questions.md` when it holds no `## Q<n> - ` question, or of nothing when
+it is gone). A drive can change `questions.md` after you read it, so
+without `--asked`, or with digits of another question, the command
+records no answer: it shows the question as the file holds it now,
+control characters escaped, and the command with its digits. If that is
+not what you read, leave the task parked. One thing it does at once: any
+`--say` without `--ok` ends a landing OK of yours that still stands on
+the task (below). `--note` replaces the default `next_action`. It refuses
+a task that is not parked (except to end an OK), and refuses inside a
+drive. If it cannot write `journal/operator/`, it moves nothing. If it is
+killed halfway, run it again: the answer is not recorded twice. A task
+that had used up its claims (`max_sessions`) gets one more, or no drive
+could act on the answer.
+
+**`journal answer <id> --asked <digits> --ok <40 hex>`** (the Operator)
+records your yes to landing that commit; see the next section.
 
 **`journal operator-ok <40 hex> [--format json]`** (read-only, for a
-landing script) lists the OKs you gave for exactly that commit: exit 0
-with one, 1 with none, 2 for an id that is not 40 hex digits.
+landing script) lists your OKs for exactly that commit that still stand:
+exit 0 with one, 1 with none, 2 for an id that is not 40 hex digits.
 
 **`journal abort <id> [--reason "<text>"]`** closes it unanswered, when the
-answer is "don't do this": the whole folder moves to `done/`.
+answer is "don't do this": the whole folder moves to `done/`, and an OK
+you gave on the task ends.
+
+## A yes to landing a commit
+
+Some changes land only with your own OK, for one exact commit. The
+question names it, on a line of its own: `tip: <40 hex>` (a list item, a
+number, backticks or bold are fine).
+
+```
+tigerharness journal answer <id> --ok <40 hex>
+   -> shows the question as the file holds it now; records nothing
+tigerharness journal answer <id> --asked <digits> --ok <40 hex>
+   -> records "OK to land <40 hex>", and puts the task back
+```
+
+- **`--ok` is a yes and takes no words.** With `--say` or `--note` it is
+  refused (exit 2) and records nothing: an OK recorded with words would
+  land the change whatever they say. A no, a question or a condition
+  ("yes, once CI is green") goes in `--say`, without `--ok`, and lands
+  nothing.
+- **Copy the commit from the question you read.** A tip a drive changed in
+  the file afterwards no longer matches yours. The question must name that
+  commit and no other; if not, `--ok` says so at the first command.
+- **An OK stands until your next words on the same task.** To take one
+  back before it lands: `tigerharness journal answer <id> --say 'no,
+  wait'`. That one command ends the OK, whatever state the task is in
+  (finished, broken, locked, parked on something else), and `journal
+  operator-ok` no longer lists it. If the task is parked on a question, the command
+  then shows it: your words answer it only once you run the second
+  command, as always. `journal abort <id>`, run by you, ends an OK too,
+  also when it cannot close the task (a drive holds it, say). `journal
+  stop` does not: a drive that is landing finishes that step first.
+  Neither undoes a landing that already went out.
 
 ## When a drive should park
 
@@ -139,7 +182,7 @@ A drive obeys you, so what counts as your words must be something a drive
 cannot write. They are only what `journal/operator/<task-id>.md` holds:
 
 - your answers, each with the sha256 of the question it answers, and for
-  a landing OK the commit it names (`journal answer`);
+  a landing OK the commit it names and one fixed text (`journal answer`);
 - what a brief's "Operator's original message (verbatim)" section
   quotes (its `>` lines), kept by `journal new --operator-words` when
   your own session queues your ask, which prints what it kept. The
@@ -173,9 +216,19 @@ or a brief can pass for another entry or an OK:
 ```markdown
 ## answer 2026-12-13T01:02:03Z
 question-sha256: <64 hex>
+
+> no, wait: is the cache safe to drop?
+
+## answer 2026-12-13T04:05:06Z
+question-sha256: <64 hex>
 ok: <40 hex>
 
-> yes, land it
+> OK to land <40 hex>
+
+## answer 2026-12-13T05:06:07Z
+ends-ok: <40 hex>
+
+> no, wait
 ```
 
 The first command that knows the folder makes it, with
