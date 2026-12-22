@@ -77,9 +77,15 @@ Decisions:
   the write zones: the team root, every path in ``configs/repos.yaml``,
   Claude Code's memory and plans under ``~/.claude/``, and temp
   directories. A path that holds a NUL or a character with no UTF-8 form
-  (a lone surrogate) is in no zone and counts as in a ``.git`` folder; a
-  ``repos.yaml`` that cannot be read or is not UTF-8 adds no zone (nor
-  does such a value in it). The
+  (a lone surrogate), or whose links cannot be followed (a loop, more
+  than 40 links or 1,024 names, a name the system cannot look at, such
+  as one past 4,096 bytes once resolved), is in no zone and counts as in
+  a ``.git`` folder. What
+  of ``repos.yaml`` cannot be read adds no zone and no team repository:
+  the whole file when it is not a regular file (a FIFO, a device), is
+  over 64 KiB or holds over 64 entries, a line that is not UTF-8, a value
+  like that path; so does a zone whose links cannot be followed, and,
+  but for the team root, one that holds the home directory. The
   Operator may approve such a write for one session; with nobody there
   to ask (a headless drive), ``ask`` means no (measured on Claude Code
   2.1.346 for a Bash call in ``claude -p`` with bypassPermissions).
@@ -271,10 +277,12 @@ import logging
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -1309,6 +1317,71 @@ def _expand(word: str) -> Path:
         return Path(word)
 
 
+#: Links followed for one path at most: Linux's own bound, past which the
+#: kernel refuses the path (``ELOOP``), so a write through it fails anyway.
+_MAX_LINKS = 40
+#: Parts of one path looked at, at most, those of its links' targets
+#: included, and the empty and ``.`` ones too: a real path has a few dozen.
+#: (With the links bound alone, a link to a path of 2,000 parts, followed
+#: 40 times, would cost 80,000 looks.)
+_MAX_NAMES = 1024
+
+
+def _resolved(path: Path) -> Path | None:
+    """*path* made absolute with its links followed, as ``Path.resolve()``
+    does (a name that is not there is kept as written), or None when that
+    cannot be done: more than :data:`_MAX_LINKS` links (a loop, a long
+    chain), more than :data:`_MAX_NAMES` parts, a NUL or a character with
+    no UTF-8 form (``ValueError``), a name the system cannot look at for
+    any reason but its absence (``ENAMETOOLONG``, ``EACCES``), any other
+    ``OSError``. A name kept as written there could be a link the kernel
+    follows: past 4,096 bytes once resolved, a path written short (through
+    a link to a long folder) cannot be looked at, and the kernel walks it
+    all the same (attack 2).
+
+    Not ``Path.resolve()``, since a session can plant links with one line:
+    on Python 3.11 and 3.12 a loop or a long chain raised, and a raise lets
+    the call through; 3.13 follows any number of links, so short lines of
+    ``repos.yaml`` naming a long chain ran the guard out of its time
+    (attack 1 of the planted-files task); and it keeps such a name as
+    written."""
+    try:
+        text = os.fspath(path)
+        if not text.startswith("/"):
+            text = os.path.join(os.getcwd(), text)
+        todo = text.split("/")[::-1]
+        done = "/"
+        links = names = 0
+        while todo:
+            name = todo.pop()
+            names += 1
+            if names > _MAX_NAMES:
+                return None
+            if name in ("", "."):
+                continue
+            if name == "..":
+                done = os.path.dirname(done)
+                continue
+            here = os.path.join(done, name)
+            try:
+                is_link = stat.S_ISLNK(os.lstat(here).st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                is_link = False  # not there (yet): kept as written
+            if not is_link:
+                done = here
+                continue
+            links += 1
+            if links > _MAX_LINKS:
+                return None
+            target = os.readlink(here)
+            if target.startswith("/"):
+                done = "/"
+            todo += reversed(target.split("/"))
+        return Path(done)
+    except (OSError, ValueError):
+        return None
+
+
 def _skip_options(words: list[str], i: int, takes_value: set[str]) -> int:
     """Index of the first word at or after *i* that is not an option."""
     while i < len(words) and words[i].startswith("-"):
@@ -1973,7 +2046,7 @@ def common_dir(repo: Path) -> Path | None:
     and all its worktrees. None when git cannot say (not a repository, no
     git, too slow, a folder git will not trust)."""
     out = _git_out(repo, "rev-parse", "--git-common-dir").rstrip("\n")
-    return (repo / out).resolve() if out else None
+    return _resolved(repo / out) if out else None
 
 
 def _refused_push_option(flag: str) -> str | None:
@@ -2026,10 +2099,18 @@ def _where_violation(dest: str | None, repo: Path, state: dict) -> str | None:
              f"`&&`, or name the repository with `git -C <path> push`)"
              if state["several"] else "")
     if not _team_repository(repo, state):
+        unread = ("" if state["team"].get("whole", True) else
+                  f"; configs/repos.yaml could not be read in full (it is "
+                  f"not a plain file, is over {REPOS_MAX // 1024} KiB or "
+                  f"{REPOS_ENTRIES_MAX} entries, "
+                  f"has a line that is not UTF-8 or a path whose links "
+                  f"cannot be followed, or names a repository git was too "
+                  f"slow to read), so a repository it names may be left "
+                  f"out")
         return (f"push only from this team's own repositories (the team "
                 f"root and the paths in configs/repos.yaml, their worktrees "
-                f"included): {repo} is not one of them. If it is, name it "
-                f"with `git -C <path> push`{maybe}")
+                f"included): {repo} is not one of them{unread}. If it is, "
+                f"name it with `git -C <path> push`{maybe}")
     if dest is not None and dest not in remotes(repo):
         return (f"push only to a remote this repository already has, by "
                 f"name (`git remote -v` lists them): '{_shown(dest)}' is not "
@@ -2047,19 +2128,45 @@ def _shown(address: str) -> str:
     return f"{scheme}://...@{host.rpartition('@')[2]}{slash}{path}"
 
 
+#: Seconds git is given, in all, to tell the folders of the team's
+#: repositories for one command line (one run may take 5 s). A session can
+#: plant a repository git hangs on (a FIFO as its ``HEAD`` or ``config``)
+#: and name it in ``repos.yaml``: two of them held every push 10 s, and it
+#: was refused.
+_TEAM_SECONDS = 2.0
+
+
 def _team_repository(repo: Path, state: dict) -> bool:
     """Whether *repo* is one of the team's own repositories: its git
     common folder is that of the team root or of a ``configs/repos.yaml``
     path (so a worktree of one counts, and a clone inside one does not).
-    The team's folders are looked up once per command line."""
+    The team root is asked first, then a path that holds *repo*, then the
+    rest in the file's order, and only until one matches; each once per
+    command line, whatever number of times it is read (``state["team"]``).
+    Once :data:`_TEAM_SECONDS` have gone, the rest count as not read
+    (``team["whole"]``, which is kept for the message)."""
     here = common_dir(repo)
     if here is None:
         return False
-    if "team_dirs" not in state:
+    team = state["team"]
+    if "roots" not in team:
         root = state["team_root"]
-        roots = dict.fromkeys([root, *_repos_paths(root)])
-        state["team_dirs"] = {common_dir(p) for p in roots} - {None}
-    return here in state["team_dirs"]
+        paths, team["whole"] = _repos_read(root)
+        team["roots"] = list(dict.fromkeys([root, *paths]))
+        team["dirs"] = {}
+        team["until"] = time.monotonic() + _TEAM_SECONDS
+    mine = _resolved(repo)
+    roots = team["roots"]
+    holding = [r for r in roots[1:] if mine is not None and _inside(mine, r)]
+    for root in dict.fromkeys([roots[0], *holding, *roots[1:]]):
+        if root not in team["dirs"]:
+            if time.monotonic() > team["until"]:
+                team["whole"] = False
+                return False
+            team["dirs"][root] = common_dir(root)
+        if team["dirs"][root] == here:
+            return True
+    return False
 
 
 def _what_violation(flags: list[str], specs: list[str], repo: Path,
@@ -2306,9 +2413,11 @@ def git_decision(command: str, cwd: Path | None = None,
                                    or _ANSI_QUOTE.search(command) else set())}
     asked = None
     first = True
+    team: dict = {}  # (what _team_repository learns: the same each reading)
     while True:
         state = {"switched": False, "new_tags": set(), "exported": set(),
                  "ask": None, "team_root": team_root or cwd, "line": command,
+                 "team": team,
                  "readings": 0, "waiting": 0,
                  "compound": False, "opaque": False,
                  "forms": {},
@@ -3702,46 +3811,147 @@ def _git_readings(command: list[str],
 
 # ------------------------------------------------------------ write zones
 
+#: The largest ``configs/repos.yaml`` read, in bytes: a team's is a few
+#: lines. A bigger one counts as absent as a whole, never as cut off at the
+#: bound: a cut line can name a wider folder (``/etc/app/data`` cut to
+#: ``/etc``).
+REPOS_MAX = 64 * 1024
+#: The most entries a ``repos.yaml`` is read with: a team's has a few. A
+#: file with more counts as not read, as a whole: each entry is followed
+#: through its links and asked of git, and 16,000 short lines were work
+#: enough to run the guard out of its time (attack 1).
+REPOS_ENTRIES_MAX = 64
+#: The characters of a ``repos.yaml`` key.
+_KEY = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                 "0123456789_-")
+
+
+def _regular_bytes(path: Path, limit: int) -> bytes | None:
+    """The bytes of the regular file at *path*, links followed (a team's
+    ``repos.yaml`` may be a link to a file of its machine's own), or None
+    when there is none, or it is anything else, or it holds more than
+    *limit* bytes. A session can plant a FIFO there, which would hold the
+    guard up, or a link to ``/dev/zero``, which would fill memory: so what
+    is seen to be anything else is not opened (opening a device can act on
+    it), and what is is opened without waiting (``O_NONBLOCK``), checked
+    again (one swapped in between was opened, and is refused here), and
+    read only up to the bound."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        fd = os.open(path, flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks: list[bytes] = []
+        size = 0
+        while size <= limit:
+            chunk = os.read(fd, limit + 1 - size)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            size += len(chunk)
+        return None
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _repos_read(team_root: Path) -> tuple[list[Path], bool]:
+    """Every path value in ``configs/repos.yaml`` (relative to the team
+    root), links followed, and whether the file was read in full: False
+    when it is there but some or all of it could not be used.
+
+    A line parser, not YAML: the file is flat ``key: path`` lines, and the
+    guard must not need PyYAML. String operations, not a regex, since a
+    session can write the file: the old pattern took 50 s on one line of
+    64 KiB (``p: a``, spaces, ``b``). What cannot be read adds nothing,
+    and alone: the whole file when it is not a regular file or is over
+    :data:`REPOS_MAX` (:func:`_regular_bytes`), a line that is not UTF-8,
+    a value that holds a NUL or a character with no UTF-8 form, or one
+    whose links cannot be followed (:func:`_resolved`); and the whole file
+    again when it holds more than :data:`REPOS_ENTRIES_MAX` entries. (Each
+    raised, hung, filled memory or ran past the guard's time, and that let
+    every later call through or refused it.)"""
+    path = team_root / "configs" / "repos.yaml"
+    data = _regular_bytes(path, REPOS_MAX)
+    if data is None:  # read in full only when there is no such file
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return [], True
+        except (OSError, ValueError):  # configs/ a loop, say
+            pass
+        return [], False
+    values: list[str] = []
+    whole = True
+    for raw in data.split(b"\n"):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            whole = False
+            continue
+        for line in text.splitlines():
+            key, colon, rest = line.partition(":")
+            key = key.strip()
+            value = rest.partition("#")[0].strip().strip("\"'")
+            if colon and key and value and _KEY.issuperset(key):
+                values.append(value)
+    if len(values) > REPOS_ENTRIES_MAX:
+        return [], False
+    out: list[Path] = []
+    for value in dict.fromkeys(values):
+        found = _resolved(team_root / _expand(value))
+        if found is None:
+            whole = False
+        else:
+            out.append(found)
+    return out, whole
+
 
 def _repos_paths(team_root: Path) -> list[Path]:
-    """Every path value in ``configs/repos.yaml`` (relative to the team root).
+    """The paths of ``configs/repos.yaml`` (:func:`_repos_read`)."""
+    return _repos_read(team_root)[0]
 
-    A line parser, not YAML: the file is flat ``key: path`` lines, and
-    the guard must not need PyYAML. A file that cannot be read, or is not
-    UTF-8, has no paths; a value that holds a NUL or a character with no
-    UTF-8 form is no path. (Each raised a ``ValueError``, and a raise lets
-    every later call through: one planted byte switched off the zone and
-    push checks.)
-    """
+
+def _temp_dir() -> str:
+    """``tempfile.gettempdir()``, or "" when there is none it can write
+    in (a full disk), where it raises."""
     try:
-        text = (team_root / "configs" / "repos.yaml").read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return []
-    out: list[Path] = []
-    for line in text.splitlines():
-        m = re.match(r"^\s*[A-Za-z0-9_-]+\s*:\s*([^#]+?)\s*(?:#.*)?$", line)
-        if m:
-            value = m.group(1).strip().strip("\"'")
-            try:
-                out.append((team_root / _expand(value)).resolve())
-            except ValueError:
-                continue
-    return out
+        return tempfile.gettempdir()
+    except OSError:
+        return ""
 
 
 def write_zones(team_root: Path, home: Path) -> list[Path]:
-    """The directories a file edit may land in without asking. A
-    ``repos.yaml`` value of ``/`` or the home directory itself would
-    make everything a zone, so it is ignored."""
-    too_wide = {Path("/").resolve(), home.resolve()}
-    zones = [team_root.resolve()]
-    zones += [p for p in _repos_paths(team_root) if p not in too_wide]
-    zones += [(home / ".claude" / d).resolve()
+    """The directories a file edit may land in without asking. Of those a
+    session can name or plant, one that holds the home directory (``/``,
+    the home directory itself, ``/home``) would make all of it a zone, so
+    it is left out: a ``repos.yaml`` value naming one, or a zone root
+    under ``~/.claude`` that a session made a link to one. (The team root
+    and the temp directories come from the environment.) A zone whose
+    links cannot be followed (:func:`_resolved`) is left out too; when the
+    home directory's cannot be, there is no zone at all, since a zone
+    holding it could not be told from the others."""
+    mine = _resolved(home)
+    if mine is None:
+        return []
+    named = [*_repos_paths(team_root)]
+    named += [_resolved(home / ".claude" / d)
               for d in ("projects", "plans", "agent-memory")]
-    for tmp in {"/tmp", tempfile.gettempdir(), os.environ.get("TMPDIR", "")}:
+    zones = [_resolved(team_root)]
+    zones += [z for z in named if z is not None and not _inside(mine, z)]
+    for tmp in {"/tmp", _temp_dir(), os.environ.get("TMPDIR", "")}:
         if tmp:
-            zones.append(Path(tmp).resolve())
-    return zones
+            zones.append(_resolved(Path(tmp)))
+    return [zone for zone in zones if zone is not None]
 
 
 def _inside(path: Path, zone: Path) -> bool:
@@ -3752,19 +3962,19 @@ def path_outside_zones(
     file_path: str, *, cwd: Path, team_root: Path, home: Path,
 ) -> Path | None:
     """The resolved path when it is outside every write zone, else None.
-    One that cannot be resolved (it holds a NUL or a character with no
-    UTF-8 form) is in no zone the guard can tell: it is given back
-    unresolved, as outside."""
+    One whose links cannot be followed (:func:`_resolved`: a loop, a
+    chain, a NUL, a character with no UTF-8 form, a name it cannot look
+    at) is in no zone the guard can tell: it is given back unresolved, as
+    outside."""
     p = _expand(file_path)
     if not p.is_absolute():
         p = cwd / p
-    try:
-        p = p.resolve()
-    except ValueError:
+    found = _resolved(p)
+    if found is None:
         return p
-    if any(_inside(p, z) for z in write_zones(team_root, home)):
+    if any(_inside(found, z) for z in write_zones(team_root, home)):
         return None
-    return p
+    return found
 
 
 # ------------------------------------------------------------ hook
@@ -3810,14 +4020,12 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
 
 def _in_git_folder(file_path: str, cwd: Path) -> bool:
     """Whether *file_path* is a ``.git`` folder or file, or inside one,
-    as written or once links are followed. One that cannot be resolved
-    (a NUL, a character with no UTF-8 form) may be anywhere: it counts."""
+    as written or once links are followed. One whose links cannot be
+    followed (:func:`_resolved`) may be anywhere: it counts."""
     p = _expand(file_path)
     p = p if p.is_absolute() else cwd / p
-    try:
-        return ".git" in p.parts or ".git" in p.resolve().parts
-    except ValueError:
-        return True
+    found = _resolved(p)
+    return ".git" in p.parts or found is None or ".git" in found.parts
 
 
 def _decision(kind: str, reason: str) -> dict:
