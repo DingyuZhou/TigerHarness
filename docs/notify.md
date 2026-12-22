@@ -36,11 +36,41 @@ may not have this package. External services (systemd units, crons) that
 already call the module form keep working; the module path is why the
 package is still named `slack_bridge`.
 
-`--task <id>` threads the message into the task's recorded origin, read
-from the `deferred_origin.json` sidecar only the retired `journal
-materialize` wrote, so it serves tasks made before the upgrade. Without
-one it logs a warning and sends the plain DM. `--thread`, `--channel` and
-`--log` always win.
+**A message about a task says what it is.** Every DM comes from the same
+bot, so a question for the Operator once looked like any other message
+(they could not find it among five). Name the kind and the task, and
+tigerharness writes the first line itself:
+
+```bash
+tigerharness notify text 'Which old pages may go? Yes: ... No: ...' \
+    --kind question --task <task-id>
+```
+
+```text
+*Question from Kim:* "Docs cleanup: drop the old pages"
+To answer, tell Lee in a session, or run: `tigerharness journal answer <task-id> --say 'your answer'`
+Kim wrote:
+> Which old pages may go? Yes: ... No: ...
+```
+
+The kinds are `question`, `blocked`, `paused`, `done`, `broken` and
+`risk`. The first line holds the kind's word, the task's persona (or "a
+teammate", for a name that does not look like one) and its title, quoted
+and cleaned as the board watch quotes what a drive wrote. A question gets
+a second line: tell the team's `default_persona` in a session, or the
+`journal answer` command (left out for a task id `journal new` did not
+mint). The text, which may be left out, follows under "<persona> wrote:":
+cut to 3,000 characters, every line quoted with `>`, `& < >` escaped and
+control characters made spaces, so none of it can pass for one of the
+lines above or become a link or a mention. A task that cannot be found
+or read, or a question whose task is not parked in `needs_input/`, sends
+nothing (exit 2, with the reason). `--kind` needs `--task`.
+
+`--task <id>` names the task a message is about. A task made from a Slack
+message before 0.7 also has a `deferred_origin.json` sidecar (only the
+retired `journal materialize` wrote one) naming that message's thread,
+and the post goes into it; any other task's goes where it would without
+`--task`. `--thread`, `--channel` and `--log` always win.
 
 **A DM, or the log channel.** The team's sessions DM the user only what they
 would want to be interrupted for: what needs them, something they asked for
@@ -53,7 +83,8 @@ team's copy to change it.
 Exit codes: **0** sent (it prints `Sent to Slack.`), **1** Slack refused
 the send, the network failed (a dropped connection, a reply that is not
 from Slack), or the file is missing or empty (the log line says why),
-**2** no token or no user id was found.
+**2** no token or no user id was found, or a `--kind` message's task
+could not be used (nothing was sent).
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message

@@ -27,6 +27,7 @@ import os
 import re
 import ssl
 import sys
+import unicodedata
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -692,6 +693,161 @@ class SlackNotifier:
 
 
 # ---------------------------------------------------------------------------
+# A message about a task: its first lines are tigerharness's
+# ---------------------------------------------------------------------------
+
+#: What a message about a task can be (``notify text --kind``), and the word
+#: its first line opens with. Every DM comes from the same bot, in words a
+#: drive chose, so the Operator could not tell which of five was the
+#: question they were asked (2026-12-14): this word, written here and never
+#: by the sender, says it.
+KINDS: dict[str, str] = {
+    "question": "Question",
+    "blocked": "Blocked",
+    "paused": "Paused",
+    "done": "Done",
+    "broken": "Broken",
+    "risk": "Risk",
+}
+#: How much of the sender's own words such a message carries, in
+#: characters: a few phone screens (Slack cuts a message at 40,000).
+WORDS_MAX = 3000
+#: A persona's name is shown when it looks like one: at most this long,
+#: letters and digits, and these.
+NAME_MAX = 40
+_NAME_EXTRA = frozenset(" .-")
+#: The characters of a task id ``journal new`` mints: only such an id goes
+#: into a command the Operator may copy.
+_MINTED_ID = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+
+
+def slack_escape(text: str) -> str:
+    """*text* with the three characters Slack reads as markup escaped, so
+    none of it can become a link, a mention or ``<!channel>``."""
+    return (text.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
+def _name(text: object) -> str:
+    """*text* when it looks like a persona's name (:data:`NAME_MAX`), else
+    the empty string."""
+    text = text.strip() if isinstance(text, str) else ""
+    if 0 < len(text) <= NAME_MAX and all(
+            c.isalnum() or c in _NAME_EXTRA for c in text):
+        return text
+    return ""
+
+
+def _quoted_words(text: str) -> list[str]:
+    """The sender's own *text* as Slack quote lines: cut to
+    :data:`WORDS_MAX` characters, each line break Python knows
+    (``\\u2028`` and its kin too) a line of its own, control and format
+    characters made spaces, ``& < >`` escaped, and every line opened with
+    ``>``, so none of it can pass for one of tigerharness's lines above
+    it. Empty when *text* says nothing."""
+    text = text.strip()
+    if len(text) > WORDS_MAX:
+        text = text[:WORDS_MAX - 1].rstrip() + "…"
+    lines = []
+    for line in text.splitlines():
+        clean = "".join(" " if unicodedata.category(c)[0] == "C" else c
+                        for c in line).rstrip()
+        lines.append("> " + slack_escape(clean) if clean.strip() else ">")
+    while lines and lines[-1] == ">":
+        lines.pop()
+    while lines and lines[0] == ">":
+        lines.pop(0)
+    return lines
+
+
+def find_task(task_id: str) -> tuple[Any, str, str]:
+    """Journal task *task_id*, as ``(status, tray, "")``: its
+    :class:`~tigerharness.journal.models.Status` and the tray it is in
+    (``active``, ``needs_input`` or ``done``, looked at in the order a task
+    moves through them). ``(None, "", why)`` when there is no such task or
+    its ``status.json`` cannot be read or is invalid."""
+    from tigerharness.journal.models import JournalModelError, read_status
+    from tigerharness.journal.paths import (
+        JournalPathError,
+        JournalPaths,
+        default_journal_root,
+    )
+
+    paths = JournalPaths(root=default_journal_root())
+    try:
+        places = [("active", paths.status_json(task_id)),
+                  ("needs_input",
+                   paths.needs_input_dir(task_id) / "status.json"),
+                  ("done", paths.status_json(task_id, archived=True))]
+    except JournalPathError as exc:
+        return None, "", str(exc)
+    for tray, path in places:
+        try:
+            return read_status(path, task_id), tray, ""
+        except FileNotFoundError:
+            continue
+        except (JournalModelError, OSError) as exc:
+            return None, "", (f"task {task_id} cannot be read or is invalid "
+                              f"({path}): {exc}")
+    return None, "", f"no task {task_id} in the journal {paths.root}"
+
+
+def _how_to_answer(task_id: str) -> str:
+    """The line of a question that says how to answer it: tell the team's
+    default persona, or run ``journal answer``. That command is left out
+    for a task id ``journal new`` did not mint, which a copied command
+    could not be trusted to hold."""
+    from tigerharness.journal.paths import default_journal_root
+
+    team = default_journal_root().parent
+    who = ""
+    if (team / "configs" / "personas.yaml").is_file():
+        from tigerharness.init import team_default_persona
+        who = _name(team_default_persona(team))
+    ask = f"tell {who} in a session" if who else "say it in a team session"
+    if not set(task_id) <= _MINTED_ID:
+        return f"To answer, {ask}."
+    return (f"To answer, {ask}, or run: `tigerharness journal answer "
+            f"{task_id} --say 'your answer'`")
+
+
+def task_message(kind: str, task_id: str, words: str) -> tuple[str, str]:
+    """The text of a message of *kind* (:data:`KINDS`) about journal task
+    *task_id*, as ``(text, "")``, or ``("", why not)``.
+
+    Its first line is tigerharness's, never the sender's: what the message
+    is, whose task it is (the task's persona) and the task's title, quoted
+    as the board watch quotes text a drive wrote, so the Operator can tell
+    a question from any other DM at a glance. A question's second line
+    says how to answer (:func:`_how_to_answer`). The sender's *words*, if
+    any, come last, under "<persona> wrote:", every line of them quoted
+    (:func:`_quoted_words`). A question is refused unless its task is
+    parked in ``needs_input/``: its answer command works on no other."""
+    from tigerharness.board_watch import TITLE_MAX, quoted
+
+    status, tray, why = find_task(task_id)
+    if status is None:
+        return "", why
+    if kind == "question" and not (tray == "needs_input"
+                                   and status.state.value == "needs_input"):
+        return "", (f"task {task_id} is not waiting for an answer (it is "
+                    f"{status.state.value}, in {tray}/). Park it first: "
+                    f"`tigerharness journal release {task_id} --driver "
+                    f"<you> --state needs_input --question <file>`; then "
+                    f"send this")
+    persona = _name(status.persona) or "a teammate"
+    lines = [f"*{KINDS[kind]} from {persona}:* "
+             f"{slack_escape(quoted(status.title, TITLE_MAX))}"]
+    if kind == "question":
+        lines.append(_how_to_answer(status.id))
+    said = _quoted_words(words)
+    if said:
+        lines.append(f"{persona[:1].upper()}{persona[1:]} wrote:")
+        lines += said
+    return "\n".join(lines), ""
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -702,10 +858,12 @@ def resolve_task_origin(task_id: str) -> tuple[str, str]:
     retired ``journal materialize`` wrote the sidecar (ADR 0014 removed
     it), so this serves tasks materialized before the upgrade.
 
-    Fallback contract (the wrong-thread fix's safety net): a missing or
-    corrupt sidecar, or one without a ``thread_ts``, logs a WARNING and
-    returns ``("", "")`` so the caller keeps the current default
-    behavior (top-level operator DM) instead of failing the notify.
+    Fallback contract (the wrong-thread fix's safety net): a corrupt
+    sidecar, or one without a ``thread_ts``, logs a WARNING and returns
+    ``("", "")`` so the caller keeps the current default behavior
+    (top-level operator DM) instead of failing the notify. A missing one
+    does the same with a DEBUG line only: no task since 0.7 has one, and
+    ``--task`` names the task of every ``--kind`` message.
     ``channel`` is empty for pre-channel-field sidecars.
     """
     from tigerharness.journal.paths import default_journal_root
@@ -734,7 +892,7 @@ def resolve_task_origin(task_id: str) -> tuple[str, str]:
             )
             return "", ""
         return thread_ts, channel
-    log.warning(
+    log.debug(
         "notify --task %s: no deferred_origin.json under %s "
         "(active/done/needs_input); falling back to the default DM",
         task_id, root,
@@ -795,10 +953,16 @@ def _sent() -> int:
 
 
 def _cmd_text(args: argparse.Namespace) -> int:
+    text = args.text or ""
+    if args.kind:  # before anything is sent: a wrong task sends nothing
+        text, why = task_message(args.kind, args.task, text)
+        if not text:
+            print(f"error: nothing sent: {why}", file=sys.stderr)
+            return 2
     n, channel, thread = _open_send(args)
     if n is None:
         return 2
-    ok = n.dm_text(args.text, channel=channel, thread_ts=thread)
+    ok = n.dm_text(text, channel=channel, thread_ts=thread)
     return _sent() if ok else 1
 
 
@@ -824,10 +988,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     task_help = (
-        "Journal task id: thread the message into the Slack thread the "
-        "task came from. Only a task made from a Slack message before 0.7 "
-        "recorded one (0.7 records none); any other task goes to the "
-        "default DM, with a warning. --thread/--channel/--log override it."
+        "Journal task id: the task the message is about. With --kind, the "
+        "first line names it. A task made from a Slack message before 0.7 "
+        "also recorded the thread it came from, and the message goes into "
+        "that thread (--thread/--channel/--log override it); any other "
+        "task's goes where it would without --task."
     )
 
     log_help = (
@@ -837,7 +1002,17 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     t = sub.add_parser("text", help="Send a text message.")
-    t.add_argument("text")
+    t.add_argument("text", nargs="?", default=None,
+                   help="The message. With --kind it is the sender's own "
+                        "words, and may be left out.")
+    t.add_argument(
+        "--kind", choices=list(KINDS), default=None,
+        help="What the message is about the task --task names (needed "
+             "with it): tigerharness writes the first line itself, with "
+             "this word, the task's persona and its title, and for a "
+             "question how to answer; the text follows, quoted, under "
+             "'<persona> wrote:'. A question's task must be parked in "
+             "needs_input/ (journal release --state needs_input).")
     to = t.add_mutually_exclusive_group()
     to.add_argument("--log", action="store_true", help=log_help)
     to.add_argument("--channel", default="",
@@ -861,6 +1036,10 @@ def main(argv: list[str] | None = None) -> int:
     f.set_defaults(func=_cmd_file)
 
     args = p.parse_args(argv)
+    if args.cmd == "text" and args.kind and not args.task:
+        t.error("--kind needs --task: the task the message is about")
+    if args.cmd == "text" and args.text is None and not args.kind:
+        t.error("the message text is needed (only --kind may go without)")
     return args.func(args)
 
 

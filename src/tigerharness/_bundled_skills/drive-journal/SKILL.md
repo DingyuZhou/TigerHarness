@@ -200,11 +200,19 @@ Send the Operator a DM instead (no `--log`) only when:
 
 (A task out of tries: step 5 says who tells them.)
 
-A DM is read on a phone: plain words, what it means for them first, then
-what you need; no task ids, hashes, branch names or test counts, except in
-a command they need to run. The `slack-notify` skill has examples. The
-question itself lives in `questions.md`; a Slack reply is not how it gets
-answered.
+A DM about your task says what it is, so a question stands out from the
+rest at a glance:
+
+    tigerharness notify text '<plain words>' --kind <kind> --task <id>
+
+`<kind>` is `question` (once the task is parked), `blocked`, `paused`,
+`done`, `broken` or `risk`. tigerharness writes the first line (what it
+is, whose task, its title; for a question, how to answer), and your words
+follow, quoted: don't repeat those. They are read on a phone: plain
+words, what it means for them first, then what you need; no task ids,
+hashes, branch names or test counts, except in a command they need to
+run. The `slack-notify` skill has examples. The question itself lives in
+`questions.md`; a Slack reply is not how it gets answered.
 
 Then say what happened in a line or two and end the turn, without
 sweeping again.

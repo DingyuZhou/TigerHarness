@@ -88,7 +88,10 @@ what it recorded. An empty `--say ""` is recorded as an empty answer.
 **`journal release <id> --state needs_input --question <file>`** (the
 drive) parks the task. The question is the ticket: with no file, or an
 empty one, it refuses (exit 1) and changes nothing. The journal sends
-nothing itself; the driver notifies through the `slack-notify` skill.
+nothing itself: it prints the command the driver tells the Operator with,
+`tigerharness notify text '<words>' --kind question --task <id>`, whose
+first lines say who asks, about what, and how to answer
+([notify.md](notify.md#send)).
 
 **`journal answer <id> --asked <digits> --say '<text>' [--note "<text>"] [--ok <40 hex>]`**
 (the Operator) records the answer, then puts the task back. `--say` is

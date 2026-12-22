@@ -77,6 +77,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-12 (22aea73): before a DM about a task named its kind (`notify --kind`)
+        "caec02c4c38b333ab1e39e1109b141e0b49e12e4fd38abfa1423f20c47171357",
         # 2026-12-12 (4187a53, unreleased A5 draft)
         "06c5144520a784c1b20b5ffd589582c7dc97a4b7b7f31d64be368cae8a1c5bb1",
         # 2026-12-12 (40180ca): before the Operator's words lived in journal/operator/ (A5)
@@ -239,6 +241,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-11 (3770228): before a DM about a task named its kind (`notify --kind`)
+        "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
         # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
         "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
         # 2026-12-10 (9cec6bd): before --task was said to be always safe to add
@@ -482,9 +486,9 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "caec02c4c38b333ab1e39e1109b141e0b49e12e4fd38abfa1423f20c47171357",
+    "drive-journal": "c3f57b026205d43c94f79c68fb7d083a67ee8814ed3cc455e10af3accab71beb",
     "journal-new": "eedc081b6651ce0439b726b0615823019e1b00ab5f84a5055973a00431ff1f27",
-    "slack-notify": "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
+    "slack-notify": "41cf17c6db0a6ce0f8e1e26c1991655de7b59484367ee3313475df41d5be6714",
     "tigerharness-basics": "8b1e1d00ffa5817e267a61c3c1d4eb755a97cfdd031cf687894702737bd8a732",
 }
 

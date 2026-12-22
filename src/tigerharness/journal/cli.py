@@ -1906,12 +1906,14 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         print(
             f"Parked {status.id} to needs_input/ (state=needs_input). "
-            f"ACTION: notify the Operator now -- a Slack DM (no --log) is "
-            f"MANDATORY when Slack is configured; the needs_input/ tray is "
-            f"the fallback signal otherwise. The Operator answers with "
-            f"`tigerharness journal answer {status.id} --say "
-            f"'<answer>'` (single quotes; `--say -` reads words with an "
-            f"apostrophe from stdin), then confirms the question it shows."
+            f"Now tell the Operator in a Slack DM, which opens with who "
+            f"asks, about what, and how to answer: `tigerharness notify "
+            f"text '<what you ask, in plain words>' --kind question --task "
+            f"{status.id}`. Without Slack, the needs_input/ tray is the "
+            f"signal. The Operator answers with `tigerharness journal "
+            f"answer {status.id} --say '<answer>'` (single quotes; `--say "
+            f"-` reads words with an apostrophe from stdin), then confirms "
+            f"the question it shows."
         )
         if origin_line:
             print(origin_line)
