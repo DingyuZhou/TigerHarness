@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import tracemalloc
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -1318,6 +1319,16 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
     ("Grep", "path", "\u3000~", True),
     ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}\n", True),
     ("Read", "file_path", " notes.md\t", False),
+    # As written, `.. ` is a name in the folder; trimmed, it is not.
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/.. ", True),
+    # A Mac shows its data volume's folders at the top too (firmlinks).
+    ("Read", "file_path",
+     f"/System/Volumes/Data{{home}}/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    ("Grep", "path", "/System/Volumes/Data", True),
+    ("Grep", "path", "/system/VOLUMES/data", True),
+    ("Grep", "path", "/System/Volumes/Datax", False),
+    ("Read", "file_path", "/System/Volumes/Data/etc/x", False),
 ])
 def test_a_path_in_the_lead_token_folder_is_denied(
         tool: str, key: str, target: str, denied: bool, team: Path,
@@ -1358,6 +1369,14 @@ def test_a_home_in_another_unicode_form_is_the_same(
     assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
         "file_path": f"{tmp_path}/cafe\u0301/.config/tigerharness/"
                      f"{LEAD_GH}/token"}}, team, home)
+
+
+def test_a_path_is_trimmed_as_javascript_trims() -> None:
+    """The line ends, U+FEFF, and every space Unicode names (Zs), as
+    Node's trim() takes them off: no more, no less."""
+    assert set(hl._JS_SPACE) == set("\t\n\v\f\r\ufeff\u2028\u2029") | {
+        chr(c) for c in range(0x110000)
+        if unicodedata.category(chr(c)) == "Zs"}
 
 
 def test_a_character_with_no_utf8_form_is_read_as_node_writes_it(
