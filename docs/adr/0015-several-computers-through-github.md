@@ -311,8 +311,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      but the project's own repository, fetched with git by a branch or tag
      name, or a package index (a folder on this computer, `uv tool install .`;
      a fork; a pull request's ref; a commit id, which GitHub serves from any
-     fork through the project's address too, and so a name of hex digits
-     alone; another revision), and one with no
+     fork through the project's address too, and so a name of four or more
+     hex digits alone; another revision), and one with no
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
