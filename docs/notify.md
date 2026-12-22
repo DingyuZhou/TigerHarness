@@ -66,7 +66,24 @@ kind's word before the name is always tigerharness's. The roster is read with Py
 `tigerharness[all]` installs: without it nobody is named. A question gets a second line: tell the team's
 `default_persona` (named on the same terms) in a session, or the
 `journal answer` command, left out for a task id not shaped like one
-`journal new` mints. The text, which may be left out, follows under
+`journal new` mints. A yes to landing a commit is `journal answer --ok`,
+with no words, and words land nothing, so when the last question in the
+task's `questions.md` names one commit on a `tip:` line (as an approver's
+landing question does), the lines say so:
+
+```text
+*Question from Kim:* "Approve work/2026-12-22-docs"
+For a yes to landing commit 0123456789ab, run: `tigerharness journal answer <task-id> --ok 0123456789abcdef0123456789abcdef01234567`, with no words.
+For anything else, tell Lee in a session, or run: `tigerharness journal answer <task-id> --say 'your answer'`. Words land nothing, not even "yes".
+```
+
+The commit is read as `journal answer --ok` checks it
+([journal-operator-questions.md](journal-operator-questions.md)): a whole
+40-hex id, alone on its line. A question that names more than one gets
+the plain line and "It names more than one commit, so no answer can land
+one." `questions.md` is read as `status.json` is, a regular file and no
+link, of at most the 4 MB `journal answer` reads; one that is there but
+cannot be read sends nothing. The text, which may be left out, follows under
 "<persona> wrote:": cut to 3,000 characters, every line quoted with `>`,
 `& < >` escaped and control characters made spaces, so none of it can
 pass for one of the lines above or carry Slack's link or mention markup

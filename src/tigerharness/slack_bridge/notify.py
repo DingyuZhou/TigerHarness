@@ -792,15 +792,12 @@ def _looks_like_a_kind(text: str) -> bool:
     return False
 
 
-def _read_status(path: Path, task_id: str) -> Any:
-    """The :class:`~tigerharness.journal.models.Status` in *path*, as
-    :func:`~tigerharness.journal.models.read_status` reads it, but only
-    from a regular file of at most :data:`STATUS_MAX` bytes: a drive can
+def _read_drives_file(path: Path, limit: int) -> bytes:
+    """The bytes of *path*, a file a drive can write, read only from a
+    regular file of at most *limit* bytes that is not a link: a drive can
     put a FIFO, a link to ``/dev/zero`` or a huge file in its place, and
     reading one would hang or fill memory. ``FileNotFoundError`` when
-    there is none; ``OSError`` or ``ValueError`` when it cannot be used."""
-    from tigerharness.journal.models import JournalModelError, Status
-
+    there is none; ``OSError`` when it cannot be used."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                  | os.O_CLOEXEC)
     try:
@@ -810,12 +807,24 @@ def _read_status(path: Path, task_id: str) -> Any:
         size = 0
         while chunk := os.read(fd, 65536):
             size += len(chunk)
-            if size > STATUS_MAX:
-                raise OSError(f"larger than {STATUS_MAX} bytes")
+            if size > limit:
+                raise OSError(f"larger than {limit} bytes")
             chunks.append(chunk)
     finally:
         os.close(fd)
-    status = Status.from_json(b"".join(chunks).decode("utf-8"))
+    return b"".join(chunks)
+
+
+def _read_status(path: Path, task_id: str) -> Any:
+    """The :class:`~tigerharness.journal.models.Status` in *path*, as
+    :func:`~tigerharness.journal.models.read_status` reads it, but only
+    from a regular file of at most :data:`STATUS_MAX` bytes
+    (:func:`_read_drives_file`). ``FileNotFoundError`` when there is none;
+    ``OSError`` or ``ValueError`` when it cannot be used."""
+    from tigerharness.journal.models import JournalModelError, Status
+
+    status = Status.from_json(
+        _read_drives_file(path, STATUS_MAX).decode("utf-8"))
     if status.id != task_id:
         raise JournalModelError(f"status.json says id {status.id!r}, but its "
                                 f"folder is {task_id!r}")
@@ -879,11 +888,55 @@ def find_task(task_id: str) -> tuple[Any, str, str]:
     return None, "", f"no task {task_id} in the journal {paths.root}"
 
 
-def _how_to_answer(team: Path | None, task_id: str) -> str:
-    """The line of a question that says how to answer it: tell the team's
+def _tips_asked(task_id: str) -> tuple[list[str], str]:
+    """The commits that parked task *task_id*'s question asks to land, as
+    ``(tips, "")``: the ``tip: <40 hex>`` lines
+    (:func:`~tigerharness.journal.operator_words.tips_named`) of the last
+    question in its ``needs_input/<id>/questions.md``, which is what
+    ``journal answer --ok`` checks a yes against. Only the first two are
+    looked for: one is a commit a yes can land, two mean none can be, and
+    a file of many thousands would take ``tips_named`` minutes. ``([],
+    "")`` when there is no such file; ``([], why)`` when there is one but
+    it cannot be read as :func:`_read_drives_file` reads, within the size
+    ``journal answer`` reads (a drive writes it)."""
+    from tigerharness.journal import operator_words
+    from tigerharness.journal.paths import JournalPaths, default_journal_root
+
+    path = (JournalPaths(root=default_journal_root())
+            .needs_input_dir(task_id) / "questions.md")
+    try:
+        data = _read_drives_file(path, operator_words.MAX_READ)
+    except FileNotFoundError:
+        return [], ""
+    except OSError as exc:
+        return [], (f"task {task_id}'s question cannot be read ({path}): "
+                    f"{exc}")
+    question = operator_words.last_question(
+        data.decode("utf-8", errors="replace")) or ""
+    tips: list[str] = []
+    for line in question.splitlines():
+        # One line names one commit at most: the same test, line by line.
+        for tip in operator_words.tips_named(line):
+            if tip not in tips:
+                tips.append(tip)
+        if len(tips) > 1:
+            break
+    return tips, ""
+
+
+def _how_to_answer(team: Path | None, task_id: str,
+                   tips: list[str]) -> list[str]:
+    """The lines of a question that say how to answer it: tell the team's
     default persona (:func:`_on_roster`), or run ``journal answer``. That
     command is left out for a task id ``journal new`` did not mint, which
-    a copied command could not be trusted to hold."""
+    a copied command could not be trusted to hold.
+
+    *tips* are the commits the question asks to land
+    (:func:`_tips_asked`). Since a yes to landing one is ``journal answer
+    --ok <tip>``, with no words, and words land nothing, the lines never
+    send the Operator to words for that yes: for one commit they give its
+    ``--ok`` command first, and for more than one they say none can be
+    landed here."""
     from tigerharness.board_watch import is_task_id
     from tigerharness.journal.scaffold import resolve_default_persona
 
@@ -894,9 +947,18 @@ def _how_to_answer(team: Path | None, task_id: str) -> str:
     who = _on_roster(team, default)
     ask = f"tell {who} in a session" if who else "say it in a team session"
     if not is_task_id(task_id):
-        return f"To answer, {ask}."
-    return (f"To answer, {ask}, or run: `tigerharness journal answer "
-            f"{task_id} --say 'your answer'`")
+        return [f"To answer, {ask}."
+                + (' Words land no commit, not even "yes".' if tips else "")]
+    say = f"`tigerharness journal answer {task_id} --say 'your answer'`"
+    if len(tips) == 1:
+        return [f"For a yes to landing commit {tips[0][:12]}, run: "
+                f"`tigerharness journal answer {task_id} --ok {tips[0]}`, "
+                f"with no words.",
+                f"For anything else, {ask}, or run: {say}. Words land "
+                f'nothing, not even "yes".']
+    return [f"To answer, {ask}, or run: {say}"] + (
+        ["It names more than one commit, so no answer can land one."]
+        if tips else [])
 
 
 def task_message(kind: str, task_id: str, words: str) -> tuple[str, str]:
@@ -907,11 +969,14 @@ def task_message(kind: str, task_id: str, words: str) -> tuple[str, str]:
     is, whose task it is (the task's persona, :func:`_on_roster`) and the
     task's title, quoted as the board watch quotes text a drive wrote
     (backticks made quotes), so the Operator can tell
-    a question from any other DM at a glance. A question's second line
-    says how to answer (:func:`_how_to_answer`). The sender's *words*, if
+    a question from any other DM at a glance. A question's next lines
+    say how to answer (:func:`_how_to_answer`). The sender's *words*, if
     any, come last, under "<persona> wrote:", every line of them quoted
     (:func:`_quoted_words`). A question is refused unless its task is
-    parked in ``needs_input/``: its answer command works on no other."""
+    parked in ``needs_input/``: its answer command works on no other; and
+    when its ``questions.md`` is there but cannot be read
+    (:func:`_tips_asked`), since then the lines cannot tell whether a yes
+    takes ``--ok``."""
     from tigerharness.board_watch import TITLE_MAX, quoted
 
     status, tray, why = find_task(task_id)
@@ -924,13 +989,18 @@ def task_message(kind: str, task_id: str, words: str) -> tuple[str, str]:
                     f"`tigerharness journal release {task_id} --driver "
                     f"<you> --state needs_input --question <file>`; then "
                     f"send this")
+    tips: list[str] = []
+    if kind == "question":
+        tips, why = _tips_asked(status.id)
+        if why:
+            return "", why
     team = _team()
     persona = _on_roster(team, status.persona) or "a teammate"
     # A backtick could open a code block that runs on into the lines below.
     title = quoted(status.title, TITLE_MAX).replace("`", "'")
     lines = [f"*{KINDS[kind]} from {persona}:* {slack_escape(title)}"]
     if kind == "question":
-        lines.append(_how_to_answer(team, status.id))
+        lines += _how_to_answer(team, status.id, tips)
     said = _quoted_words(words)
     if said:
         lines.append(f"{persona[:1].upper()}{persona[1:]} wrote:")
