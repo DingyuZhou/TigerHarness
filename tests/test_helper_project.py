@@ -419,8 +419,9 @@ class TestSetupInAClone:
                             lambda: "file:///x/clone")
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED
-        assert ("is built from file:///x/clone, not the project's own "
-                "repository by a branch or tag name") in out
+        assert ("is built from file:///x/clone, not from the project's "
+                "repository (https://github.com/DingyuZhou/TigerHarness) "
+                "fetched with git by a branch or tag name") in out
         assert f"`{helper.INSTALL}`" in out
         monkeypatch.setattr(project, "other_source", lambda: "")
         # Nor one run as `python -m`: the hook would find one by the PATH.
@@ -1210,7 +1211,7 @@ class TestReview:
     def test_an_old_git_without_show_scope_refuses(self):
         def old_git(argv, **kw):
             return subprocess.CompletedProcess(argv, 129, "", "unknown")
-        with pytest.raises(SetupError, match="needs 2.26 or later"):
+        with pytest.raises(SetupError, match="needs 2.31 or later"):
             helper._hook_target(old_git)
 
     def test_one_full_stop(self, fake, clone, tmp_path):

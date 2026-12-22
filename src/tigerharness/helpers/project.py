@@ -219,8 +219,10 @@ def editable() -> bool:
 
 
 #: The project's own repository, the one place the helper's install
-#: command builds from, in lower case, as an installer notes it.
-PROJECT_SOURCE = "https://github.com/dingyuzhou/tigerharness"
+#: command builds from; :data:`PROJECT_SOURCE` in lower case, as an
+#: installer notes it.
+PROJECT_URL = "https://github.com/DingyuZhou/TigerHarness"
+PROJECT_SOURCE = PROJECT_URL.lower()
 
 
 def other_source() -> str:
@@ -231,7 +233,8 @@ def other_source() -> str:
     commit id (which GitHub serves from any fork through the project's
     address too), any of which a session may change; with the revision,
     for the project's own. A name is letters, digits and ``_./-``, not
-    hex digits alone, which may be a commit id. "" for those two."""
+    four or more hex digits alone, which may be a commit id. "" for
+    those two."""
     data = _direct_url()
     if not data:
         return ""

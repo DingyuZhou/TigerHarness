@@ -240,8 +240,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    folder or file open to others or of another user, a file that is a link or not a
    plain file, and one that holds more than the token. The hard-limits guard
    refuses a session's command line (Bash's or Monitor's) that names `lead-gh`,
-   with quotes, backslashes or backticks around nothing or blanks inside the
-   name too, in any case, and a Read, Grep, Glob or
+   with blanks, quotes, backslashes or backticks between its letters too, in
+   any case, and a Read, Grep, Glob or
    edit of a path in that folder. Every drive on the computer runs it before
    all those tools. A team's own sessions run the team's copy, which does so
    once `init --refresh` has put the current one in, and before Monitor, Read,
@@ -366,8 +366,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      but the project's own repository, fetched with git by a branch or tag
      name, or a package index (a folder on this computer, `uv tool install .`;
      a fork; a pull request's ref; a commit id, which GitHub serves from any
-     fork through the project's address too, and so a name of hex digits
-     alone; another revision), and one with no
+     fork through the project's address too, and so a name of four or more
+     hex digits alone; another revision), and one with no
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
