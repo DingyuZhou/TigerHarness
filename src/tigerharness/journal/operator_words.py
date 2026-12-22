@@ -10,8 +10,14 @@ only by commands run outside a drive:
   read (the command shows it, and its digits, when they are missing or
   differ): a drive can change ``questions.md`` before the answer. The text
   comes from the command, never from ``questions.md``, which drives
-  write. With ``--ok <40 hex>`` it is also a landing OK for that commit,
-  which the question must name.
+  write.
+- ``journal answer --asked <hex> --ok <40 hex>`` records a yes instead:
+  the OK to land that commit, which the question must name. It takes no
+  words, and its text is fixed (:func:`ok_text`): a command that took
+  both made an OK of "no, wait". It stands while it is the last entry of
+  its file (:func:`standing_ok`): their next words end it at once, before
+  anything else is read (:func:`end_ok`), and so does their ``journal
+  abort``.
 - ``journal new --operator-words``, run outside a drive, records what
   the brief's verbatim section quotes (its ``>`` lines). Without the
   flag, or queued by a drive or by an unattended program, a task claims
@@ -36,9 +42,19 @@ like a header or a key, so text cannot forge an entry::
 
     ## answer 2026-12-13T01:02:03Z
     question-sha256: <64 hex>
-    ok: <40 hex>
 
     > the answer, line by line
+
+    ## answer 2026-12-13T04:05:06Z
+    question-sha256: <64 hex>
+    ok: <40 hex>
+
+    > OK to land <40 hex>
+
+    ## answer 2026-12-13T05:06:07Z
+    ends-ok: <40 hex>
+
+    > no, wait
 """
 
 from __future__ import annotations
@@ -332,16 +348,29 @@ def is_tip(text: str) -> bool:
     return len(text) == 40 and set(text) <= _HEX
 
 
+#: What Markdown may put around a tip line's two halves: bold, backticks;
+#: and before it, a list mark, a number or a quote mark.
+_TIP_MARKS = "*_` \t"
+_TIP_LEADS = _TIP_MARKS + "-+>.)0123456789"
+
+
 def tips_named(question: str) -> list[str]:
     """The commit ids the question names on a ``tip: <40 hex>`` line of
-    its own (backticks allowed), in order."""
+    its own, in order, each once. The line may be a list item, quoted, in
+    backticks or bold (``1. **tip:** `<40 hex>` ``), but holds nothing
+    else.
+
+    A line of another shape names nothing, also where a reader would see
+    a tip. That lands nothing by itself: the commit an OK is for is the
+    one typed in the Operator's command, and this only checks that the
+    question is about it."""
     tips = []
     for line in question.splitlines():
-        line = line.strip()
-        if line[:4].lower() == "tip:":
-            value = line[4:].strip().strip("`").lower()
-            if is_tip(value):
-                tips.append(value)
+        head, _, value = line.strip().partition(":")
+        value = value.strip(_TIP_MARKS).lower()
+        head = head.lstrip(_TIP_LEADS).rstrip(_TIP_MARKS).lower()
+        if head == "tip" and is_tip(value) and value not in tips:
+            tips.append(value)
     return tips
 
 
@@ -419,14 +448,74 @@ def _append(paths: JournalPaths, task_id: str, kind: str,
 
 
 def record_answer(paths: JournalPaths, task_id: str, question: str,
-                  answer: str, *, ok_tip: str | None = None) -> Path:
-    """Record the Operator's answer to *question* (and, with *ok_tip*, a
-    landing OK for that commit). Raises ``OSError`` when it cannot be
+                  answer: str) -> Path:
+    """Record the Operator's answer to *question*, in their words: never
+    an OK, whatever they say. Raises ``OSError`` when it cannot be
     written: the caller then moves nothing."""
-    keys = {"question-sha256": question_sha256(question)}
-    if ok_tip is not None:
-        keys["ok"] = ok_tip
-    return _append(paths, task_id, ANSWER, keys, answer)
+    return _append(paths, task_id, ANSWER,
+                   {"question-sha256": question_sha256(question)}, answer)
+
+
+def ok_text(tip: str) -> str:
+    """The one text of a landing OK."""
+    return f"OK to land {tip}"
+
+
+def record_ok(paths: JournalPaths, task_id: str, question: str,
+              tip: str) -> Path:
+    """Record the Operator's OK to land *tip*, their answer to *question*.
+    It takes no words of theirs. Raises as :func:`record_answer`."""
+    return _append(paths, task_id, ANSWER,
+                   {"question-sha256": question_sha256(question), "ok": tip},
+                   ok_text(tip))
+
+
+def standing_ok(paths: JournalPaths, task_id: str) -> Entry | None:
+    """The task's landing OK, while it stands: nothing follows it in the
+    file, so the Operator has said nothing since (a line added by hand, or
+    an entry only a later version knows, ends it too), and it has the one
+    text an OK has (one with words, as 0.7's first ``--ok`` wrote, may be a
+    "no"). Whether it was used is for the landing script to know. Raises
+    ``OSError`` as :func:`read`."""
+    try:
+        text = read_text(words_file(paths, task_id))
+    except FileNotFoundError:
+        return None
+    entries = parse(task_id, text)
+    last = entries[-1] if entries else None
+    if last is None or not is_tip(last.keys.get("ok", "")):
+        return None
+    said = ok_text(last.keys["ok"])
+    if last.text != said or text.rstrip().splitlines()[-1] != f"> {said}":
+        return None
+    return last
+
+
+#: The key of an entry that ended an OK: the commit it was for. It names no
+#: question: the words answer none until the Operator has confirmed which.
+ENDS_OK = "ends-ok"
+
+
+def end_ok(paths: JournalPaths, task_id: str,
+           words: str | None) -> str | None:
+    """End the task's landing OK, while one stands, with the Operator's
+    *words* after it (None: they aborted the task, and said nothing that is
+    kept here). Returns the commit it was for, or None when there was none
+    to end (nothing is written). Raises as :func:`record_answer`."""
+    ok = standing_ok(paths, task_id)
+    if ok is None:
+        return None
+    keys = {ENDS_OK: ok.keys["ok"]}
+    if words is None:
+        keys["by"] = "journal abort"
+    _append(paths, task_id, ANSWER, keys, words or "")
+    return ok.keys["ok"]
+
+
+def ended_last(paths: JournalPaths, task_id: str) -> str | None:
+    """The commit of an OK that the task's last entry ended, if it did."""
+    entries = read(paths, task_id)
+    return entries[-1].keys.get(ENDS_OK) if entries else None
 
 
 def answered(paths: JournalPaths, task_id: str, question: str) -> bool:
@@ -674,9 +763,9 @@ def record_brief(paths: JournalPaths, task_id: str, brief: str) -> bool:
 
 
 def oks_for(paths: JournalPaths, tip: str) -> list[Entry]:
-    """Every landing OK the Operator gave for exactly this commit, oldest
-    file first. A missing folder holds none; any other read error
-    raises."""
+    """Every landing OK for exactly this commit that still stands
+    (:func:`standing_ok`), oldest file first. A missing folder holds none;
+    any other read error raises."""
     try:
         names = sorted(p.name for p in folder(paths).iterdir())
     except FileNotFoundError:
@@ -686,6 +775,7 @@ def oks_for(paths: JournalPaths, tip: str) -> list[Entry]:
         task_id = name[:-3] if name.endswith(".md") else ""
         if not is_safe_task_id(task_id):
             continue
-        found += [e for e in read(paths, task_id)
-                  if e.kind == ANSWER and e.keys.get("ok") == tip]
+        ok = standing_ok(paths, task_id)
+        if ok is not None and ok.keys["ok"] == tip:
+            found.append(ok)
     return found
