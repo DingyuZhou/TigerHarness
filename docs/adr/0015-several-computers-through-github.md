@@ -169,8 +169,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    through the project, never through the fork's own `develop`. Their branches
    and tags that the clone lacks are fetched first, with no branch moved; the
    scan says so when that fails, and then counts what they hold as new. It
-   reads commits with no replace refs and no grafts, which would show it other
-   commits than the push sends. A helper posts
+   reads the history the commits hold (no replace refs, grafts or
+   commit-graph), and refuses a push when the clone's grafts or commit-graph
+   would make `git push`, which reads them, send other commits. A helper posts
    its pull request's title and body, and its comments, through `helper pr` and
    `helper comment`, which check them first. A session that means to can skip a
    git hook: the login of rule 9 is the wall, the check catches mistakes.
@@ -227,8 +228,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    - **What a later session runs.** The hook and the skill run the program
      setup names in the clone's git config (`tigerharness.program`): the one
      setup ran from, by its full path. Setup refuses an editable install, such
-     as a checkout's `.venv`, one inside the clone, one built from a folder
-     or file on this computer (`uv tool install .`), and one with no
+     as a checkout's `.venv`, one inside the clone, one built from anywhere
+     but the project's own repository or a package index (a folder on this
+     computer, `uv tool install .`; a fork; a pull request's ref), and one with no
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
@@ -249,7 +251,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      login (`~/Library/LaunchAgents`, systemd's and the desktop's autostart
      folders), ssh's settings and keys, uv's settings, `~/.local/bin` and
      Python's packages for this login. The files right in `~/.claude` are kept
-     as setup finds them, those named with letters, digits, `.`, `_` and `-`. Not all of
+     as setup finds them, those named with letters, digits, `.`, `_` and `-`
+     (setup names the others, to be renamed). Not all of
      `~/.claude`: a session writes its memory there. A script a hook runs from
      elsewhere is not kept. Work happens in an order's worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the

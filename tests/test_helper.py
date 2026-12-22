@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import fcntl
+import functools
 import io
 import json
 import errno
@@ -76,7 +77,7 @@ def cfg() -> Config:
 REAL_HOME = github.real_home
 REAL_OPEN_HOMES = sandbox.open_homes
 REAL_EDITABLE = helper.editable
-REAL_LOCAL_SOURCE = helper.local_source
+REAL_OTHER_SOURCE = helper.other_source
 
 
 @pytest.fixture
@@ -1180,6 +1181,32 @@ def git(repo: Path, *args: str) -> None:
                    check=True, capture_output=True)
 
 
+def forge_second_parent(repo: Path, commit: str, parent: str) -> None:
+    """Give *commit* the second parent *parent* in the clone's
+    commit-graph only, as a session could write it: git reads a commit's
+    parents from there before the commit itself."""
+    git(repo, "update-ref", "refs/forge/x", parent)
+    git(repo, "commit-graph", "write", "--reachable")
+    git(repo, "update-ref", "-d", "refs/forge/x")
+    path = repo / ".git" / "objects" / "info" / "commit-graph"
+    data = bytearray(path.read_bytes())
+    assert data[:4] == b"CGPH" and data[5] == 1  # SHA-1
+    chunks = {}
+    for i in range(data[6] + 1):
+        at = 8 + 12 * i
+        chunks[bytes(data[at:at + 4])] = int.from_bytes(data[at + 4:at + 12],
+                                                        "big")
+    fanout, oids, cdat = chunks[b"OIDF"], chunks[b"OIDL"], chunks[b"CDAT"]
+    count = int.from_bytes(data[fanout + 1020:fanout + 1024], "big")
+    names = [bytes(data[oids + 20 * k:oids + 20 * k + 20]).hex()
+             for k in range(count)]
+    at = cdat + 36 * names.index(commit) + 24  # after its tree, 1st parent
+    assert int.from_bytes(data[at:at + 4], "big") == 0x70000000  # none
+    data[at:at + 4] = names.index(parent).to_bytes(4, "big")
+    path.chmod(0o644)
+    path.write_bytes(data)
+
+
 def git_out(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
                            *args], cwd=repo, check=True, capture_output=True,
@@ -1547,12 +1574,12 @@ class TestHook:
         assert pushed.returncode != 0
         assert "`git ls-remote` failed" in pushed.stdout
 
-    @pytest.mark.parametrize("how", ["replace", "graft", "ref base"])
+    @pytest.mark.parametrize("how", ["replace", "ref base"])
     def test_a_commit_made_to_look_held_is_still_scanned(
             self, fake, cfg_path, tmp_path, monkeypatch, how):
         """A replace ref (also under a base a setting on the push's line
-        names) or a graft that puts the new commit under the project's
-        tip would hide it from a scan that read them; the push sends it
+        names) that puts the new commit under the project's tip would hide
+        it from a scan that read it; the push, which reads none, sends it
         all the same."""
         repo = self.repo(tmp_path)
         monkeypatch.chdir(repo)
@@ -1566,9 +1593,6 @@ class TestHook:
         env = None
         if how == "replace":
             git(repo, "replace", tip, above)
-        elif how == "graft":
-            (repo / ".git" / "info").mkdir(exist_ok=True)
-            (repo / ".git" / "info" / "grafts").write_text(f"{tip} {new}\n")
         else:
             git(repo, "update-ref", f"refs/decoy/{tip}", above)
             env = {**os.environ, "GIT_REPLACE_REF_BASE": "refs/decoy/"}
@@ -1577,6 +1601,85 @@ class TestHook:
                                 env=env)
         assert pushed.returncode != 0
         assert "a.txt: line 2: a token or key" in pushed.stdout
+
+    @pytest.mark.parametrize("how", [
+        "graft above", "graft under", "graft under the project's",
+        "commit-graph under the project's"])
+    def test_a_history_other_than_the_commits_hold_is_refused(
+            self, fake, cfg_path, tmp_path, monkeypatch, how):
+        """Git push reads grafts and the commit-graph to choose what it
+        sends: one that adds a parent sends a commit no scan of the true
+        history reads; under a commit the project holds, which the scan
+        leaves out, it would hide one from any scan."""
+        repo = self.repo(tmp_path)
+        monkeypatch.chdir(repo)
+        base = git_out(repo, "rev-parse", "main")
+        # A commit with a token, on no branch.
+        (repo / "x.txt").write_text(f"{FAKE_GH_TOKEN}\n")
+        git(repo, "add", "x.txt")
+        git(repo, "commit", "-q", "-m", "hidden")
+        hidden = git_out(repo, "rev-parse", "HEAD")
+        git(repo, "reset", "-q", "--hard", base)
+        if how.endswith("the project's"):
+            # The project holds a commit the fork lacks; the new one is
+            # on it.
+            (repo / "u.txt").write_text("the lead's\n")
+            git(repo, "add", "u.txt")
+            git(repo, "commit", "-q", "-m", "the lead's")
+            held = git_out(repo, "rev-parse", "HEAD")
+            git(repo, "push", "-q",
+                str(tmp_path / "served" / "owner" / "project.git"),
+                f"{held}:refs/heads/develop")  # no hook yet
+        else:
+            held = base
+        (repo / "b.txt").write_text("mine\n")
+        git(repo, "add", "b.txt")
+        git(repo, "commit", "-q", "-m", "work")
+        new = git_out(repo, "rev-parse", "HEAD")
+        grafts = repo / ".git" / "info" / "grafts"
+        grafts.parent.mkdir(exist_ok=True)
+        if how == "graft above":  # the tip over the new commit
+            grafts.write_text(f"{base} {new}\n")
+        elif how == "graft under":  # the hidden one under the new one
+            grafts.write_text(f"{new} {base} {hidden}\n")
+        elif how == "graft under the project's":
+            grafts.write_text(f"{held} {base} {hidden}\n")
+        else:
+            forge_second_parent(repo, held, hidden)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        pushed = subprocess.run(["git", "push", "origin", "helper/work"],
+                                cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0, pushed.stdout
+        assert ("this clone's grafts (.git/info/grafts) or commit-graph give "
+                "commits other parents than they hold") in pushed.stdout
+        assert self.commits(tmp_path / "served" / "helper-bot"
+                            / "project.git") == 1  # nothing new went
+        # As the hook runs it, here.
+        monkeypatch.setattr(sys, "stdin", io.StringIO(
+            f"refs/heads/helper/work {new} refs/heads/helper/work "
+            f"{helper.NO_COMMIT}\n"))
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
+        assert code == helper.REFUSED
+        assert out.endswith("--reachable`). Nothing was pushed.\n")
+        # Without them, the push goes.
+        grafts.unlink(missing_ok=True)
+        git(repo, "commit-graph", "write", "--reachable")
+        git(repo, "push", "-q", "origin", "helper/work")
+
+    def test_git_says_why_it_failed_not_how_grafts_are_read(self, tmp_path):
+        """Grafts read from a file would put git's hint about them where
+        its error goes."""
+        repo = fork_clone(tmp_path)
+        (repo / "a.txt").write_text("one\n")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-q", "-m", "base")
+        with pytest.raises(github.SetupError) as raised:
+            helper._git(functools.partial(subprocess.run, cwd=repo),
+                        "rev-list", "HEAD", "--stdin",
+                        stdin=b"0123456789012345678901234567890123456789\n")
+        assert "bad object" in str(raised.value)
+        assert "graft" not in str(raised.value)
 
     def test_a_project_that_moved_on_since_the_last_fetch(
             self, fake, cfg_path, tmp_path, monkeypatch):
@@ -1659,10 +1762,12 @@ class TestHook:
 
         def git_(fetched):
             def answer(cmd, **kw):
-                assert cmd[:4] == ["git", "--no-replace-objects", "-c",
+                # The history the commits hold.
+                assert cmd[:6] == ["git", "--no-replace-objects", "-c",
+                                   "core.commitGraph=false", "-c",
                                    "core.quotePath=false"]
-                assert kw["env"]["GIT_GRAFT_FILE"] == os.devnull
-                calls.append((cmd[4:], kw))
+                assert kw["env"]["GIT_GRAFT_FILE"] == helper.NO_GRAFTS
+                calls.append((cmd[6:], kw))
                 if "ls-remote" in cmd:
                     assert cmd[-2:] == ["ls-remote", FORK_URL]
                     out = listed
@@ -1674,7 +1779,7 @@ class TestHook:
                            f"{pull} missing\n")
                 else:
                     # Not the pull request's ref, which moves with its base.
-                    assert cmd[4:] == [
+                    assert cmd[6:] == [
                         "fetch", "-q", "--no-tags", "--no-write-fetch-head",
                         "--no-recurse-submodules", "--stdin", FORK_URL]
                     assert kw["input"] == f"{tag}\n".encode()
@@ -1727,7 +1832,7 @@ class TestHook:
         calls.clear()
         listed = f"{main}\tHEAD\n"
         assert helper.remote_commits(FORK_URL, lambda cmd, **kw: (
-            calls.append(cmd[4]), subprocess.CompletedProcess(
+            calls.append(cmd[6]), subprocess.CompletedProcess(
                 cmd, 0, (listed if "ls-remote" in cmd else
                          f"{main} commit 1\n").encode(), b""))[1]) == (main,)
         assert calls == ["ls-remote", "cat-file"]
@@ -1812,10 +1917,13 @@ class TestHook:
                                   capture_output=True, text=True,
                                   check=True).stdout.split())
 
+    @pytest.mark.parametrize("hidden", ["", ".gitmodules", "command line"])
     def test_a_push_that_moves_a_submodule_is_refused(
-            self, fake, cfg_path, tmp_path, monkeypatch):
+            self, fake, cfg_path, tmp_path, monkeypatch, hidden):
         """Rule 5: git would push the submodule's own commits along, which
-        no scan reads; the push is refused before any of them goes."""
+        no scan reads; the push is refused before any of them goes. Also
+        when a committed .gitmodules or a setting on the push's line says
+        to leave the submodule out of diffs."""
         repo, remote = self.with_submodule(tmp_path)
         monkeypatch.chdir(repo)
         assert run(fake, cfg_path, "hook")[0] == 0
@@ -1823,9 +1931,17 @@ class TestHook:
         git(repo / "sub", "switch", "-q", "-c", "helper/work")
         git(repo / "sub", "commit", "-q", "--allow-empty", "-m",
             f"s1 {PRIVATE}")
+        if hidden == ".gitmodules":
+            git(repo, "config", "-f", ".gitmodules", "submodule.sub.ignore",
+                "all")
+            # Which `commit -a` reads too: the move is staged by hand.
+            sub = git_out(repo / "sub", "rev-parse", "HEAD")
+            git(repo, "update-index", "--cacheinfo", f"160000,{sub},sub")
         git(repo, "commit", "-a", "-m", "move the submodule")
+        line = (["-c", "diff.ignoreSubmodules=all"]
+                if hidden == "command line" else [])
         pushed = subprocess.run(
-            ["git", "-c", "protocol.file.allow=always", "push",
+            ["git", *line, "-c", "protocol.file.allow=always", "push",
              "--recurse-submodules=on-demand", "origin", "helper/work"],
             cwd=repo, capture_output=True, text=True)
         assert pushed.returncode != 0
@@ -2052,16 +2168,18 @@ class TestSetup:
             code, out = run(fake, path, *self.args())
             assert code == helper.REFUSED, out
             assert "is installed in this clone" in out
-        # Built from a folder on this computer (`uv tool install .`): a
-        # session can change what a later install builds.
+        # Built from anywhere but the project's own repository (`uv tool
+        # install .`, a fork): a session can change what a later install
+        # builds.
         monkeypatch.setattr(sys, "prefix", "/opt/th")
         monkeypatch.setattr(helper, "PACKAGE", package)
-        monkeypatch.setattr(helper, "local_source", lambda: "file:///x/clone")
+        monkeypatch.setattr(helper, "other_source", lambda: "file:///x/clone")
         code, out = run(fake, path, *self.args())
         assert code == helper.REFUSED
-        assert "is built from file:///x/clone, on this computer" in out
+        assert ("is built from file:///x/clone, not the project's own "
+                "repository") in out
         assert f"`{helper.INSTALL}`" in out
-        monkeypatch.setattr(helper, "local_source", lambda: "")
+        monkeypatch.setattr(helper, "other_source", lambda: "")
         # Run as `python -m`: the hook would find one by the PATH.
         monkeypatch.setattr(sys, "prefix", "/opt/th")
         monkeypatch.setattr(helper, "PACKAGE", package)
@@ -2080,27 +2198,42 @@ class TestSetup:
                 assert name == "direct_url.json"
                 return self.text
 
+        project = "https://github.com/DingyuZhou/TigerHarness"
         for text, editable, source in (
-                ('{"dir_info": {"editable": true}}', True, ""),
+                # The project's own repository, as INSTALL names it, or a
+                # package index (no note): accepted.
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "develop"}}' % project, False, ""),
+                ('{"url": "git+%s.git/", "vcs_info": {}}' % project, False,
+                 ""), (None, False, ""),
+                # Anywhere else: what it was built from.
+                ('{"url": "%s", "vcs_info": {"requested_revision": '
+                 '"refs/pull/7/head"}}' % project, False, project),
+                ('{"url": "%s", "vcs_info": {"requested_revision": 7}}'
+                 % project, False, project),
+                ('{"url": "https://github.com/helper-bot/TigerHarness", '
+                 '"vcs_info": {}}', False,
+                 "https://github.com/helper-bot/TigerHarness"),
+                ('{"url": "%s/archive/x.zip", "archive_info": {}}'
+                 % project, False, project + "/archive/x.zip"),
+                ('{"dir_info": {"editable": true}, "url": "file:///x"}', True,
+                 "file:///x"),
                 ('{"url": "file:///x/clone", "dir_info": {}}', False,
                  "file:///x/clone"),
-                ('{"url": "FILE:/x/a.whl", "archive_info": {}}', False,
-                 "FILE:/x/a.whl"),
-                ('{"url": "https://github.com/o/p", "vcs_info": {}}', False,
-                 ""), ('{"url": 7}', False, ""),
-                ('{"dir_info": {}}', False, ""), (None, False, ""),
+                ('{"url": 7}', False, "an unknown place"),
+                ('{"dir_info": {}}', False, "an unknown place"),
                 ("{", False, ""), ('["x"]', False, "")):
             monkeypatch.setattr(helper.importlib.metadata, "distribution",
                                 lambda name, t=text: Dist(t))
             assert REAL_EDITABLE() is editable
-            assert REAL_LOCAL_SOURCE() == source
+            assert REAL_OTHER_SOURCE() == source, text
 
         def missing(name):
             raise helper.importlib.metadata.PackageNotFoundError(name)
         monkeypatch.setattr(helper.importlib.metadata, "distribution",
                             missing)
         assert REAL_EDITABLE() is False
-        assert REAL_LOCAL_SOURCE() == ""
+        assert REAL_OTHER_SOURCE() == ""
 
     def test_nothing_is_written_without_a_yes(self, fake, tmp_path):
         path = tmp_path / "helper.json"
@@ -2758,7 +2891,8 @@ class TestSandbox:
                     ".local/bin/**",
                     # The folders shells load from, and Python's own
                     # packages for this login (a .pth file there runs).
-                    ".config/zsh/**", ".oh-my-zsh/custom/**", ".bashrc.d/**",
+                    ".config/zsh/**", ".oh-my-zsh/**", ".bashrc.d/**",
+                    ".bash_aliases",
                     ".config/environment.d/**", ".local/lib/**",
                     "Library/Python/**")),
                 *(f"Edit(/{path}/**)" for path in installs)],
@@ -3059,6 +3193,22 @@ class TestSandbox:
         # programs the helper runs stay open.
         assert seen == [(github.real_home(), (brew,))]
 
+    def test_setup_names_what_no_deny_rule_keeps(self, fake, cfg_path):
+        """A file right in ~/.claude whose name a rule would read as a
+        pattern is left out of the rules: setup says so."""
+        claude = github.real_home() / ".claude"
+        claude.mkdir()
+        (claude / "status line.sh").write_text("")
+        (claude / "statusline.sh").write_text("")
+        code, out = run(fake, cfg_path, "setup", "--repo", "owner/project",
+                        "--name", "Sai", "--trust", OPERATOR[1])
+        assert code == 0, out
+        assert (f"Note: {claude / 'status line.sh'} is not kept from a "
+                f"session's edits, as its name has more than letters, "
+                f"digits, ., _ and -: rename it, and run setup again."
+                ) in out
+        assert "statusline.sh is not kept" not in out
+
     def test_what_opens_the_sandbox_is_named(self, tmp_path):
         root, user = tmp_path / "m", tmp_path / "user.json"
         root.mkdir()
@@ -3152,7 +3302,10 @@ class TestSandbox:
         assert not [rule for rule in deny if "projects" in rule]
         assert sandbox.files_in(home / ".claude") == [
             "link", "settings.json", "statusline.sh"]
+        assert sandbox.odd_files_in(home / ".claude") == [
+            "a*", "b[1]", "c)", "d e"]
         assert sandbox.files_in(tmp_path / "none") == []
+        assert sandbox.odd_files_in(tmp_path / "none") == []
 
         def refuse(path):
             raise PermissionError(13, "denied")

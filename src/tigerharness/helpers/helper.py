@@ -322,13 +322,29 @@ def editable() -> bool:
     return isinstance(info, dict) and info.get("editable") is True
 
 
-def local_source() -> str:
-    """The ``file:`` address this program was built from, a folder or
-    file on this computer (``uv tool install .`` in a clone, say); ""
-    when it came from elsewhere."""
-    url = _direct_url().get("url")
-    return url if isinstance(url, str) and url.lower().startswith(
-        "file:") else ""
+#: The project's own repository, the one place :data:`INSTALL` builds
+#: from, in lower case, as an installer notes it.
+PROJECT_SOURCE = "https://github.com/dingyuzhou/tigerharness"
+
+
+def other_source() -> str:
+    """Where this program was built from, when that is not the project's
+    own repository (:data:`PROJECT_SOURCE`, not a pull request's ref) nor
+    a package index (which notes nothing): a folder or file on this
+    computer, a fork, an archive, any of which a session may change. ""
+    for those two."""
+    data = _direct_url()
+    if not data:
+        return ""
+    url, vcs = data.get("url"), data.get("vcs_info")
+    if isinstance(url, str) and isinstance(vcs, dict):
+        where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
+            ".git")
+        revision = vcs.get("requested_revision") or ""
+        if (where == PROJECT_SOURCE and isinstance(revision, str)
+                and "pull/" not in revision):
+            return ""
+    return url if isinstance(url, str) and url else "an unknown place"
 
 
 def install_problem(clone: Path) -> str:
@@ -341,9 +357,10 @@ def install_problem(clone: Path) -> str:
     for place in (Path(sys.prefix).resolve(), PACKAGE.resolve()):
         if not why and (place == root or root in place.parents):
             why = f"installed in this clone ({place}): a session can change it"
-    if not why and local_source():
-        why = (f"built from {local_source()}, on this computer: a session "
-               f"may change what a later install builds")
+    if not why and other_source():
+        why = (f"built from {other_source()}, not the project's own "
+               f"repository: a session may change what a later install "
+               f"builds")
     if not why and not Path(program_path()).is_absolute():
         why = ("run with no `tigerharness` beside its Python (as `python "
                "-m`): the hook would find one by the PATH, which a session "
@@ -820,24 +837,33 @@ def comment(ctx: Context, number: int, body_file: str,
 GIT_S = 300
 
 
+#: A graft file that is not there (and cannot be: its folder is a
+#: file), so that git reads no grafts and says nothing of them.
+NO_GRAFTS = os.path.join(os.devnull, "none")
+
+
 def _git(run: Callable[..., subprocess.CompletedProcess], *args: str,
-         stdin: bytes | None = None,
-         env: dict[str, str] | None = None) -> str:
+         stdin: bytes | None = None, env: dict[str, str] | None = None,
+         as_pushed: bool = False) -> str:
     """What git prints, as UTF-8 with bad bytes replaced. Read as bytes:
     a text read would make a lone carriage return a line end, and the
     text after it would no longer be on a line that starts with ``+``.
     *stdin*, when given, is what git reads (``--stdin``); *env*, when
-    given, its environment."""
+    given, its environment.
+
+    It reads the history the commits themselves hold: no replace refs, no
+    grafts and no commit-graph, which a session can write in the clone or
+    name on a command line. With *as_pushed*, the history as ``git push``
+    reads it to choose what it sends: grafts and the commit-graph as they
+    are (it reads no replace refs either)."""
     extra: dict[str, Any] = {}
     if stdin is not None:
         extra["input"] = stdin
-    # No replace refs and no grafts, which a session can write in the
-    # clone or name on a command line: they would show the scan other
-    # commits than the ones a push sends.
     extra["env"] = {**(os.environ if env is None else env),
-                    "GIT_GRAFT_FILE": os.devnull}
+                    **({} if as_pushed else {"GIT_GRAFT_FILE": NO_GRAFTS})}
+    true = [] if as_pushed else ["-c", "core.commitGraph=false"]
     try:
-        done = run(["git", "--no-replace-objects", "-c",
+        done = run(["git", "--no-replace-objects", *true, "-c",
                     "core.quotePath=false", *args],
                    capture_output=True, timeout=GIT_S, **extra)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -909,6 +935,27 @@ def remote_commits(url: str,
     return commits
 
 
+def history_problem(heads: list[str], fork: tuple[str, ...],
+                    run: Callable[..., subprocess.CompletedProcess]) -> str:
+    """Why the commits a push of *heads* sends to the fork, which holds
+    *fork*, may not be the ones the scan reads: the clone's grafts or
+    commit-graph give a commit other parents than it holds, so that git
+    push would send what no scan reads, or leave out what it reads (a
+    commit the project holds could hide one under it). "" when the two
+    histories agree."""
+    lines = _lines(heads) + _excluded(fork)
+    pushed, held = (set(_git(run, "rev-list", "--ignore-missing", "--stdin",
+                             stdin=lines, as_pushed=view).split())
+                    for view in (True, False))
+    if pushed == held:
+        return ""
+    return ("this clone's grafts (.git/info/grafts) or commit-graph give "
+            "commits other parents than they hold, so a push would send "
+            "other commits than the scan reads. Remove the grafts, and "
+            "write the commit-graph again (`git commit-graph write "
+            "--reachable`)")
+
+
 def _excluded(held: tuple[str, ...]) -> bytes:
     """*held* as ``git log --stdin`` reads commits to leave out."""
     return _lines(held, "^")
@@ -978,9 +1025,10 @@ def _submodules(base: str, head: str,
     which no scan of this repository reads. A merge counts where it
     differs from every parent, as git reads it then; one that takes a
     parent's submodule as it is does not."""
-    log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
-               "--ignore-missing", *([f"^{base}"] if base else []),
-               "--stdin", stdin=_excluded(held))
+    log = _git(run, "log", "--root", "--raw", "-c", "--ignore-submodules=none",
+               "--format=%x00%h", head, "--ignore-missing",
+               *([f"^{base}"] if base else []), "--stdin",
+               stdin=_excluded(held))
     commit = ""
     for row in log.split("\n"):
         if row.startswith("\0"):
@@ -1253,6 +1301,10 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"login: a session here could read what it keeps. Close it, "
               f"as that login: chmod 700 {shlex.quote(str(other))}",
               file=out)
+    for name in sandbox.odd_files_in(home / ".claude"):
+        print(f"Note: {home / '.claude' / name} is not kept from a session's "
+              f"edits, as its name has more than letters, digits, ., _ and "
+              f"-: rename it, and run setup again.", file=out)
     for problem in sandbox.problems():
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)
@@ -1518,10 +1570,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 pushed, refs = read_push(sent)
                 ranges += pushed
                 if pushed:  # what the fork or the project holds is not new
+                    fork = remote_commits(url, subprocess.run, out)
                     held = tuple(sorted(set(
-                        remote_commits(url, subprocess.run, out)
-                        + remote_commits(upstream_url(cfg.repo),
-                                         subprocess.run, out))))
+                        fork + remote_commits(upstream_url(cfg.repo),
+                                              subprocess.run, out))))
+                    problem = history_problem(
+                        [head for _, head in pushed], fork, subprocess.run)
+                    if problem:
+                        print(f"{problem}. Nothing was pushed.", file=out)
+                        return REFUSED
             return scan(cfg, paths, ranges, out, secret, refs=refs,
                         held=held)
         gh = GitHub(token(), api) if api else GitHub(token())
