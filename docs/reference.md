@@ -123,7 +123,7 @@ many tasks it works at once is `tigerharness journal parallel`.
   the guard's entry in `.claude/settings.json` to Monitor, Read, Grep and
   Glob, which the guard keeps away from the lead's token, when the
   entry's matcher and command are the ones init wrote and it holds no
-  other hook. Entries of the guard changed by hand stay as they are: when
+  other hook and no key init does not write. Entries of the guard changed by hand stay as they are: when
   together they leave one of those tools out, the refresh names it and
   prints an entry that runs only the guard, to add beside them (every
   drive runs the guard before them already).

@@ -1591,11 +1591,13 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "d56fa143e409c61fa623ebe3368b16b17d717fe70a8bf064cbdaf4d6c8a776d5",
     # 2026-12-21 (7365ff0): split and any-case names of the token folder
     "0739b6e2c792326683c7bb8481b50d00aeb9eaf4dacfd5981592786943089a06",
-    # 2026-12-21 (edf0362): backticks around blanks in the token folder's name
+    # 2026-12-21 (edf0362): refresh reads the guard's matchers as Claude Code does
     "ace1d805733ca9a02f03118ff1ee79ab20e19b81264208bf79da392a2a081cd1",
+    # 2026-12-21 (1e69c21): refresh gives a guard-only entry to add; only blocking ones count
+    "302f4c2ffea07fe911512e361b7faa9578234ac30bdc117a758671f191b9bb8b",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "302f4c2ffea07fe911512e361b7faa9578234ac30bdc117a758671f191b9bb8b"
+_CURRENT_HARD_LIMITS_HASH = "29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1911,7 +1913,8 @@ BY_HAND = "by hand: "
 def widen_guard_matcher(team_dir: Path) -> str:
     """Widen the guard's ``PreToolUse`` entry in ``.claude/settings.json``
     whose matcher is one init wrote before (:data:`OLD_GUARD_MATCHERS`),
-    whose command is the shipped one and which holds no other hook, to
+    whose command is the shipped one and which holds no other hook and no
+    key init does not write, to
     the current matcher, so that the team's own sessions, not only its
     drives, run the guard before Monitor, Read, Grep and Glob (the lead's
     token). A matcher or entry made by hand is left alone. Returns

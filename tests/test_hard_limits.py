@@ -1191,6 +1191,11 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
     ("cat ~/.config/tigerharness/lead-` `gh/token", True),
     ("cat ~/.config/tigerharness/lead-`\n`gh/token", True),
     ("cat ~/.config/tigerharness/lead-`  \\\n  `gh/token", True),
+    # Line ends after a backslash taken out last, too: what the guard
+    # refused before still is.
+    ("cat ~/.config/tigerharness/lead-\\``\ngh/token", True),
+    ("cat ~/.config/tigerharness/lead-\\` `\ngh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\\\n` `gh/token", True),
     # A backtick command builds it: what the docs say gets past.
     ("cat ~/.config/tigerharness/lead-`:`gh/token", False),
     # A Mac's file system ignores case.
@@ -1751,6 +1756,7 @@ def test_a_guard_hook_that_may_not_block_covers_nothing(
     before = settings.read_text()
     assert init_mod.widen_guard_matcher(team) == (
         init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert settings.read_text() == before
     # Nor is one widened, from an old matcher.
     del data["hooks"]["PreToolUse"][0]
     other["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit"
