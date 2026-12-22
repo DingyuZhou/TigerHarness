@@ -731,8 +731,17 @@ new file with a random name, renamed over the old one: a link planted
 beside it moves nothing. A Slack line about a pause that could not be
 saved (a journal swapped for a link, or one nobody may write in) is not
 posted, so it is not posted again at every check.
-Not yet covered: the stop check, the hook that reads the pause file after
-each of a drive's tool calls, still reads it plainly.
+The stop check, the hook that reads the pause file and each task's
+`status.json` after every tool call, reads them the same way (without
+waiting, without following a link, 1 MiB at most) and says the pause in
+fixed words, not the file's. It reads 1,000 task folders, and 4 MiB
+before it finds a stop for the session's own task, at most: past that,
+or when `journal/active` cannot be listed, or the session's own task is
+not found and a task file the journal reads is one the check does not
+(another program holds it, it is a link, or it is over 1 MiB), it tells
+the session, in fixed words, that it could not read the journal, so many
+planted files, a `chmod`, a lease or a link cannot keep a stop from being
+heard in silence.
 
 **A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the

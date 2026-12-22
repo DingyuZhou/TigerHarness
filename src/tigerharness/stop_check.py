@@ -17,6 +17,23 @@ again: the drive timer's checks leave ``journal/.usage-pause.json``
 (:mod:`tigerharness.usage_guard`). A drive, and no session a person
 opened, then hears the same.
 
+Any session can write in the journal, so each file this reads may have
+been planted: a FIFO, which would hold every tool call up; a link to
+``/dev/zero``, which would fill memory; JSON nested too deep to parse; a
+task folder named with a sentence for the session to obey. So a file is
+read only when it is a regular file, not a link, of at most
+:data:`STATUS_MAX` bytes (:func:`_read`); one that is not, or will not
+parse, is skipped; a folder whose name is no task id is skipped too, and
+the message says the pause in fixed words, not in the file's. Many files,
+each within the bound, would still take longer to read than the hook's
+time: past :data:`FOLDERS_MAX` folders, or :data:`SCAN_MAX` bytes read
+before a stop for the session's task is found, and when
+``journal/active`` cannot be listed (a ``chmod``), the check says it
+could not read the journal (:data:`UNREAD`), so that a stop hidden that
+way is an alarm, not silence. So it does, when it did not find the
+session's task, for a skipped ``status.json`` that the journal still
+reads (:class:`_Held`: a lease, a link to a regular file, one too big).
+
 The task is found by the session id its claim recorded
 (``owner.session_id``), so it reaches the drive timer's drives and a
 session a person opened alike. Codex runs no hooks: there ``journal
@@ -25,14 +42,15 @@ step-done`` and ``journal claim`` say the same.
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/stop-check.py`` and registers the hook in
 ``.claude/settings.json``. It runs with the system ``python3`` on every
-tool call, so it is **standard library only**, imports little, and parses
-a task's file only when a stop was asked for in it. It never fails a tool
-call: whatever goes wrong, it says nothing and exits 0.
+tool call, so it is **standard library only** and imports little. It
+never fails a tool call: whatever goes wrong, it says nothing and exits 0.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -45,38 +63,190 @@ DRIVE_ENV = "TIGERHARNESS_DRIVE_UNIT"
 PAUSE_FILE = ".usage-pause.json"
 
 
+#: The largest ``status.json`` or pause file read, in bytes: a bigger one
+#: is no task's. ``tigerharness.journal.final_check.STATUS_MAX``, copied:
+#: this hook imports nothing of tigerharness.
+STATUS_MAX = 1024 * 1024
+#: What a task id is made of, and its longest (``journal new``'s ids;
+#: ``final_check.is_task_id`` checks their shape too, which narrows
+#: nothing here: the slug between the date and the hex is free words).
+_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+ID_MAX = 80
+#: The most entries of ``journal/active`` looked at, and the most bytes
+#: of their ``status.json`` files read in all: a team has a few dozen
+#: tasks there, of about 2 KiB each. A session can plant many files, each
+#: within :data:`STATUS_MAX` (hard links cost no disk): 600 of 1 MiB took
+#: 12 s to read, past the hook's 10 s, so a later task's stop went
+#: untold (attack 1 of the planted-files task).
+FOLDERS_MAX = 1000
+SCAN_MAX = 4 * 1024 * 1024
+#: What the session reads when the journal cannot be listed, holds more
+#: than that, or has a task file the check does not read (:class:`_Held`)
+#: and the session's task was not found. Fixed words: nothing of the files.
+UNREAD = (
+    f"The stop check could not read this team's journal: `journal/active` "
+    f"cannot be listed, or a task's `status.json` is one it does not read "
+    f"(another program holds it, it is a link, or it is over "
+    f"{STATUS_MAX // (1024 * 1024)} MiB), or it holds far more than a "
+    f"team's tasks need (more than {FOLDERS_MAX} entries, or more than "
+    f"{SCAN_MAX // (1024 * 1024)} MiB of `status.json` files to read); a "
+    f"session may have planted files there. So it cannot tell whether a "
+    f"journal task you work on was asked to stop: if you work on one, look "
+    f"with `tigerharness journal status <task-id>`. Tell the Operator once "
+    f"(a helper session: tell the session that started you).")
+
+
+class _Unreadable(Exception):
+    """The journal cannot be listed, a task file in it is one the check
+    does not read (:class:`_Held`) and the session's task was not found,
+    or it holds more than the check reads in time."""
+
+
+class _Held(Exception):
+    """A file the journal's own reader still reads (it follows a link to a
+    regular file, waits for a lease and has no bound), which this check
+    does not: another process holds a lease on it (``fcntl
+    F_SETLEASE``), it is a link to a regular file, or it is over
+    :data:`STATUS_MAX`. Skipped in silence, a ``status.json`` like that
+    would hide its stop while ``journal status`` still shows it (the
+    final review, and attack 4, of the planted-files task)."""
+
+
+def _read(path: Path) -> bytes | None:
+    """The bytes of *path*, a regular file of at most :data:`STATUS_MAX`
+    bytes; None when there is none the journal would read either (absent,
+    a FIFO, a device, a folder, a link to none of those); :class:`_Held`
+    raised for one it would (a lease, a link, too big). A link is not
+    followed (the journal writes both files in place), nor waited on: it
+    is opened without waiting (``O_NONBLOCK``), so that a FIFO cannot hold
+    the tool call up, not read at all when its size says it is too big
+    (a sparse file costs no disk), and read only up to the bound."""
+    flags = (os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
+             | os.O_CLOEXEC)
+    try:
+        fd = os.open(path, flags)
+    except BlockingIOError:  # a lease
+        raise _Held from None
+    except (OSError, ValueError) as exc:
+        if (getattr(exc, "errno", None) == errno.ELOOP
+                and _leads_to_a_file(path)):
+            raise _Held from None
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if info.st_size > STATUS_MAX:
+            raise _Held
+        chunks: list[bytes] = []
+        size = 0
+        while size <= STATUS_MAX:
+            chunk = os.read(fd, STATUS_MAX + 1 - size)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            size += len(chunk)
+        raise _Held
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _leads_to_a_file(path: Path) -> bool:
+    """Whether the link at *path* leads to a regular file, which the
+    journal would read (``stat`` opens nothing, so a FIFO cannot wait)."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def _is_task_id(name: str) -> bool:
+    """Whether a task folder's *name* can be a task id: the message puts
+    it before the session, so a folder named with a sentence is no task."""
+    return 0 < len(name) <= ID_MAX and set(name) <= _ID_CHARS
+
+
 def held_task(journal: Path, session: str, asked: bool) -> str | None:
     """The id of the task that *session* holds, or None; with *asked*,
-    only of one the Operator asked to stop."""
-    for path in sorted(journal.glob("active/*/status.json")):
+    only of one the Operator asked to stop. Raises :class:`_Unreadable`
+    when ``journal/active`` cannot be listed for any reason but its
+    absence (a ``chmod``: the journal still finds each task by its path,
+    so a stop would hide there; a file in its place), or holds more than
+    :data:`FOLDERS_MAX` entries, or more than :data:`SCAN_MAX` bytes of
+    files before that task is found, or when that task is not found and a
+    file was skipped that the journal reads (:class:`_Held`). Each file is
+    parsed: a byte test for the key would miss it spelled with an escape
+    (``"stop\\u005fasked"``), which ``journal status`` reads."""
+    active = journal / "active"
+    names: list[str] = []
+    try:
+        with os.scandir(active) as entries:
+            for entry in entries:
+                names.append(entry.name)
+                if len(names) > FOLDERS_MAX:
+                    raise _Unreadable
+    except FileNotFoundError:  # no journal
+        return None
+    except OSError:  # one that cannot be listed: a stop may hide in it
+        raise _Unreadable from None
+    left = SCAN_MAX
+    held = False
+    for name in sorted(names):
+        if not _is_task_id(name):
+            continue
         try:
-            text = path.read_text(encoding="utf-8")
-            if asked and '"stop_asked"' not in text:
-                continue
-            task = json.loads(text)
+            data = _read(active / name / "status.json")
+        except _Held:
+            held = True
+            continue
+        if data is None:
+            continue
+        left -= len(data)
+        if left < 0:
+            raise _Unreadable
+        try:
+            task = json.loads(data.decode("utf-8"))
             if ((task.get("stop_asked") or not asked)
                     and task["owner"]["session_id"] == session):
-                return path.parent.name
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue  # gone, half-known or not a task: not ours to judge
+                return name
+        except (ValueError, KeyError, TypeError, AttributeError,
+                RecursionError):
+            continue  # half-known or not a task: not ours to judge
+    if held:
+        raise _Unreadable
     return None
 
 
-def usage_pause(journal: Path) -> str:
-    """Why drives pause now, or "" when they do not."""
+def usage_pause(journal: Path) -> bool:
+    """Whether drives pause now: the file says so, until a time to come,
+    and why. Only whether: its sentence is not passed on, since any
+    session can write the file. One held, a link or too big is no pause,
+    as for the drive timer's own reader (``usage_guard._read_small``)."""
     try:
-        pause = json.loads((journal / PAUSE_FILE).read_text(encoding="utf-8"))
-        if pause["paused"] and time.time() < pause["until"]:
-            return str(pause["why"])
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return ""
+        data = _read(journal / PAUSE_FILE)
+    except _Held:
+        return False
+    if data is None:
+        return False
+    try:
+        pause = json.loads(data.decode("utf-8"))
+        return bool(pause["paused"] and time.time() < pause["until"]
+                    and str(pause["why"]))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
 
 
-def message(task: str, helper: bool, usage: str = "") -> str:
-    """What the session reads. *usage* says how the Claude plan is used up;
-    without it, the Operator asked."""
-    asked = (f"Journal task {task} should stop for now: {usage}. " if usage else
+def message(task: str, helper: bool, usage: bool = False) -> str:
+    """What the session reads. With *usage*, the Claude plan is nearly used
+    up; without it, the Operator asked."""
+    asked = (f"Journal task {task} should stop for now: the Claude plan is "
+             f"nearly used up, and drives pause until it has room again. "
+             if usage else
              f"The Operator asked to stop journal task {task} "
              f"(`tigerharness journal status {task}` shows `stop_asked`). ")
     if helper:
@@ -98,18 +268,33 @@ def message(task: str, helper: bool, usage: str = "") -> str:
 
 
 def answer(event: dict, team: Path) -> dict | None:
-    """The hook's answer to *event*, or None when it has nothing to say."""
-    journal, session, usage = team / "journal", event["session_id"], ""
-    task = held_task(journal, session, asked=True)
+    """The hook's answer to *event*, or None when it has nothing to say:
+    the Operator's stop; else, in a drive, the plan's pause; else, when
+    either look could not read the journal (:class:`_Unreadable`), the
+    alarm. (One that cannot read it does not keep the next from being
+    tried: a planted file would otherwise hide a drive's pause behind the
+    alarm, attack 5.)"""
+    journal, session, usage = team / "journal", event["session_id"], False
+    task, unread = None, False
+    try:
+        task = held_task(journal, session, asked=True)
+    except _Unreadable:
+        unread = True
     if task is None and os.environ.get(DRIVE_ENV):
         usage = usage_pause(journal)
         if usage:
-            task = held_task(journal, session, asked=False)
-    if task is None:
+            try:
+                task = held_task(journal, session, asked=False)
+            except _Unreadable:
+                unread = True
+    if task is not None:
+        said = message(task, bool(event.get("agent_id")), usage)
+    elif unread:
+        said = UNREAD
+    else:
         return None
-    return {"hookSpecificOutput": {
-        "hookEventName": EVENT,
-        "additionalContext": message(task, bool(event.get("agent_id")), usage)}}
+    return {"hookSpecificOutput": {"hookEventName": EVENT,
+                                   "additionalContext": said}}
 
 
 def main() -> int:
