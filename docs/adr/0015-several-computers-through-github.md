@@ -197,7 +197,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    once `init --refresh` has put the current one in, and before Monitor, Read,
    Grep and Glob only where the team's settings entry names them, as a new
    team's does (`init --refresh` widens an older team's entry when its matcher
-   and command are the ones init wrote and it holds no other hook or key; for
+   and command are the ones init wrote, of a `command` hook, and it holds no
+   other hook or key; for
    entries changed by hand it names the tools they leave out and prints an
    entry of the guard alone to add for them). It keeps a session from
    reading the token by accident or by its name, not from a command on a folder
