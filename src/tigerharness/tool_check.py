@@ -76,8 +76,10 @@ flow among them, so the review happens in a session the Operator opens:
 the note says so.
 
 What it does not see: a tool Claude Code offers later in a session than
-its start, and what a drive's shell can start itself (a ``claude`` of its
-own, without any of this). It reads what the drive would be offered; the
+its start, a reviewed tool that gains an input under the same name (as
+Monitor gained ``ws``, which the web check now refuses), and what a
+drive's shell can start itself (a ``claude`` of its own, without any of
+this). It reads what the drive would be offered; the
 drive box is what keeps a drive in.
 """
 
