@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,18 @@ def _fake(folder: Path) -> str:
 def _argv(program: str, *rest: str) -> list[str]:
     return gc.guarded_argv([program, "-p", "work task t1", "--output-format",
                             "json", *rest])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_claude_folder(tmp_path: Path) -> Iterator[None]:
+    """A look's clean-up falls back to this process's home when the
+    drive's environment names none: make that a throwaway folder, so no
+    test reaches the Operator's ``~/.claude``. Its own patch, so a test's
+    ``monkeypatch.undo()`` keeps it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("HOME", str(tmp_path / "test-home"))
+        patch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        yield
 
 
 def _env(**plan: object) -> dict[str, str]:
@@ -752,7 +765,7 @@ def test_the_helper_tool_may_go_by_either_name(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------- session-env
 
-SID = "6e82657e-f142-4268-a46f-dbc32f43fe01"
+SID = "0000a1a1-f142-4268-a46f-dbc32f43fe01"
 
 
 def _session_env(home: Path) -> Path:
@@ -1098,7 +1111,7 @@ def test_run_starts_the_drive_on_the_command_the_check_gives(
                         "--turned-off"]]
     assert ("drive-timer run: turned off for this drive, since nobody has "
             "reviewed them yet: Teleport") in capfd.readouterr().err
-    off = json.loads((team / "journal" / ".tools-off.json").read_text())
+    off = json.loads((team / "journal" / ".drive-feed" / ".tools-off.json").read_text())
     assert list(off["off"]) == ["Teleport"]
     probe = Probe(more=("--as-is",))
     assert dt.run_drive(team, ["/bin/claude", "-p", "x"], env={}, popen=popen,
@@ -1181,7 +1194,7 @@ def test_run_with_the_real_look_end_to_end(
     assert runs[2]["argv"] == turned[1:]
     assert ("drive-timer run: turned off for this drive, since nobody has "
             "reviewed them yet: Teleport") in capfd.readouterr().err
-    off = json.loads((team / "journal" / ".tools-off.json").read_text())
+    off = json.loads((team / "journal" / ".drive-feed" / ".tools-off.json").read_text())
     assert list(off["off"]) == ["Teleport"]
 
 
@@ -1270,7 +1283,7 @@ def test_report_looks_with_a_short_deadline(
     dt.report(team, env=REFUSED, now=1000.0, notifier=lambda: slack)
     [(argv, deadline, has_setup, dropped)] = seen
     assert argv[0] == "/bin/claude" and argv[1] == "--settings"
-    assert deadline == (dt.REPORT_LOOK_S, dt.REPORT_LOOKS_S)
+    assert deadline == (dt.REPORT_LOOK_S, dt.REPORT_TOTAL_S)
     assert has_setup and not dropped
     assert ("the look at the tools a drive is offered failed: claude cannot "
             "be started (FileNotFoundError)") in slack.sent[0]

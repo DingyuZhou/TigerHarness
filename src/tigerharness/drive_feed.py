@@ -46,6 +46,7 @@ from the usage guard or about a task out of tries, at the next check.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -73,9 +74,9 @@ BOARD_FILE = ".board.json"
 #: And which tasks the Operator was told are out of tries: by id, how many
 #: each had had.
 TRIES_FILE = ".out-of-tries.json"
-#: In the journal: the tools drives have turned off, since nobody had
-#: reviewed them (:mod:`tigerharness.tool_check`), by name, with when a
-#: drive last did; ``drive-timer run`` writes it.
+#: And the tools drives have turned off, since nobody had reviewed them
+#: (:mod:`tigerharness.tool_check`), by name, with when a drive last did;
+#: ``drive-timer run`` writes it.
 TOOLS_OFF_FILE = ".tools-off.json"
 #: And which of them the team was told of, by name, with when; only the
 #: check's report writes it.
@@ -659,7 +660,8 @@ def _tell_tools_off(paths: "JournalPaths", team: str,
                     slack: "SlackNotifier | None", now: float) -> None:
     """Tell the team, once for each, of the tools drives turn off because
     nobody has reviewed them, the newest first: in its log channel,
-    *slack*, or a DM when it has none, as the usage guard's lines. A name
+    *slack*, or a DM when it has none, as the usage guard's lines and
+    ``notify --log`` (the slack-notify skill's rule). A name
     the installed tigerharness has reviewed since is left out. Each line
     is said at most once: nothing is posted that cannot be recorded first
     (a record that cannot be kept would have it said at every check, in
@@ -727,25 +729,30 @@ def _still_off(paths: "JournalPaths", now: float) -> dict[str, float]:
             if name not in DRIVE_TOOLS and not denies(name)}
 
 
-def _tool_names(paths: "JournalPaths", name: str, key: str,
+def _tool_names(paths: "JournalPaths", record: str, key: str,
                 now: float) -> dict[str, float]:
-    """The record *name* in the journal: tool names, each with a time,
-    under *key*, the newest :data:`TOOLS_KEPT`. A drive can write it, so
-    it is read bounded, as a regular file and through no link
-    (:func:`usage_guard._read_small`), and only a name of the shape of
+    """The record *record* in the feed's folder: tool names, each with a
+    time, under *key*, the newest :data:`TOOLS_KEPT`. A drive can write
+    it, so it is read bounded, as a regular file and through no link, the
+    folder's included (:func:`_feed_folder`,
+    :func:`usage_guard._read_small`), and only a name of the shape of
     Claude Code's own tools' is kept, with a time no later than *now* and
     :data:`AHEAD_S` (NaN and infinity fail the bounds); none when there is
     no record or it cannot be read."""
     from .tool_check import _plain
 
     try:
-        data = usage_guard._json_object(usage_guard._read_small(
-            paths.root / name, TOOLS_FILE_MAX))
+        folder = _feed_folder(paths, make=False)
+        try:
+            raw = usage_guard._read_small(record, TOOLS_FILE_MAX, dir_fd=folder)
+        finally:
+            os.close(folder)
+        data = usage_guard._json_object(raw)
     except FileNotFoundError:
         return {}
-    except (usage_guard.LineError, ValueError) as exc:
-        log.warning("drive feed: journal/%s cannot be read, so it counts "
-                    "as empty: %s", name, type(exc).__name__)
+    except (OSError, usage_guard.LineError, ValueError) as exc:
+        log.warning("drive feed: journal/%s/%s cannot be read, so it counts "
+                    "as empty: %s", STATE_DIR, record, type(exc).__name__)
         return {}
     names = data.get(key)
     if not isinstance(names, dict):
@@ -756,22 +763,40 @@ def _tool_names(paths: "JournalPaths", name: str, key: str,
     return dict(sorted(kept.items(), key=lambda kv: kv[1])[-TOOLS_KEPT:])
 
 
-def _save_tool_names(paths: "JournalPaths", name: str, key: str,
+def _save_tool_names(paths: "JournalPaths", record: str, key: str,
                      names: dict[str, float],
                      first: dict[str, float] | None = None) -> None:
     """Write *first* and the newest of *names*, :data:`TOOLS_KEPT` in all,
-    as the record *name* in the journal, through its folder's descriptor
-    (:func:`usage_guard._replace_in`). Raises OSError."""
+    as the record *record* in the feed's folder, through its descriptor
+    (:func:`_feed_folder`, :func:`usage_guard._replace_in`). Raises
+    OSError."""
     first = first or {}
     room = max(TOOLS_KEPT - len(first), 0)
     kept = {**dict(sorted(names.items(), key=lambda kv: kv[1])[-room:]
                    if room else []), **first}
-    folder = usage_guard._journal_folder(paths)
+    folder = _feed_folder(paths, make=True)
     try:
-        usage_guard._replace_in(folder, name,
+        usage_guard._replace_in(folder, record,
                                 json.dumps({key: kept}, indent=1) + "\n")
     finally:
         os.close(folder)
+
+
+def _feed_folder(paths: "JournalPaths", *, make: bool) -> int:
+    """The feed's folder in the journal, open through its descriptor; made
+    first when *make* and there is none. A drive can write the journal,
+    so neither the journal nor the folder is taken through a link
+    (``O_NOFOLLOW``, :func:`usage_guard._journal_folder`). Raises OSError:
+    FileNotFoundError when there is none."""
+    root = usage_guard._journal_folder(paths)
+    try:
+        if make:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(STATE_DIR, dir_fd=root)
+        return os.open(STATE_DIR, os.O_RDONLY | os.O_DIRECTORY
+                       | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+    finally:
+        os.close(root)
 
 
 def _drive_runs(team_dir: Path) -> bool:

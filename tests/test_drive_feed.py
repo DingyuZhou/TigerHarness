@@ -1411,8 +1411,14 @@ def test_status_says_whether_the_feed_is_on(team: Path, paths: JournalPaths,
 # ---------------------------------------------------------------- tools off
 
 
+def _rec(paths: JournalPaths, name: str) -> Path:
+    """Where the record *name* lives: the feed's folder in the journal."""
+    (paths.root / df.STATE_DIR).mkdir(exist_ok=True)
+    return paths.root / df.STATE_DIR / name
+
+
 def _off(paths: JournalPaths) -> dict:
-    return json.loads((paths.root / df.TOOLS_OFF_FILE).read_text())["off"]
+    return json.loads(_rec(paths, df.TOOLS_OFF_FILE).read_text())["off"]
 
 
 def test_a_drive_records_the_tools_it_turned_off(
@@ -1439,7 +1445,7 @@ def test_the_team_hears_of_each_tool_once(
         "Shohoku: Claude Code offers the drives new tools nobody has "
         "reviewed: Beam, Ray. Each drive turns them off and goes on as "
         "before, until a tigerharness update reviews them."]
-    told = json.loads((paths.root / df.TOOLS_TOLD_FILE).read_text())["told"]
+    told = json.loads(_rec(paths, df.TOOLS_TOLD_FILE).read_text())["told"]
     assert sorted(told) == ["Beam", "Ray", "Teleport"]
 
 
@@ -1465,10 +1471,10 @@ def test_a_note_that_did_not_go_out_is_tried_again(
 ) -> None:
     df.tools_turned_off(team, ("Teleport",), 100.0)
     df.tools_turned_off(team, ("Beam",), 50.0)
-    (paths.root / df.TOOLS_TOLD_FILE).write_text('{"told": {"Beam": 60}}')
+    _rec(paths, df.TOOLS_TOLD_FILE).write_text('{"told": {"Beam": 60}}')
     slack.down = True
     _check(team)
-    told = json.loads((paths.root / df.TOOLS_TOLD_FILE).read_text())["told"]
+    told = json.loads(_rec(paths, df.TOOLS_TOLD_FILE).read_text())["told"]
     assert told == {"Beam": 60.0}  # recorded first, taken out again
     slack.down = False
     _check(team)
@@ -1482,7 +1488,7 @@ def test_no_slack_at_all_tells_nobody(
     monkeypatch.setattr(df, "_dm_notifier", lambda: None)
     df.tools_turned_off(team, ("Teleport",), 100.0)
     _check(team)
-    assert not (paths.root / df.TOOLS_TOLD_FILE).exists()
+    assert not _rec(paths, df.TOOLS_TOLD_FILE).exists()
 
 
 def test_a_tool_reviewed_since_is_not_told(
@@ -1518,7 +1524,7 @@ def test_at_most_one_drives_worth_at_once(
 def test_a_planted_record_tells_only_built_in_names(
     team: Path, paths: JournalPaths, slack: Slack, planted: str,
 ) -> None:
-    (paths.root / df.TOOLS_OFF_FILE).write_bytes(planted.encode("utf-8", "surrogateescape")
+    _rec(paths, df.TOOLS_OFF_FILE).write_bytes(planted.encode("utf-8", "surrogateescape")
                                                 if planted != "\xff" else b"\xff")
     _check(team)
     assert slack.texts in ([], [
@@ -1533,7 +1539,7 @@ def test_a_record_that_is_no_file_is_not_waited_on(
     team: Path, paths: JournalPaths, slack: Slack, tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    fifo = paths.root / df.TOOLS_OFF_FILE
+    fifo = _rec(paths, df.TOOLS_OFF_FILE)
     os.mkfifo(fifo)
     _check(team)  # returns: no reader waits on a FIFO
     fifo.unlink()
@@ -1544,10 +1550,31 @@ def test_a_record_that_is_no_file_is_not_waited_on(
     df.tools_turned_off(team, ("Teleport",), 100.0)
     assert fifo.is_file() and not fifo.is_symlink()  # replaced, not followed
     assert target.read_text() == '{"off": {"Linked": 1}}'
-    (paths.root / df.TOOLS_TOLD_FILE).write_bytes(b"x" * (df.TOOLS_FILE_MAX + 1))
+    _rec(paths, df.TOOLS_TOLD_FILE).write_bytes(b"x" * (df.TOOLS_FILE_MAX + 1))
     _check(team)
     assert slack.texts[-1].endswith("reviews it.") and "Linked" not in slack.texts[-1]
-    assert "journal/.tools-told.json cannot be read" in caplog.text
+    assert "journal/.drive-feed/.tools-told.json cannot be read" in caplog.text
+
+
+def test_a_feed_folder_that_is_a_link_is_not_used(
+    team: Path, paths: JournalPaths, slack: Slack, tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Rukawa's review of this change, L2: the records live in the feed's
+    folder, which a drive can swap for a link; neither is read or written
+    through one."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    planted = '{"off": {"Linked": 1}}'
+    (elsewhere / df.TOOLS_OFF_FILE).write_text(planted)
+    (paths.root / df.STATE_DIR).symlink_to(elsewhere)
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    _check(team)
+    assert (elsewhere / df.TOOLS_OFF_FILE).read_text() == planted
+    assert not (elsewhere / df.TOOLS_TOLD_FILE).exists()
+    assert not any("Linked" in text for text in slack.texts)
+    assert "cannot record the tools turned off" in caplog.text
+    assert "journal/.drive-feed/.tools-off.json cannot be read" in caplog.text
 
 
 def test_recording_never_fails_a_drive(
@@ -1555,7 +1582,7 @@ def test_recording_never_fails_a_drive(
 ) -> None:
     df.tools_turned_off(team / "gone", ("Teleport",), 100.0)
     assert "cannot record the tools turned off" in caplog.text
-    (paths.root / df.TOOLS_OFF_FILE).mkdir()
+    _rec(paths, df.TOOLS_OFF_FILE).mkdir()
     df.tools_turned_off(team, ("Teleport",), 100.0)
     assert caplog.text.count("cannot record the tools turned off") == 2
 
@@ -1567,18 +1594,19 @@ def test_nothing_is_said_that_cannot_be_recorded(
     """Sakuragi, attack 1 on this change, L1: said first, it was said at
     every check while the record could not be kept."""
     df.tools_turned_off(team, ("Teleport",), 100.0)
-    (paths.root / df.TOOLS_TOLD_FILE).mkdir()
+    _rec(paths, df.TOOLS_TOLD_FILE).mkdir()
     for _ in range(3):
         _check(team)
     assert slack.texts == []
     assert "telling of the tools turned off" in caplog.text
-    (paths.root / df.TOOLS_TOLD_FILE).rmdir()
-    paths.root.chmod(0o555)
+    _rec(paths, df.TOOLS_TOLD_FILE).rmdir()
+    feed = paths.root / df.STATE_DIR
+    feed.chmod(0o555)
     try:
         for _ in range(3):
             _check(team)
     finally:
-        paths.root.chmod(0o755)
+        feed.chmod(0o755)
     assert slack.texts == []
     _check(team)
     assert len(slack.texts) == 1
@@ -1593,7 +1621,7 @@ def test_planted_names_never_crowd_out_a_real_tool(
     planted = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}": 1.0
                for i in range(200)}
     planted.update({"Future": 10 ** 12, "Soon": 1.0 + df.AHEAD_S})
-    (paths.root / df.TOOLS_OFF_FILE).write_text(json.dumps({"off": planted}))
+    _rec(paths, df.TOOLS_OFF_FILE).write_text(json.dumps({"off": planted}))
     df.tools_turned_off(team, ("Teleport",), 1.5)
     _check(team)
     assert slack.texts[0].startswith(
@@ -1684,7 +1712,7 @@ def test_a_drive_keeps_its_own_names_in_a_full_record(
     has just turned off."""
     newer = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}": 200.0
              for i in range(df.TOOLS_KEPT + 5)}
-    (paths.root / df.TOOLS_OFF_FILE).write_text(json.dumps({"off": newer}))
+    _rec(paths, df.TOOLS_OFF_FILE).write_text(json.dumps({"off": newer}))
     df.tools_turned_off(team, ("Teleport", "Beam"), 100.0)
     off = _off(paths)
     assert len(off) == df.TOOLS_KEPT
@@ -1702,7 +1730,7 @@ def test_a_planted_record_is_read_to_its_newest_hundred(
     names were told again and again, since the told record keeps 100."""
     planted = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}":
                float(i) for i in range(150)}
-    (paths.root / df.TOOLS_OFF_FILE).write_text(json.dumps({"off": planted}))
+    _rec(paths, df.TOOLS_OFF_FILE).write_text(json.dumps({"off": planted}))
     for _ in range(25):
         df.unit_ended(team, None, CHECK, 200.0)
     assert len(slack.texts) == df.TOOLS_KEPT // 10
@@ -1715,7 +1743,7 @@ def test_planted_future_told_names_do_not_repeat_a_note(
     the near future pushed each new name out of the told record again."""
     planted = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}":
                200.0 + df.AHEAD_S for i in range(df.TOOLS_KEPT)}
-    (paths.root / df.TOOLS_TOLD_FILE).write_text(json.dumps({"told": planted}))
+    _rec(paths, df.TOOLS_TOLD_FILE).write_text(json.dumps({"told": planted}))
     df.tools_turned_off(team, ("Teleport",), 200.0)
     for _ in range(4):
         df.unit_ended(team, None, CHECK, 200.0)

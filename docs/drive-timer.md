@@ -1253,16 +1253,17 @@ pattern or a specifier, and an MCP server's or a plugin's tool should not
 be offered at all under `--strict-mcp-config`. Any other name, more than
 10 new at once, or a new tool beside any other finding keeps the stop.
 
-`run` records each tool it turned off in `journal/.tools-off.json`, and
+`run` records each tool it turned off in
+`journal/.drive-feed/.tools-off.json`, and
 the report of the next check tells the team of each one once, ever, the
-newest first, in its log channel (a DM for a team with none): drives go
+newest first, in its log channel (a DM for a team with none, as
+`notify --log` does): drives go
 on, so it needs nobody at once. Each note is said at most once: nothing
-is said that cannot be recorded first (`journal/.tools-told.json`), so a
+is said that cannot be recorded first (`.tools-told.json`, beside it), so a
 record that cannot be kept silences the note rather than repeat it at
 every check, and a note Slack refused is tried again at the next check,
 but one still on its way when the report's 10 s for Slack end is not.
-`drive-timer
-status` lists the tools drives turned off in the last week, the newest
+`drive-timer status` lists the tools drives turned off in the last week, the newest
 ten by name (`tools off:`). A drive can write both records, so it can
 hide a tool from the note and the status line; the tool stays off all
 the same. A tool stays off until a tigerharness

@@ -223,7 +223,7 @@ GUARD_EXIT = 77
 #: stop (:data:`~tigerharness.tool_check.STOP_GRACE_S`, and
 #: :data:`~tigerharness.tool_check.STOP_WAIT_S` twice when killed).
 REPORT_LOOK_S = 20.0
-REPORT_LOOKS_S = 30.0
+REPORT_TOTAL_S = 30.0
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never
 #: inside the script, so no path is parsed by the shell. It also keeps
 #: tigerharness out of the executable slot, where systemd refuses a path
@@ -1726,7 +1726,7 @@ def _tools_problems(words: list[str]) -> list["guard_check.Problem"]:
         return tool_check.check(guard_check.guarded_argv(words),
                                 _claude_env(os.environ), setup=setup,
                                 deadline=REPORT_LOOK_S,
-                                total=REPORT_LOOKS_S).problems
+                                total=REPORT_TOTAL_S).problems
     except tool_check.CannotStart as exc:
         return [tool_check.failed(f"claude cannot be started "
                                   f"({type(exc.cause).__name__})")]

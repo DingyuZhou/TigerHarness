@@ -412,7 +412,10 @@ def _forget_record(pid: int, env: Mapping[str, str]) -> None:
     ``sessions`` folder: ``<pid>.json`` and ``<pid>.<64 hex>.key``,
     regular files only. *pid* is the look's own, ended but not reaped,
     so no other process has it; whatever else is there stays. Looks at
-    no more than :data:`SESSIONS_SCAN_MAX` entries."""
+    no more than :data:`SESSIONS_SCAN_MAX` entries. That holds only while
+    every Claude Code that writes this folder runs in the check's own pid
+    namespace: a drive boxed with pids of its own (``PrivatePIDs=``) that
+    shares the folder could have the same number."""
     record = f"{pid}.json"
     try:
         folder = os.open(os.path.join(_config(env), "sessions"),
