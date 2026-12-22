@@ -1190,6 +1190,7 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
     ("cat ~/.config/tigerharness/lead-``gh/token", True),
     ("cat ~/.config/tigerharness/lead-` `gh/token", True),
     ("cat ~/.config/tigerharness/lead-`\n`gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`  \\\n  `gh/token", True),
     # A backtick command builds it: what the docs say gets past.
     ("cat ~/.config/tigerharness/lead-`:`gh/token", False),
     # A Mac's file system ignores case.
@@ -1660,17 +1661,20 @@ def test_an_entry_that_holds_another_hook_is_not_widened(
     assert said == init_mod.BY_HAND + "Monitor|Read|Grep|Glob"
     assert settings.read_text() == before
     assert init_mod._widen_note(said) == (
-        "note: the hard-limits guard's entry in .claude/settings.json was "
-        "changed by hand, so it was left as it is: sessions started here do "
-        "not run the guard before Monitor, Read, Grep and Glob, which keeps "
-        "them off the lead's GitHub token. Add `|Monitor|Read|Grep|Glob` to "
-        "the matcher of an entry that runs only the guard.")
-    assert init_mod._widen_note(init_mod.BY_HAND + "Grep") == (
-        "note: the hard-limits guard's entry in .claude/settings.json was "
-        "changed by hand, so it was left as it is: sessions started here do "
-        "not run the guard before Grep, which keeps them off the lead's "
-        "GitHub token. Add `|Grep` to the matcher of an entry that runs only "
-        "the guard.")
+        "note: the hard-limits guard's entries in .claude/settings.json were "
+        "changed by hand, so they were left as they are: sessions started "
+        "here do not run the guard before Monitor, Read, Grep and Glob, "
+        "which keeps them off the lead's GitHub token. Add this entry to "
+        "PreToolUse, beside them:\n" + json.dumps({
+            "matcher": "Monitor|Read|Grep|Glob",
+            "hooks": [{"type": "command",
+                       "command": init_mod.HARD_LIMITS_COMMAND}]}, indent=2))
+    assert init_mod._widen_note(init_mod.BY_HAND + "Grep").startswith(
+        "note: the hard-limits guard's entries in .claude/settings.json were "
+        "changed by hand, so they were left as they are: sessions started "
+        "here do not run the guard before Grep, which keeps them off the "
+        "lead's GitHub token. Add this entry to PreToolUse, beside them:\n"
+        '{\n  "matcher": "Grep",\n')
     # When the refresh gives the whole shipped entry to put in, that says
     # it all.
     assert init_mod._widen_note(said, "note: ... Replace it with: ...") == ""
@@ -1681,6 +1685,80 @@ def test_an_entry_that_holds_another_hook_is_not_widened(
                    "command": init_mod.HARD_LIMITS_COMMAND}]})
     settings.write_text(json.dumps(data))
     assert init_mod.widen_guard_matcher(team) == "none"
+
+
+@pytest.mark.parametrize("matcher", [
+    "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
+    "(?:Bash|Edit|Write|MultiEdit|NotebookEdit|Read)",
+    "^Bash|Edit|Write|MultiEdit|NotebookEdit|Read$", "Bash,Edit,Write,"
+    "MultiEdit,NotebookEdit", "Bash|Edit|Write|MultiEdit|NotebookEdit|Grep"])
+def test_following_the_note_keeps_the_drives(
+    tmp_path: Path, matcher: str,
+) -> None:
+    """The entry the note gives goes beside one made by hand, a pattern
+    too: appending to that matcher could make one no drive reads."""
+    from tigerharness.guard_check import entry_problem
+
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, init_mod.HARD_LIMITS_COMMAND)
+    assert entry_problem(team) is None
+    said = init_mod.widen_guard_matcher(team)
+    assert said.startswith(init_mod.BY_HAND)
+    note = init_mod._widen_note(said)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"].append(
+        json.loads(note[note.index("\n{") + 1:]))
+    settings.write_text(json.dumps(data))
+    assert entry_problem(team) is None
+    assert init_mod.widen_guard_matcher(team) == "none"
+
+
+@pytest.mark.parametrize("first, second", [
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit|Read", "Monitor|Grep"),
+    ("Monitor|Grep", "Bash|Edit|Write|MultiEdit|NotebookEdit|Read")])
+def test_what_the_guards_entries_cover_together_counts(
+    tmp_path: Path, first: str, second: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, first, init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"].append(
+        {"matcher": second, "hooks": [
+            {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]})
+    settings.write_text(json.dumps(data))
+    assert init_mod.widen_guard_matcher(team) == init_mod.BY_HAND + "Glob"
+
+
+@pytest.mark.parametrize("where, key, value", [
+    ("hook", "async", True), ("hook", "timeout", 5), ("hook", "type", "http"),
+    ("entry", "if", "x")])
+def test_a_guard_hook_that_may_not_block_covers_nothing(
+    tmp_path: Path, where: str, key: str, value: object,
+) -> None:
+    """Guard_check reads more keys than init writes as able to keep the
+    guard from blocking: such an entry covers no tool."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "mine.sh"})
+    other = {"matcher": "Monitor|Read|Grep|Glob", "hooks": [
+        {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]}
+    (other["hooks"][0] if where == "hook" else other)[key] = value
+    data["hooks"]["PreToolUse"].append(other)
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == (
+        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    # Nor is one widened, from an old matcher.
+    del data["hooks"]["PreToolUse"][0]
+    other["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit"
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == (
+        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert settings.read_text() == before
 
 
 @pytest.mark.parametrize("matcher", [
@@ -1795,6 +1873,25 @@ def test_refresh_widens_the_shipped_guard_matcher(
             "(PermissionError: [Errno 13] denied), so sessions started here "
             "do not yet run the hard-limits guard before Monitor, Read") in out
     assert "Widened" not in out
+
+
+def test_refresh_names_what_a_hand_made_entry_leaves_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A matcher made by hand that drives still read: the refresh names
+    what it leaves out, and the entry to add."""
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    before = settings.read_text()
+    out = _refresh(tmp_path, capsys)
+    assert ("sessions started here do not run the guard before Grep and "
+            "Glob") in out
+    assert '"matcher": "Grep|Glob"' in out
+    assert settings.read_text() == before
 
 
 def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:

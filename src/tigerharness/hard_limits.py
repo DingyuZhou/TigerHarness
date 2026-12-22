@@ -2234,10 +2234,12 @@ def _names_lead_gh(command: str) -> bool:
     case (a Mac's file system ignores it), also once what splits a word
     for the shell without changing it is taken out: quotes, backslashes,
     a backslash before a line end, backticks around nothing or blanks
-    (``lead''-gh``, ``"lead"-gh``, ``lead\\-gh``)."""
-    text = command.lower()
+    (also a backslash before a line end there): ``lead''-gh``,
+    ``"lead"-gh``, ``lead\\-gh``, and ``lead-`` and ``gh`` with two
+    backticks and a blank between them."""
+    text = command.lower().replace("\\\n", "")
     return LEAD_GH.name in text or LEAD_GH.name in re.sub(
-        r"\\\n|[\"'\\`]", "", re.sub(r"`\s*`", "", text))
+        r"[\"'\\`]", "", re.sub(r"`\s*`", "", text))
 
 
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
