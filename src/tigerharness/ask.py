@@ -18,16 +18,25 @@ read-only sandbox (Codex), through the permission mapping the backends
 already have. A reviewer has no reason to change the tree it reviews,
 and a read-only one cannot change it by mistake.
 
-A read-only Claude call also gets ``--disallowedTools
-Edit,Write,NotebookEdit``: plan mode is a mode the model can be talked out
-of, a disallowed tool is not offered at all.
+Plan mode alone is no wall: it ran any shell line it was handed, and the
+web's and the account's tools came with it (Claude Code 2.1.346). So a
+Claude call is offered file tools only, by ``--tools``, an allow-list:
+``Read``, ``Grep`` and ``Glob``, plus ``Edit`` and ``Write`` with
+``--write``. No shell, no helper agents, no tool search or skills, no web
+and none of the account's tools, a tool Claude Code adds later included;
+no option turns one back on. A reviewer gets the diff in its prompt, or
+the files in ``--cwd``. A read-only call also gets ``--disallowedTools
+Edit,Write,NotebookEdit``.
 
 Every Claude call, read-only or not, gets ``--setting-sources user
---strict-mcp-config``: the folder asked about is often a repository
-somebody else wrote, and its ``.claude/settings.json`` and
+--strict-mcp-config --restricted``: the folder asked about is often a
+repository somebody else wrote, and its ``.claude/settings.json`` and
 ``.claude/settings.local.json`` (hooks, which run as you, permissions,
-plugins) and its MCP servers (``.mcp.json``) are not loaded; your own user
-settings are. Its ``CLAUDE.md`` does not load either (measured on Claude
+plugins), its MCP servers (``.mcp.json``), skills and commands are not
+loaded. ``--restricted`` skips your own settings files too (``--model``
+names the model, else the CLI's default applies), and keeps the file tools
+inside ``--cwd``: a path outside it, or a link in it that leads out, is
+refused (2.1.346). Its ``CLAUDE.md`` does not load either (measured on Claude
 Code 2.1.341); the session can still read any file there with its tools.
 Codex needs no such flag: it loads a folder's own config, hooks and rules
 only once you have marked that folder trusted.
@@ -91,9 +100,20 @@ CODEX_HOME_ENV = "CODEX_HOME"
 CODEX_AUTH_KEY_FIELD = "OPENAI_API_KEY"
 #: Tools a read-only Claude call never gets.
 READ_ONLY_DISALLOWED_TOOLS = ("Edit", "Write", "NotebookEdit")
-#: Every Claude call loads only the user's own settings, and no MCP server
-#: but those it is given (none): never the asked folder's.
-CLAUDE_ISOLATION_ARGS = {"setting-sources": "user", "strict-mcp-config": None}
+#: The only tools a Claude call is offered (``--tools``): it reads and
+#: searches, and with ``--write`` edits too. An allow-list, so a tool Claude
+#: Code adds later is not offered either. None that runs or loads more
+#: (``Bash``, ``Task``, ``ToolSearch``, ``Skill``), and none of the web's
+#: or the account's; no option turns one back on.
+CLAUDE_READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
+CLAUDE_WRITE_TOOLS = CLAUDE_READ_ONLY_TOOLS + ("Edit", "Write")
+#: Every Claude call loads no settings file but the user's, and no MCP
+#: server but those it is given (none): never the asked folder's.
+#: ``--restricted`` then drops the user's files too, and keeps the file
+#: tools inside the working directory: a path outside it, or a link in it
+#: that leads out, is refused (Claude Code 2.1.346).
+CLAUDE_ISOLATION_ARGS = {"setting-sources": "user", "strict-mcp-config": None,
+                         "restricted": None}
 
 #: Builds the backend for a backend name and a working directory. The
 #: default is the agent_sdk registry; tests pass a fake so no real CLI runs.
@@ -197,7 +217,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "vendor",
-        help="codex (also chatgpt, openai) or claude (also anthropic)",
+        help=("codex (also chatgpt, openai) or claude (also anthropic); "
+              "claude only reads and searches files in --cwd (and edits "
+              "them with --write): no shell, web or account tools"),
     )
     p.add_argument(
         "prompt_file", nargs="?", default="-", metavar="PROMPT_FILE",
@@ -271,7 +293,10 @@ def main(
     mode = WRITE_MODE if args.write else READ_ONLY_MODE
     extra: dict[str, Any] = {"permission_mode": mode}
     if vendor == "claude":
-        extra["cli_args"] = dict(CLAUDE_ISOLATION_ARGS)
+        # Through cli_args, not AgentConfig.builtin_tools: the backend adds
+        # --allowedTools for those, which approves every tool it names.
+        tools = CLAUDE_WRITE_TOOLS if args.write else CLAUDE_READ_ONLY_TOOLS
+        extra["cli_args"] = {**CLAUDE_ISOLATION_ARGS, "tools": ",".join(tools)}
         if not args.write:
             extra["disallowed_tools"] = list(READ_ONLY_DISALLOWED_TOOLS)
     cfg = AgentConfig(name="ask", model=args.model, extra=extra)

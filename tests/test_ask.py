@@ -264,16 +264,18 @@ class TestReadOnlyByDefault:
         assert cfg.extra == {"permission_mode": "plan",
                              "disallowed_tools": ["Edit", "Write",
                                                   "NotebookEdit"],
-                             "cli_args": ask.CLAUDE_ISOLATION_ARGS}
+                             "cli_args": {**ask.CLAUDE_ISOLATION_ARGS,
+                                          "tools": "Read,Grep,Glob"}}
         argv = ClaudePBackend(cli=sys.executable)._build_argv(cfg, None)
         i = argv.index("--disallowedTools")
         assert argv[i + 1] == "Edit,Write,NotebookEdit"
 
-    def test_claude_write_keeps_its_tools(self, work, factory, backend):
+    def test_claude_write_keeps_its_edit_tools(self, work, factory, backend):
         assert _ask(["claude", "--write", "prompt.md"], factory) == 0
         cfg, _ = backend.calls[0]
         assert cfg.extra == {"permission_mode": ask.WRITE_MODE,
-                             "cli_args": ask.CLAUDE_ISOLATION_ARGS}
+                             "cli_args": {**ask.CLAUDE_ISOLATION_ARGS,
+                                          "tools": "Read,Grep,Glob,Edit,Write"}}
 
     @pytest.mark.parametrize("write", [[], ["--write"]])
     def test_claude_never_loads_the_folders_own_settings(
@@ -288,8 +290,49 @@ class TestReadOnlyByDefault:
         i = argv.index("--setting-sources")
         assert argv[i + 1] == "user"
         assert "--strict-mcp-config" in argv
+        assert "--restricted" in argv
         assert ask.CLAUDE_ISOLATION_ARGS == {"setting-sources": "user",
-                                             "strict-mcp-config": None}
+                                             "strict-mcp-config": None,
+                                             "restricted": None}
+
+    #: The whole ``claude`` command line of each mode. Plan mode once ran
+    #: any Bash line it was handed (``python3 -c``, a file write, ``git
+    #: push``), and the account's and the web's tools were offered too:
+    #: ``--tools`` is an allow-list, so nothing else is offered, a tool
+    #: Claude Code adds later included. No ``--allowedTools``, which would
+    #: approve what it names. ``--restricted`` keeps the file tools inside
+    #: the folder asked about: a read outside it, or through a link in it
+    #: that leads out, is refused.
+    _CLAUDE_HEAD = ["-p", "--output-format", "stream-json",
+                    "--input-format", "stream-json", "--verbose"]
+    _CLAUDE_ISOLATION = ["--setting-sources", "user", "--strict-mcp-config",
+                         "--restricted"]
+
+    @pytest.mark.parametrize("write, tail", [
+        ([], ["--permission-mode", "plan",
+              "--disallowedTools", "Edit,Write,NotebookEdit",
+              *_CLAUDE_ISOLATION, "--tools", "Read,Grep,Glob"]),
+        (["--write"], ["--permission-mode", "acceptEdits",
+                       *_CLAUDE_ISOLATION,
+                       "--tools", "Read,Grep,Glob,Edit,Write"]),
+    ], ids=["read-only", "write"])
+    def test_claude_is_offered_only_the_chosen_tools(
+        self, work, factory, backend, write, tail,
+    ):
+        assert _ask(["claude", *write, "prompt.md"], factory) == 0
+        cfg, _ = backend.calls[0]
+        assert not cfg.builtin_tools
+        argv = ClaudePBackend(cli=sys.executable)._build_argv(cfg, None)
+        assert argv == [sys.executable, *self._CLAUDE_HEAD, *tail]
+
+    @pytest.mark.parametrize("option", ["--tools", "--allowedTools",
+                                        "--allowed-tools", "--bash"])
+    def test_no_option_offers_more_tools(self, work, factory, option):
+        """As for Codex, nothing on ask's own command line turns a tool
+        back on."""
+        with pytest.raises(SystemExit) as exc:
+            _ask(["claude", option, "Bash", "prompt.md"], factory)
+        assert exc.value.code == 2
 
     def test_codex_gets_no_claude_flags(self, work, factory, backend):
         """Codex loads a folder's own config, hooks and rules only once the

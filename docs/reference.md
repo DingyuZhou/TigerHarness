@@ -17,7 +17,7 @@
 | `tigerharness units` | Lists every timer, watcher and service that works in a team's folder, the team's own included: when each runs next, how its last run ended, how often it failed this week. Read-only. See [drive-timer.md](drive-timer.md#every-timer-of-a-team). |
 | `tigerharness remote-control` | An always-on Claude Code Remote Control server per team (a systemd user unit), so you can open sessions in the team folder from the Claude app. See [remote-control.md](remote-control.md). |
 | `tigerharness notify` (`tigerharness.slack_bridge`) | Sends a Slack DM, channel message or file with the team's bot token, using only the standard library. Send-only. See [notify.md](notify.md). |
-| `tigerharness ask` | Sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from another vendor in one command. Read-only by default; refuses when the CLI would bill the API. See [ask.md](ask.md). |
+| `tigerharness ask` | Sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from another vendor in one command. Read-only by default, and Claude gets file tools only, inside `--cwd` (no shell, web or account tools); refuses when the CLI would bill the API. See [ask.md](ask.md). |
 | `tigerharness memory export` | Copies a 0.6.x team's tiger-memory stores into the personas' notebooks, once. See [native-personas.md](native-personas.md). |
 | `tigerharness dismiss` | Tears down a team or a persona. A team goes with every systemd user unit that works in its folder. See [new-team-setup.md](new-team-setup.md#8-add-or-dismiss-a-persona). |
 | `tigerharness.agent_sdk` | A typed Python API over the `claude -p` and `codex exec` CLIs. See [agent_sdk.md](agent_sdk.md). |
