@@ -1639,9 +1639,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "03a22d0ab167ab0d46766b141c91f2e7ba70ccf44c89489a499055f06ba98807",
     # 2026-12-21 (d0b841d): fix: the token check takes .. out before links too, and folds as APFS
     "c380f87ae27141ad8aaa673180639be681698193b91f81f9e87619f0da7470e1",
+    # 2026-12-21 (54f086b): fix: the token check judges a path trimmed, and ~user as the tools do
+    "694f980c1520a43533f6a8b1e7ee4069790257ee8a537445b63d1205228fa0ed",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "694f980c1520a43533f6a8b1e7ee4069790257ee8a537445b63d1205228fa0ed"
+_CURRENT_HARD_LIMITS_HASH = "123b33d6b984771bcd0a580b50d9840f0206665c631f18bd2bb0f86d60793488"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
