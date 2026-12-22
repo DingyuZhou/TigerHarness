@@ -27,8 +27,8 @@ parse, is skipped; a folder whose name is no task id is skipped too, and
 the message says the pause in fixed words, not in the file's. Many files,
 each within the bound, would still take longer to read than the hook's
 time: past :data:`FOLDERS_MAX` folders, or :data:`SCAN_MAX` bytes read
-before the session's task is found, and when ``journal/active`` cannot
-be listed (a ``chmod``), the check says it could not read the journal
+before a stop for the session's task is found, and when
+``journal/active`` cannot be listed (a ``chmod``), the check says it could not read the journal
 (:data:`UNREAD`), so that a stop hidden that way is an alarm, not
 silence.
 
@@ -84,9 +84,8 @@ UNREAD = (
     f"The stop check could not read this team's journal: `journal/active` "
     f"cannot be listed, or holds far more than a team's tasks need (more "
     f"than {FOLDERS_MAX} entries, or more than "
-    f"{SCAN_MAX // (1024 * 1024)} MiB of `status.json` files to read before "
-    f"it finds your session's task); a session may have planted files "
-    f"there. So it cannot tell whether a journal task you work on was "
+    f"{SCAN_MAX // (1024 * 1024)} MiB of `status.json` files to read); a "
+    f"session may have planted files there. So it cannot tell whether a journal task you work on was "
     f"asked to stop: if you work on one, look with `tigerharness journal "
     f"status <task-id>`. Tell the Operator once (a helper session: tell the "
     f"session that started you).")
@@ -141,9 +140,9 @@ def _is_task_id(name: str) -> bool:
 def held_task(journal: Path, session: str, asked: bool) -> str | None:
     """The id of the task that *session* holds, or None; with *asked*,
     only of one the Operator asked to stop. Raises :class:`_Unreadable`
-    when ``journal/active`` is there but cannot be listed (a ``chmod``:
-    the journal still finds each task by its path, so a stop would hide
-    there), or holds more than :data:`FOLDERS_MAX` entries, or more than
+    when ``journal/active`` cannot be listed for any reason but its
+    absence (a ``chmod``: the journal still finds each task by its path,
+    so a stop would hide there; a file in its place), or holds more than :data:`FOLDERS_MAX` entries, or more than
     :data:`SCAN_MAX` bytes of files before that task is found."""
     active = journal / "active"
     names: list[str] = []

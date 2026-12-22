@@ -5327,3 +5327,19 @@ def test_a_configs_folder_that_is_a_loop_is_not_read_in_full(
     assert hl._repos_read(team) == ([], True)
     configs.symlink_to(configs)
     assert hl._repos_read(team) == ([], False)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks in any folder")
+def test_a_name_it_may_not_look_at_is_not_kept_as_written(
+        tmp_path: Path) -> None:
+    """(Attack 3, nit 2.) A folder it may read but not search: lstat of a
+    name in it fails (EACCES), and that name may be a link. (The kernel
+    refuses such a path too, so a write through it fails anyway.)"""
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "L").symlink_to("/etc")
+    d.chmod(0o600)
+    try:
+        assert hl._resolved(d / "L" / "passwd") is None
+    finally:
+        d.chmod(0o700)

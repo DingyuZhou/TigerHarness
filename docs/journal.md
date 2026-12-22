@@ -354,7 +354,7 @@ sessions too. A command already running, such as a test suite, is heard
 out first. `claim` and `step-done` say the same, for a Codex session,
 which runs no hooks. A journal whose `active/` cannot be listed, or holds
 more than 1,000 entries, or more than 4 MiB of task files to read before
-the session's own task, is more than the check reads after every call: it
+a stop for the session's own task is found, is more than the check reads after every call: it
 then tells the session that it could not read the journal, and to tell
 the Operator.
 
