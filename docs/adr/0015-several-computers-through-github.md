@@ -170,8 +170,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    and tags that the clone lacks are fetched first, with no branch moved; the
    scan says so when that fails, and then counts what they hold as new. It
    reads the history the commits hold (no replace refs, grafts or
-   commit-graph), and refuses a push when the clone's grafts or commit-graph
-   would make `git push`, which reads them, send other commits. A helper posts
+   commit-graph), and refuses a push that would send an object outside it:
+   `git push` chooses what it sends with the clone's grafts, commit-graph and
+   bitmaps, and the `GIT_` settings of its command line. A helper posts
    its pull request's title and body, and its comments, through `helper pr` and
    `helper comment`, which check them first. A session that means to can skip a
    git hook: the login of rule 9 is the wall, the check catches mistakes.
@@ -230,7 +231,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      setup ran from, by its full path. Setup refuses an editable install, such
      as a checkout's `.venv`, one inside the clone, one built from anywhere
      but the project's own repository or a package index (a folder on this
-     computer, `uv tool install .`; a fork; a pull request's ref), and one with no
+     computer, `uv tool install .`; a fork; a pull request's ref; a wheel
+     installed by name from a folder, with `--find-links`, notes nothing and
+     looks like one from an index), and one with no
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
