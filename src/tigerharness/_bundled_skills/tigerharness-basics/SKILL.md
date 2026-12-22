@@ -120,6 +120,7 @@ there. To queue and look:
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
     tigerharness journal usage [--five-hour N] [--weekly N]   # this team's usage lines
     tigerharness journal after <task-id> [<other-id>...] [--clear]
+    tigerharness journal important <task-id> [--clear]   # the board takes it first (not from a drive)
 
 **When the Operator says "stop task X"** (or pause, resume, cancel), find
 the id with `journal list`, run the command and pass on what it prints:

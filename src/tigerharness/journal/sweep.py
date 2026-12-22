@@ -21,7 +21,9 @@ state, short of ``done``. A pending, idle or crashed task that has had
 would only block it, so it is not offered to a drive. A pending task
 whose ``after`` names a task that is not done yet is filed **waiting**
 (:mod:`tigerharness.journal.deps`). A task the Operator stopped is filed
-**paused** (:func:`is_paused`).
+**paused** (:func:`is_paused`). A task whose folder holds the important
+mark is listed in ``important`` (:mod:`tigerharness.journal.important`),
+and goes first inside its group.
 That's it. The sweep does NOT mutate ``status.json``; the
 classification is advisory. The driver may then pick up a **crashed**
 task as a rescue (``journal claim`` records the new owner).
@@ -41,7 +43,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 
 from tigerharness._logging import ALSO_PRINTED
-from tigerharness.journal import deps as _deps, owner as _owner
+from tigerharness.journal import deps as _deps, important as _important
+from tigerharness.journal import owner as _owner
 from tigerharness.journal.lock import TaskLockTimeout, task_lock
 from tigerharness.journal.models import (
     JournalModelError,
@@ -183,6 +186,10 @@ class SweepResult:
       one.
     - ``malformed``: task directories whose ``status.json`` failed to
       parse (the sweep does not bail; the driver decides what to do).
+    - ``important``: the ids of the unfinished tasks, in ``active/`` or
+      the ``needs_input/`` tray, whose folder holds the important mark
+      (:mod:`tigerharness.journal.important`). They go first inside
+      their group: see :meth:`resumable` and :meth:`startable`.
     """
 
     archived: list[str] = field(default_factory=list)
@@ -206,25 +213,33 @@ class SweepResult:
     # predating the field (reported, never guessed at).
     misplaced: list[tuple[str, str]] = field(default_factory=list)
     provenance_unknown: list[str] = field(default_factory=list)
+    important: set[str] = field(default_factory=set)
 
     def resumable(self) -> list[Status]:
-        """Idle and crashed tasks, the one updated longest ago first."""
+        """Idle and crashed tasks: the important ones first, then the one
+        updated longest ago first."""
         return sorted(
             self.in_progress_idle + self.in_progress_crashed,
-            key=lambda s: s.updated_at,
+            key=lambda s: (s.id not in self.important, s.updated_at),
         )
+
+    def startable(self) -> list[Status]:
+        """Pending tasks that wait for nothing: the important ones first,
+        each group in the order the sweep found them (oldest first)."""
+        return sorted(self.pending, key=lambda s: s.id not in self.important)
 
     def actionable(self, parallel: int = 1) -> list[Status]:
         """Tasks the driver may pick at step 2 of OPERATING.md, in
         priority order (**finish before you start**):
 
         1. **Resume** an in-flight task -- ``in_progress_idle`` (cleanly
-           handed off) or ``in_progress_crashed`` (rescue) -- the one
-           updated longest ago first.
+           handed off) or ``in_progress_crashed`` (rescue) -- the
+           important ones first, then the one updated longest ago first.
         2. Else, only while fewer than *parallel* tasks are busy (the
            team's setting, :mod:`tigerharness.journal.board`), **start**
-           a ``pending`` task, oldest first. Waiting tasks are not
-           pending: their ``after`` tasks are not done yet.
+           a ``pending`` task, the important ones first, then oldest
+           first. Waiting tasks are not pending: their ``after`` tasks
+           are not done yet.
 
         Once the team's busy tasks fill its setting and nothing is
         resumable, the result is empty: new work waits for a running
@@ -235,7 +250,7 @@ class SweepResult:
             return resumable
         if len(self.in_progress_busy) >= parallel:
             return []  # the busy tasks fill the team's setting; wait
-        return list(self.pending)
+        return self.startable()
 
     def picks(self, parallel: int, running: Collection[str] = ()) -> list[Status]:
         """The tasks the drive timer starts a drive for now, one drive
@@ -258,7 +273,7 @@ class SweepResult:
             if s.id not in running:
                 out.append(s)
                 in_flight.add(s.id)
-        for s in self.pending:
+        for s in self.startable():
             if len(out) >= drives or len(in_flight) >= parallel:
                 break
             if s.id not in running:
@@ -393,6 +408,9 @@ def sweep(
                 _archive_done(paths, task_id, result)
             continue
 
+        if _important.marked(paths.task_dir(task_id)):
+            result.important.add(task_id)
+
         if status.retired:
             # Nothing in this version can run it. Filed apart before the
             # state checks so it is neither picked nor counted as busy: a
@@ -465,6 +483,8 @@ def sweep(
         if status.retired:
             result.retired.append(status)
             continue
+        if _important.marked(paths.needs_input_dir(task_id)):
+            result.important.add(task_id)
         known[task_id] = status
         result.needs_input.append(status)
 

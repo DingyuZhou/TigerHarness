@@ -105,6 +105,7 @@ asking for the `drive-journal` skill.
    a. an idle or crashed task, the one updated longest ago first;
    b. else, if the busy tasks fill the team's setting, stop;
    c. else the oldest pending task that is not waiting.
+   In a and c, a task marked `[important]` goes first.
 3. **Claim it** before any work:
    `tigerharness journal claim <task-id> --driver <you>`.
    `--driver` is the persona this session runs as; it records who drove.
@@ -173,6 +174,9 @@ asking for the `drive-journal` skill.
   (`--now` ends its drive first).
   It names each task waiting for it; run `tigerharness journal after
   <that-id> --clear` to let one start.
+- `tigerharness journal important <task-id> [--clear]` (the Operator's,
+  never a drive's) marks a task important. Queuing the approval or final
+  check of a task, pass `journal new --important-if <that-id>`.
 
 ## Review
 

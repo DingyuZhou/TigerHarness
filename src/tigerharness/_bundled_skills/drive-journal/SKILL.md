@@ -35,14 +35,18 @@ the claim fails, stop.
 
 Otherwise, finish before starting:
 
-1. an idle or crashed task, the one updated longest ago first;
+1. an idle or crashed task: an important one first, then the one
+   updated longest ago;
 2. else, if the team's busy tasks have reached its setting (`journal
    parallel`; 1 unless the Operator set more), stop: running work comes
    first;
-3. else the oldest pending task.
+3. else a pending task: an important one first, then the oldest.
 
 The sweep's "Actionable" list already applies these rules: take its
-first task.
+first task. `[important]` before a title is the Operator's mark (`journal
+important`), which a drive never sets or clears; queuing the approval or
+the final check of a task, pass `journal new --important-if <that-id>`,
+so it is important when that task is.
 
 `blocked`, `paused` (the Operator stopped it) and parked (`needs_input`)
 tasks are never picked, nor is one at the claim cap (out of tries: too

@@ -40,7 +40,8 @@ session, or the [drive timer](drive-timer.md)'s.
    drive stops right there. Otherwise it picks **one** task (a resumable
    `in_progress` one first; else, if the busy tasks fill the team's setting,
    `journal parallel`, default 1, it stops rather than start a pending
-   one; else the oldest pending), claims it, and
+   one; else the oldest pending; in each, a task the Operator marked
+   important first), claims it, and
    works it until it is done, blocked or needs the Operator. Then the drive
    **ends**; the next drive (the timer's next run, a `/loop`, or a person)
    picks the next task. Context pressure is not a stop reason: the agent
@@ -172,7 +173,7 @@ it from the package, below), so this only keeps its edit history.
 | `state` | `pending` / `in_progress` / `paused` / `blocked` / `needs_input` / `done` | the journal CLI | See the transitions below. `needs_input` lives in the `needs_input/` tray. |
 | `sessions` / `max_sessions` | int / int (default `5`) | `journal claim` / scaffolder. Two things raise the cap by one: at the cap, `resume`, `answer` and a person's `release` of a blocked, idle or crashed task (never one from inside a drive); and a drive's release with work left in a [usage pause](drive-timer.md#the-usage-line), so that its claim does not count | How many drives have claimed the task, and the cap. A re-claim by the session already holding it does not count. No drive takes a task at the cap, and the drive timer tells the Operator of it: that many drives did not finish it, so a person should look. A claim of it anyway moves it to `blocked`. |
 | `created_at` | ISO 8601 UTC | scaffolder | Set once. |
-| `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, step-done, stop, resume, after, answer, abort). The sweep orders resumable tasks by it, oldest first; `journal due` flags pending work waiting behind a busy task this field says has not moved for six hours. |
+| `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, step-done, stop, resume, after, answer, abort). The sweep orders resumable tasks by it, oldest first (after the important ones); `journal due` flags pending work waiting behind a busy task this field says has not moved for six hours. |
 | `next_action` | string | driver | The hand-off note, so a resuming session does not have to re-derive everything from `progress.md`. |
 | `session_ref` | string \| null | `journal claim` / `release` | **Attach token.** Set while a session drives the task; `null` when detached. See [journal-instant-resume.md](journal-instant-resume.md). |
 | `owner` | object, absent when none | `journal claim` / `release` | The claiming session's process: `pid`, `starttime` (field 22 of `/proc/<pid>/stat`), `boot_id`, `pidns` and `uid`, plus `session_id` (`$CLAUDE_CODE_SESSION_ID`) when there is one. An attached task is **busy** while that process runs (or while it cannot be checked) and **crashed** once it is gone; an attached task with no `owner` (claimed by 0.6.x) is crashed. Cleared, and left out of the file, with `session_ref`, so a released task still loads in 0.6.2. |

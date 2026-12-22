@@ -118,7 +118,9 @@ there. To queue and look:
     tigerharness journal resume <task-id>
     tigerharness journal abort <task-id> --reason "..." [--now]
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
+    tigerharness journal usage [--five-hour N] [--weekly N]   # this team's usage lines
     tigerharness journal after <task-id> [<other-id>...] [--clear]
+    tigerharness journal important <task-id> [--clear]   # the board takes it first (not from a drive)
 
 **When the Operator says "stop task X"** (or pause, resume, cancel), find
 the id with `journal list`, run the command and pass on what it prints:
@@ -162,7 +164,11 @@ while every slot is in use, the check skips quietly and the drive starts
 at a later one. `usage [N]` shows how far the Claude plan is used, or sets
 the percentage (default 75) of its 5-hour or weekly limit at which drives
 pause: no new one starts, running ones stop after their step, and work
-goes on by itself after the reset.
+goes on by itself after the reset. That line counts for every team that
+sets none of its own: `tigerharness journal usage --five-hour N --weekly
+N` sets one team's line for each limit (either alone works), `none` drops
+one, and with no option it shows both lines and where each comes from.
+Only a person sets a line: a drive is refused.
 
 A drive refuses while the session would not run on the subscription:
 `claude auth status` must show the claude.ai login, and no API key,

@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.lock import after_lock, task_lock
 from tigerharness.journal.models import (
     ABORTED_PREFIX,
@@ -62,6 +63,7 @@ from tigerharness.journal.sweep import (
     is_paused,
     sweep,
 )
+from tigerharness.journal import important as _important
 from tigerharness.journal import (
     board, deps, operator_words, owner as _owner, worklog,
 )
@@ -219,6 +221,9 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     except deps.DepError as exc:
         print(f"error: --after: {exc}. Nothing was created.", file=sys.stderr)
         return 2
+    mark, refused = _new_mark(args, paths)
+    if refused:
+        return refused
     # Before the task: a refusal after it would leave the task queued, and
     # running the command again with the brief fixed would queue it twice.
     unclear = _unclear_operator_words(prd_text, args.operator_words)
@@ -242,6 +247,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
             autonomy=args.autonomy,
             slug=args.slug,
             after=after,
+            important=mark,
         )
     except (JournalScaffoldError, JournalModelError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -254,6 +260,8 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     print(f"  max_sessions: {result.status.max_sessions}")
     if after:
         print(f"  after:        {', '.join(after)} (starts once they are done)")
+    if mark is not None:
+        print("  important:    yes (the board takes it before the others)")
     print(f"  task_dir:     {result.task_dir}")
     _record_brief(paths, result.task_id, prd_text, args.operator_words)
     print()
@@ -263,6 +271,36 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
         "`drive-journal` skill)."
     )
     return 0
+
+
+def _new_mark(args: argparse.Namespace,
+              paths: JournalPaths) -> tuple[str | None, int]:
+    """The important mark ``journal new`` gives its task, as ``(text or
+    None, exit code)``; a code that is not 0 refuses the task, after
+    printing why. ``--important`` is a person's call, refused inside a
+    drive; ``--important-if`` copies the mark of the tasks it names, when
+    one has it (:mod:`tigerharness.journal.important`)."""
+    sources = list(args.important_if or [])
+    odd = [t for t in sources if not is_safe_task_id(t)]
+    if odd:
+        print(f"error: --important-if: not a task id: "
+              f"{', '.join(map(repr, odd))}. Nothing was created.",
+              file=sys.stderr)
+        return None, 2
+    if args.important:
+        if os.environ.get(DRIVE_UNIT_ENV):
+            print(f"error: --important: {_important.IN_DRIVE}",
+                  file=sys.stderr)
+            return None, 1
+        return _important.record("journal new --important",
+                                 _utcnow_iso()), 0
+    marked = [t for t in dict.fromkeys(sources)
+              if _important.is_important(paths, t)]
+    if not marked:
+        return None, 0
+    log.info("new: important, as %s is", ", ".join(marked))
+    return _important.record("journal new --important-if", _utcnow_iso(),
+                             marked), 0
 
 
 def _ensure_operator_folder(paths: JournalPaths) -> str:
@@ -525,6 +563,12 @@ def _state_cell(paths: JournalPaths, status: Status) -> str:
     return status.state.value
 
 
+def _titled(status: Status, marks: set[str]) -> str:
+    """A task's title as the board shows it: ``[important]`` before it
+    when the task is marked (:mod:`tigerharness.journal.important`)."""
+    return ("[important] " if status.id in marks else "") + status.title
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     """The tasks in ``active/``, then those parked in ``needs_input/``."""
     paths = _paths_from_args(args)
@@ -535,6 +579,9 @@ def cmd_list(args: argparse.Namespace) -> int:
         [i for i in paths.list_needs_input_ids() if i not in seen])
     malformed += bad
     _note_per_user(args, paths)
+    marks = ({s.id for s in rows if _important.marked(paths.active / s.id)}
+             | {s.id for s in parked
+                if _important.marked(paths.needs_input / s.id)})
 
     if args.format == "json":
         # Status.to_dict() (not dataclasses.asdict) so each row has the
@@ -545,6 +592,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                 "active": [s.to_dict() for s in rows],
                 "needs_input": [s.to_dict() for s in parked],
                 "malformed": malformed,
+                "important": sorted(marks),
             },
             indent=2,
         ))
@@ -573,7 +621,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         persona_cell = s.persona if s.persona else "(none)"
         print(
             f"{s.id:{wide}}  {state_cell:12}  {s.kind:8}  "
-            f"{persona_cell:12}  {s.title}"
+            f"{persona_cell:12}  {_titled(s, marks)}"
         )
     retired = [s.id for s in rows + parked
                if s.retired and s.state is not State.DONE]
@@ -665,6 +713,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 for tid, root in result.misplaced
             ],
             "provenance_unknown": result.provenance_unknown,
+            "important": sorted(result.important),
         }
         if driver:
             payload["driver"] = driver
@@ -682,7 +731,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print()
         print("Actionable (pick one of these next):")
         for s in actionable:
-            print(f"  - {s.id}  [{s.state.value}]  {s.title}")
+            print(f"  - {s.id}  [{s.state.value}]  {_titled(s, result.important)}")
     elif result.pending:
         print()
         print(f"Pending work waits: {len(result.in_progress_busy)} busy "
@@ -693,7 +742,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Busy (LEAVE ALONE -- a live session owns these):")
         for s in result.in_progress_busy:
             # Busy means the owner is alive or uncheckable, so it is set.
-            print(f"  - {s.id}  {s.title}  "
+            print(f"  - {s.id}  {_titled(s, result.important)}  "
                   f"(held by {_owner.describe(s.owner)}; last written "
                   f"{age_text(s, now)} ago)")
             if s.stop_asked:
@@ -712,13 +761,13 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Paused (the Operator stopped these; `tigerharness journal "
               "resume <id>` lets a drive take one again):")
         for s in result.paused:
-            print(f"  - {s.id}  {s.title}")
+            print(f"  - {s.id}  {_titled(s, result.important)}")
     if result.waiting:
         print()
         print("Waiting (each starts once every task it names is done):")
         for s in result.waiting:
             waits = result.waits[s.id]
-            print(f"  - {s.id}  {s.title}  (after "
+            print(f"  - {s.id}  {_titled(s, result.important)}  (after "
                   + ", ".join(f"{dep}: {state}" for dep, state in waits) + ")")
             if deps.never(waits):
                 print(f"      never starts by itself: a task it waits for "
@@ -731,18 +780,18 @@ def cmd_sweep(args: argparse.Namespace) -> int:
               "decides: `tigerharness journal release <id>` allows one more "
               "drive, `journal abort <id>` closes it):")
         for s in result.at_cap:
-            print(f"  - {s.id}  [{s.state.value}]  {s.title}  "
+            print(f"  - {s.id}  [{s.state.value}]  {_titled(s, result.important)}  "
                   f"({s.sessions}/{s.max_sessions} claims)")
     if result.blocked:
         print()
         print("Blocked (need human attention):")
         for s in result.blocked:
-            print(f"  - {s.id}  {s.title}")
+            print(f"  - {s.id}  {_titled(s, result.important)}")
     if result.needs_input:
         print()
         print("Parked (needs_input/: waiting for the Operator's answer):")
         for s in result.needs_input:
-            print(f"  - {s.id}  {s.title}")
+            print(f"  - {s.id}  {_titled(s, result.important)}")
     if result.retired:
         print()
         print(
@@ -750,7 +799,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             "tigerharness 0.6.2, or close with `journal abort <id>`):"
         )
         for s in result.retired:
-            print(f"  - {s.id}  [{s.state.value}]  {s.title}")
+            print(f"  - {s.id}  [{s.state.value}]  {_titled(s, result.important)}")
     if result.malformed:
         print()
         print("Malformed status.json (sweep skipped these):")
@@ -2558,6 +2607,74 @@ def _after_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
 
 # ---------------------------------------------------------------------------
+# important  (the tasks the board takes first)
+# ---------------------------------------------------------------------------
+
+def cmd_important(args: argparse.Namespace) -> int:
+    """``journal important TASK_ID [--clear]`` under the task's lock (see
+    :func:`_important_locked`). Refused inside a drive: which task goes
+    first is the Operator's call (:mod:`tigerharness.journal.important`)."""
+    if os.environ.get(DRIVE_UNIT_ENV):
+        print(f"error: {_important.IN_DRIVE}", file=sys.stderr)
+        return 1
+    paths = _paths_from_args(args)
+    return _run_locked(paths, args.task_id,
+                       lambda: _important_locked(args, paths))
+
+
+def _important_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
+    """Mark a task important, or with ``--clear`` take the mark off, and
+    say so in its ``progress.md``. A task in ``active/`` or parked in
+    ``needs_input/`` (it keeps the mark when it comes back); not a done
+    one, which has nothing left to order."""
+    task_id = args.task_id
+    folder = next((f for f in (paths.task_dir(task_id),
+                               paths.needs_input_dir(task_id))
+                   if (f / "status.json").is_file()), None)
+    if folder is None:
+        print(f"error: {_not_in_active(paths, task_id)}", file=sys.stderr)
+        return 1
+    try:
+        status = read_status(folder / "status.json", task_id)
+    except (JournalModelError, OSError) as exc:
+        print(f"error: task {task_id!r} cannot be read or is invalid "
+              f"({folder / 'status.json'}): {exc}. Nothing was changed.",
+              file=sys.stderr)
+        return 1
+    if status.state is State.DONE:
+        print(f"error: task {task_id} is done: there is nothing left to "
+              f"order. Nothing was changed.", file=sys.stderr)
+        return 1
+    now = _utcnow_iso()
+    try:
+        if args.clear:
+            changed = _important.clear_mark(
+                folder, f"- {now} No longer important (`journal important "
+                        f"--clear`).\n")
+        else:
+            changed = _important.set_mark(
+                folder, _important.record("journal important", now),
+                f"- {now} Marked important (`journal important`): the "
+                f"board takes it before the others.\n")
+    except OSError as exc:
+        print(f"error: cannot change the important mark of {task_id} in "
+              f"{folder}: {exc}", file=sys.stderr)
+        return 1
+    if changed:
+        log.info("important: %s %s", task_id,
+                 "cleared" if args.clear else "marked")
+    if args.clear:
+        print(f"{task_id} is no longer important: the board takes it in "
+              f"the usual order." if changed else
+              f"{task_id} was not marked important. Nothing was changed.")
+    else:
+        print(f"{task_id} is important: the board takes it before the "
+              f"others (started tasks are still finished first)."
+              if changed else f"{task_id} is important already.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # parallel  (how many tasks the board works on at once)
 # ---------------------------------------------------------------------------
 
@@ -2783,6 +2900,22 @@ def build_parser() -> argparse.ArgumentParser:
             "A task this one waits for: it starts only once that task is "
             "done (and was not aborted). Repeat for several. Each must be a "
             "task of this journal."
+        ),
+    )
+    n.add_argument(
+        "--important", action="store_true",
+        help=(
+            "Mark the task important: the board takes it before the tasks "
+            "that are not (started tasks are still finished first). The "
+            "Operator's call: refused inside a drive."
+        ),
+    )
+    n.add_argument(
+        "--important-if", action="append", default=None, metavar="TASK_ID",
+        help=(
+            "Mark the task important when TASK_ID is (repeat for several: "
+            "when one is), as the approval or the final check of that task. "
+            "Allowed in a drive: it copies a mark and records whose."
         ),
     )
     n.set_defaults(func=cmd_new)
@@ -3143,6 +3276,24 @@ def build_parser() -> argparse.ArgumentParser:
     af.add_argument("--clear", action="store_true",
                     help="wait for no task")
     af.set_defaults(func=cmd_after)
+
+    im = sub.add_parser(
+        "important",
+        help=(
+            "Mark a task important, so the board takes it before the "
+            "others, or take the mark off (--clear). Not from a drive."
+        ),
+        description=(
+            "Started tasks are still finished first, and a task still waits "
+            "for its `after` tasks; inside each group the important ones go "
+            "first. `journal list` shows the mark. Which task goes first is "
+            "the Operator's call, so a drive may not set or clear it."
+        ),
+    )
+    im.add_argument("task_id")
+    im.add_argument("--clear", action="store_true",
+                    help="take the mark off")
+    im.set_defaults(func=cmd_important)
 
     pa = sub.add_parser(
         "parallel",
