@@ -2236,14 +2236,15 @@ def _names_lead_gh(command: str) -> bool:
     a backslash before a line end, backticks around nothing or blanks
     (also a backslash before a line end there): ``lead''-gh``,
     ``"lead"-gh``, ``lead\\-gh``, and ``lead-`` and ``gh`` with two
-    backticks and a blank between them. Read twice, with the line ends
-    after a backslash taken out first (as the shell does) and last, so
-    that no line either reading finds gets past."""
+    backticks and a blank between them. Read twice: with the line ends
+    after a backslash taken out with the rest, and taken out first, as
+    the shell does, so that no line either reading finds gets past."""
     text = command.lower()
-    return LEAD_GH.name in text or any(
-        LEAD_GH.name in re.sub(r"\\\n|[\"'\\`]", "",
-                               re.sub(r"`\s*`", "", line))
-        for line in (text, text.replace("\\\n", "")))
+    joined = text.replace("\\\n", "")
+    return any(LEAD_GH.name in line for line in (
+        text, joined,
+        re.sub(r"\\\n|[\"'\\`]", "", re.sub(r"`\s*`", "", text)),
+        re.sub(r"[\"'\\`]", "", re.sub(r"`\s*`", "", joined))))
 
 
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,

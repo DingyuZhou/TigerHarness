@@ -1595,9 +1595,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "ace1d805733ca9a02f03118ff1ee79ab20e19b81264208bf79da392a2a081cd1",
     # 2026-12-21 (1e69c21): fix: refresh gives a guard-only entry to add; only blocking ones count
     "302f4c2ffea07fe911512e361b7faa9578234ac30bdc117a758671f191b9bb8b",
+    # 2026-12-21 (a15b4ba): fix: the guard reads a line both ways; widening needs no extra keys
+    "29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253"
+_CURRENT_HARD_LIMITS_HASH = "7131634312b6d288bddc6d658a62511fc5f5c9546276dcb6259e2137764d5447"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
