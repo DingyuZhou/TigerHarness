@@ -480,7 +480,8 @@ def drive_settings() -> str:
 
     And a check before every tool call (:mod:`tigerharness.web_check`,
     matcher ``*``) keeps the web tools to the drive's web reader and the
-    web reader to the web tools, and the same file after each web tool
+    web reader to the web tools, refuses all of them a Monitor that opens a
+    WebSocket, and the same file after each web tool
     call, and at the session's end, deletes the copies Claude Code kept of
     what it fetched, cuts an answer too long to show, and gives every other
     helper the web rule as it starts; Claude
