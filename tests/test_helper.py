@@ -1450,6 +1450,15 @@ class TestScan:
         spaced = f"refs/heads/x\u00a0y {a} refs/heads/main {zero}"
         assert "this push updates refs/heads/main" in helper.push_problem(
             FORK_URL, spaced, "helper-bot/project")
+        assert "(" not in helper.push_problem(
+            FORK_URL, spaced, "helper-bot/project")
+        # A tag that push.followTags adds is named with what to do.
+        tagged = f"refs/tags/v1 {a} refs/tags/v1 {zero}"
+        assert helper.push_problem(FORK_URL, tagged, "helper-bot/project") == (
+            f"a helper pushes its own branches, {helper.OWN_REFS}..., only: "
+            f"this push updates refs/tags/v1 (`push.followTags` or "
+            f"`--follow-tags` adds the tags the branch holds: push with "
+            f"`--no-follow-tags`)")
 
     def test_a_branch_name_is_scanned_and_a_tag_refused(
             self, fake, cfg_path, tmp_path, monkeypatch):
@@ -1467,11 +1476,20 @@ class TestScan:
                           "the ref names: line 2: private word 1 of "
                           "helper.json"]),
                 ("v1", [f"a helper's branches hold commits only: this push "
-                        f"gives one the tag "
-                        f"{git_out(repo, 'rev-parse', 'v1')[:12]}, which the "
-                        f"scan does not read. Push the commit it points at "
-                        f"instead, as `git push origin <name>^{{commit}}:"
-                        f"<branch>`. Nothing was pushed."])):
+                        f"gives refs/heads/helper/{PRIVATE} the tag "
+                        f"{git_out(repo, 'rev-parse', 'v1')[:12]} "
+                        f"(refs/heads/helper/{PRIVATE}), which the scan does "
+                        f"not read. To push the commit it points at: `git "
+                        f"push origin 'refs/heads/helper/{PRIVATE}^{{commit}}"
+                        f":refs/heads/helper/{PRIVATE}'`. Nothing was "
+                        f"pushed."]),
+                # A folder's tree points at no commit: no hint then.
+                ("HEAD^{tree}", [f"a helper's branches hold commits only: "
+                                 f"this push gives refs/heads/helper/"
+                                 f"{PRIVATE} the tree "
+                                 f"{git_out(repo, 'rev-parse', 'HEAD^{tree}')[:12]}"
+                                 f" (refs/heads/helper/{PRIVATE}), which the "
+                                 f"scan does not read. Nothing was pushed."])):
             sha = git_out(repo, "rev-parse", head)
             monkeypatch.setattr(sys, "stdin", io.StringIO(
                 f"refs/heads/helper/{PRIVATE} {sha} "
@@ -1743,15 +1761,23 @@ class TestHook:
             ["git", "push", "origin", "outer:refs/heads/helper/t"], cwd=repo,
             capture_output=True, text=True)
         assert pushed.returncode != 0
-        assert ("a helper's branches hold commits only: this push gives one "
-                f"the tag {git_out(repo, 'rev-parse', 'outer')[:12]}, which "
-                "the scan does not read. Push the commit it points at "
-                "instead, as `git push origin <name>^{commit}:<branch>`. "
-                "Nothing was pushed.") in pushed.stdout
+        hint = "git push origin 'refs/tags/outer^{commit}:refs/heads/helper/t'"
+        assert ("a helper's branches hold commits only: this push gives "
+                "refs/heads/helper/t the tag "
+                f"{git_out(repo, 'rev-parse', 'outer')[:12]} "
+                "(refs/tags/outer), which the scan does not read. To push "
+                f"the commit it points at: `{hint}`. Nothing was pushed."
+                ) in pushed.stdout
         served = tmp_path / "served" / "helper-bot" / "project.git"
         assert subprocess.run(
             ["git", "--git-dir", str(served), "cat-file", "-e",
              git_out(repo, "rev-parse", "inner")]).returncode != 0
+        # The hint, as written, pushes the commit; no tag goes.
+        followed = subprocess.run(hint, shell=True, cwd=repo,
+                                  capture_output=True, text=True)
+        assert followed.returncode == 0, followed.stdout + followed.stderr
+        assert git_out(repo, "ls-remote", "origin", "helper/t").split()[0] == (
+            git_out(repo, "rev-parse", "HEAD"))
 
     def test_git_says_why_it_failed_not_how_grafts_are_read(self, tmp_path):
         """Grafts read from a file would put git's hint about them where
@@ -2269,8 +2295,9 @@ class TestSetup:
         monkeypatch.setattr(helper, "other_source", lambda: "file:///x/clone")
         code, out = run(fake, path, *self.args())
         assert code == helper.REFUSED
-        assert ("is built from file:///x/clone, not the project's own "
-                "repository by a branch or tag name") in out
+        assert ("is built from file:///x/clone, not from the project's "
+                "repository (https://github.com/DingyuZhou/TigerHarness) "
+                "fetched with git by a branch or tag name") in out
         assert f"`{helper.INSTALL}`" in out
         monkeypatch.setattr(helper, "other_source", lambda: "")
         # Run as `python -m`: the hook would find one by the PATH.
