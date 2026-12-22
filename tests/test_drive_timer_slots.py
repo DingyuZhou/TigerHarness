@@ -110,8 +110,10 @@ def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
                         env={dt.INSIDE_ENV: SERVICE})
     assert code == 0
     [(argv, kw)] = calls
-    assert argv == ["/bin/claude", "--settings", gc.drive_settings(),
-                    "--strict-mcp-config", "-p", "x"]
+    assert argv == gc.guarded_argv(["/bin/claude", "-p", "x"])
+    assert argv[:4] == ["/bin/claude", "--settings", gc.drive_settings(),
+                        "--strict-mcp-config"]
+    assert argv[-2:] == ["-p", "x"]
     assert kw["close_fds"] is True and kw["stdout"] is None
     assert set(kw) == {"close_fds", "preexec_fn", "stdout", "env"}
     [holder] = seen[0].held
@@ -321,7 +323,7 @@ def test_a_real_claude_neither_gets_the_lock_nor_loses_its_signals(
     for name in (*gc.HOOKS_OFF_ENV, "PROBE_KEPT"):
         monkeypatch.setenv(name, "1")
     code = dt.run_drive(_team(tmp_path), [
-        claude_shim(tmp_path), sys.executable, "-c", _PROBE_CHILD,
+        claude_shim(tmp_path), sys.executable, "+c", _PROBE_CHILD,
         str(sandbox_drive_slots), "5"], env={})
     assert code == 5
     report = json.loads(capfd.readouterr().out.strip().splitlines()[-1])
@@ -519,7 +521,7 @@ def _start_wrapper(tmp_path: Path, home: Path) -> tuple[subprocess.Popen, Path, 
     log = tmp_path / "child.log"
     wrapper = subprocess.Popen([sys.executable, "-c", _WRAPPER, str(home),
                                 str(_team(tmp_path)), claude_shim(tmp_path),
-                                sys.executable, "-c", _SLEEPER, str(log)])
+                                sys.executable, "+c", _SLEEPER, str(log)])
     deadline = time.monotonic() + 30
     while not (log.exists() and log.read_text().startswith("pid ")):
         assert time.monotonic() < deadline, "the child never started"
@@ -558,7 +560,7 @@ def test_a_wrapper_started_with_sigchld_ignored_sees_claude_end(
     ignoring = "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
     wrapper = subprocess.Popen([sys.executable, "-c", ignoring + _WRAPPER,
                                 str(sandbox_drive_slots), str(_team(tmp_path)),
-                                claude_shim(tmp_path), sys.executable, "-c",
+                                claude_shim(tmp_path), sys.executable, "+c",
                                 "raise SystemExit(5)"])
     try:
         assert wrapper.wait(timeout=20) == 5
@@ -595,14 +597,14 @@ def test_claude_dies_with_a_killed_wrapper(tmp_path: Path,
 def test_main_run_passes_the_command_after_the_separator(tmp_path: Path) -> None:
     team = _team(tmp_path)
     code = dt.main(["run", "--team-dir", str(team), "--", claude_shim(tmp_path),
-                    sys.executable, "-c", "import sys; sys.exit(len(sys.argv))",
+                    sys.executable, "+c", "import sys; sys.exit(len(sys.argv))",
                     "--team-dir", "x"])
     assert code == 3  # -c, --team-dir and x reached the child
 
 
 def test_main_run_without_the_separator(tmp_path: Path) -> None:
     code = dt.main(["run", "--team-dir", str(_team(tmp_path)),
-                    claude_shim(tmp_path), sys.executable, "-c",
+                    claude_shim(tmp_path), sys.executable, "+c",
                     "raise SystemExit(4)"])
     assert code == 4
 

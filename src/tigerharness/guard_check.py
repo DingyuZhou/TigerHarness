@@ -33,7 +33,9 @@ the drive's traffic, its login with it, to another address
 ``--strict-mcp-config``, so no MCP server a
 ``.mcp.json`` in the team folder lists starts, unasked, outside every hook.
 And it denies the drive the tools that reach past it, to the account's
-other sessions and its cloud agents (:data:`DRIVE_DENY`).
+other sessions and its cloud agents (:data:`DRIVE_DENY`), and lets it
+read the web only through a helper that can do nothing else
+(:mod:`tigerharness.web_check`).
 
 So a broken settings file, or one that turns hooks off, no longer leaves
 a drive unguarded. A session that deliberately plants settings or hooks
@@ -167,6 +169,49 @@ _IMPORT_ENDINGS = (".py", ".pyc", ".pyw", ".so", ".pyd")
 #: ``--settings`` (attack-A round 2, case s0); for ``--bare`` it is the
 #: help's word.
 _HOOKS_OFF_FLAGS = ("--safe-mode", "--bare")
+#: The flags :func:`guarded_argv` gives the drive: a second of any of them
+#: in the drive's own command could drop the guard's.
+_GUARD_FLAGS = ("--settings", "--agents", "--append-system-prompt",
+                "--append-system-prompt-file")
+#: A flag that adds words to every helper's prompt, the web reader's too
+#: (not in ``claude --help``; in the 2.1.346 binary, and in Claude Code's
+#: CLI reference online).
+_SUBAGENT_PROMPT_FLAGS = ("--append-subagent-system-prompt",
+                          "--append-subagent-system-prompt-file")
+#: Flags that go on with an old conversation (``claude --help``,
+#: 2.1.346): its system prompt was recorded at its first request and is
+#: sent as recorded (``--system-prompt-snapshot``), without the web rule
+#: :func:`guarded_argv` adds (Codex review 1).
+_RESUME_FLAGS = ("--resume", "--continue", "--from-pr", "--teleport")
+#: Their one-letter forms, alone or in a cluster of letters (``-pc``).
+_RESUME_LETTERS = {"r": "--resume", "c": "--continue"}
+#: ``claude``'s one-letter flags (``claude --help``, 2.1.346), and those
+#: that take the rest of a cluster as their value (``-rc``: resume ``c``).
+_SHORT_FLAGS = frozenset("cdhnprvw")
+_SHORT_WITH_VALUE = frozenset("dnrw")
+
+
+def _resume_letters(words: list[str]) -> set[str]:
+    """The resume flags *words* give in one letter (:data:`_RESUME_LETTERS`),
+    alone or in a cluster. A cluster ends at a letter that is not a flag
+    (claude refuses it), or after one that takes a value (Codex review 2:
+    ``-scout`` is no ``-c``). Every word is read, a ``--`` and what follows
+    it too: a flag that takes a value takes a ``--`` as well (``--name --
+    -c`` resumes, Codex review 3), and the command the drive timer writes
+    has no such word, so reading a value or the prompt as flags costs a
+    drive nothing."""
+    found = set()
+    for word in words:
+        if word[:1] != "-" or not word[1:2].isalpha():
+            continue
+        for letter in word[1:]:
+            if letter not in _SHORT_FLAGS:
+                break
+            if letter in _RESUME_LETTERS:
+                found.add(_RESUME_LETTERS[letter])
+            if letter in _SHORT_WITH_VALUE:
+                break
+    return found
 #: What those flags set: ``drive-timer run`` starts ``claude`` without
 #: them.
 HOOKS_OFF_ENV = frozenset({"CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"})
@@ -303,6 +348,12 @@ DRIVE_TOOLS = {
 #: in its tool list.
 LOCAL_ISOLATION = ("worktree",)
 AGENT_TOOLS = ("Agent", "Task")
+#: Claude Code's own web helper (``web-fetch``, WebFetch alone), denied
+#: beside the drive's (:data:`tigerharness.web_check.WEB_AGENT`), whose
+#: prompt says a page's orders are data: the web check would refuse its
+#: WebFetch anyway. A call to it is refused (measured on 2.1.346, A6),
+#: though a stream's init message still lists it.
+WEB_DENY = ("Agent(web-fetch)",)
 
 
 def _reinstall(team_dir: Path) -> str:
@@ -405,16 +456,26 @@ def drive_settings() -> str:
     (``crossSessionInbound``; that it refuses one is not measured: a test
     needs a ``SendMessage``, which could reach a live session), and a check
     on every agent call that refuses one to run anywhere but here
-    (:data:`LOCAL_ISOLATION`, :mod:`tigerharness.agent_check`). These are
+    (:data:`LOCAL_ISOLATION`, :mod:`tigerharness.agent_check`).
+
+    And a check before every tool call (:mod:`tigerharness.web_check`,
+    matcher ``*``) keeps the web tools to the drive's web reader and the
+    web reader to the web tools, and the same file after each web tool
+    call, and at the session's end, deletes the copies Claude Code kept of
+    what it fetched; Claude
+    Code's own web helper is denied (:data:`WEB_DENY`). These are
     seatbelts, not a wall: a drive's shell can still start a ``claude`` of
-    its own, without them."""
-    from . import hard_limits
+    its own, without them, or fetch a page itself."""
+    from . import hard_limits, web_check
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
+    after = {"matcher": "|".join(web_check.WEB_TOOLS),
+             "hooks": [{"type": "command",
+                        "command": web_check_command(after=True)}]}
     return json.dumps({
         "disableAllHooks": False,
-        "permissions": {"deny": list(DRIVE_DENY)},
+        "permissions": {"deny": [*DRIVE_DENY, *WEB_DENY]},
         "disableClaudeAiConnectors": True,
         "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
@@ -423,7 +484,12 @@ def drive_settings() -> str:
              "hooks": [{"type": "command", "command": command}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",
-                        "command": agent_check_command(LOCAL_ISOLATION)}]}]}})
+                        "command": agent_check_command(LOCAL_ISOLATION)}]},
+            {"matcher": "*",
+             "hooks": [{"type": "command",
+                        "command": web_check_command()}]}],
+            "PostToolUse": [after], "PostToolUseFailure": [after],
+            "SessionEnd": [{"hooks": after["hooks"]}]}})
 
 
 def agent_check_command(allowed: tuple[str, ...]) -> str:
@@ -438,6 +504,19 @@ def agent_check_command(allowed: tuple[str, ...]) -> str:
         *allowed))
 
 
+def web_check_command(*, after: bool = False) -> str:
+    """The hook command that runs :mod:`tigerharness.web_check`, quoted
+    for the shell Claude Code runs it in: like the guard, the file of this
+    very code. *after*: its ``--after`` form, the ``PostToolUse``,
+    ``PostToolUseFailure`` and ``SessionEnd`` hook that deletes the copies
+    Claude Code kept of a web tool's answer."""
+    from . import web_check
+
+    return " ".join(shlex.quote(part) for part in (
+        sys.executable, "-I", str(Path(web_check.__file__).resolve()),
+        *(["--after"] if after else [])))
+
+
 def guarded_argv(argv: list[str]) -> list[str]:
     """*argv*, a ``claude`` command, with the guard given right after the
     program, where no word of the rest (a ``--``, a flag waiting for its
@@ -445,27 +524,44 @@ def guarded_argv(argv: list[str]) -> list[str]:
     so no MCP server starts but those the command names (none): without
     it, ``claude -p`` starts every server a ``.mcp.json`` in the team
     folder lists, approved or not, outside every hook (measured on
-    2.1.346)."""
+    2.1.346). Then the drive's web reader (``--agents``) and the rule
+    that goes with it (``--append-system-prompt``), from
+    :mod:`tigerharness.web_check`."""
+    from . import web_check
+
     return [argv[0], "--settings", drive_settings(), "--strict-mcp-config",
-            *argv[1:]]
+            "--agents", web_check.agents_json(),
+            "--append-system-prompt", web_check.DRIVE_RULE, *argv[1:]]
 
 
 def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
     """What in the ``claude`` command *argv* of *team_dir*'s drive would
     keep the guard :func:`guarded_argv` adds from running: a flag that
     turns every hook off, a ``--settings`` of its own (which of two wins is
-    not known, so either could be dropped), or an interpreter that is not
-    an absolute path (the hook's command could not start, and a hook that
-    cannot start lets the tool call through)."""
+    not known, so either could be dropped; the same for the web reader's
+    ``--agents`` and its rule's ``--append-system-prompt``), words added
+    to every helper's prompt, a resumed conversation (its recorded prompt
+    lacks the rule), or an interpreter that is not an absolute path (the
+    hook's command could not start, and a hook that cannot start lets the
+    tool call through)."""
     found = []
     words = argv[1:]
-    for flag in (*_HOOKS_OFF_FLAGS, "--settings"):
-        if any(w == flag or w.startswith(flag + "=") for w in words):
-            what = ("which turns every hook off" if flag != "--settings" else
-                    "and the guard comes with a --settings of its own, so "
-                    "one of the two would be dropped")
-            found.append(Problem(f"flag{flag[1:]}", f"the drive's command "
-                                 f"has {flag}, {what}", _reinstall(team_dir)))
+    letters = _resume_letters(words)
+    reasons = {
+        **dict.fromkeys(_HOOKS_OFF_FLAGS, "which turns every hook off"),
+        **{flag: f"and the guard comes with a {flag} of its own, so one of "
+           f"the two would be dropped" for flag in _GUARD_FLAGS},
+        **dict.fromkeys(_SUBAGENT_PROMPT_FLAGS, "which adds words to every "
+                        "helper's prompt, the web reader's too"),
+        **dict.fromkeys(_RESUME_FLAGS, "which goes on with an old "
+                        "conversation, sent with the prompt it was "
+                        "recorded with, without the drive's web rule")}
+    for flag, what in reasons.items():
+        if flag in letters or any(w == flag or w.startswith(flag + "=")
+                                  for w in words):
+            found.append(Problem(f"flag-{flag.lstrip('-')}", f"the drive's "
+                                 f"command has {flag}, {what}",
+                                 _reinstall(team_dir)))
     if not os.path.isabs(sys.executable):
         found.append(Problem("interpreter", f"tigerharness runs under "
                              f"{sys.executable!r}, not an absolute path, so "

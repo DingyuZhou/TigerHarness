@@ -105,6 +105,7 @@ class TestParser:
         "resume": ["t1"], "answer": ["t1", "--say", "x"], "abort": ["t1"],
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
         "after": ["t1", "t0"], "parallel": ["2"],
+        "usage": ["--five-hour", "40"],
         "operator-ok": ["a" * 40],
     }
 

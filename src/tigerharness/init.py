@@ -262,6 +262,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-12 (75c2661): before a team's own usage lines (`journal usage`)
+        "b139a510cb4e61f841253a658781971a6a7ed8cb642cc0e1ada7ee377362b5a9",
         # 2026-12-12 (40180ca): before the board watch queued the final check as a task
         "35eb3f5108b16f85a3ea838750662d27b0942a9ebe77480fabfd0c60b6b86120",
         # 2026-12-11 (9dd1113): before the board watch told of Slack notices that keep failing
@@ -483,7 +485,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "caec02c4c38b333ab1e39e1109b141e0b49e12e4fd38abfa1423f20c47171357",
     "journal-new": "eedc081b6651ce0439b726b0615823019e1b00ab5f84a5055973a00431ff1f27",
     "slack-notify": "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
-    "tigerharness-basics": "b139a510cb4e61f841253a658781971a6a7ed8cb642cc0e1ada7ee377362b5a9",
+    "tigerharness-basics": "8b1e1d00ffa5817e267a61c3c1d4eb755a97cfdd031cf687894702737bd8a732",
 }
 
 
@@ -1569,9 +1571,35 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73",
     # 2026-12-11 (982b33a): mitsui: guard reads a branch named on a tag line as a branch, refuses -c mirror
     "6ab89079d113af958d23453555e9b4127e4ec540d1ba45edb2318293334874d9",
+    # 2026-12-12 (69866be): mitsui: guard keeps passwords out of its messages; printf names a variable only by -v (review)
+    "24da1926dfe7c84eba5f77c45726a5dccff95eccffaff221c34254011804306e",
+    # 2026-12-13 (991c308): mitsui: guard reads a case inside "$(...)", computed branch names and scripts fed to a shell
+    "3685d694830cc91f938cbd5219beadef23fda3401e8115b2e67772ae5ca03d0c",
+    # 2026-12-13 (10afd67): mitsui: guard: a branch query may end in `2> /dev/null` (Codex review)
+    "c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17",
+    # 2026-12-13 (2c535b6): mitsui: guard reads crafted lines as bash does: worked-out names, names set, quotes in arithmetic
+    "e720133e4633d5941e5d6a897b6e6b2a500bd52a43b878ee5ae9e49c09c912ae",
+    # 2026-12-14 (cf45bd4): mitsui: guard fix round 1: bounded look-aheads, git words worked out, values from the whole line
+    "935afd739d43434866c748419332b8fd4067c788eb64bf1f475e29049af5aa7b",
+    # 2026-12-14 (afafd38): mitsui: guard fix round 2: bounded stores, capped names refused
+    "a1c6a15715006108c50a34b210c652d9f062c0374368784ab5b93e5dc3681457",
+    # 2026-12-14 (faf2ecf): mitsui: guard fix round 3: odd bytes fail closed, braces end as in bash
+    "7171e98842ba5434d64ef8e6597c7a7abced17bca9166978acf1a27a57e55e37",
+    # 2026-12-14 (e5420ab): mitsui: guard fix round 4: IFS-split values, eval --, quoted braces as text
+    "9ba0585758eaa32d433cfb64f5f6a518205fea2794375d783d53ea6fb6f6f48a",
+    # 2026-12-14 (0f48d99): mitsui: guard fix round 5: one quoting normaliser, spelled pieces in values, unread names
+    "32a5d545c4a5f11482b45e068bb1071b8d95fac2c438da17166f4ebef5b6b6f9",
+    # 2026-12-15 (17c4547): mitsui: guard fix round 6: what a helper is given to run, split `$` openers
+    "10930a487506b5805d939db200cb53a31eaebaa62945787cba81e4ace1536e39",
+    # 2026-12-15 (aef2cf4): mitsui: guard fix round 6b: the last round's untested rules, and an argument that is no name
+    "713d6de814f0c3a377d09d94f4c1a145fddbbcf649e42fbf5b238a578578781c",
+    # 2026-12-15 (ad00303): mitsui: guard fix round 7: a wrapper in a variable, arrays with words after them
+    "902697c0b8bfaf94e5e48f4314707414e397cd683d4bf78db1ef34b08a134910",
+    # 2026-12-15 (7b2a620): mitsui: guard fix round 8: waiting readings count, an array is no part of itself
+    "9f1240ddbfbfd9b16746af9050c3cc22b838653cfad1e58b58e982e3a7a65758",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "24da1926dfe7c84eba5f77c45726a5dccff95eccffaff221c34254011804306e"
+_CURRENT_HARD_LIMITS_HASH = "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:

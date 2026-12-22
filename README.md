@@ -462,6 +462,7 @@ what is running, and how much of your plan is used.
 |---|---|
 | Work on two tasks at once | `tigerharness journal parallel 2` |
 | Pause unattended work at 70% of your plan | `tigerharness drive-timer usage 70` |
+| Pause one team's work at 40% of the 5-hour limit and 75% of the weekly one | `tigerharness journal usage --five-hour 40 --weekly 75`, in the team's folder |
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
