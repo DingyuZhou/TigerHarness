@@ -80,7 +80,8 @@ Decisions:
   Unicode form, in every reading a tool may make of it: as written and
   trimmed, ``~user`` as a name and as that user's home, ``..`` taken out
   before links are followed (as the tools do) and after (as the file
-  system does); for Grep, which reads
+  system does), and a Mac's ``/System/Volumes/Data`` in front taken off;
+  for Grep, which reads
   what it finds, a folder that holds it too (with no path, the folder it
   runs in). It keeps a session from reading the token by accident or by
   its name; a command on a folder above it (``grep -r``, ``cp -r`` or
@@ -3875,6 +3876,11 @@ _JS_SPACE = ("\t\n\v\f\r \u00a0\u1680"
              + "".join(map(chr, range(0x2000, 0x200B)))
              + "\u2028\u2029\u202f\u205f\u3000\ufeff")
 
+#: Where a Mac keeps its data volume, whose folders it also shows at the
+#: top through firmlinks, which no link reveals: ``/Users`` is
+#: ``/System/Volumes/Data/Users``. Its name in any case.
+_DATA_VOLUME = "/system/volumes/data"
+
 #: :data:`LEAD_GH`'s name with any run of what a shell may take out
 #: between its letters, for :func:`_names_lead_gh`. No letter of the name
 #: is in the run, so the search is linear.
@@ -3893,9 +3899,11 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
     and after (as the file system does). Names are compared in any case
     and Unicode form (a Mac's file system ignores both). A character with
     no UTF-8 form is read as U+FFFD, as Node, which the tools run on,
-    writes it. A reading that cannot be worked out (a NUL, which no tool
-    opens, or a loop of links, which Python 3.11 and 3.12 raise on)
-    counts when the path names the folder."""
+    writes it. A path in a Mac's data volume (:data:`_DATA_VOLUME`)
+    counts also without it. A reading that cannot be worked out (a NUL,
+    which no tool opens; on Python 3.11 and 3.12 a loop or long chain of
+    links, or a link that changes while it is read) counts when the path
+    names the folder."""
     folder = _folded(_resolved(home / LEAD_GH) or home / LEAD_GH)
     for text in dict.fromkeys((file_path, file_path.strip(_JS_SPACE))):
         if text == "~" or text.startswith("~/"):
@@ -3911,11 +3919,20 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                     if _names_lead_gh(file_path):
                         return True
                     continue
-                found = _folded(found)
-                if _inside(found, folder) or (
-                        holder and _inside(folder, found)):
-                    return True
+                for seen in _without_data_volume(_folded(found)):
+                    if _inside(seen, folder) or (
+                            holder and _inside(folder, seen)):
+                        return True
     return False
+
+
+def _without_data_volume(path: Path) -> list[Path]:
+    """*path*, and when it is in a Mac's data volume, also the name the
+    Mac shows at the top."""
+    text = str(path)
+    if text == _DATA_VOLUME or text.startswith(_DATA_VOLUME + "/"):
+        return [path, Path(text[len(_DATA_VOLUME):] or "/")]
+    return [path]
 
 
 def _resolved(path: Path) -> Path | None:
