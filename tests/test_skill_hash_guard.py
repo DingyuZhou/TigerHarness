@@ -302,18 +302,35 @@ def _old_tables(repo: Path, base: str) -> dict[str, set[str]] | None:
     return found
 
 
+def _ever_in_tables(repo: Path, base: str) -> set[str]:
+    """Every hash a line added to the old tables' modules on develop's
+    first-parent line up to *base* (merges as they changed develop): what
+    develop's tables ever held, a version since dropped from them too.
+    Read with string tests, no regex."""
+    out = _git(repo, "log", "--first-parent", "-m", "--format=", "-p",
+               "-U0", "--no-color", "--no-ext-diff", "--no-textconv", base,
+               "--", *_OLD_TABLES) or ""
+    return {piece for line in out.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+            for piece in line.replace("'", '"').split('"')
+            if shipped.is_hash(piece)}
+
+
 def _table_gaps(tables: dict[str, set[str]],
                 known: dict[str, frozenset[str]],
-                current: dict[str, str]) -> list[str]:
+                current: dict[str, str],
+                ever: set[str] = frozenset()) -> list[str]:
     """Each hash the old tables register that the registry lacks, and each
-    registered hash that is neither in them nor the version this tree
-    ships (*current*, by area: what the landing adds)."""
+    registered hash that is neither in them, nor the version this tree
+    ships (*current*, by area: what the landing adds), nor one develop's
+    tables ever held (*ever*: a version they dropped still went live, and
+    is kept)."""
     gaps = []
     for area in sorted(set(tables) | set(known)):
         old, here = tables.get(area, set()), known.get(area, frozenset())
         gaps += [f"dropped: {REGISTRY}/{area}/{h}" for h in sorted(old - here)]
         gaps += [f"never live: {REGISTRY}/{area}/{h}"
-                 for h in sorted(here - old - {current.get(area)})]
+                 for h in sorted(here - old - ever - {current.get(area)})]
     return gaps
 
 
@@ -371,11 +388,13 @@ class TestTheOldHashIsRegistered:
             pytest.skip("develop has the registry: its old tables are gone")
         known = {area: shipped.known(area)
                  for area in set(tables) | _registry_areas(REPO)}
-        gaps = _table_gaps(tables, known, _current_versions(REPO))
+        gaps = _table_gaps(tables, known, _current_versions(REPO),
+                           _ever_in_tables(REPO, base))
         assert gaps == [], (
-            "\n".join(gaps) + "\nThe registry must hold exactly what develop's "
-            "old tables register, plus the versions this tree ships: add each "
-            "file dropped (its name as its one line), remove each never live.")
+            "\n".join(gaps) + "\nThe registry must hold what develop's old "
+            "tables register, and nothing they never held but the versions "
+            "this tree ships: add each file dropped (its name as its one "
+            "line); remove each never live (no version of develop's).")
 
     def test_the_check_covers_every_file_a_refresh_updates(self):
         """A file that moves, or a new kind of file, must not drop out of
@@ -589,6 +608,37 @@ class TestTheOldHashIsRegistered:
             f"never live: {REGISTRY}/skills/new/{'f' * 64}"]
         assert _table_gaps(old, more, {shipped.HARD_LIMITS: "e" * 64,
                                        "skills/new": "f" * 64}) == []
+        assert _table_gaps(old, more, {}, {"e" * 64}) == [
+            f"never live: {REGISTRY}/skills/new/{'f' * 64}"]
+
+    def test_a_version_develop_dropped_from_its_tables_is_no_draft(self, repo):
+        """Akagi, review 2: an old-way landing that took a prior out of
+        develop's tables must not make the registry's copy of it read as
+        never live (a builder told to remove it drops a version that went
+        live). Merges count as they changed develop; a branch's inner
+        commits never do."""
+        self._old_layout(repo)
+        kept = dict(self.OLD, _PRIOR_HARD_LIMITS_HASHES={"6" * 64})
+        self._commit(repo, f"{SRC}/init.py", "\n".join(
+            f"{name} = {kept[name]!r}"
+            for name in _OLD_TABLES[f"{SRC}/init.py"]) + "\n")
+        _git(repo, "switch", "-qc", "work/x")
+        self._commit(repo, f"{SRC}/init.py",
+                     f'_PRIOR_HARD_LIMITS_HASHES = {{"{"e" * 64}"}}\n')
+        _git(repo, "switch", "-q", "develop")
+        assert self._as_me(repo, "merge", "-q", "--no-ff", "-s", "ours",
+                           "-m", "land, keeping develop's", "work/x") \
+            is not None
+        base = _develop(repo)
+        ever = _ever_in_tables(repo, base)
+        assert {"5" * 64, "6" * 64, "d" * 64} <= ever
+        assert "e" * 64 not in ever
+        now = {shipped.HARD_LIMITS: _old_tables(repo, base)[shipped.HARD_LIMITS]}
+        assert now == {shipped.HARD_LIMITS: {"6" * 64, "7" * 64}}
+        known = {shipped.HARD_LIMITS: frozenset(
+            now[shipped.HARD_LIMITS] | {"5" * 64, "e" * 64})}
+        assert _table_gaps(now, known, {}, ever) == [
+            f"never live: {REGISTRY}/hard-limits/{'e' * 64}"]
 
 
 class TestTheRegistryHasItsShape:
