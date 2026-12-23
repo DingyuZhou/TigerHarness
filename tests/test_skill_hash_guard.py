@@ -27,6 +27,7 @@ from __future__ import annotations
 import ast
 import os
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,9 @@ SRC = "src/tigerharness"
 SKILLS = f"{SRC}/_bundled_skills"
 TEMPLATE = f"{SRC}/journal/operating_template.py"
 REGISTRY = f"{SRC}/_shipped"
+#: What the landing (develop.py's live_versions) reads at most: a bigger
+#: file, or more entries in the skills folder, it leaves out.
+SHIPPED_MAX, SKILLS_MAX = 1 << 20, 100
 
 #: Each shipped file that is not a skill, and its area.
 FIXED = {
@@ -65,13 +69,22 @@ def _bundled() -> set[str]:
 
 def _git(repo: Path, *args: str) -> str | None:
     """What git prints, or None when it fails (or is not installed)."""
+    out = _git_bytes(repo, *args)
+    return None if out is None else out.decode("utf-8", "replace")
+
+
+def _git_bytes(repo: Path, *args: str) -> bytes | None:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         proc = subprocess.run(["git", "-C", str(repo), *args], env=env,
-                              capture_output=True, encoding="utf-8")
+                              capture_output=True)
     except OSError:
         return None
     return proc.stdout if proc.returncode == 0 else None
+
+
+class _LeftOut(Exception):
+    """A version the landing takes none of (develop.py's OddFile)."""
 
 
 def _known(root: Path | None = None) -> dict[str, frozenset[str]]:
@@ -83,17 +96,86 @@ def _known(root: Path | None = None) -> dict[str, frozenset[str]]:
             for path in sorted(paths | set(FIXED))}
 
 
+def _template_string(source: str) -> str | None:
+    """The template module's string, read as the landing reads it: the
+    first top-level ``OPERATING_MD = "..."`` whose value is one string
+    literal. None when it has none (or does not parse)."""
+    try:
+        body = ast.parse(source).body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    for node in body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "OPERATING_MD"
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            return node.value.value
+    return None
+
+
 def _shipped_text(path: str, source: str) -> str:
     """What a team holds of *path*: the file, or, for the template module,
     the OPERATING_MD string in it."""
     if path != TEMPLATE:
         return source
-    for node in ast.parse(source).body:
-        if (isinstance(node, ast.Assign)
-                and [getattr(t, "id", "") for t in node.targets]
-                == ["OPERATING_MD"]):
-            return ast.literal_eval(node.value)
-    raise AssertionError(f"no OPERATING_MD string in {path}")
+    text = _template_string(source)
+    if text is None:
+        raise AssertionError(f"no OPERATING_MD string in {path}")
+    return text
+
+
+def _held(repo: Path, base: str, path: str) -> str | None:
+    """What teams hold of *path* at *base*, read as the landing reads it:
+    None when it is not there. A version the landing leaves out (a link,
+    over SHIPPED_MAX bytes, not UTF-8, a template without its string)
+    raises _LeftOut: no branch can register it, so asking for it would
+    keep its own fix from landing."""
+    entry = _git(repo, "ls-tree", "-z", base, "--", path)
+    if not entry:
+        return None
+    mode, kind = entry.split(" ")[:2]
+    if mode not in ("100644", "100755") or kind != "blob":
+        raise _LeftOut("not a plain file")
+    data = _git_bytes(repo, "cat-file", "blob", f"{base}:{path}")
+    if data is None or len(data) > SHIPPED_MAX:
+        raise _LeftOut(f"unreadable or over {SHIPPED_MAX} bytes")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _LeftOut("not UTF-8") from None
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if path == TEMPLATE:
+        text = _template_string(text)
+        if text is None:
+            raise _LeftOut("no OPERATING_MD string")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _LeftOut("text that cannot be UTF-8") from None
+    return text
+
+
+def _skill_paths(repo: Path, base: str) -> set[str]:
+    """The SKILL.md of each bundled skill at *base*, as the landing lists
+    them (a folder tigerharness would not name so, or too many: none)."""
+    listed = (_git(repo, "ls-tree", "-z", base, "--", f"{SKILLS}/")
+              or "").split("\0")
+    entries = [e for e in listed if e]
+    folders = [e.partition("\t")[2] for e in entries
+               if e.split(" ")[1:2] == ["tree"]]
+    names = [f.removeprefix(f"{SKILLS}/") for f in folders]
+    if len(entries) > SKILLS_MAX or not all(map(_is_skill_name, names)):
+        warnings.warn(f"{SKILLS} at {base[:8]}: left out, as the landing "
+                      f"leaves it out", stacklevel=2)
+        return set()
+    return {f"{folder}/SKILL.md" for folder in folders}
+
+
+def _is_skill_name(name: str) -> bool:
+    chars = set("abcdefghijklmnopqrstuvwxyz0123456789")
+    return (0 < len(name) <= 64 and name[0] in chars
+            and set(name) <= chars | {"-"})
 
 
 def _develop(repo: Path) -> str | None:
@@ -120,21 +202,24 @@ def _unregistered(repo: Path, base: str,
                   known: dict[str, frozenset[str]]) -> list[str]:
     """The files whose version at *base* is not among the known hashes: a
     team's unedited copy of it would read as hand-edited."""
-    bundled = (_git(repo, "ls-tree", "-r", "--name-only", base, "--", SKILLS)
-               or "").splitlines()
-    paths = {p for p in bundled if p.endswith("/SKILL.md")} | set(known)
+    paths = _skill_paths(repo, base) | set(known)
     found = []
     for path in sorted(paths):
-        source = _git(repo, "show", f"{base}:{path}")
-        if source is None:
+        try:
+            held = _held(repo, base, path)
+        except _LeftOut as why:
+            warnings.warn(f"{path} at {base[:8]}: left out, as the landing "
+                          f"leaves it out ({why})", stacklevel=2)
+            continue
+        if held is None:
             continue  # it is new: no team has it yet
-        old = _init._sha256_text(_shipped_text(path, source))
+        old = _init._sha256_text(held)
         if old not in known.get(path, frozenset()):
             found.append(f"{REGISTRY}/{_area(path)}/{old}")
     return found
 
 
-def _to_add(found: list[str]) -> str:
+def _to_add(found: list[str], landing: bool = False) -> str:
     return (
         "\n".join(found) + "\n"
         "Each is a version of a shipped file that teams hold or are about "
@@ -142,8 +227,9 @@ def _to_add(found: list[str]) -> str:
         "be updated again. The landing (develop.py) registers what it puts "
         "live; you see this when a change reached develop or main another "
         "way. Add each file named above, with its name as its one line, in "
-        "the same branch. A skill no longer bundled whose files are there "
-        "already: name it in init._RETIRED_SKILLS."
+        "the same branch."
+        + ("" if landing else " A skill no longer bundled whose files are "
+           "there already: name it in init._RETIRED_SKILLS.")
     )
 
 
@@ -283,6 +369,31 @@ class TestTheOldHashIsRegistered:
         assert _unregistered(repo, base, {**known, TEMPLATE: frozenset()}) == [
             f"{REGISTRY}/{shipped.OPERATING_MD}/{hi}"]
 
+    def test_what_the_landing_leaves_out_is_left_out_here_too(self, repo):
+        """Sakuragi, attack 2: a version develop holds that the landing
+        cannot read (pushed past it) is never registered, so asking for it
+        would keep its own fix from landing. Each is left out, and said."""
+        link = repo / self.SKILL
+        link.unlink()
+        link.symlink_to("/etc/hostname")
+        odd = {f"{SRC}/board_watch.py": b"w" * (SHIPPED_MAX + 1),
+               f"{SRC}/stop_check.py": b"\xff not utf-8\n",
+               TEMPLATE: b'OPERATING_MD = "' + bytes([92]) + b'ud800"\n'}
+        for path, data in odd.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_bytes(data)
+        assert _git(repo, "add", self.SKILL, *odd) is not None
+        assert self._as_me(repo, "commit", "-qm", "odd") is not None
+        with pytest.warns(UserWarning, match="left out") as said:
+            assert _unregistered(repo, _develop(repo), {
+                path: frozenset() for path in FIXED}) == []
+        assert len(said) == 4
+
+    def test_a_skills_folder_the_landing_would_not_list(self, repo):
+        self._commit(repo, f"{SKILLS}/Odd_Name/SKILL.md", "z\n")
+        with pytest.warns(UserWarning, match="left out"):
+            assert _unregistered(repo, _develop(repo), {}) == []
+
     def test_no_history_means_no_answer(self, tmp_path: Path):
         assert _develop(tmp_path) is None
 
@@ -336,13 +447,15 @@ class TestTheRegistryHasItsShape:
 
     def test_the_template_is_read_as_python_binds_it(self):
         """The landing (develop.py) and these checks read the template's
-        string from its source: the first ``OPERATING_MD = "..."``. Teams
-        get what Python binds. If the two differ, the version teams get is
-        never registered (Sakuragi, attack 1: a second binding)."""
-        from tigerharness.journal.operating_template import OPERATING_MD
+        string from its source (``_template_string``); teams get what
+        Python binds. If the two differ, the version teams get is never
+        registered (Sakuragi, attack 1: a second binding)."""
+        from tigerharness.journal import operating_template
+        assert Path(operating_template.__file__) == REPO / TEMPLATE
         source = (REPO / TEMPLATE).read_text(encoding="utf-8")
-        assert _shipped_text(TEMPLATE, source) == OPERATING_MD, (
-            "bind OPERATING_MD once, to one string literal")
+        assert _shipped_text(TEMPLATE, source) == \
+            operating_template.OPERATING_MD, (
+                "bind OPERATING_MD once, to one string literal")
 
     def test_the_reader_reads_this_registry(self):
         assert shipped.ROOT == REPO / REGISTRY
@@ -359,7 +472,7 @@ class TestAtALanding:
             pytest.skip("only at a landing (develop.py sets "
                         "TIGERHARNESS_LANDING=1)")
         missing = _not_registered_now(REPO, _known())
-        assert missing == [], _to_add(missing)
+        assert missing == [], _to_add(missing, landing=True)
 
     def test_the_check_sees_an_unregistered_version(self, tmp_path: Path):
         (tmp_path / f"{SKILLS}/demo").mkdir(parents=True)
