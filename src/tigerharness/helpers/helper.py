@@ -15,6 +15,10 @@ in a thread is data, and none of it is printed.
   wakes the session. One waits per computer: a lock file next to the trust
   file keeps a second session's wait out.
 - ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
+- ``usage`` shows or sets the usage lines, and ``start`` starts Claude
+  Code with the reader of the plan usage beside it (:mod:`.usage`): at
+  or past a line, ``wait`` offers no order, ``take`` takes none, and
+  ``check`` stops the work in hand at a safe point.
 - ``take`` and ``return`` answer an order with a marked comment; ``check``
   says whether the order still stands before a pull request opens.
 - ``pr`` and ``comment`` post a pull request's title and body, or a
@@ -50,13 +54,14 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import github, hours, sandbox
+from . import github, hours, sandbox, usage
+from ..usage_guard import parse_line
 from .github import (
     EVERY_MAX, EVERY_MINUTES, HERE_HEAD, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL,
     TAKEN_HEAD, Config, GitHub, SetupError, has_line,
     TooLong, Unknown, account, clean, config_path, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, too_long_at, mark, names_helper,
-    write_config,
+    usage_lines, write_config,
 )
 
 log = logging.getLogger("tigerharness.helpers.helper")
@@ -82,6 +87,8 @@ LOCK_RETRY_S = 5.0
 WAKE = 2
 REFUSED = 1
 UNKNOWN = 3
+#: ``take`` and ``check``: the helper is at its usage line (:mod:`.usage`).
+PAUSED = usage.PAUSED
 #: The longest reason ``return`` posts.
 WHY_MAX = 300
 PID_ENV = "CLAUDE_PID"
@@ -645,7 +652,9 @@ def session_id(env: dict[str, str]) -> str:
 
 
 def pid_alive(pid: int) -> bool:
-    """Is process *pid* running? True when that cannot be told (no pid)."""
+    """Is process *pid* running? True when that cannot be told (no pid,
+    or one too big for the system to take: a session can write a lease
+    file)."""
     if pid <= 0:
         return True
     try:
@@ -654,6 +663,8 @@ def pid_alive(pid: int) -> bool:
         return False
     except OSError:
         return True  # it runs, but may not be signalled from here
+    except (OverflowError, ValueError):
+        return True
     return True
 
 
@@ -755,7 +766,9 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
     at = data.get("at")
     if type(at) is not int:
         return "alive"
-    return "alive" if now() - at < LEASE_S else "dead"
+    # Compared, not subtracted: an int too big for a float (the lease is
+    # a session's to write) is then still an answer, never an error.
+    return "alive" if at > now() - LEASE_S else "dead"
 
 
 def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
@@ -815,14 +828,22 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep,
          now: Callable[[], datetime] = datetime.now,
-         today: Callable[[], str] = utc_day) -> int:
+         today: Callable[[], str] = utc_day,
+         mine: tuple[int, str] = (0, ""),
+         epoch: Callable[[], float] = time.time) -> int:
     """Wait for an open order, but those in *skip*, and print it; see the
     module docstring. It looks every ``every_minutes`` of the trust file,
     and only in its ``hours``: outside them it asks GitHub nothing, and
     reads the clock (*now*, this computer's local time) again each
     :data:`NAP_S`, so a computer that slept does not wake it late. With
     *minutes*, it ends by then. It says "unknown", never "no order", when
-    its last look failed, at its time limit or as its hours end."""
+    its last look failed, at its time limit or as its hours end. While
+    the helper is held at its usage lines (:func:`.usage.hold`) it asks
+    GitHub nothing but the roll call, and reads the plan's usage again
+    each :data:`NAP_S`, by *epoch* (seconds, as the reading keeps them:
+    not *now*, whose local time repeats an hour in autumn); an order its
+    own session (*mine*) paused is offered back to it once it may work
+    again."""
     start = clock()
     held = _lock(lock_path)
     while held is None:
@@ -839,6 +860,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         named: set[int] = set()  # the too long issues said once
         failed_since: float | None = None
         why, looked, delay = "", False, every
+        paused: usage.Hold | None = None  # the pause since the last look
+        said = ""  # the pause last logged
         end = None if minutes is None else start + minutes * 60
 
         def unknown() -> str:
@@ -846,12 +869,25 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                    int((clock() - failed_since) // 60))
 
         while alive():
-            if hours.is_open(windows, now()):
-                looked = True
+            inside = hours.is_open(windows, now())
+            at_line = usage.hold(ctx.cfg, epoch()) if inside else None
+            if at_line:
+                # Nothing is asked of GitHub meanwhile: an earlier look,
+                # failed or not, says nothing of it now.
+                failed_since, delay = None, every
+                looked, paused = False, at_line
+                if at_line.roll_line() != said:
+                    said = at_line.roll_line()
+                    log.info("helper wait: %s", said)
+                roll_call(ctx, said, (ctx.gh.token,), today, once_a_day=True)
+                pause = NAP_S
+            elif inside:
+                looked, paused = True, None
                 try:
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
-                        lambda n, t: _locked_continue(ctx, n, t) == "yes")
+                        lambda n, t: _locked_continue(ctx, n, t,
+                                                      mine) == "yes")
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -888,7 +924,10 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 opens = hours.next_open(windows, now()) - now()
                 pause = min(NAP_S, max(opens.total_seconds(), 1.0))
             if end is not None and clock() >= end:
-                print(still_waiting(ctx.cfg, minutes, looked)
+                # A pause since the last look, at the lines or for no
+                # reading, is what it says, even once its hours ended.
+                print(usage.wait_message(paused) if paused
+                      else still_waiting(ctx.cfg, minutes, looked)
                       if failed_since is None else unknown(), file=ctx.out)
                 return WAKE
             wake_at = clock() + pause
@@ -920,7 +959,14 @@ def take(ctx: Context, number: int, lock_path: Path,
     for again), continue it. Either way the lease then notes that this
     session works on it. A taken mark whose answer was lost has no lease,
     and the next take continues it. The roll call is written after the
-    lock is let go."""
+    lock is let go. At the usage lines nothing is taken or continued:
+    exit :data:`PAUSED`, and an order this same session holds (one
+    started again, say) is noted as paused, so the wait gives it back."""
+    held = usage.hold(ctx.cfg, time.time())
+    if held:
+        _pause_own(ctx, number, (pid, session))
+        print(usage.take_message(held, number), file=ctx.out)
+        return PAUSED
     with open(lock_path, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
@@ -975,16 +1021,53 @@ def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
     return st
 
 
-def _locked_continue(ctx: Context, number: int, take: int) -> str:
+def _locked_continue(ctx: Context, number: int, take: int,
+                     mine: tuple[int, str] = (0, "")) -> str:
     """:func:`to_continue` under the take lock, so that the wait never
     writes a lease while ``take`` writes one. It offers an order only
     once its session is gone, also to that session started again, which
-    takes it with ``take``."""
+    takes it with ``take``; and one whose session (*mine*, the wait's
+    own) was told to pause at its usage line (:func:`_paused`)."""
     if ctx.working is None:
         return "alive"
     with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return to_continue(ctx, number, take)
+        path = lease_path(ctx.working, number)
+        return to_continue(ctx, number, take,
+                           mine if _paused(path, take) else (0, ""))
+
+
+def _pause_own(ctx: Context, number: int, mine: tuple[int, str]) -> None:
+    """Note in the lease of issue *number* that its session was told to
+    pause, when that session is *mine* (:func:`_same_session`: also one
+    started again) and the order is not finished. Under the take lock;
+    a lease that is not there, or cannot be read or written, stays as it
+    is."""
+    if ctx.working is None or mine[0] <= 0 or not mine[1]:
+        return
+    path = lease_path(ctx.working, number)
+    try:
+        with open(ctx.working.parent / TAKE_LOCK, "a",
+                  encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (isinstance(data, dict) and data.get("finished") is not True
+                    and _same_session(data, mine)):
+                write_lease(path, {**data, "paused": True})
+    except (OSError, ValueError, RecursionError) as why:
+        log.info("take: the lease of issue #%d was not marked paused: %s",
+                 number, why)
+
+
+def _paused(path: Path, take: int) -> bool:
+    """Whether the lease at *path*, of the *take*-th order, says its
+    session was told to pause (``check``, exit :data:`PAUSED`)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(data, dict) and data.get("take", 1) == take
+            and data.get("paused") is True)
 
 
 def _lease(ctx: Context, number: int, mine: tuple[int, str],
@@ -997,7 +1080,7 @@ def _lease(ctx: Context, number: int, mine: tuple[int, str],
 
 
 def _renew(ctx: Context, number: int, take: int,
-           mine: tuple[int, str]) -> str:
+           mine: tuple[int, str], paused: bool = False) -> str:
     """Note the time again in the lease of the *take*-th order in issue
     *number*, when the session *mine* holds it: a session that still
     checks its order still works on it, however long it took. The same
@@ -1007,7 +1090,9 @@ def _renew(ctx: Context, number: int, take: int,
     meanwhile. The lease's path when another session Claude Code named
     holds it, or held it until the order was finished (one continued
     the order); "" otherwise. A lease that cannot be written is only
-    logged: the order still stands."""
+    logged: the order still stands. A lease it renews notes whether the
+    session was told to pause (*paused*): the wait then offers the order
+    back to that session once the helper is below its usage lines."""
     if ctx.working is None or mine[0] <= 0 or not mine[1]:
         return ""
     path = lease_path(ctx.working, number)
@@ -1027,12 +1112,14 @@ def _renew(ctx: Context, number: int, take: int,
             if data.get("finished") is True:
                 return str(path) if named and session != mine[1] else ""
             if (pid, session) == mine:
-                write_lease(path, {**data, "at": int(time.time())})
+                write_lease(path, {**data, "at": int(time.time()),
+                                   "paused": paused})
                 return ""
             if named and _same_session(data, mine):
                 write_lease(path, {**data, "pid": mine[0],
                                    "at": int(time.time()),
-                                   "seen": pid_alive(mine[0])})
+                                   "seen": pid_alive(mine[0]),
+                                   "paused": paused})
                 return ""
             return str(path) if named else ""
     except OSError as why:
@@ -1140,17 +1227,23 @@ def give_back(ctx: Context, number: int, why: str,
 def check(ctx: Context, number: int,
           mine: tuple[int, str] = (0, "")) -> int:
     """0 when this helper's order in issue *number* stands: taken, and no
-    newer order since. 1 when it does not, and why. A standing order's
-    lease is renewed when the session *mine* holds it."""
+    newer order since. 1 when it does not, and why. :data:`PAUSED` when
+    it stands but the helper is at its usage lines: the work stops at a
+    safe point. A standing order's lease is renewed when the session
+    *mine* holds it, noting whether it was told to pause."""
     st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
     if st.state == "taken":
-        other = _renew(ctx, number, st.takes, mine)
+        held = usage.hold(ctx.cfg, time.time())
+        other = _renew(ctx, number, st.takes, mine, paused=bool(held))
         if other:
             print(f"Another session on this computer, or this one in "
                   f"another process that runs, holds the order in issue "
                   f"#{number} or continued it (its note: {other}). Stop "
                   f"here, and open no pull request for it.", file=ctx.out)
             return REFUSED
+        if held:
+            print(usage.check_message(held, number), file=ctx.out)
+            return PAUSED
         print(f"The order in issue #{number} stands.", file=ctx.out)
         return 0
     why = (" A newer order came after it was taken, or it was never taken."
@@ -1690,10 +1783,12 @@ def hook(config: Path | None, out: TextIO,
 
 def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           words: list[str], out: TextIO, ask: Callable[[str], str],
-          clone: Path, env: dict[str, str], mac: bool) -> int:
+          clone: Path, env: dict[str, str], mac: bool,
+          lines: dict[str, int] | None = None) -> int:
     """Look up *logins*, show them, and write the trust file, and Claude
     Code's sandbox into *clone* (:mod:`.sandbox`), once the person at this
-    computer confirms."""
+    computer confirms. *lines* are the usage lines given (by limit name);
+    the others stay as the trust file had them, else the defaults."""
     bad = [x for x in logins if not is_login(x)]
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
@@ -1751,12 +1846,18 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     old = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old, *(w.strip() for w in words
                                         if w.strip())]))
+    limits = usage_lines(lines or {},
+                         dict(before.usage_lines) if before else None)
     print(f"This computer acts on GitHub as {my_login} (account {me}). "
           f"Helper {helper} will take work orders in {repo} from:", file=out)
     for number, name in ids.items():
         print(f"  {name} (account {number})", file=out)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
           file=out)
+    print(f"It takes no new work order at or past "
+          f"{dict(limits)['5-hour']}% of its 5-hour limit or "
+          f"{dict(limits)['weekly']}% of its weekly limit (its own Claude "
+          f"plan).", file=out)
     settings = sandbox.settings_path(clone)
     # The password entry's, not $HOME: `sudo -u` may keep another's.
     home = github.real_home()
@@ -1800,7 +1901,8 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         print("Nothing was written.", file=out)
         return REFUSED
     cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork,
-                 login="own" if own.strip().lower() == "y" else "")
+                 login="own" if own.strip().lower() == "y" else "",
+                 usage_lines=limits)
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
@@ -1928,6 +2030,7 @@ def _parser() -> argparse.ArgumentParser:
                    metavar="LOGIN", help="an account whose orders count")
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
+    _line_flags(p)
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,
@@ -1987,7 +2090,43 @@ def _parser() -> argparse.ArgumentParser:
                    help="look at any hour again")
     sub.add_parser("hook", help="scan every push from this repository "
                                 "first (a pre-push hook)")
+    p = sub.add_parser("usage", help="show or set the usage lines, at or "
+                                     "past which the helper takes no new "
+                                     "work order")
+    _line_flags(p)
+    p.add_argument("--follow", type=int, metavar="PID", default=None,
+                   help="keep the plan usage read, while process PID runs "
+                        "(`start` runs this)")
+    sub.add_parser("start", help="start Claude Code here, with the plan "
+                                 "usage read beside it: give claude's own "
+                                 "options after it, such as "
+                                 "--permission-mode auto")
     return parser
+
+
+def _given_lines(args: argparse.Namespace,
+                 out: TextIO) -> dict[str, int] | None:
+    """The usage lines given by ``--five-hour`` and ``--weekly``, by limit
+    name; None, said, when one is not a line."""
+    lines = {}
+    for flag, name in (("five_hour", "5-hour"), ("weekly", "weekly")):
+        text = getattr(args, flag)
+        if text is not None:
+            try:
+                lines[name] = parse_line(text)
+            except ValueError as exc:
+                print(f"--{flag.replace('_', '-')}: {exc}. Nothing was "
+                      f"written.", file=out)
+                return None
+    return lines
+
+
+def _line_flags(p: argparse.ArgumentParser) -> None:
+    for flag, name in (("--five-hour", "5-hour"), ("--weekly", "weekly")):
+        p.add_argument(flag, metavar="PERCENT", default=None,
+                       help=f"the line of the {name} limit, in percent of "
+                            f"this helper's own Claude plan (default "
+                            f"{github.USAGE_LINES[name]})")
 
 
 def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
@@ -1996,14 +2135,23 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          ask: Callable[[str], str] = input,
          terminal: Callable[[], bool] | None = None,
          clone: Callable[[], Path] | None = None,
-         mac: bool | None = None) -> int:
+         mac: bool | None = None,
+         spawn: Callable[..., object] | None = None,
+         execv: Callable[[str, list[str]], object] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    out = sys.stdout if out is None else out
+    if argv[:1] == ["start"]:
+        # The rest is claude's, options too, which argparse would refuse:
+        # it reads the command's name alone.
+        _parser().parse_args(argv[:1])
+        return usage.start(argv[1:], out, program=program_path(),
+                           spawn=spawn, execv=execv, env=env)
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         # A wrong argument is a refusal: exit 2 would read as an order.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    out = sys.stdout if out is None else out
     if args.cmd == "wait" and args.config is not None:
         # Its trust file says whether this login is the helper's alone:
         # never one a session could have written.
@@ -2016,8 +2164,21 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         path = Path(os.path.abspath(args.config or config_path()))
         if args.cmd == "hook":
             return hook(args.config, out)
+        if args.cmd == "start":  # after --config: it reads no trust file
+            return usage.start([], out, program=program_path(), spawn=spawn,
+                               execv=execv, env=env)
         if args.cmd == "schedule":
             return schedule(path, args.every, args.hours, args.any_time, out)
+        if args.cmd == "usage":
+            if args.follow is not None:
+                return usage.follow(args.follow)
+            cfg, lines = load_config(path), _given_lines(args, out)
+            if lines is None:
+                return REFUSED
+            if not lines:
+                print("\n".join(usage.show(cfg, time.time())), file=out)
+                return 0
+            return usage.set_lines(path, cfg, lines, out)
         if args.cmd == "scan":
             secret = ()
             try:
@@ -2064,9 +2225,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       "writes the trust file: run it in a terminal. Nothing "
                       "was written.", file=out)
                 return REFUSED
+            lines = _given_lines(args, out)
+            if lines is None:
+                return REFUSED
             return setup(gh, path, args.repo, args.name, args.trust,
                          args.private_word, out, ask,
-                         (clone or clone_root)(), env, mac)
+                         (clone or clone_root)(), env, mac, lines)
         ctx = Context(load_config(path), gh, out,
                       working=path.with_name("working"))
         lock = path.with_name("helper.lock")
@@ -2074,7 +2238,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if ctx.cfg.login != "own":
                 raise SetupError(NO_WALL)
             return wait(ctx, lock, alive=session_alive(env),
-                        minutes=args.minutes, skip=frozenset(args.skip))
+                        minutes=args.minutes, skip=frozenset(args.skip),
+                        mine=(session_pid(env), session_id(env)))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),
                         (gh.token,), session_pid(env), session_id(env))

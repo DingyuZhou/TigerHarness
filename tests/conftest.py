@@ -553,6 +553,19 @@ def sandbox_helper_home(
 
 
 @pytest.fixture(autouse=True)
+def sandbox_helper_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: ``helper start`` never starts a real reader or becomes a
+    real ``claude`` (the docs' command checks run the real dispatch). A
+    test that means to start them passes its own."""
+    from tigerharness.helpers import usage
+
+    def refused(*args, **kwargs):
+        raise AssertionError(f"a test started a real process: {args!r}")
+    monkeypatch.setattr(usage, "_spawn", refused)
+    monkeypatch.setattr(usage, "_execv", refused)
+
+
+@pytest.fixture(autouse=True)
 def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: the tests run from a checkout's editable install, which
     setup refuses; they stand in for an installed one."""

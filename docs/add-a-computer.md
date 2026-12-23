@@ -1,0 +1,374 @@
+# Add a computer
+
+How to make a second computer work on TigerHarness as a **helper**, from start to
+finish. Each step ends with a check. The design is
+[ADR 0015](adr/0015-several-computers-through-github.md).
+
+How it works: the **lead** (the Operator's main computer, which holds the team's
+task board) posts a **work order** in a GitHub issue. The helper's Claude Code
+session waits for it, takes it, and answers it with a pull request to `develop`.
+Only the lead lands work.
+
+The helper works while nobody watches, so it works only on a computer login of
+its own, with no person's own work, GitHub sign-in, passwords or company files
+on it ([rule 9](adr/0015-several-computers-through-github.md#rules-each-with-a-test-that-fails-without-it)).
+Make one first (on a Mac: System Settings, Users & Groups; on Linux: the
+system's settings for users), sign in to it, and do everything below there.
+Step 3 also turns on Claude Code's sandbox for the helper's folder, as a
+second layer, and step 4 closes the other logins' home folders to it.
+
+You need, in the helper's login:
+
+- `git`, 2.31 or later (for the pre-push hook). The system's own serves every
+  login: on a Mac, Apple's command line tools (`xcode-select --install`); on
+  Linux, the system's package.
+- The [GitHub CLI](https://cli.github.com/) (`gh`). On a Mac with Apple
+  silicon, Homebrew keeps it in `/opt/homebrew/bin` for every login, but a new
+  login's terminal does not look there: in the helper's login, run `echo 'eval
+  "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile`, then open a new
+  terminal. (On an Intel Mac, Homebrew uses `/usr/local/bin`, where every
+  login's terminal looks already.) On Linux, the system's package.
+- [uv](https://docs.astral.sh/uv/) and
+  [Claude Code](https://docs.claude.com/en/docs/claude-code/quickstart),
+  installed while signed in to the helper's login, as their pages say: each
+  goes into that login's own `~/.local/bin`, so a copy another login
+  installed is not this one's. Then start `claude` once there and sign it in to
+  the Claude subscription the helper uses.
+- On Linux, also `bubblewrap` and `socat`, from the system's packages: Claude
+  Code's sandbox needs them.
+- A GitHub account for this computer that **cannot write to the project**. Do
+  not use the Operator's account: the helper refuses an account that can write.
+
+**Check:** in a new terminal of the helper's login, `git --version`, `gh
+--version`, `uv --version` and `claude --version` each print a version (git's
+2.31 or later).
+
+In the commands below, replace `Kim` with the helper's name (letters, digits, `-`
+and `_`, but not `any` or `lead`) and `kim-helper` with its GitHub account. Do
+steps 1 to 6 in one terminal: step 1 sets `GH_CONFIG_DIR` for that terminal
+only.
+
+## 1. Sign this computer in to its own GitHub account
+
+Keep the helper's GitHub sign-in apart from any other one on this computer: in
+a folder of its own, with its token in a file there that only you can read, not
+in the system's keychain:
+
+```sh
+export GH_CONFIG_DIR="$HOME/.config/gh-helper"
+gh auth login --hostname github.com --web --git-protocol https --insecure-storage --scopes workflow
+gh api user --jq .login
+```
+
+- If it first asks whether to authenticate Git with your GitHub credentials,
+  type `n` and Enter: Enter alone means yes, and that would change git's
+  sign-in for every folder on this computer. Step 2 sets it for the helper's
+  folder only. If it does not ask, go on.
+- It shows a one-time code. Copy it and press Enter. Your usual browser may
+  open, signed in as you: close that tab. Open `https://github.com/login/device`
+  in a private window, sign in as `kim-helper` there, enter the code, and
+  follow the page's buttons to **Authorize**. On a computer with no browser,
+  open that page on another device.
+- `workflow` lets the helper push branches whose commits change the project's
+  GitHub workflows, as `develop`'s often do. GitHub refuses those otherwise.
+
+**Check:** the last line prints `kim-helper`, and `gh auth status` says it is
+logged in as `kim-helper` with the path of a `hosts.yml` in
+`.config/gh-helper`, and lists `workflow` among the token scopes.
+
+Signed in as the wrong account? Delete the sign-in kept in the helper's folder
+(no other sign-in is kept there), and do this step again:
+
+```sh
+rm "$HOME/.config/gh-helper/hosts.yml"
+```
+
+Not `gh auth logout`: it may also remove that account's sign-in from the
+system's keychain, which your own `gh` uses. Logging in again without deleting
+only adds a second account here, and the helper could switch to the wrong one.
+
+## 2. Fork the project and install it
+
+```sh
+gh repo fork DingyuZhou/TigerHarness --clone
+cd TigerHarness
+git remote -v
+git fetch upstream
+git switch -C develop upstream/develop
+uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
+```
+
+The helper's commands are on `develop`, not on `main`. The helper runs the
+program the last line installs from the project, not the code in this folder:
+a session can change the folder, so setup refuses a program installed from it.
+To update later, stop the loop (**To stop**, at the end), run the last three
+lines again, then step 3's command again (in a terminal where step 1's
+`export` line ran): a newer version may change what setup writes. If uv says the folder it puts programs in is not on your PATH, run
+`uv tool update-shell` and open a new terminal.
+
+**Check:** `git remote -v` shows `origin` as your fork and `upstream` as
+`DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup`.
+
+Then set this folder's git sign-in and name to the helper's own. The email is
+the address GitHub keeps for the account, so that no name of yours, nor of your
+computer, ends up in the public history:
+
+```sh
+git config --replace-all credential.https://github.com.helper ''
+git config --add credential.https://github.com.helper '!GH_CONFIG_DIR="$HOME/.config/gh-helper" gh auth git-credential'
+git config user.name kim-helper
+git config user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+```
+
+And tell Claude Code which GitHub sign-in to use in this folder:
+
+```sh
+mkdir -p .claude
+test -e .claude/settings.local.json || printf '{"env": {"GH_CONFIG_DIR": "%s"}}\n' "$HOME/.config/gh-helper" > .claude/settings.local.json
+cat .claude/settings.local.json
+```
+
+If the file existed already, add `"GH_CONFIG_DIR"` with that path to its `"env"`
+yourself, and keep the rest. The file stays on this computer: git ignores it.
+
+**Check:** `git config user.email` prints `<number>+kim-helper@users.noreply.github.com`,
+with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
+
+## 3. Write the trust file
+
+```sh
+tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust DingyuZhou
+```
+
+It shows the account this computer acts as, and the accounts whose orders count,
+then asks two questions. To the first, type `y` only if this computer login is
+the helper's alone: no person's own work, GitHub sign-in, passwords or company
+files are on it. Without that `y`, the helper will not wait for work. To the
+second, type `y` if the accounts are right: it writes the trust file,
+and Claude Code's sandbox into this folder's `.claude/settings.local.json`. It
+asks only in a terminal, so a Claude Code session cannot answer for you. It also finds the helper's fork of the project,
+where its pushes may go. Add `--private-word WORD` for each word that must
+never appear in a post or a push, such as a client's name. Add
+`--private-word "$HOME"` too: a full path in a pull request would show your
+login on this computer. A private word matches inside longer words, case
+ignored, so give your full name or surname only if it is not short or common
+(`ken` is in `token`). Leave out any part of the helper's name, its account or
+`DingyuZhou/TigerHarness`. To take a word back, delete it from `private_words`
+in `~/.config/tigerharness/helper.json`, then check, in the `TigerHarness`
+folder, that `tigerharness helper schedule` still reads the file:
+while it cannot, every push is refused. Add `--five-hour 40 --weekly 70` to
+set the helper's usage lines (**Usage lines**, below) at other than 50 and 60.
+
+**Check:** it prints `Written:` and the path of `.claude/settings.local.json`,
+then `Written:` and a path in `~/.config/tigerharness/`. If it notes another
+login's home folder, step 4 closes it. If it notes settings that weaken the
+sandbox, the helper still works: they weaken the second layer.
+If it says the account can write to the project,
+start over, whichever account it names: the sign-in, the fork and the clone's
+email may all have come from it. Close every private window, then, in a new
+terminal, `cd` to the folder you ran step 2 from, and:
+
+```sh
+rm "$HOME/.config/gh-helper/hosts.yml"
+mv TigerHarness "TigerHarness-old-$(date +%s)"
+```
+
+Then do steps 1 to 3 again with a helper account that has no rights to the
+project. If it named your own account although step 1's check printed
+`kim-helper`, the terminal had likely lost step 1's `export` line, and
+`kim-helper` may be fine.
+
+## 4. Close the other logins' home folders
+
+A session misled by text it reads could read what another login keeps, when
+that login's home folder is open to the helper's login: on a Mac, home folders
+are open to other logins unless someone closed them. The helper's login is the
+wall only once they are closed
+([rule 9](adr/0015-several-computers-through-github.md#rules-each-with-a-test-that-fails-without-it)).
+Step 3 printed a line like this for each one open:
+
+```text
+Note: /Users/sam is another login's home folder, open to this login: a session here could read what it keeps. Close it, as that login: chmod 700 /Users/sam
+```
+
+For each login it names:
+
+1. Sign in as that login: on the computer's login window, or in a terminal
+   with `su - sam` and that login's password.
+2. Run the `chmod 700 ...` line setup printed for it, as it is.
+3. Sign out of that login (`exit`, for `su`).
+
+Nobody knows that login's password (an administrator's login on a company
+Mac, say)? An administrator can run the same line with `sudo` in front.
+
+That login works as before; only other logins can no longer look in its home
+folder (its `Public` folder too). Then, back in the terminal of step 1, run
+step 3's command again, and answer its questions as before. Do this until it
+prints no such line.
+
+**Check:** step 3's command prints no line that says `another login's home
+folder`.
+
+## 5. Guard every push
+
+```sh
+tigerharness helper hook
+```
+
+**Check:** it prints `Written: .git/hooks/pre-push`. From now on, git refuses a
+push from this folder that holds a token or a private word, or that goes
+anywhere but a `helper/...` branch of the helper's fork. If it says
+`core.hooksPath is set`, git runs hooks from another folder: do what the message
+says, and add that line to the pre-push hook there by hand.
+
+## 6. Choose when to look for work (optional)
+
+By default the helper looks every 10 minutes, at any hour. To change that:
+
+```sh
+tigerharness helper schedule --every 15
+```
+
+To look only in some hours, add `--hours "22:00-24:00"`, once for each window.
+The hours are this computer's local time, and a window may name days, such as
+`"fri,sat 03:00-05:00"`. `--any-time` removes the windows. Leave the hours off
+until step 8's check has passed, or that check waits for them.
+
+**Check:** `tigerharness helper schedule` shows what you chose.
+
+## 7. Tell the lead about this helper
+
+Send the Operator the helper's name and its GitHub account. They run this once,
+on the lead's computer, in the team's folder, and answer `y`:
+
+```sh
+tigerharness helpers add Kim --account kim-helper
+```
+
+The first time, it also needs `--repo DingyuZhou/TigerHarness`.
+
+**Check:** `tigerharness helpers list` on the lead's computer shows `Kim`.
+
+## 8. Start the loop
+
+In the `TigerHarness` folder itself, not in a folder under it (the sandbox
+comes from that folder's settings):
+
+```sh
+tigerharness helper start --permission-mode auto
+```
+
+It starts Claude Code with the options you give it, and beside it a reader
+that keeps the helper's plan usage read (**Usage lines**, below). Start the
+helper this way, not with `claude` alone: without the reader, the helper takes
+no work order. If Claude Code asks whether to trust this folder, say yes. Auto
+mode lets the session work without asking you at each step. If Claude Code
+says auto mode is not available, start it without the option
+(`tigerharness helper start`): the session then asks you before steps it may
+not take alone. Then say: **start the helper loop**. The session runs the repository's `helper-loop` skill. While it waits,
+it costs no tokens, and its last line says `Waiting for work orders.`
+
+Leave the terminal open and the computer on and awake while it should look for
+work: a computer that sleeps makes no looks. On a Mac, `caffeinate -i` in
+another terminal keeps it awake while that runs, but a closed lid still sleeps.
+On Linux, turn automatic suspend off in the power settings.
+
+**Check:** the Operator opens an issue in the project with this text, and
+nothing else in it:
+
+```text
+<!-- tigerharness:work-order v1 helper=Kim -->
+Say hello in a comment on this issue, then return this order with a reason.
+<!-- /tigerharness:work-order -->
+```
+
+Within the time between two looks (and inside the helper's hours), a `taken`
+comment from `kim-helper` appears on the issue, then a hello, then the order
+comes back with a reason. Close the issue afterwards. An order the helper took
+before and has not finished comes first; then orders with the label `P0`, then
+`P1`, `P2` (the default) and `P3`.
+
+## Usage lines
+
+The helper spends its own Claude plan, which may serve other work too. So it
+takes no new work order once the plan is used to a **usage line**: 50% of the
+5-hour limit, or 60% of the weekly limit, unless you set others.
+
+- **How it knows.** `tigerharness helper start` reads the plan's usage every
+  few minutes, the same way the lead's team reads its own (`tigerharness
+  journal usage`), at no cost in tokens. The session cannot read it itself:
+  its sandbox reaches neither Anthropic nor Claude Code's sign-in.
+- **At or past a line**, the helper takes no new order, and looks again once
+  that limit resets. An order in hand stops at a safe point: the work finishes
+  the git step it is on, pushes only whole commits and stops, never in the
+  middle of a git step. The order stays taken, and the helper continues it
+  once it is below its lines again.
+- **The roll call** (an issue the lead keeps for it, when there is one) shows
+  the helper's line as `paused at its usage line until <date and time, UTC>`.
+- **No reading** of the plan in the last hour (the helper was started with
+  `claude` alone, Claude Code does not answer, or a setup from before this
+  version keeps the sandbox from the reading: run step 3's command again) is a
+  pause too, never a pass: the lines keep the plan for its other work, and a
+  work order can wait. The roll call then says `paused: its plan usage cannot
+  be read`, and the session tells you once.
+- **See and change them**, in a terminal in the `TigerHarness` folder:
+
+  ```sh
+  tigerharness helper usage
+  tigerharness helper usage --five-hour 40 --weekly 70
+  ```
+
+  The first shows the lines, the last reading, why one failed, and whether the
+  helper is paused. The second sets the lines (from 1 to 100); a session cannot,
+  since the sandbox keeps it from the trust file. A wait running then keeps its
+  old lines until it starts again.
+- **A plan whose usage Claude Code cannot report** (`tigerharness helper
+  usage` says `claude shows no plan limits for this login`) keeps the helper
+  paused, whatever its lines: with extra usage on, Claude Code goes on past
+  the plan's limit, so nothing else would stop it. Tell the Operator: whether
+  such a helper may work without a reading is their call.
+- **The lead** does not read the roll call yet. A helper paused at its lines
+  sets off its messages as one that is away would: an order not taken after an
+  hour ("Is that computer on?"), and an order taken, then paused for more than
+  four hours (the helper "has been silent"). The roll call says why.
+
+## When something goes wrong
+
+- **It never takes the order.** The order must name the helper exactly
+  (`helper=Kim`), be written by an account the helper trusts (step 3), as an
+  issue or a comment, and be outside any code block. The helper must be inside
+  one of its `--hours`, and below its usage lines: `tigerharness helper usage`
+  says whether it is paused, and why.
+- **The sandbox refuses gh, git or a push** (`Operation not permitted`,
+  `Permission denied`, `Could not resolve host`, or a proxy named in the
+  error). Do not turn the sandbox off, or run the command outside it, to get
+  past it. Stop the loop (**To stop**) and send the Operator, for the lead: the
+  command that failed and the last lines it printed; every `Note:` line step
+  3's command prints when you run it again (in a terminal where step 1's
+  `export` line ran); and what these print, in the
+  `TigerHarness` folder: `command -v git gh uv claude`, `git --version`, `gh
+  --version`, `claude --version`, and `sw_vers` on a Mac (`uname -a` on Linux).
+- **Step 3 says the account can write to the project.** Start over, as step 3
+  says under its check.
+- **Step 3 says GitHub shows no fork.** The helper account has no fork of the
+  project named `TigerHarness`. If it has one by another name, rename that
+  fork on GitHub to `TigerHarness`, point this clone at it (`git remote
+  set-url origin https://github.com/kim-helper/TigerHarness.git`, with the
+  helper's login), and do step 3 again. Else, in the terminal of step 1, `cd`
+  to the folder you ran step 2 from, move the clone aside (`mv TigerHarness
+  "TigerHarness-old-$(date +%s)"`), and do steps 2 and 3 again.
+- **The wait says setup was not told that this login is the helper's
+  alone.** Give the helper a login of its own, do every step there, and answer
+  `y` to step 3's first question.
+- **The session says a command may not be written from here.** The sandbox
+  keeps the session from writing the trust file and git's hooks: run that
+  command yourself, in a terminal in the `TigerHarness` folder.
+- **On Linux, Claude Code does not start in the folder.** Its sandbox lacks
+  `bubblewrap` or `socat`: install them, and start it again.
+- **"No usable answer from GitHub".** GitHub or the network is away. The
+  helper waits and looks again, and never takes "no answer" for "no work".
+- **The session closed mid-order.** Start the loop again (step 8). The new
+  session continues the order from its branch.
+- **To stop.** End the Claude Code session; the reader `helper start` started
+  ends with it. An order it took stays taken. Start the loop again to continue
+  it, or ask the Operator to withdraw it.

@@ -11,7 +11,9 @@ computer's folders. From the next session started in the clone:
   programs it runs (and Claude Code opens some of its own files). It
   writes the clone, uv's cache (in the clone, also from a worktree), the
   helper's two lock files, its notes in ``working/`` and its temporary
-  folder. Its hosts are GitHub's and PyPI's;
+  folder. It reads, and never writes, the plan usage that ``helper
+  start`` keeps read beside the session (:mod:`.usage`). Its hosts are
+  GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone;
 - deny rules keep Bash commands, and the Edit and Write tools, which the
   sandbox does not bind, off the trust file, the program the hook runs
@@ -35,7 +37,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from . import github
+from . import github, usage
 from .github import SetupError
 
 #: The hosts a helper's commands reach: GitHub for git and gh, PyPI and
@@ -244,7 +246,8 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
     Edit and Write in the clone: it takes away the EnterWorktree tool.)"""
     reads = list(dict.fromkeys([
-        clone, trust.parent, gh, home / ".gitconfig",
+        clone, trust.parent, gh, usage.reading_folder(home),
+        home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
         *(home / ".local" / "share" / "uv" / name
@@ -280,7 +283,8 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
                  *(f"Edit(/{home}/.claude/{name})"
                    for name in files_in(home / ".claude")
                    if f".claude/{name}" not in HOME_KEPT),
-                 *(f"Edit(/{path}/**)" for path in installs)],
+                 *(f"Edit(/{path}/**)" for path in installs),
+                 f"Edit(/{usage.reading_folder(home)}/**)"],
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }
 
@@ -321,14 +325,16 @@ def _replace(path: Path, text: str) -> None:
 def write(clone: Path, trust: Path, data: dict[str, Any]) -> Path:
     """Write *data* (:func:`merged`) as the clone's settings file; make
     the lock files and the folder the sandbox lets a command write (they
-    must exist for it to) and uv's cache; and keep the files git must not commit out of
-    its sight."""
+    must exist for it to), the plan usage's folder (the same) and uv's
+    cache; and keep the files git must not commit out of its sight."""
     path = settings_path(clone)
     _replace(path, json.dumps(data, indent=2) + "\n")
     trust.parent.mkdir(parents=True, exist_ok=True)
     for name in LOCKS:
         (trust.parent / name).touch()
     (trust.parent / WORKING).mkdir(exist_ok=True)
+    usage.reading_folder(github.real_home()).mkdir(parents=True,
+                                                   exist_ok=True)
     (clone / UV_CACHE).mkdir(exist_ok=True)
     exclude = clone / ".git" / "info" / "exclude"
     had = exclude.read_text(encoding="utf-8") if exclude.exists() else ""

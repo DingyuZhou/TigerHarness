@@ -118,6 +118,14 @@ one computer are kept apart by a lock file there.
 5. Before it opens the pull request it checks that the order still stands.
 6. It waits again.
 
+The helper spends its own Claude plan, so it has **usage lines** (the
+Operator's: 50% of the 5-hour limit, 60% of the week). At or past one, or with
+no reading of the plan in the last hour, it takes no new order, and the order
+in hand stops at a safe point and is continued later. The reading is the
+lead's own way (`journal usage`), made by `tigerharness helper start` beside
+the session, since the sandbox keeps a session's commands from it
+([docs/add-a-computer.md](../add-a-computer.md#usage-lines)).
+
 **Asked directly**, the same session does the work on `helper/<short-name>` and opens
 a draft pull request early. No issue is needed. The lead treats it like any other.
 
@@ -333,14 +341,18 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      sub-agent's too, runs inside it, and none may run outside it. Such a command:
      - reads, of all the logins' home folders (`/Users` on a Mac, `/home`
        elsewhere), only the clone, `~/.config/tigerharness/`, the helper's own
-       GitHub CLI folder, git's settings (not its `credentials` file), and the
-       folders of git, gh, uv, uv's Pythons and tools, and the Python setup ran
-       on (Claude Code opens some of its own files too);
+       GitHub CLI folder, git's settings (not its `credentials` file), the
+       folder of the plan usage's last reading (`~/.local/state/tigerharness/`,
+       read only: a deny rule keeps Edit off it), and the folders of git, gh,
+       uv, uv's Pythons and tools, and the Python setup ran on (Claude Code
+       opens some of its own files too). The reading is made outside the
+       sandbox, by the reader `tigerharness helper start` starts before it
+       becomes Claude Code: inside, Claude Code's own sign-in cannot be read;
      - writes the clone but for what the deny rules below keep, its temporary
        folder, the two lock files and the notes in `working/`, never the trust
-       file. uv's cache is in the clone (`.uv-cache`), and may be written also
-       from a worktree a session moved into: one in the home folder is shared
-       with programs that run outside the sandbox;
+       file nor the reading. uv's cache is in the clone (`.uv-cache`), and may
+       be written also from a worktree a session moved into: one in the home
+       folder is shared with programs that run outside the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
        another host for Claude Code's checks to allow; only the login's own
        settings can forbid that (`sandbox.network.strictAllowlist`). On a Mac
