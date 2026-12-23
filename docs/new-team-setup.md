@@ -290,7 +290,10 @@ switch would override it, or that cannot be checked, `journal due` exits
 inside the unit ([drive-timer.md](drive-timer.md#billing-guard)).
 
 **The usage line.** When the Claude plan's 5-hour or weekly limit is 75%
-used, drives pause, and go on by themselves after the reset.
+used, drives pause, and go on by themselves after the reset. If Claude
+Code cannot say how far the plan is used, drives do not pause: one Slack
+line says so (in the log channel, else as a DM), and
+`uv run tigerharness drive-timer status` says why.
 `uv run tigerharness journal usage --five-hour N --weekly N`, in the team
 root, sets this team's own lines (either alone works too);
 `uv run tigerharness drive-timer usage N` changes the line for every team
