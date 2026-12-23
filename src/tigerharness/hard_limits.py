@@ -254,7 +254,10 @@ know for ``claude`` (a variable, an alias, a function, a renamed copy,
 ``npx``, ``node .../cli.js``, ``$(command -v claude)``), through words the
 shell works out (``claude $X``, ``claude {ultrareview,1}``, ``claude
 "$@"``, ``xargs claude`` fed the words), through a prompt on its standard
-input (``echo /ultrareview | claude -p``, a heredoc, a here-string), or
+input (``echo /ultrareview | claude -p``, a heredoc, a here-string) or an
+SDK host's request there (``claude -p --input-format stream-json`` fed an
+``ultrareview_launch`` control request: it starts the cloud review with
+no billing confirmation; measured, in a box, up to its first request), or
 through a string a program runs through a shell of its own (``script
 -c``, ``watch``); and the rest of Claude Code's own features (a
 self-hosted runner, a background session, Remote Control): this guard
@@ -2711,7 +2714,7 @@ _CLOUD_CLAUDE = (
     "they run in "
     "Anthropic's cloud on the Operator's account, outside this computer's "
     "checks, and bill it or post on GitHub as them. The Operator starts "
-    "one in a session of their own")
+    "one by typing /code-review ultra in their own Claude Code session")
 _ENV_SPLIT_UNKNOWN = (
     "env -S with a ${...} or a sequence env refuses: this guard cannot "
     "read what it runs: write the command out")
