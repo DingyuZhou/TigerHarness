@@ -41,7 +41,8 @@ Decisions:
 - ``deny`` for Claude Code's own command started for work in
   Anthropic's cloud: its cloud review (``claude ultrareview``, or a
   prompt with a line that starts with ``/ultrareview``, or with
-  ``/code-review`` and has ``ultra`` after it) and its cloud sessions
+  ``/code-review`` or its other name ``/review`` and has ``ultra`` after
+  it) and its cloud sessions
   (``--cloud``, its older name ``--remote``, ``--environment``, its older
   name ``--pool``, ``--teleport``). Its command is ``claude`` by any path,
   the Nix package's ``.claude-wrapped``, or one of its versions as Claude
@@ -2705,8 +2706,9 @@ _OPEN_QUOTE = ("this command line leaves a quote or a `$(` open, or one "
 #: Why Claude Code's cloud work is refused (:func:`_cloud_claude`).
 _CLOUD_CLAUDE = (
     "Claude Code's cloud review and cloud sessions (claude ultrareview, "
-    "--cloud, --remote, --environment, --pool, --teleport, or a /ultrareview or "
-    "/code-review ultra prompt) are not available to agents: they run in "
+    "--cloud, --remote, --environment, --pool, --teleport, or a /ultrareview, "
+    "/code-review ultra or /review ultra prompt) are not available to agents: "
+    "they run in "
     "Anthropic's cloud on the Operator's account, outside this computer's "
     "checks, and bill it or post on GitHub as them. The Operator starts "
     "one in a session of their own")
@@ -3587,7 +3589,8 @@ def _other_readings(
     "$@"; }; f push ...``). And each later word that is git (``git-<sub>``
     too), Claude Code (:func:`_is_claude`) or a shell may start a command:
     a wrapper this guard does not know (``strace``, ``find -exec``) runs
-    it. A whole array (``"${a[@]}"``)
+    it; after git's own name, a Claude Code word only (``git bisect run
+    claude ...``). A whole array (``"${a[@]}"``)
     runs each list of words the line gives it, with the rest. A name that
     reads a positional parameter marks the line for :func:`_given`."""
     substituted, k = _worked_out_names(lead, command)
@@ -3627,11 +3630,13 @@ def _other_readings(
     if command and command[0] in state["functions"]:
         others.append([_MAYBE_GIT, *command[1:]])
     later: list[list[str]] = []
-    if command and not _is_git(command[0]):
+    if command:  # (git's own words are read by its readings, not here)
+        git_led = _is_git(command[0])
         later = list(itertools.islice(
             (command[j:] for j in range(1, len(command))
-             if _is_git(command[j]) or _is_claude(command[j])
-            or os.path.basename(command[j]) in _SHELLS),
+             if _is_claude(command[j]) or not git_led and (
+                 _is_git(command[j])
+                 or os.path.basename(command[j]) in _SHELLS)),
             max(0, _MAX_READINGS + 1 - len(others))))
     return None, others, later
 
@@ -3773,23 +3778,29 @@ def _prompt_lines(text: str) -> list[list[str]]:
             for line in text.splitlines()]
 
 
+#: Claude Code's slash command for its reviews, by both its names
+#: (:func:`_cloud_prompt`): ``/review ultra`` started its cloud review too.
+_REVIEW_COMMANDS = (["/code-review"], ["/review"])
+
+
 def _cloud_prompt(words: list[str]) -> bool:
     """Whether *words* (``claude``'s, after its name) give a prompt for
     Claude Code's cloud review: a line of one of them whose first word
     (:func:`_prompt_lines`) is ``/ultrareview``, or is ``/code-review``
-    with ``ultra`` after it: on that line, a later line of that word, or
-    a word after it up to an option (a word that starts with ``-``,
-    whose value may say anything); marks before the first word do not
-    count (``(/ultrareview)``). A slash command later in a line (``'what
-    does /ultrareview cost?'``) is let through: Claude Code 2.1.346's
-    ``claude -p`` stopped even one at the prompt's start, at the billing
-    confirmation it cannot show."""
+    or its other name ``/review``, with ``ultra`` after it: on that line,
+    a later line of that word, or a word after it up to an option (a word
+    that starts with ``-``, whose value may say anything); marks before
+    the first word do not count (``(/ultrareview)``). A slash command
+    later in a line (``'what does /ultrareview cost?'``) is let through:
+    Claude Code 2.1.346 runs one only when its ``/`` is the prompt's first
+    character (measured: a word, or even a blank, before it gave a plain
+    turn); a later line's start, and blanks first, still count here."""
     ahead = False  # "ultra" in the words after this one, up to an option
     for word in reversed(words):
         rest = ahead  # "ultra" after the line read: in this word or ahead
         for tokens in reversed(_prompt_lines(word)):
             first = tokens[:1]
-            if first == ["/ultrareview"] or first == ["/code-review"] and (
+            if first == ["/ultrareview"] or first in _REVIEW_COMMANDS and (
                     rest or "ultra" in tokens[1:]):
                 return True
             rest = rest or "ultra" in tokens

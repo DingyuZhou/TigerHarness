@@ -349,6 +349,15 @@ def test_privilege(command: str, denied: bool, on_branch) -> None:
      False),
     ("claude -p '/code-review medium x' --append-system-prompt 'never ultra'",
      False),
+    # Attack 2: /review is /code-review's other name (it reached the cloud
+    # review's quota check, measured); git's own runners start a command.
+    ("claude -p '/review ultra 12'", True),
+    ("claude -p '/review high'", False),
+    ("git bisect run claude ultrareview 12 --post --trust-workspace", True),
+    ("git submodule foreach claude ultrareview", True),
+    ("git log --grep claude", False),
+    ("git add claude/x.py", False),
+    ("/h/x/２.１.３ ultrareview", False),
     # Kept refused: after `--` and with --help (not measured; a refusal
     # costs only the call).
     ("claude mcp add s -- npx srv --remote https://example.invalid", True),
