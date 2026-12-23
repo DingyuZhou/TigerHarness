@@ -90,7 +90,8 @@ same session, where `wait` offers it only once the old process is gone
    the order again, notes on this computer that this session works on it,
    and starts `TH helper watch <n>`: a small process of its own that
    answers the lead when it asks whether this helper is still there, as
-   long as the work moves (ADR 0016). It needs nothing from you.
+   long as the work moves, or while this helper is paused at its usage line
+   (ADR 0016). It needs nothing from you.
    - If it refuses (exit 1), tell the Operator in a line, and go back to
      step 1 with this issue skipped: taking it again and again would only
      spend tokens.
@@ -117,8 +118,10 @@ same session, where `wait` offers it only once the old process is gone
      Tell the Operator in a line.
    - It answered "Paused at the usage line.": do not take its word, run
      `TH helper check <n>` yourself.
-     - Exit 4 (it says **Paused**): the order stays taken. Return nothing
-       and tell nobody (the roll call shows the pause); go on with step 6.
+     - Exit 4 (it says **Paused**): the order stays taken, and `check`
+       started its watcher again: through the pause it tells the lead that
+       this helper is paused. Return nothing and tell nobody (the roll call
+       shows the pause); go on with step 6.
        Once the helper is below its lines, the wait offers this order back
        to this session, to continue.
      - Exit 0 (the order stands, and the helper is below its lines now: a

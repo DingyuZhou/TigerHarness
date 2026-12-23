@@ -3293,6 +3293,54 @@ class TestAnswer:
         assert not any(x.startswith(("POST", "PATCH"))
                        for x in fake.calls[calls:])
 
+    def paused(self, c, paused=True):
+        """The lease ``check`` leaves when it says the helper is paused."""
+        helper.write_lease(helper.lease_path(c.working, 4), {
+            "issue": 4, "take": 1, "pid": 1, "session": "s-1",
+            "paused": paused})
+
+    @staticmethod
+    def at_line() -> usage.Hold:
+        return usage.Hold((usage_guard.Limit("5-hour", 55.0, WATCH_AT + 3600),),
+                          (("5-hour", 50), ("weekly", 60)), WATCH_AT + 3600)
+
+    @pytest.mark.parametrize("paused", [True, False])
+    def test_a_paused_order_answers_as_paused_whatever_moved(
+            self, fake, cfg, tmp_path, monkeypatch, paused):
+        """An order its session paused at the usage lines (``check``, exit
+        4) answers each ping that the helper is paused, and until when,
+        though nothing moved: the order stays with it, as the session was
+        told. One not paused yet answers by what moved, as before."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        self.paused(c, paused)
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: self.at_line())
+        pings, known = {}, set()
+        assert self.look(c, pings, known, 0, WATCH_AT)
+        assert self.answers(fake) == ([
+            f"{numbered_mark(ANSWER_HEAD, 'Sai', 1)}\nHelper Sai is paused "
+            f"at its usage line until {usage._utc(WATCH_AT + 3600)}: the order "
+            f"stays taken, and its work goes on then."] if paused else [])
+        calls = len(fake.calls)
+        assert self.look(c, pings, known, 0, WATCH_AT + 300)
+        assert not any(x.startswith(("POST", "PATCH"))
+                       for x in fake.calls[calls:])
+
+    @pytest.mark.parametrize("held", ["below", "unread"])
+    def test_a_paused_order_below_its_lines_or_unread_says_nothing(
+            self, fake, cfg, tmp_path, monkeypatch, held):
+        """What moves then is the session's other work, never the order's.
+        Below the lines the wait gives the order back; with no reading (the
+        session and its reader gone, say) it is silence, as for a session
+        gone: the order goes on to the next helper."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        self.paused(c)
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: (
+            None if held == "below" else usage.Hold()))
+        pings, known = {}, set()
+        assert self.look(c, pings, known, 0, WATCH_AT)
+        assert self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert self.answers(fake) == []
+
     def test_each_new_ping_edits_the_one_answer(self, fake, cfg, tmp_path):
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         pings, known = {}, set()
@@ -3765,6 +3813,27 @@ class TestWorkMoved:
                  (WATCH_AT + 9, WATCH_AT + 9))
         assert helper.moved_at(working, 4, claude) == (WATCH_AT + 9, True)
 
+    def test_paused_its_sessions_record_is_not_its_work(self, tmp_path):
+        """Paused at the usage lines, its session waits and does other
+        things: only the order's worktree counts, so the watcher of a pause
+        longer than a day ends, and the order goes on to the next helper."""
+        working, checkout = tmp_path / "working", tmp_path / "co"
+        tree = worktree(checkout, "agent-a1", "helper/issue-4")
+        (tree / "f").write_text("x")
+        os.utime(tree / "f", (WATCH_AT + 5, WATCH_AT + 5))
+        claude = tmp_path / "claude"
+        (claude / "projects" / "p").mkdir(parents=True)
+        (claude / "projects" / "p" / "s-1.jsonl").write_text("{}")
+        os.utime(claude / "projects" / "p" / "s-1.jsonl",
+                 (WATCH_AT + 9, WATCH_AT + 9))
+        lease = {"issue": 4, "take": 1, "session": "s-1",
+                 "checkout": str(checkout), "paused": True}
+        helper.write_lease(helper.lease_path(working, 4), lease)
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 5, True)
+        helper.write_lease(helper.lease_path(working, 4),
+                           {**lease, "paused": False})
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 9, True)
+
     def test_the_newest_of_the_worktrees_on_its_branch(self, tmp_path):
         """A session that continues an order may make a worktree of its
         own while the one that ended still holds the branch."""
@@ -3913,6 +3982,19 @@ class TestStartWatch:
         assert run(fake, cfg_path, "check", "4")[0] == 0
         assert spawned == [self.argv(cfg_path, 4)] and not stop.exists()
 
+    def test_check_at_the_usage_lines_starts_one_too(self, fake, cfg_path,
+                                                     spawned, monkeypatch):
+        """The skill stops the watcher when the sub-agent says it paused,
+        then runs ``check``: the watcher starts again, to tell the lead
+        that the helper is paused."""
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4")
+        spawned.clear()
+        helper.watch_file(cfg_path.parent / "working", 4, "stop").touch()
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: usage.Hold())
+        assert run(fake, cfg_path, "check", "4")[0] == usage.PAUSED
+        assert spawned == [self.argv(cfg_path, 4)]
+
     def test_a_stop_not_yet_seen_is_taken_back(self, fake, cfg, tmp_path):
         """A watcher asked to end, that has not yet seen it, goes on: the
         new order is watched at once, and no second starts."""
@@ -4015,6 +4097,18 @@ class TestStopWatch:
                     now=clock.wall, session="s-1")
         assert sorted(p.name for p in working.glob("*.stop")) == [
             "watch-4.stop"]
+
+    def test_a_wait_leaves_the_watcher_of_an_order_it_paused(self,
+                                                             tmp_path):
+        """That one tells the lead that the helper is paused, while it is
+        (``check`` noted the pause in the lease)."""
+        working = tmp_path / "working"
+        for number, paused in ((4, True), (5, False)):
+            helper.write_lease(helper.lease_path(working, number), {
+                "issue": number, "session": "s-1", "paused": paused})
+        helper.stop_own_watchers(working, "s-1")
+        assert sorted(p.name for p in working.glob("*.stop")) == [
+            "watch-5.stop"]
 
     def test_the_wait_command_names_its_session(self, fake, cfg_path):
         working = cfg_path.parent / "working"

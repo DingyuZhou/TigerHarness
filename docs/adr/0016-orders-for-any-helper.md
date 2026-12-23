@@ -1,6 +1,6 @@
 # ADR 0016 — Orders for any helper: the lead chooses
 
-- Status: proposed; amends [ADR 0015](0015-several-computers-through-github.md)
+- Status: accepted; amends [ADR 0015](0015-several-computers-through-github.md)
 - Date: 2026-12-17
 - Deciders: Operator (direction, 2026-12-17: an order any free helper can do, the lead
   doing it itself when no helper can; after five reviews of a first draft, "the lead
@@ -56,6 +56,8 @@ held, the most urgent first and the older first among equals:
    - named in no unfinished order, by anyone trusted;
    - not tried for this task before;
    - not withdrawn for going quiet in the last day;
+   - not paused at its usage lines (ADR 0015), as its line in the roll call says:
+     it takes no order then;
    - seen in the roll call today or yesterday, with a line of `here v2` (a helper
      that runs the watcher below).
 
@@ -143,8 +145,8 @@ held, the most urgent first and the older first among equals:
 - **The answer:** on the helper, `tigerharness helper watch <issue>` runs as a small
   process of its own, outside Claude Code, so no cap on background commands ends it.
   Every `take` of the order starts it, a continued one included, and so does `helper
-  check` when none runs, so a watcher that crashed comes back while the work goes
-  on. A second watcher for the same issue does not start. Every five minutes it reads the issue. To a ping
+  check` when none runs (at the usage lines too), so a watcher that crashed comes
+  back while the work goes on. A second watcher for the same issue does not start. Every five minutes it reads the issue. To a ping
   from a trusted account that names this helper, it answers in one comment of its
   own, edited likewise, holding `<!-- tigerharness:answer v1 helper=<name> n=<k> -->`,
   but **only when the work moved after it first saw that ping**:
@@ -152,7 +154,19 @@ held, the most urgent first and the older first among equals:
     Claude Code's files of the session the order's lease names (the session that
     works it now, its sub-agents included). When it cannot find that record, it says
     so once and watches the worktree alone.
-  - A session stuck on a usage limit, or gone, moves nothing, and so gives no answer.
+  - A session stuck on Claude's own usage limit, or gone, moves nothing, and so
+    gives no answer.
+  - A helper paused at its own usage lines (ADR 0015) is not silent. Once its session
+    stopped the order's work at a safe point (`helper check` said so, exit 4, and
+    noted it in the order's lease), the watcher answers each ping that the helper is
+    paused, and until when, whether or not anything moved: the order stays with it,
+    and the work goes on once the helper is below its lines (its `wait` gives the
+    order back to the same session). What moves meanwhile is that session's other
+    work, so nothing else answers for such an order; nor does anything while the plan
+    usage cannot be read (no reading in the last hour: its session, and the reader
+    beside it, gone, say), and then the order goes on to the next helper. Nor does
+    the session's record count then as the work moving: a pause of more than a day
+    (at the weekly line, say) ends the watcher, and the order goes on.
   - Which `n` it answered, it reads from its own answer comment on GitHub, not from a
     note of its own: an edit whose answer was lost is answered again. When it starts,
     it counts only what moves from then on.
@@ -163,7 +177,8 @@ held, the most urgent first and the older first among equals:
     --stop`) once the order's sub-agent no longer runs: it returned, or the Operator
     stopped it to ask the session for something else. The session's record then
     moves for other work. And `helper wait` stops, when it starts, any watcher whose
-    lease names its own session, in case a stop was missed. So the skill runs the
+    lease names its own session, in case a stop was missed, but that of an order
+    the session paused at the usage lines (above). So the skill runs the
     order's sub-agent in the foreground, as it does today: no wait runs while it
     works.
 - **No answer:** once a working read has shown the ping, and a working read at least
@@ -225,7 +240,8 @@ held, the most urgent first and the older first among equals:
   one look.
 - **Each helper's comment:** each helper keeps one comment of its own there, holding
   `<!-- tigerharness:here v2 helper=<name> -->` and `waiting · <UTC day>` or
-  `on #<n> · <UTC day>`.
+  `on #<n> · <UTC day>`, or, at its usage lines (ADR 0015), `paused at its usage
+  line until <UTC time> · <UTC day>` (or that its usage cannot be read).
   - `helper wait` writes it once a day; `take` and `return` write it when they run.
   - It edits its one comment, which notifies nobody.
   - When the read of the roll call fails, it writes nothing, so it never makes a second
@@ -277,8 +293,9 @@ These come in addition to ADR 0015's rules.
    count.
 4. The lead picks only a listed helper that is inside its hours (in its own time
    zone), is named in no unfinished order, was not tried for this task, was not
-   withdrawn for going quiet in the last day, and was seen in the roll call today or
-   yesterday with a `here v2` line; while the roll call cannot be read, by its hours
+   withdrawn for going quiet in the last day, is not paused at its usage lines by its
+   line in the roll call, and was seen in the roll call today or yesterday with a
+   `here v2` line; while the roll call cannot be read, by its hours
    alone, among the helpers last seen with a `here v2` line. Within one check it names a helper at most once, counting the posts it noted.
 5. The lead notes each post before it posts. A post in doubt is posted again only
    after a read that worked does not show it, and nothing else is posted in that issue
@@ -298,7 +315,8 @@ These come in addition to ADR 0015's rules.
     reads by its id or is gone (then it is forgotten, and the next read can work).
 11. A helper answers only a ping from a trusted account that names it, in the issue of
     an order it holds, with an `n` its answer comment on GitHub does not show yet; and
-    only when the work moved after it first saw that ping.
+    only when the work moved after it first saw that ping, or, for an order its session
+    paused at the usage lines, while the helper is at them, to say that it is paused.
 12. The lead and the helper each keep at most one ping or answer comment per issue,
     and edit it.
 13. A waiting time under 30 minutes or over 1440 is refused.

@@ -420,6 +420,10 @@ def names_helper(text: str, helper: str) -> bool:
 ROLL_CALL = "<!-- tigerharness:roll-call v1 -->"
 HERE_HEAD = "<!-- tigerharness:here v2 helper="
 HERE_V1_HEAD = "<!-- tigerharness:here v1 helper="
+#: How a helper's line in the roll call starts while it is held at its
+#: usage lines (:meth:`.usage.Hold.roll_line`): the lead picks no such
+#: helper for an order for any helper (ADR 0016, rule 4).
+PAUSED_LINE = "paused"
 #: The lead's question in an order's issue, whether its helper is still
 #: there, and the helper's answer (ADR 0016): one comment each, edited
 #: with the next number, ``<head><helper> n=<k> -->``.

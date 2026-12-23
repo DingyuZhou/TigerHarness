@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tigerharness.helpers import choose, github, lead
+from tigerharness import usage_guard
+from tigerharness.helpers import choose, github, lead, usage
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Unknown, find_order, mark,
@@ -205,7 +206,7 @@ class TestPick:
     @pytest.mark.parametrize("why", [
         "not seen", "seen with here v1", "seen two days ago", "outside its "
         "hours", "on another order", "quiet in the last day",
-        "asked before"])
+        "asked before", "paused at its usage line", "paused, usage unread"])
     def test_rule_4_passes_over_a_helper(self, fake, path, root, task,
                                          tmp_path, why):
         if why == "not seen":
@@ -217,8 +218,14 @@ class TestPick:
             roll(fake, "Rukawa")
             roll(fake, "Sai", day="2026-12-15")
         else:
-            roll(fake, "Sai", line="on #7" if why == "on another order"
-                 else "waiting")
+            # The paused lines are the helper's own (step 5's roll call).
+            roll(fake, "Sai", line={
+                "on another order": "on #7",
+                "paused at its usage line": usage.Hold(
+                    (usage_guard.Limit("5-hour", 55.0, at(60)),),
+                    (("5-hour", 50),), at(60)).roll_line(),
+                "paused, usage unread": usage.Hold().roll_line(),
+            }.get(why, "waiting"))
             roll(fake, "Rukawa")
         if why == "outside its hours":  # noon UTC on a Thursday
             assert lead.main(["--config", str(path), "hours", "Sai", "--zone",

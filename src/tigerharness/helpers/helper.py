@@ -1265,13 +1265,15 @@ def check(ctx: Context, number: int,
                   f"#{number} or continued it (its note: {other}). Stop "
                   f"here, and open no pull request for it.", file=ctx.out)
             return REFUSED
+        if (ctx.working is not None
+                and lease_path(ctx.working, number).is_file()):
+            # When one stopped; at the usage lines too: it tells the lead
+            # that this helper is paused (ADR 0016).
+            start_watch(ctx, number)
         if held:
             print(usage.check_message(held, number), file=ctx.out)
             return PAUSED
         print(f"The order in issue #{number} stands.", file=ctx.out)
-        if (ctx.working is not None
-                and lease_path(ctx.working, number).is_file()):
-            start_watch(ctx, number)  # when one stopped
         return 0
     why = (" A newer order came after it was taken, or it was never taken."
            if st.state == "open" else "")
@@ -1351,7 +1353,9 @@ def stop_watch(working: Path, number: int) -> None:
 def stop_own_watchers(working: Path | None, session: str) -> None:
     """Ask every watcher whose lease names the session *session* to end: a
     wait starts only once that session's sub-agent no longer runs, and a
-    stop may have been missed (ADR 0016)."""
+    stop may have been missed (ADR 0016). Not one of an order that session
+    paused at the usage lines (``check``, exit :data:`PAUSED`): it tells
+    the lead that this helper is paused, while it is."""
     if working is None or not session:
         return
     for path in sorted(working.glob("issue-*.json")):
@@ -1360,7 +1364,8 @@ def stop_own_watchers(working: Path | None, session: str) -> None:
         except (OSError, ValueError, RecursionError):
             continue
         if (isinstance(data, dict) and data.get("session") == session
-                and type(data.get("issue")) is int):
+                and type(data.get("issue")) is int
+                and data.get("paused") is not True):
             stop_watch(working, data["issue"])
 
 
@@ -1434,7 +1439,10 @@ def moved_at(working: Path, number: int, claude: Path,
              now: float = float("inf")) -> tuple[float, bool]:
     """When the work on the order in issue *number* last moved, up to
     *now*: the newest change in a worktree on its branch, or in the record
-    of the session its lease names; and whether that record was found."""
+    of the session its lease names; and whether that record was found.
+    Not that record while the lease says the session paused at the usage
+    lines: it does other things then (``wait``), so a pause of more than
+    :data:`WATCH_IDLE_S` ends the watcher, and the order goes on."""
     try:
         lease = json.loads(lease_path(working, number).read_text(
             encoding="utf-8"))
@@ -1449,7 +1457,7 @@ def moved_at(working: Path, number: int, claude: Path,
         for tree in worktrees_on(Path(checkout), branch(number, take)):
             newest = max(newest, _newest(tree, now=now))
     record = session_record(claude, session)
-    for path in record:
+    for path in [] if lease.get("paused") is True else record:
         newest = max(newest, _newest(path, now=now))
     return newest, bool(record)
 
@@ -1458,7 +1466,12 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
             known: set[int], moved: float, now: float,
             secrets: tuple[str, ...]) -> bool:
     """One look at issue *number*: answer the lead's newest ping, once the
-    work moved after this watcher first saw it. False when the order no
+    work moved after this watcher first saw it. For an order its session
+    paused at the usage lines (the lease says so: ``check``, exit
+    :data:`PAUSED`), whatever moved, since that session does other things
+    now: while the helper is at its lines, that it is paused, and until
+    when; with no reading, or below them until the wait gives the order
+    back, nothing. False when the order no
     longer stands, or its pull request is ready: open and no draft (the
     lead pings until one has been). A comment seen before, by a trusted
     account or this helper's, that the list lacks makes the look fail
@@ -1504,10 +1517,21 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
     own = [(cid, n) for cid, n in own if n is not None]
     if not ping or ping in {n for _c, n in own}:
         return True
-    if moved <= pings.setdefault(ping, now):
+    seen_at = pings.setdefault(ping, now)
+    if ctx.working is not None and _paused(lease_path(ctx.working, number),
+                                           st.takes):
+        held = usage.hold(ctx.cfg, now)
+        if held is None or held.unread:
+            return True
+        line = (f"Helper {name} is paused at its usage line "
+                f"{held.until_text()}: the order stays taken, and its work "
+                f"goes on then.")
+    elif moved <= seen_at:
         return True
-    body = (f"{numbered_mark(ANSWER_HEAD, name, ping)}\nHelper {name} is "
-            f"still on it: its work moved after this question.")
+    else:
+        line = (f"Helper {name} is still on it: its work moved after this "
+                f"question.")
+    body = f"{numbered_mark(ANSWER_HEAD, name, ping)}\n{line}"
     hits = leaks(body, ctx.cfg.private_words, secrets)
     if hits:
         raise SetupError("not answered, it would leak: " + "; ".join(hits))
@@ -1546,7 +1570,8 @@ def watch(ctx: Context, number: int, claude: Path,
           sleep: Callable[[float], None] = time.sleep,
           log_to: Path | None = None) -> int:
     """Answer the lead's pings in issue *number* while this helper's order
-    there stands and its work moves (ADR 0016), reading the issue every
+    there stands and its work moves (ADR 0016), or while its session is
+    paused at the usage lines (:func:`_answer`), reading the issue every
     :data:`WATCH_S`. One runs per issue: a second ends at once. It ends when
     the order no longer stands, when its pull request is ready (open, no
     draft), when its issue has more comments than a helper reads, when nothing

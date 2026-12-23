@@ -35,9 +35,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .github import (
-    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
-    ROLL_CALL, Config, Gone, Refused, SetupError, TooLong, Unknown, has_line,
-    leaks,
+    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PAUSED_LINE,
+    PING_HEAD, ROLL_CALL, Config, Gone, Refused, SetupError, TooLong, Unknown,
+    has_line, leaks,
     mark, marked_names, numbered, numbered_mark, same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
@@ -210,16 +210,18 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
 
 def pick(ck: Check, data: dict[str, Any], task: dict[str, Any],
          roll: dict[str, dict] | None) -> Known | None:
-    """The first helper of the list that can take *task* now (rule 4). With
-    no roll call to read (*roll* None), by its hours alone, among the
-    helpers the last good read showed with a ``here v2`` line."""
+    """The first helper of the list that can take *task* now (rule 4): not
+    one its roll-call line says is paused at its usage lines, which takes
+    no order then. With no roll call to read (*roll* None), by its hours
+    alone, among the helpers the last good read showed with a ``here v2``
+    line."""
     quiet = data.get("quiet", {})
     for h in ck.cfg.helpers:
         if (any(same_name(h.name, t) for t in task["asked"])
                 or ck.now - _seconds(quiet.get(h.name, "1970-01-01T00:00:"
                                                        "00Z")) < QUIET_S
                 or not h.inside(ck.now) or _busy(data, h, roll)
-                or not _seen(data, h, roll, ck.now)):
+                or _paused(h, roll) or not _seen(data, h, roll, ck.now)):
             continue
         return h
     return None
@@ -242,6 +244,13 @@ def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
         rec = data["sent"].get(line[len("on #"):])
         return rec is None or not ("pull" in rec or rec.get("ready"))
     return False
+
+
+def _paused(h: Known, roll: dict | None) -> bool:
+    """Does *h*'s line in the roll call say it is held at its usage lines
+    (:data:`.github.PAUSED_LINE`)? Not known with no roll call to read."""
+    line = ((roll or {}).get(h.name) or {}).get("line", "")
+    return line.startswith(PAUSED_LINE)
 
 
 def _seen(data: dict[str, Any], h: Known, roll: dict | None,
@@ -606,7 +615,8 @@ def _ping(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     n = task.get("ping_n", 0) + 1
     body = (f"{numbered_mark(PING_HEAD, helper.name, n)}\nHelper "
             f"{helper.name}: still on this? An automatic question; the "
-            f"helper's watcher answers it while the work moves.")
+            f"helper's watcher answers it while the work moves, or while "
+            f"the helper is paused at its usage lines.")
     task["pending"] = {"kind": "ping", "n": n, "at": _stamp(ck.now)}
     write_state(ck.root, data)
     ck.go()

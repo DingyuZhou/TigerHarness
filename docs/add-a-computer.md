@@ -335,10 +335,14 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   paused, whatever its lines: with extra usage on, Claude Code goes on past
   the plan's limit, so nothing else would stop it. Tell the Operator: whether
   such a helper may work without a reading is their call.
-- **The lead** does not read the roll call yet. A helper paused at its lines
-  sets off its messages as one that is away would: an order not taken after an
-  hour ("Is that computer on?"), and an order taken, then paused for more than
-  four hours (the helper "has been silent"). The roll call says why.
+- **The lead** reads the roll call: it gives no order for any helper (ADR 0016)
+  to a helper paused at its lines. While a paused helper holds such an order,
+  its watcher answers the lead's "still there?" that it is paused, and until
+  when, so the order stays with it; after a day of pause (the weekly line, say)
+  it goes on to another helper. An order the Operator named for this helper
+  sets off the lead's messages as one that is away would: not taken after an
+  hour ("Is that computer on?"), or taken, then paused for more than four hours
+  (the helper "has been silent"). The roll call says why.
 
 ## When something goes wrong
 
