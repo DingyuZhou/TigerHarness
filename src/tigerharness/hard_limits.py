@@ -40,9 +40,14 @@ Decisions:
   ``--help``) prints git's usage and is no push.
 - ``deny`` for Claude Code's own command started for work in
   Anthropic's cloud: its cloud review (``claude ultrareview``, or a
-  prompt that holds ``/ultrareview``, or ``/code-review`` with ``ultra``
-  after it) and its cloud sessions (``--cloud``, its older
-  name ``--remote``, ``--environment``, ``--teleport``). That work runs
+  prompt with a line that starts with ``/ultrareview``, or with
+  ``/code-review`` and has ``ultra`` after it) and its cloud sessions
+  (``--cloud``, its older name ``--remote``, ``--environment``, its older
+  name ``--pool``, ``--teleport``). Its command is ``claude`` by any path,
+  the Nix package's ``.claude-wrapped``, or one of its versions as Claude
+  Code installs them (``.../claude/versions/2.1.346``, ``./2.1.346``). A
+  word after ``--`` and ``--help`` count too: how Claude Code reads them
+  there was not measured, and the refusal costs only that call. That work runs
   outside this computer's checks on the Operator's account, bills it,
   and with ``--post`` writes on GitHub as them; Claude Code's own rule is
   that a person starts it. Measured on Claude Code 2.1.346 with a fake
@@ -194,16 +199,18 @@ fetch push; do git $s ...``; a path that ends in a variable, such as
 guard does not read, on a line that names such a subcommand (``read O <<<
 'push ...'; git $O``; an option's value apart, ``git -C "$d"`` or
 ``--git-dir="$d"`` in a ``read`` loop); a substitution after it is read
-with and without its output (``git add `true` -A``). A ``git`` or shell word
-later among a command's words is read as the command it may start
-(``strace git ...``, ``find -exec``). A shell reading commands the guard
+with and without its output (``git add `true` -A``). A ``git``, ``claude``
+or shell word later among a command's words is read as the command it may
+start (``strace git ...``, ``find -exec``, ``systemd-run ... claude``;
+``echo git push origin main`` and ``echo claude ultrareview`` are refused
+too). A shell reading commands the guard
 cannot see (from a pipe, a moved stdin, a file descriptor's path as
 written on the line (one with a part ``fd``, ``stdin``, ``stdout`` or
 ``stderr``, or in ``/proc``), a ``BASH_ENV``, ``ENV``, ``--rcfile`` or
 ``--init-file`` written as one, ``<(...)``, or a heredoc or here-string
 a substitution prints into: ``... | bash``, ``bash -c bash <<EOF``,
 ``3<<EOF 0<&3``, ``bash ../dev/fd/3``) is refused on a line that names
-or spells git or ``sudo``, and so is a line with more readings than the guard
+or spells git, ``sudo`` or ``claude``, and so is a line with more readings than the guard
 follows, or one it
 takes more than 10 seconds (a backstop well inside Claude Code's hook
 timeout, past which Claude Code would run the call) or more memory than
@@ -217,16 +224,22 @@ what a program's output runs cannot be read.
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it. Out of its reach: a git alias; a script file, on
 any line (``bash x.sh``), and a script fed to a shell's input on a line
-that names neither git nor ``sudo`` (``bash < file``, ``cat x.sh |
+that names none of git, ``sudo`` and ``claude`` (``bash < file``, ``cat x.sh |
 bash``); ``source``; a program that runs
 a string through a shell of its own (``watch``, ``script -c``, ``ssh``,
 ``su -c``; a helper's ``ssh host "$@"`` too); ``sudo`` behind a wrapper
 the guard does not know (``strace sudo``, ``prlimit ... sudo``, ``find
 -exec sudo``), and git from a variable behind one (``find -exec $G
 push``); Claude Code's cloud work through a name this guard does not
-know for ``claude`` (a variable, an alias, a renamed copy, ``npx``), a
-prompt on its standard input (``echo /ultrareview | claude -p``) or a
-line it cannot read that names neither git nor ``sudo``; what ``xargs
+know for ``claude`` (a variable, an alias, a function, a renamed copy,
+``npx``, ``node .../cli.js``, ``$(command -v claude)``), through words the
+shell works out (``claude $X``, ``claude {ultrareview,1}``, ``claude
+"$@"``, ``xargs claude`` fed the words), through a prompt on its standard
+input (``echo /ultrareview | claude -p``, a heredoc, a here-string), or
+through a string a program runs through a shell of its own (``script
+-c``, ``watch``); and the rest of Claude Code's own features (a
+self-hosted runner, a background session, Remote Control): this guard
+knows only its cloud review and cloud sessions; what ``xargs
 -I{}`` puts in a shell's string (``sh -c "{}"``);
 positional parameters that are no command's name but hold
 git's own words (``f() { git $1; }; f 'push origin main'``, ``set -- push
@@ -1321,9 +1334,10 @@ _SETTERS = {"read", "mapfile", "readarray", "printf", "getopts", "wait",
 _PRIVILEGE = {"sudo", "doas", "run0", "pkexec"}
 #: Claude Code's words for work in Anthropic's cloud: its cloud review
 #: (``ultrareview``) and cloud sessions (``--cloud``, its older name
-#: ``--remote``, ``--environment``, ``--teleport``): :func:`_cloud_claude`.
+#: ``--remote``, ``--environment``, its older name ``--pool``,
+#: ``--teleport``): :func:`_cloud_claude`.
 _CLOUD_WORDS = frozenset({"ultrareview", "--cloud", "--remote",
-                          "--environment", "--teleport"})
+                          "--environment", "--pool", "--teleport"})
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 
 
@@ -2658,7 +2672,7 @@ _OPEN_QUOTE = ("this command line leaves a quote or a `$(` open, or one "
 #: Why Claude Code's cloud work is refused (:func:`_cloud_claude`).
 _CLOUD_CLAUDE = (
     "Claude Code's cloud review and cloud sessions (claude ultrareview, "
-    "--cloud, --remote, --environment, --teleport, or a /ultrareview or "
+    "--cloud, --remote, --environment, --pool, --teleport, or a /ultrareview or "
     "/code-review ultra prompt) are not available to agents: they run in "
     "Anthropic's cloud on the Operator's account, outside this computer's "
     "checks, and bill it or post on GitHub as them. The Operator starts "
@@ -2669,7 +2683,7 @@ _ENV_SPLIT_UNKNOWN = (
 _STDIN_SHELL = (
     "a shell on this line reads its commands from where this guard cannot "
     "read them (a pipe, a file, a moved stdin, another file descriptor, "
-    "or text a substitution prints into), and the line names git or sudo, "
+    "or text a substitution prints into), and the line names git, sudo or claude, "
     "or may spell one: "
     "give the shell its commands as `bash -c '...'` or a heredoc whose "
     "EOF is quoted")
@@ -2712,9 +2726,13 @@ _RUNNERS = frozenset({"git", *_PRIVILEGE, *_SHELLS, *_SETTERS, "let",
 #: ``[[``'s arithmetic tests: their operands are arithmetic, which may
 #: set a variable (``[[ 1 -eq HOME=1 ]]``).
 _ARITHMETIC_TESTS = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
-#: What a shell fed from a standard input this guard cannot see must not
-#: find named on its line (:data:`_STDIN_SHELL`).
+#: Git and the privilege commands: what a line must not name beside a
+#: value this guard cannot read (:func:`_set_unread`).
 _PUSH_OR_SUDO = frozenset({"git", *_PRIVILEGE})
+#: What a shell fed from a standard input this guard cannot see must not
+#: find named on its line (:data:`_STDIN_SHELL`): git, the privilege
+#: commands and ``claude`` (``echo 'claude ultrareview 12' | bash``).
+_STDIN_JUDGED = frozenset({*_PUSH_OR_SUDO, "claude"})
 _NAME_RUN = re.compile(r"[A-Za-z0-9_./+-]+")
 _VARIABLE = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
 #: The ``-`` or ``+`` of ``${NAME:-...}``, which is no part of the name after
@@ -3038,11 +3056,12 @@ def _computed_name(word: str) -> bool:
 
 def _may_hide_a_limit(command: str) -> bool:
     """Whether *command*, which the lexer cannot read, may hold something
-    this guard refuses: git or a privilege command, spelled through
-    quotes or backslashes, or a ``$'...'`` escape that may spell it."""
+    this guard refuses: git, a privilege command or ``claude``, spelled
+    through quotes or backslashes, or a ``$'...'`` escape that may spell
+    it."""
     plain = _plain(command).replace("$", "").replace("`", "")
     return bool(_ANSI_QUOTE.search(command)) or any(
-        name in plain for name in ("git", *_PRIVILEGE))
+        name in plain for name in ("git", *_PRIVILEGE, "claude"))
 
 
 def _violation(command: str, folders: _Folders, state: dict) -> str | None:
@@ -3533,8 +3552,9 @@ def _other_readings(
     command is refused, since no reading shows what runs. A function
     defined on the line may run ``git`` with its arguments (``f() { git
     "$@"; }; f push ...``). And each later word that is git (``git-<sub>``
-    too) or a shell may start a command: a wrapper this guard does not
-    know (``strace``, ``find -exec``) runs it. A whole array (``"${a[@]}"``)
+    too), Claude Code (:func:`_is_claude`) or a shell may start a command:
+    a wrapper this guard does not know (``strace``, ``find -exec``) runs
+    it. A whole array (``"${a[@]}"``)
     runs each list of words the line gives it, with the rest. A name that
     reads a positional parameter marks the line for :func:`_given`."""
     substituted, k = _worked_out_names(lead, command)
@@ -3577,7 +3597,8 @@ def _other_readings(
     if command and not _is_git(command[0]):
         later = list(itertools.islice(
             (command[j:] for j in range(1, len(command))
-             if _is_git(command[j]) or os.path.basename(command[j]) in _SHELLS),
+             if _is_git(command[j]) or _is_claude(command[j])
+            or os.path.basename(command[j]) in _SHELLS),
             max(0, _MAX_READINGS + 1 - len(others))))
     return None, others, later
 
@@ -3634,7 +3655,7 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         scripts, unseen = _shell_scripts(command[1:], fed, any(
             len(given) > _MAX_VALUES or any(map(_unseen_script, given))
             for given in startup))
-        if unseen and not later and _mentions(state["line"], _PUSH_OR_SUDO,
+        if unseen and not later and _mentions(state["line"], _STDIN_JUDGED,
                                               state):
             return _STDIN_SHELL, here, here
         try:
@@ -3685,21 +3706,62 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
 
 
 def _cloud_claude(command: list[str]) -> bool:
-    """Whether *command* starts Claude Code's command (``claude``, or one
-    of its versions where it installs them: ``.../claude/versions/<n>``)
+    """Whether *command* starts Claude Code's command (:func:`_is_claude`)
     for work in Anthropic's cloud: with a word of :data:`_CLOUD_WORDS`
-    (``--cloud=<id>`` too), or a prompt (any word: one or several) whose
-    words hold ``/ultrareview``, or ``/code-review`` with ``ultra`` after
-    it, in any case."""
-    if (os.path.basename(command[0]) != "claude"
-            and command[0].split("/")[-3:-1] != ["claude", "versions"]):
+    (``--cloud=<id>`` too), or a prompt for its cloud review
+    (:func:`_cloud_prompt`)."""
+    if not _is_claude(command[0]):
         return False
-    if any(w.partition("=")[0] in _CLOUD_WORDS for w in command[1:]):
-        return True
-    tokens = [t.lower() for word in command[1:] for t in word.split()]
-    return "/ultrareview" in tokens or (
-        "/code-review" in tokens
-        and "ultra" in tokens[tokens.index("/code-review") + 1:])
+    return any(w.partition("=")[0] in _CLOUD_WORDS
+               for w in command[1:]) or _cloud_prompt(command[1:])
+
+
+def _is_claude(word: str) -> bool:
+    """Whether *word*, as a command name, runs Claude Code: ``claude``,
+    the Nix package's ``.claude-wrapped``, or one of its versions as it
+    installs them (``.../claude/versions/<n>``, or a name of three or more
+    numbers between dots, such as ``./2.1.346`` in that folder), however
+    the path is spelled (``//``, ``/./``, ``..``)."""
+    path = os.path.normpath(word)
+    name = os.path.basename(path)
+    numbers = name.split(".")
+    return (name in ("claude", ".claude-wrapped")
+            or path.split("/")[-3:-1] == ["claude", "versions"]
+            or len(numbers) >= 3
+            and all(n.isascii() and n.isdigit() for n in numbers))
+
+
+def _prompt_lines(text: str) -> list[list[str]]:
+    """Each line of *text*, as its words in lower case: runs of letters,
+    digits, ``/`` and ``-`` (any other character ends one: ``ultra,``,
+    ``"ultra"`` and ``/code-review:ultra`` hold the word ``ultra``)."""
+    return ["".join(c if c.isalnum() or c in "/-" else " "
+                    for c in line.lower()).split()
+            for line in text.splitlines()]
+
+
+def _cloud_prompt(words: list[str]) -> bool:
+    """Whether *words* (``claude``'s, after its name) give a prompt for
+    Claude Code's cloud review: a line of one of them whose first word
+    (:func:`_prompt_lines`) is ``/ultrareview``, or is ``/code-review``
+    with ``ultra`` after it: on that line, a later line of that word, or
+    a word after it up to an option (a word that starts with ``-``,
+    whose value may say anything); marks before the first word do not
+    count (``(/ultrareview)``). A slash command later in a line (``'what
+    does /ultrareview cost?'``) is let through: Claude Code 2.1.346's
+    ``claude -p`` stopped even one at the prompt's start, at the billing
+    confirmation it cannot show."""
+    ahead = False  # "ultra" in the words after this one, up to an option
+    for word in reversed(words):
+        rest = ahead  # "ultra" after the line read: in this word or ahead
+        for tokens in reversed(_prompt_lines(word)):
+            first = tokens[:1]
+            if first == ["/ultrareview"] or first == ["/code-review"] and (
+                    rest or "ultra" in tokens[1:]):
+                return True
+            rest = rest or "ultra" in tokens
+        ahead = rest and not word.startswith("-")
+    return False
 
 
 #: Ends every reason :func:`_given` gives.
