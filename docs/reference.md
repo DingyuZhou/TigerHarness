@@ -138,7 +138,8 @@ many tasks it works at once is `tigerharness journal parallel`.
   trust file, lead's list and move marker), until `tigerharness helper
   setup` runs in each of them again.
 - **The guard refuses a path it cannot follow**: a Read, Grep, Glob or
-  edit of a path through a loop or a long chain of links, past the
-  system's length limit, or with a name it may not look at (in a folder
-  only its owner may open), since it may lead to the lead's token. Such
-  a path mostly fails anyway; write the real path instead.
+  edit of a path through a loop or a long chain of links, of too many
+  names or past the system's length limit, or with a name it may not
+  look at (in a folder only its owner may open), since it may lead to
+  the lead's token. Such a path mostly fails anyway; write the real path
+  instead.
