@@ -164,8 +164,8 @@ def read_settings(path: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {}
     except (_NotAFile, _TooBig):
-        raise SetupError(f"{path} is not a plain file of at most "
-                         f"{MAX_FILE >> 20} MiB: fix it, or move it "
+        raise SetupError(f"{path} is not a plain file with one name, of at "
+                         f"most {MAX_FILE >> 20} MiB: fix it, or move it "
                          f"aside") from None
     except (OSError, ValueError, RecursionError) as exc:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__}): "
@@ -208,9 +208,15 @@ def setting_problem(notebook: str, clone: Path) -> str:
         return str(exc)
     if not isinstance(raw, str) or not raw.strip():
         return f"{path} does not name the notebook as {SETTING}"
-    if not _same(Path(raw).expanduser().resolve(), Path(notebook).resolve()):
-        return (f"{path} names {raw} as Claude Code's memory, not the "
-                f"notebook {notebook}")
+    try:
+        same = _same(Path(raw).expanduser().resolve(),
+                     Path(notebook).resolve())
+    except (OSError, ValueError, RuntimeError):  # a NUL, an unknown ~user
+        same = False
+    if not same:
+        # Not the value itself: the session reads what is printed.
+        return (f"{path} names another folder than the notebook {notebook} "
+                f"as Claude Code's memory")
     return ""
 
 
@@ -286,7 +292,8 @@ class _TooBig(Exception):
 
 
 class _NotAFile(Exception):
-    """What was opened as a file is none (a folder, a pipe)."""
+    """What was opened as a file is none (a folder, a pipe), or has a
+    second name (a hard link)."""
 
 
 class _Locked(Exception):
@@ -312,11 +319,13 @@ def _changed_name(issue: int) -> str:
 
 def _read_file(name: str, at: int | None, limit: int) -> bytes:
     """The bytes of the plain file *name* (in the folder *at*), never
-    through a link, a pipe or a device (:class:`_NotAFile`);
-    :class:`_TooBig` past *limit* bytes."""
+    through a link, a pipe or a device, nor of a file with a second name
+    (:class:`_NotAFile`): a hard link may name a file the sandbox keeps
+    from a session; :class:`_TooBig` past *limit* bytes."""
     fd = os.open(name, _FILE, dir_fd=at)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
             raise _NotAFile
         chunks, size = [], 0
         while True:
@@ -887,10 +896,10 @@ def before(working: Path, lock: Path, folder: str, issue: int,
         if any(kind in ("link", "other") for kind, _ in saved.values()):
             # Claude Code reads the notes outside the sandbox: a link
             # could bring it what the sandbox keeps from a session.
-            raise Refusal(f"the notebook {top} holds a link, or an entry "
-                          f"that is neither a file nor a folder (a pipe, "
-                          f"say): the Operator moves it out. Nothing was "
-                          f"saved.")
+            raise Refusal(f"the notebook {top} holds a link, a file with a "
+                          f"second name (a hard link), or an entry that is "
+                          f"neither a file nor a folder (a pipe, say): the "
+                          f"Operator moves it out. Nothing was saved.")
         _write_copy(wfd, {"issue": issue, "session": session, "pid": pid,
                           "folder": folder, "changed": False,
                           "seen": pid_alive(pid), "at": int(time.time())},
