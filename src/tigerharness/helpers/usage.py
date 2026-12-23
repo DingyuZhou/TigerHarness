@@ -119,7 +119,11 @@ class Hold:
 
 def hold(cfg: Config, now: float) -> Hold | None:
     """Why this helper takes no work order now (*now* in epoch seconds),
-    or None when it may take one."""
+    or None when it may take one. Lines of 100 for both limits turn the
+    hold off, so that a plan whose usage cannot be read (one that shows no
+    limits) has a way to work: Claude Code itself stops at 100%."""
+    if all(percent >= 100 for _, percent in cfg.usage_lines):
+        return None
     reading = usage_guard.last(reading_path())
     if not 0 <= now - reading.read_at < usage_guard.TRUST_S:
         return Hold()
@@ -137,10 +141,11 @@ def hold(cfg: Config, now: float) -> Hold | None:
 UNREAD = ("this helper's plan usage cannot be read: no reading of it was "
           "made in the last hour")
 #: What puts the reading back, for the Operator.
-FIX = ("the loop must be started with `tigerharness helper start` (in "
-       "place of `claude`) in a terminal in the clone, and a helper set up "
-       "before that needs `tigerharness helper setup` run again there "
-       "first (docs/add-a-computer.md)")
+FIX = ("`tigerharness helper usage`, in a terminal in the clone, says "
+       "why; the loop must be started with `tigerharness helper start` (in "
+       "place of `claude`) there, and a helper set up before that needs "
+       "`tigerharness helper setup` run again there first "
+       "(docs/add-a-computer.md)")
 
 
 def wait_message(held: Hold) -> str:
@@ -211,7 +216,11 @@ def start(claude_args: list[str], out: TextIO, *, program: str,
               "started.", file=out)
         return 1
     env = dict(os.environ if env is None else env)
-    env["HOME"] = str(github.real_home())  # where reading_path() looks
+    try:
+        env["HOME"] = str(github.real_home())  # where reading_path() looks
+    except github.SetupError as exc:
+        print(f"tigerharness helper: {exc}. Nothing was started.", file=out)
+        return 1
     try:
         spawn([program, "helper", "usage", "--follow", str(os.getpid())],
               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -242,6 +251,9 @@ def start(claude_args: list[str], out: TextIO, *, program: str,
 
 def describe(cfg: Config) -> str:
     line = dict(cfg.usage_lines)
+    if all(percent >= 100 for percent in line.values()):
+        return (f"Helper {cfg.helper} has no usage lines (both are at 100%): "
+                f"it takes work orders without reading its plan's usage.")
     return (f"Helper {cfg.helper} takes no new work order at or past "
             f"{line['5-hour']}% of its 5-hour limit or {line['weekly']}% of "
             f"its weekly limit (its own Claude plan).")

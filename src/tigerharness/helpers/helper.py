@@ -865,6 +865,9 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             inside = hours.is_open(windows, now())
             at_line = usage.hold(ctx.cfg, epoch()) if inside else None
             if at_line:
+                # Nothing is asked of GitHub meanwhile: an earlier failure
+                # says nothing of it now.
+                failed_since, delay = None, every
                 if at_line.roll_line() != said:
                     said = at_line.roll_line()
                     log.info("helper wait: %s", said)
@@ -947,9 +950,11 @@ def take(ctx: Context, number: int, lock_path: Path,
     session works on it. A taken mark whose answer was lost has no lease,
     and the next take continues it. The roll call is written after the
     lock is let go. At the usage lines nothing is taken or continued:
-    exit :data:`PAUSED`."""
+    exit :data:`PAUSED`, and an order this same session holds (one
+    started again, say) is noted as paused, so the wait gives it back."""
     held = usage.hold(ctx.cfg, time.time())
     if held:
+        _pause_own(ctx, number, (pid, session))
         print(usage.take_message(held, number), file=ctx.out)
         return PAUSED
     with open(lock_path, "a", encoding="utf-8") as lock:
@@ -1020,6 +1025,28 @@ def _locked_continue(ctx: Context, number: int, take: int,
         path = lease_path(ctx.working, number)
         return to_continue(ctx, number, take,
                            mine if _paused(path, take) else (0, ""))
+
+
+def _pause_own(ctx: Context, number: int, mine: tuple[int, str]) -> None:
+    """Note in the lease of issue *number* that its session was told to
+    pause, when that session is *mine* (:func:`_same_session`: also one
+    started again) and the order is not finished. Under the take lock;
+    a lease that is not there, or cannot be read or written, stays as it
+    is."""
+    if ctx.working is None or mine[0] <= 0 or not mine[1]:
+        return
+    path = lease_path(ctx.working, number)
+    try:
+        with open(ctx.working.parent / TAKE_LOCK, "a",
+                  encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (isinstance(data, dict) and data.get("finished") is not True
+                    and _same_session(data, mine)):
+                write_lease(path, {**data, "paused": True})
+    except (OSError, ValueError, RecursionError) as why:
+        log.info("take: the lease of issue #%d was not marked paused: %s",
+                 number, why)
 
 
 def _paused(path: Path, take: int) -> bool:

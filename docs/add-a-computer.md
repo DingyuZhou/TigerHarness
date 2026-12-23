@@ -22,11 +22,12 @@ You need, in the helper's login:
 - `git`, 2.31 or later (for the pre-push hook). The system's own serves every
   login: on a Mac, Apple's command line tools (`xcode-select --install`); on
   Linux, the system's package.
-- The [GitHub CLI](https://cli.github.com/) (`gh`). On a Mac, Homebrew keeps it
-  in `/opt/homebrew/bin` (on an Intel Mac, `/usr/local/bin`) for every login,
-  but a new login's terminal does not look in `/opt/homebrew/bin`: in the
-  helper's login, run `echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >>
-  ~/.zprofile`, then open a new terminal. On Linux, the system's package.
+- The [GitHub CLI](https://cli.github.com/) (`gh`). On a Mac with Apple
+  silicon, Homebrew keeps it in `/opt/homebrew/bin` for every login, but a new
+  login's terminal does not look there: in the helper's login, run `echo 'eval
+  "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile`, then open a new
+  terminal. (On an Intel Mac, Homebrew uses `/usr/local/bin`, where every
+  login's terminal looks already.) On Linux, the system's package.
 - [uv](https://docs.astral.sh/uv/) and
   [Claude Code](https://docs.claude.com/en/docs/claude-code/quickstart),
   installed while signed in to the helper's login, as their pages say: each
@@ -197,6 +198,9 @@ For each login it names:
 2. Run the `chmod 700 ...` line setup printed for it, as it is.
 3. Sign out of that login (`exit`, for `su`).
 
+Nobody knows that login's password (an administrator's login on a company
+Mac, say)? An administrator can run the same line with `sudo` in front.
+
 That login works as before; only other logins can no longer look in its home
 folder (its `Public` folder too). Then, back in the terminal of step 1, run
 step 3's command again, and answer its questions as before. Do this until it
@@ -318,6 +322,13 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   helper is paused. The second sets the lines (from 1 to 100); a session cannot,
   since the sandbox keeps it from the trust file. A wait running then keeps its
   old lines until it starts again.
+- **Lines of 100 for both** turn the pause off: the helper then takes orders
+  without any reading, until Claude Code itself stops at the plan's limit. Use
+  it only for a plan whose usage cannot be read at all (`tigerharness helper
+  usage` says `claude shows no plan limits for this login`).
+- **The lead** does not read the roll call yet: an order paused for more than
+  four hours sets off its one message that the helper went silent on it. The
+  roll call says why.
 
 ## When something goes wrong
 
@@ -331,7 +342,8 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   error). Do not turn the sandbox off, or run the command outside it, to get
   past it. Stop the loop (**To stop**) and send the Operator, for the lead: the
   command that failed and the last lines it printed; every `Note:` line step
-  3's command prints when you run it again; and what these print, in the
+  3's command prints when you run it again (in a terminal where step 1's
+  `export` line ran); and what these print, in the
   `TigerHarness` folder: `command -v git gh uv claude`, `git --version`, `gh
   --version`, `claude --version`, and `sw_vers` on a Mac (`uname -a` on Linux).
 - **Step 3 says the account can write to the project.** Start over, as step 3

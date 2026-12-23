@@ -4375,6 +4375,28 @@ class TestUsageLines:
         assert usage.hold(cfg, now).unread
         assert usage.reading_path().is_relative_to(github.real_home())
 
+    def test_lines_of_100_need_no_reading(self, cfg, fake, cfg_path):
+        """The way out for a plan that shows no limits: Claude Code itself
+        stops at 100%."""
+        off = dataclasses.replace(cfg, usage_lines=(("5-hour", 100),
+                                                    ("weekly", 100)))
+        assert usage.hold(off, time.time()) is None
+        one = dataclasses.replace(cfg, usage_lines=(("5-hour", 100),
+                                                    ("weekly", 60)))
+        assert usage.hold(one, time.time()).unread
+        reading(time.time(), 99, 20)
+        assert usage.hold(one, time.time()) is None
+        reading(time.time(), 100, 20)
+        assert usage.hold(off, time.time()) is None
+        assert usage.hold(one, time.time()).over[0].name == "5-hour"
+        assert run(fake, cfg_path, "usage", "--five-hour", "100",
+                   "--weekly", "100")[1].endswith(
+            "Helper Sai has no usage lines (both are at 100%): it takes work "
+            "orders without reading its plan's usage.\n")
+        usage.reading_path().unlink()
+        assert run(fake, cfg_path, "usage")[1].endswith(
+            "It takes work orders.\n")
+
     def test_a_time_no_calendar_holds_is_not_shown(self):
         assert usage._utc(1e300) == ""
         held = usage.Hold((usage_guard.Limit("weekly", 70, 1e300),),
@@ -4438,6 +4460,24 @@ class TestUsageLines:
         assert code == helper.WAKE and "issue #4 holds a work order" in out
         assert looks == [300.0]
 
+    def test_a_pause_forgets_an_old_github_failure(self, fake, cfg,
+                                                   tmp_path):
+        """One failed look, then three hours at the line with GitHub well:
+        as its hours end, the wait does not say GitHub is away."""
+        fake.fail = ["500"]
+        clock = Clock()
+        start = clock.wall().timestamp()
+        reading(start, 10, 20)
+
+        def at_the_line(clock):
+            reading(clock.wall().timestamp(), 70, 20)
+        clock.then = at_the_line
+        cfg = dataclasses.replace(cfg, hours=("wed 12:00-15:00",))
+        code, out = wait(fake, cfg, tmp_path, clock, minutes=200)
+        assert code == helper.WAKE
+        assert "GitHub" not in out and "unknown" not in out
+        assert clock.now == 200 * 60
+
     def test_wait_with_no_reading_asks_for_the_operator(self, fake, cfg,
                                                         tmp_path):
         fake.issue(4, OPERATOR[0], order())
@@ -4448,6 +4488,8 @@ class TestUsageLines:
                               "hour, so it takes no work order. Tell the "
                               "Operator in a line, once in this session: ")
         assert "`tigerharness helper start`" in out
+        assert "`tigerharness helper usage`, in a terminal in the clone, " \
+               "says why" in out
         assert "#4" not in out
 
     def test_outside_its_hours_the_lines_are_not_read(self, fake, cfg,
@@ -4520,6 +4562,73 @@ class TestUsageLines:
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert "paused" not in json.loads(lease.read_text())
         assert len(fake.posted(4)) == 1  # no second taken mark
+
+    def test_a_session_started_again_at_its_line_gets_its_order_back(
+            self, fake, cfg_path):
+        """It goes straight to take, which refuses at the line: the wait
+        must still give it back its own order first, though its old
+        process could not be seen (Linux's sandbox), not a newer one."""
+        old = {"CLAUDE_PID": str(dead_pid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        new = {"CLAUDE_PID": str(dead_pid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        fake.issue(4, OPERATOR[0], order())
+        reading(time.time(), 10, 20)
+        assert run(fake, cfg_path, "take", "4", env=old)[0] == 0
+        lease = cfg_path.parent / "working" / "issue-4.json"
+        data = json.loads(lease.read_text())
+        lease.write_text(json.dumps({**data, "seen": False}))  # unseen
+        fake.issue(5, OPERATOR[0], order("Do Z."))
+        reading(time.time(), 50, 20)
+        assert run(fake, cfg_path, "take", "4", env=new)[0] == helper.PAUSED
+        assert json.loads(lease.read_text())["paused"] is True
+        reading(time.time(), 10, 20)
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=new)
+        assert "issue #4 holds" in out and "continue" in out
+        # Another session's take at the line marks nothing; nor one with
+        # no lease, a finished one, or one that cannot be read.
+        reading(time.time(), 50, 20)
+        lease.write_text(json.dumps({**data, "seen": False}))
+        assert run(fake, cfg_path, "take", "4", env={
+            **new, "CLAUDE_CODE_SESSION_ID": "s2"})[0] == helper.PAUSED
+        assert "paused" not in json.loads(lease.read_text())
+        for text in ('{"take": 1, "pid": %s, "session": "s1", "finished": '
+                     'true}' % new["CLAUDE_PID"], "{"):
+            lease.write_text(text)
+            assert run(fake, cfg_path, "take", "4", env=new)[0] == (
+                helper.PAUSED)
+            assert lease.read_text() == text
+        lease.unlink()
+        assert run(fake, cfg_path, "take", "4", env=new)[0] == helper.PAUSED
+        assert not lease.exists()
+        assert run(fake, cfg_path, "take", "4")[0] == helper.PAUSED
+
+    def test_check_by_a_session_started_again_notes_the_pause(self, fake,
+                                                              cfg_path):
+        fake.issue(4, OPERATOR[0], order())
+        old = {"CLAUDE_PID": str(dead_pid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        new = {"CLAUDE_PID": str(os.getpid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        reading(time.time(), 10, 20)
+        assert run(fake, cfg_path, "take", "4", env=old)[0] == 0
+        reading(time.time(), 50, 20)
+        assert run(fake, cfg_path, "check", "4", env=new)[0] == helper.PAUSED
+        lease = cfg_path.parent / "working" / "issue-4.json"
+        assert json.loads(lease.read_text())["paused"] is True
+        reading(time.time(), 10, 20)
+        assert "#4" in run(fake, cfg_path, "wait", "--minutes", "0",
+                           env=new)[1]
+
+    def test_another_sessions_order_is_said_before_the_pause(self, fake,
+                                                             cfg_path):
+        """Stop at once, not at a safe point: the order is not this
+        session's."""
+        fake.issue(4, OPERATOR[0], order())
+        mine = {"CLAUDE_PID": str(os.getpid()),
+                "CLAUDE_CODE_SESSION_ID": "s1"}
+        reading(time.time(), 10, 20)
+        assert run(fake, cfg_path, "take", "4", env={
+            **mine, "CLAUDE_CODE_SESSION_ID": "s2"})[0] == 0
+        reading(time.time(), 50, 20)
+        code, out = run(fake, cfg_path, "check", "4", env=mine)
+        assert code == helper.REFUSED and out.startswith("Another session")
 
     def test_check_with_no_reading_stops_the_work_too(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
@@ -4683,6 +4792,20 @@ class TestUsageLines:
                            spawn=lambda *a, **k: None, execv=no_claude) == 1
         assert out.getvalue() == ("tigerharness helper: /bin/claude could "
                                   "not start (Permission denied).\n")
+
+    def test_start_on_a_login_with_no_password_entry_says_so(
+            self, monkeypatch):
+        monkeypatch.setattr(usage.billing, "_claude_path",
+                            lambda: "/bin/claude")
+
+        def no_entry():
+            raise SetupError("this login (user id 501) has no password entry")
+        monkeypatch.setattr(github, "real_home", no_entry)
+        out = io.StringIO()
+        assert helper.main(["start"], env={}, out=out) == 1
+        assert out.getvalue() == (
+            "tigerharness helper: this login (user id 501) has no password "
+            "entry. Nothing was started.\n")
 
     def test_no_test_starts_a_real_process(self, monkeypatch):
         monkeypatch.setattr(usage.billing, "_claude_path",
