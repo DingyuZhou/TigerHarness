@@ -242,6 +242,100 @@ def _dropped(repo: Path, base: str) -> list[str]:
     return sorted(set((listed or "").splitlines()) - here)
 
 
+#: The hash tables the registry replaced: module -> table -> its area
+#: (None: a dict of skill name -> its hashes). Read only at a base that
+#: still has them, the one landing that brings the registry.
+_OLD_TABLES: dict[str, dict[str, str | None]] = {
+    f"{SRC}/init.py": {
+        "_PRIOR_SKILL_HASHES": None,
+        "_CURRENT_SKILL_HASHES": None,
+        "_RETIRED_SKILLS": None,
+        "_PRIOR_HARD_LIMITS_HASHES": shipped.HARD_LIMITS,
+        "_CURRENT_HARD_LIMITS_HASH": shipped.HARD_LIMITS,
+        "_PRIOR_BOARD_WATCH_HASHES": shipped.BOARD_WATCH,
+        "_CURRENT_BOARD_WATCH_HASH": shipped.BOARD_WATCH,
+        "_PRIOR_STOP_CHECK_HASHES": shipped.STOP_CHECK,
+        "_CURRENT_STOP_CHECK_HASH": shipped.STOP_CHECK,
+    },
+    f"{SRC}/journal/scaffold.py": {
+        "_PRIOR_OPERATING_HASHES": shipped.OPERATING_MD,
+        "_CURRENT_OPERATING_HASH": shipped.OPERATING_MD,
+    },
+}
+
+
+def _old_tables(repo: Path, base: str) -> dict[str, set[str]] | None:
+    """The hashes the old tables at *base* register, by area; None when
+    *base* has the registry already (the tables are gone)."""
+    if _git(repo, "cat-file", "-e", f"{base}:{REGISTRY}") is not None:
+        return None
+    found: dict[str, set[str]] = {}
+
+    def add(area: str, value: object) -> None:
+        hashes = {value} if isinstance(value, str) else set(value)
+        assert all(isinstance(h, str) and shipped.is_hash(h)
+                   for h in hashes), f"not a sha256 in {area}'s table"
+        found.setdefault(area, set()).update(hashes)
+
+    for module, tables in _OLD_TABLES.items():
+        source = _git(repo, "show", f"{base}:{module}")
+        assert source is not None, f"{module} is missing at {base[:8]}"
+        values = {}
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target = node.targets[0]
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                target = node.target
+            else:
+                continue
+            if isinstance(target, ast.Name) and target.id in tables:
+                values[target.id] = ast.literal_eval(node.value)
+        missing = sorted(set(tables) - set(values))
+        assert not missing, (f"{module} at {base[:8]} has neither the "
+                             f"registry nor its old tables {missing}")
+        for name, area in tables.items():
+            if area is None:
+                for skill_name, hashes in values[name].items():
+                    add(shipped.skill(skill_name), hashes)
+            else:
+                add(area, values[name])
+    return found
+
+
+def _table_gaps(tables: dict[str, set[str]],
+                known: dict[str, frozenset[str]],
+                current: dict[str, str]) -> list[str]:
+    """Each hash the old tables register that the registry lacks, and each
+    registered hash that is neither in them nor the version this tree
+    ships (*current*, by area: what the landing adds)."""
+    gaps = []
+    for area in sorted(set(tables) | set(known)):
+        old, here = tables.get(area, set()), known.get(area, frozenset())
+        gaps += [f"dropped: {REGISTRY}/{area}/{h}" for h in sorted(old - here)]
+        gaps += [f"never live: {REGISTRY}/{area}/{h}"
+                 for h in sorted(here - old - {current.get(area)})]
+    return gaps
+
+
+def _registry_areas(repo: Path) -> set[str]:
+    """The areas *repo*'s working tree has a folder for."""
+    skills = repo / REGISTRY / "skills"
+    return {*FIXED.values(),
+            *(shipped.skill(p.name) for p in
+              (skills.iterdir() if skills.is_dir() else ()) if p.is_dir())}
+
+
+def _current_versions(repo: Path) -> dict[str, str]:
+    """The area -> hash of each shipped file in *repo*'s working tree."""
+    paths = {str(p.relative_to(repo))
+             for p in (repo / SKILLS).glob("*/SKILL.md")}
+    found = {}
+    for path in sorted(paths | {p for p in FIXED if (repo / p).is_file()}):
+        text = (repo / path).read_text(encoding="utf-8")
+        found[_area(path)] = _init._sha256_text(_shipped_text(path, text))
+    return found
+
+
 class TestTheOldHashIsRegistered:
     def test_every_copy_teams_hold_now_is_known(self):
         base = _develop(REPO)
@@ -259,6 +353,29 @@ class TestTheOldHashIsRegistered:
             pytest.skip("no git history to compare with (a shallow clone?)")
         assert _dropped(REPO, base) == [], (
             "registered versions were removed; put them back")
+
+    def test_the_registry_takes_over_the_old_tables_whole(self):
+        """The landing that brings the registry (develop still has init.py's
+        and scaffold.py's tables): every hash they register is registered,
+        and nothing else but the versions this tree ships. Develop has no
+        registry yet, so the checks above have nothing to compare with and
+        the landing's gate takes any addition: without this, a hash a
+        re-merge dropped, or one that never went live, lands unseen (Akagi,
+        final review). Once develop has the registry, there is nothing to
+        check here."""
+        base = _develop(REPO)
+        if base is None:
+            pytest.skip("no git history to compare with (a shallow clone?)")
+        tables = _old_tables(REPO, base)
+        if tables is None:
+            pytest.skip("develop has the registry: its old tables are gone")
+        known = {area: shipped.known(area)
+                 for area in set(tables) | _registry_areas(REPO)}
+        gaps = _table_gaps(tables, known, _current_versions(REPO))
+        assert gaps == [], (
+            "\n".join(gaps) + "\nThe registry must hold exactly what develop's "
+            "old tables register, plus the versions this tree ships: add each "
+            "file dropped (its name as its one line), remove each never live.")
 
     def test_the_check_covers_every_file_a_refresh_updates(self):
         """A file that moves, or a new kind of file, must not drop out of
@@ -405,6 +522,74 @@ class TestTheOldHashIsRegistered:
         assert _git(repo, "rm", "-q", entry) is not None
         assert _dropped(repo, _develop(repo)) == [entry]
 
+    OLD = {"_PRIOR_SKILL_HASHES": {"demo": {"1" * 64}},
+           "_CURRENT_SKILL_HASHES": {"demo": "2" * 64},
+           "_RETIRED_SKILLS": {"old": {"3" * 64, "4" * 64}},
+           "_PRIOR_HARD_LIMITS_HASHES": {"5" * 64, "6" * 64},
+           "_CURRENT_HARD_LIMITS_HASH": "7" * 64,
+           "_PRIOR_BOARD_WATCH_HASHES": {"8" * 64},
+           "_CURRENT_BOARD_WATCH_HASH": "9" * 64,
+           "_PRIOR_STOP_CHECK_HASHES": {"a" * 64},
+           "_CURRENT_STOP_CHECK_HASH": "b" * 64,
+           "_PRIOR_OPERATING_HASHES": {"c" * 64},
+           "_CURRENT_OPERATING_HASH": "d" * 64}
+
+    def _old_layout(self, repo: Path, leave_out: str = "") -> None:
+        """Commit init.py and scaffold.py with small old tables, one of
+        them annotated, beside other code."""
+        for module, tables in _OLD_TABLES.items():
+            lines = ["import os", "def f():\n    return 1"]
+            for name in tables:
+                if name == leave_out:
+                    continue
+                note = ": dict[str, set[str]]" if name == "_RETIRED_SKILLS" \
+                    else ""
+                lines.append(f"{name}{note} = {self.OLD[name]!r}")
+            self._commit(repo, module, "\n".join(lines) + "\n")
+
+    def test_the_old_tables_are_read_by_area(self, repo):
+        self._old_layout(repo)
+        assert _old_tables(repo, _develop(repo)) == {
+            "skills/demo": {"1" * 64, "2" * 64},
+            "skills/old": {"3" * 64, "4" * 64},
+            shipped.HARD_LIMITS: {"5" * 64, "6" * 64, "7" * 64},
+            shipped.BOARD_WATCH: {"8" * 64, "9" * 64},
+            shipped.STOP_CHECK: {"a" * 64, "b" * 64},
+            shipped.OPERATING_MD: {"c" * 64, "d" * 64}}
+
+    def test_a_base_with_the_registry_has_no_old_tables(self, repo):
+        self._old_layout(repo)
+        self._commit(repo, f"{REGISTRY}/hard-limits/{'7' * 64}", "7" * 64)
+        assert _old_tables(repo, _develop(repo)) is None
+
+    def test_a_base_with_neither_is_an_error(self, repo):
+        """A table renamed or gone must not read as nothing to check."""
+        self._old_layout(repo, leave_out="_PRIOR_HARD_LIMITS_HASHES")
+        with pytest.raises(AssertionError, match="neither the registry"):
+            _old_tables(repo, _develop(repo))
+
+    def test_a_table_holding_something_else_is_an_error(self, repo):
+        self._old_layout(repo)
+        self._commit(repo, f"{SRC}/journal/scaffold.py",
+                     "_PRIOR_OPERATING_HASHES = {'not a hash'}\n"
+                     f"_CURRENT_OPERATING_HASH = {'d' * 64!r}\n")
+        with pytest.raises(AssertionError, match="not a sha256"):
+            _old_tables(repo, _develop(repo))
+
+    def test_the_gaps_between_the_tables_and_the_registry(self):
+        old = {shipped.HARD_LIMITS: {"5" * 64, "7" * 64}}
+        whole = {shipped.HARD_LIMITS: frozenset(old[shipped.HARD_LIMITS])}
+        assert _table_gaps(old, whole, {}) == []
+        assert _table_gaps(old, {shipped.HARD_LIMITS: frozenset({"7" * 64})},
+                           {}) == [f"dropped: {REGISTRY}/hard-limits/{'5' * 64}"]
+        more = {shipped.HARD_LIMITS: whole[shipped.HARD_LIMITS] | {"e" * 64},
+                "skills/new": frozenset({"f" * 64})}
+        assert _table_gaps(old, more, {}) == [
+            f"never live: {REGISTRY}/hard-limits/{'e' * 64}",
+            f"never live: {REGISTRY}/skills/new/{'f' * 64}"]
+        assert _table_gaps(old, more, {shipped.HARD_LIMITS: "e" * 64,
+                                       "skills/new": "f" * 64}) == []
+
 
 class TestTheRegistryHasItsShape:
     """What the reader and the landing (develop.py) both rely on."""
@@ -458,9 +643,15 @@ class TestTheRegistryHasItsShape:
                 "bind OPERATING_MD once, to one string literal")
 
     def test_the_reader_reads_this_registry(self):
+        """Each file teams hold has versions here. A skill new on this
+        branch has none until the landing registers it (Akagi, final
+        review: asking for it here made its builder register a draft)."""
         assert shipped.ROOT == REPO / REGISTRY
+        base = _develop(REPO)
         for path, hashes in _known().items():
-            assert hashes, f"{path} has no registered version"
+            new = base is not None and _git(
+                REPO, "cat-file", "-e", f"{base}:{path}") is None
+            assert hashes or new, f"{path} has no registered version"
 
 
 class TestAtALanding:
