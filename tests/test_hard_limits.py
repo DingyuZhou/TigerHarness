@@ -1795,7 +1795,6 @@ def test_registered(tmp_path: Path) -> None:
     assert hard_limits_registered(tmp_path)
 
 
-
 # Finding 6: an unedited earlier guard is replaced; a hand-edited one stays.
 @pytest.mark.parametrize("on_disk, status, replaced", [
     (None, "created", True),

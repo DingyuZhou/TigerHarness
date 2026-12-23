@@ -2317,7 +2317,6 @@ def test_hook_entry_matches_the_watch() -> None:
 # ------------------------------------------------------------- init wiring
 
 
-
 @pytest.mark.parametrize("on_disk, status, replaced", [
     (None, "created", True),
     ("old watch\n", "updated", True),

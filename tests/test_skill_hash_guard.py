@@ -142,7 +142,8 @@ def _to_add(found: list[str]) -> str:
         "be updated again. The landing (develop.py) registers what it puts "
         "live; you see this when a change reached develop or main another "
         "way. Add each file named above, with its name as its one line, in "
-        "the same branch."
+        "the same branch. A skill no longer bundled whose files are there "
+        "already: name it in init._RETIRED_SKILLS."
     )
 
 
@@ -332,6 +333,16 @@ class TestTheRegistryHasItsShape:
         for name in _init._RETIRED_SKILLS:
             assert shipped.known(shipped.skill(name)), name
             assert name not in _bundled()
+
+    def test_the_template_is_read_as_python_binds_it(self):
+        """The landing (develop.py) and these checks read the template's
+        string from its source: the first ``OPERATING_MD = "..."``. Teams
+        get what Python binds. If the two differ, the version teams get is
+        never registered (Sakuragi, attack 1: a second binding)."""
+        from tigerharness.journal.operating_template import OPERATING_MD
+        source = (REPO / TEMPLATE).read_text(encoding="utf-8")
+        assert _shipped_text(TEMPLATE, source) == OPERATING_MD, (
+            "bind OPERATING_MD once, to one string literal")
 
     def test_the_reader_reads_this_registry(self):
         assert shipped.ROOT == REPO / REGISTRY

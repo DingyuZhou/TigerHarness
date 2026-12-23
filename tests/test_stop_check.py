@@ -242,7 +242,6 @@ def test_hook_entry() -> None:
     assert hook["command"].endswith("|| true")
 
 
-
 def test_new_team_gets_it(tmp_path: Path) -> None:
     team = _new_team(tmp_path)
     assert (team / STOP_CHECK_HOOK).is_file()

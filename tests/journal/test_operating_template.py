@@ -12,7 +12,6 @@ they use. Prose may change freely around those pins.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import shlex
 from pathlib import Path
