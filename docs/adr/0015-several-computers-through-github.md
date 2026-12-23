@@ -241,9 +241,10 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    refuses a session's command line (Bash's or Monitor's) that names `lead-gh`,
    with blanks or line ends, quotes (`$'...'` too), backslashes or backticks
    between its letters too, in any case, and a Read, Grep, Glob or
-   edit of a path in that folder. Every drive on the computer runs it before
-   all those tools. A team's own sessions run the team's copy, which does so
-   once `init --refresh` has put the current one in, and before Monitor, Read,
+   edit of a path in that folder, or of one whose links it cannot follow.
+   Every drive on the computer runs it before all those tools. A team's own
+   sessions run the team's copy, which does so once `init --refresh` has put
+   the current one in, and before Monitor, Read,
    Grep and Glob only where the team's settings entry names them, as a new
    team's does (`init --refresh` widens an older team's entry when its matcher
    and command are the ones init wrote, of a `command` hook, and it holds no
