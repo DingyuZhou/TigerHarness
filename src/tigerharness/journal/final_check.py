@@ -169,10 +169,12 @@ def cmd_final_check(args: argparse.Namespace) -> int:
         # Through the parser, so a flag `journal new` gains gets its
         # default here too: this command sets no option of its own there.
         # Each value joined to its flag: one starting with "-" stays a value.
+        # The check of an important task is important too.
         new = cli.build_parser().parse_args([
             f"--journal-dir={paths.root}", "new", f"--prd={fh.name}",
             f"--persona={persona}", f"--title={TITLE.format(n=len(ids))}",
-            f"--slug={SLUG}", "--max-sessions=5", "--autonomy=judgement"])
+            f"--slug={SLUG}", "--max-sessions=5", "--autonomy=judgement",
+            *(f"--important-if={t}" for t in ids)])
         log.info("final-check: queueing the check of %s for %s",
                  ", ".join(ids), persona)
         return new.func(new)

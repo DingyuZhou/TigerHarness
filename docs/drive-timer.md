@@ -224,7 +224,8 @@ For the timer to run without you logged in, run
 3. `ExecStart` runs `tigerharness drive-timer dispatch`, which picks the
    tasks, starts a drive for each, `claude-drive-<team>@<task-id>.service`,
    and ends, in about a second. Resumable tasks come first, then pending
-   ones, oldest first, as in step 2. It starts no more drives than the
+   ones, as in step 2: in each, the important ones first, then by age
+   ([Important tasks first](#important-tasks-first)). It starts no more drives than the
    team's setting less its drives already running (a pending task also
    counts the busy tasks against the setting), and no more than the
    computer's free drive slots; the rest wait for a later check. A task
@@ -409,6 +410,54 @@ drive fails, its note calls it the check); no check starts until it
 ends, since the old unit is still
 running. Until the reinstall, `status` says the service predates parallel
 drives: it runs one drive itself, whatever the setting.
+
+
+## Important tasks first
+
+```bash
+tigerharness journal important <task-id>           # the board takes it first
+tigerharness journal important <task-id> --clear   # back to the usual order
+tigerharness journal new --prd brief.md --important
+```
+
+When a team may spend only part of the Claude plan, the order matters: a
+fix queued late should not wait behind routine work. A marked task goes
+first **inside its group**: started tasks (idle or crashed) are still
+resumed before anything new starts, and a pending one still waits for its
+`after` tasks and for room under the team's setting. Among the started
+ones, the important ones come before the one written longest ago; among
+the pending ones, before the oldest. A team that marks nothing keeps the
+old order. `journal list` shows the mark in an `IMPORTANT` column (only
+while a task is marked), the sweep as `[important]` before the id: never
+next to the title, so a task titled "[important] ..." cannot pass for
+one. The column says `yes` for a mark a person set and `copied` for any
+other. Titles are printed with control characters escaped, so a title
+cannot start a line of its own. Their `--format json` gives the ids as
+`important`.
+
+The mark is a file, `important.json`, in the task's folder, not a
+`status.json` field, which older tigerharness would refuse: after an undo
+or a rollback it is only ignored. The board checks only that it is a
+regular file and never opens it, so a FIFO or a link planted there cannot
+hang the check.
+
+**Who marks.** Which task goes first is the Operator's call, so `journal
+important` and `journal new --important` refuse inside a drive (by
+`TIGERHARNESS_DRIVE_UNIT`, as `journal parallel` does): a drive misled by
+what it read, or keen on its own follow-ups, would put its own work first,
+and the mark would soon mean nothing. A seat belt, not a wall: a mark a
+drive wrote by hand still shows in `journal list`, since the list, the
+sweep and the order all use the one check. `journal new --important-if
+<task-id>` (repeat for several) copies a mark: the new task is marked when
+a task it names is, and the file records which. `journal final-check`
+passes it for every task it checks, so the final check of an important
+task is important too; a script that queues the approval of a branch
+passes the id of the task that built it. Inside a drive only the drive's
+own task counts: the approval of its own important work goes first, but
+an unrelated mark lends a task of its choosing nothing (the others give
+none, and a note says so). And only a mark a person set: a drive does not
+copy a copy, so copies do not chain from one drive's follow-ups to the
+next.
 
 ## Drives at once on one computer
 

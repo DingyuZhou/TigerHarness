@@ -53,9 +53,10 @@ def test_template_stays_under_10_kb():
     keeps it from growing back one paragraph at a time; raise it only
     with a reason (9 KB to 10: what a drive does when its task is asked to
     stop; 10 to 11: the Operator's words live in operator/, drive-box
-    A5)."""
+    A5; 11 to 12: important tasks go first, and a drive never marks
+    one)."""
     size = len(OPERATING_MD.encode("utf-8"))
-    assert 4000 < size < 11 * 1024, size
+    assert 4000 < size < 12 * 1024, size
 
 
 def test_required_headings_present():
@@ -105,13 +106,16 @@ def test_busy_means_a_live_owner_process():
 
 def test_pick_order_finishes_before_starting():
     """The order ``journal due`` mirrors: resumable first, then stop once
-    the busy tasks fill the team's setting, then the oldest pending task
-    that waits for nothing."""
+    the busy tasks fill the team's setting, then a pending task that waits
+    for nothing; in each, the Operator's important tasks first."""
     assert "finishing before starting" in FLAT
     a = FLAT.index("a. an idle or crashed task")
     b = FLAT.index("b. else, if the busy tasks fill the team's setting, stop")
     c = FLAT.index("c. else the oldest pending task that is not waiting")
-    assert a < b < c
+    assert a < b < c < FLAT.index(
+        "In a and c, a task marked `[important]` goes first.")
+    assert "(the Operator's, never a drive's) marks a task important" in FLAT
+    assert "`journal new --important-if <its id>`" in FLAT
 
 
 def test_one_task_per_drive_and_compaction():

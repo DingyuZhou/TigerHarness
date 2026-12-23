@@ -104,7 +104,7 @@ class TestParser:
         "claim": ["t1"], "release": ["t1"], "stop": ["t1"],
         "resume": ["t1"], "answer": ["t1", "--say", "x"], "abort": ["t1"],
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
-        "after": ["t1", "t0"], "parallel": ["2"],
+        "after": ["t1", "t0"], "important": ["t1"], "parallel": ["2"],
         "usage": ["--five-hour", "40"],
         "operator-ok": ["a" * 40],
     }
@@ -546,7 +546,7 @@ class TestCmdList:
         assert rc == 0
         assert json.loads(capsys.readouterr().out) == {
             "journal": str(journal_dir), "active": [], "needs_input": [],
-            "malformed": []}
+            "malformed": [], "important": []}
 
     def test_renders_table(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)

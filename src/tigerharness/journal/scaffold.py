@@ -151,8 +151,14 @@ def new_task(
     autonomy: str = "ask",
     slug: str | None = None,
     after: list[str] | None = None,
+    important: str | None = None,
 ) -> ScaffoldResult:
     """Create a new task in ``paths.active``. Returns ``ScaffoldResult``.
+
+    *important*, when given, is the text of the task's important mark
+    (:mod:`tigerharness.journal.important`), written before the
+    ``status.json`` that makes the task visible, so no reader sees it
+    unmarked.
 
     Workflow:
 
@@ -217,13 +223,14 @@ def new_task(
     # appears in active/, and that drive reads OPERATING.md first.
     _ensure_operating_md(paths)
     task_dir = paths.task_dir(task_id)
-    _publish(paths, task_id, task_dir, prd_text, status)
+    _publish(paths, task_id, task_dir, prd_text, status, important)
 
     return ScaffoldResult(task_id=task_id, task_dir=task_dir, status=status)
 
 
 def _publish(paths: JournalPaths, task_id: str, task_dir: Path,
-             prd_text: str, status: Status) -> None:
+             prd_text: str, status: Status,
+             important: str | None = None) -> None:
     """Build the task in ``journal/.new/`` and rename it to *task_dir*.
 
     The rename is the only change ``active/`` sees, so a reader there
@@ -249,7 +256,7 @@ def _publish(paths: JournalPaths, task_id: str, task_dir: Path,
         # Nothing of ours to clean up: a folder already there is not ours.
         raise JournalScaffoldError(f"{where}: {exc}") from exc
     try:
-        _fill(staging, task_id, prd_text, status)
+        _fill(staging, task_id, prd_text, status, important)
         # rename(2) refuses a destination folder that is not empty, so a
         # task minted twice in the same instant cannot merge into one.
         os.rename(staging, task_dir)
@@ -264,16 +271,21 @@ def _publish(paths: JournalPaths, task_id: str, task_dir: Path,
     except OSError as exc:
         raise JournalScaffoldError(f"{where}: {exc}") from exc
     try:
-        _fill(task_dir, task_id, prd_text, status)
+        _fill(task_dir, task_id, prd_text, status, important)
     except OSError as exc:
         shutil.rmtree(task_dir, ignore_errors=True)
         raise JournalScaffoldError(f"{where}: {exc}") from exc
 
 
-def _fill(folder: Path, task_id: str, prd_text: str, status: Status) -> None:
+def _fill(folder: Path, task_id: str, prd_text: str, status: Status,
+          important: str | None = None) -> None:
     """Write a new task's files into *folder*, ``status.json`` last: it is
     what makes a task in ``active/`` visible (paths.list_active_ids)."""
+    from tigerharness.journal.important import FILE as IMPORTANT
+
     (folder / "artifacts").mkdir()
+    if important is not None:
+        _write_atomic(folder / IMPORTANT, important)
     _write_atomic(folder / "task.md", prd_text)
     # progress.md is a single H1 starter; not atomic because a torn write
     # is harmless (worst case: empty file).
