@@ -54,6 +54,29 @@ tigerharness notify text "<message>" \
     --thread 1778702517.507109
 ```
 
+## A DM about a task says what it is
+
+Every DM comes from the same bot, so a question looked like any other
+message (the Operator could not find it among five). When a DM is about a
+journal task, name its kind and the task:
+
+```bash
+tigerharness notify text 'Which old pages may go? Yes: ... No: ...' \
+    --kind question --task <task-id>
+```
+
+tigerharness writes the first line itself: the kind, whose task it is and
+its title, e.g. `Question from Kim: "Docs cleanup: drop the old pages"`,
+and for a question a line on how to answer. Your words follow, quoted,
+under "Kim wrote:"; leave out what the first lines already say.
+The kinds: `question` (the task must be parked first, `journal release
+--state needs_input`; a wait for their review or approval is one too;
+always a DM, never `--log`), `blocked`, `paused`, `done`, `broken`,
+`risk`, `news`. A wrong task id, a question about a task that is not
+parked, or a message without `--kind` that opens like one ("Question
+from Kim:") sends nothing (exit 2, and it says why). The words may be
+left out.
+
 ## Upload a file
 
 ```bash
@@ -63,9 +86,10 @@ tigerharness notify file --file /tmp/chart.png \
 
 `file` takes the same `--log` / `--thread` / `--channel <id>` as `text`.
 
-`--task <journal-task-id>` is only for a task made from a Slack message
-before tigerharness 0.7: it posts into that message's thread. Any other task
-has none, and gets a plain DM and a warning you can ignore.
+`--task <journal-task-id>` names the task a message is about. A task made
+from a Slack message before tigerharness 0.7 also recorded that message's
+thread, and the post goes into it; any other task's goes where it would
+without `--task`.
 
 ## Environment variables
 
