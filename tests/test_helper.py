@@ -4468,7 +4468,7 @@ class TestUsageLines:
     def test_a_pause_forgets_an_old_github_failure(self, fake, cfg,
                                                    tmp_path):
         """One failed look, then three hours at the line with GitHub well:
-        as its hours end, the wait says it paused, neither that GitHub is
+        as its hours end, the wait says the pause, neither that GitHub is
         away nor that it found no order."""
         fake.fail = ["500"]
         clock = Clock()
@@ -4482,9 +4482,35 @@ class TestUsageLines:
         code, out = wait(fake, cfg, tmp_path, clock, minutes=200)
         assert code == helper.WAKE
         assert "unknown" not in out and "found no order" not in out
-        assert ("has not looked at GitHub since it paused at its usage "
-                "lines, and ended at its time limit.") in out
+        assert out.startswith("Paused at the usage line: 70% of its 5-hour "
+                              "limit, its line 50%.")
         assert clock.now == 200 * 60
+
+    def test_a_look_after_a_pause_is_what_the_end_says(self, fake, cfg,
+                                                       tmp_path):
+        """At the line for the first naps, below it after: the wait looks,
+        finds nothing, and says so, not the pause that ended."""
+        clock = Clock()
+        reading(clock.wall().timestamp(), 70, 20)
+
+        def below(clock):
+            if clock.now >= 2 * helper.NAP_S:
+                reading(clock.wall().timestamp(), 10, 20)
+        clock.then = below
+        code, out = wait(fake, cfg, tmp_path, clock, minutes=60)
+        assert code == helper.WAKE
+        assert "found no order in 60 minutes" in out and "Paused" not in out
+
+    def test_a_pause_for_no_reading_is_said_though_its_hours_ended(
+            self, fake, cfg, tmp_path):
+        """An hour of hours, all of it with no reading: the Operator is
+        told, though the wait ends outside them."""
+        cfg = dataclasses.replace(cfg, hours=("wed 12:00-13:00",))
+        code, out = wait(fake, cfg, tmp_path, Clock(), minutes=200)
+        assert code == helper.WAKE and fake.calls == []
+        assert out.startswith("Paused: this helper's plan usage cannot be "
+                              "read")
+        assert "Tell the Operator in a line" in out
 
     def test_wait_with_no_reading_asks_for_the_operator(self, fake, cfg,
                                                         tmp_path):
@@ -4574,6 +4600,17 @@ class TestUsageLines:
         assert run(fake, cfg_path, "take", "4", env=mine)[0] == helper.PAUSED
         assert json.loads(lease.read_text()) == planted
         assert helper.pid_alive(10 ** 20) and helper.pid_alive(2 ** 63)
+
+    def test_a_lease_time_too_big_for_a_float_is_an_answer(self, tmp_path):
+        """Its age is compared, never made a float: a planted ``at`` far
+        ahead counts as a live lease, one far behind as an old one."""
+        lease = tmp_path / "issue-4.json"
+        for at, state in ((10 ** 400, "alive"), (-(10 ** 400), "dead"),
+                          (1000 - helper.LEASE_S + 1, "alive"),
+                          (1000 - helper.LEASE_S, "dead")):
+            lease.write_text(json.dumps({"issue": 4, "take": 1, "pid": 7,
+                                         "seen": False, "at": at}))
+            assert helper.lease_state(lease, 1, now=lambda: 1000.0) == state
 
     def test_check_stops_the_work_at_a_safe_point_and_the_wait_gives_it_back(
             self, fake, cfg_path):
