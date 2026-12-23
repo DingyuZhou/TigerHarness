@@ -3931,6 +3931,14 @@ class TestWorkMoved:
             0.0, False)
         assert helper._newest(Path("/tmp/a\0b")) == 0.0
 
+    def test_a_read_that_fails_is_no_worktree(self, tmp_path):
+        """A disk's error reading git's file skips that worktree."""
+        checkout = tmp_path / "co"
+        worktree(checkout, "agent-a1", "helper/issue-4")
+        with mock.patch.object(helper.os, "read",
+                               side_effect=OSError(5, "I/O error")):
+            assert helper.worktrees_on(checkout, "helper/issue-4") == []
+
     @pytest.mark.parametrize("lease", [
         "{", "[]", '{"take": "1", "checkout": "/x", "session": "s-1"}',
         '{"session": "s-1"}'])

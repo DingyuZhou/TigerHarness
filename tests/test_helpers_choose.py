@@ -2020,7 +2020,7 @@ class TestRollCall:
         assert "flooded past what a check can read" in slack.said[0]
 
     def test_a_flooded_one_that_will_not_close_is_said(
-            self, fake, path, root, task, tmp_path, monkeypatch):
+            self, fake, path, root, task, other, tmp_path, monkeypatch):
         roll(fake, "Sai", "Sai", "Sai")
         lead.write_state(root, {"sent": {}, "reviewed": [],
                                 "roll": {"issue": ROLL}})
@@ -2033,9 +2033,7 @@ class TestRollCall:
         assert fake.issues[ROLL].state == "open"
         assert state(root)["roll"]["issue"] == ROLL
         assert "flooded" in slack.said[0]
-        change(root, lambda d: d.setdefault("any", {}).update({"t2": {
-            "priority": "P2", "title": "T", "order": ORDER,
-            "since": stamp(0), "asked": []}}))
+        for_any(fake, path, other, tmp_path, minutes=1)  # reads it again
         check(fake, path, root, 1, slack=slack)
         assert len([x for x in slack.said if "flooded" in x]) == 1
 
