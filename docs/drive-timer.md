@@ -647,11 +647,12 @@ the plan drives spend is the Operator's call. Both commands refuse to set
 one when run as typed in a drive, a seat belt rather than a lock ([Who may
 change a line](#who-may-change-a-line)).
 
-**Older tigerharness.** 0.7.0, and any version before this one that an
-undo puts back, never reads `journal/usage-lines.json`: its drives pause at
-the computer's line, or 75, for both limits. The computer's file keeps the
-shape 0.7.0 reads, so the two files side by side break nothing; the team's
-own lines just do not count while older code runs.
+**Older tigerharness.** A 0.7 build with no `journal usage` command
+(GitHub's `main` of 2026-12-10 to 2026-12-20, or the code an undo puts
+back) never reads `journal/usage-lines.json`: its drives pause at the
+computer's line, or 75, for both limits. The computer's file keeps the
+shape that code reads, so the two files side by side break nothing; the
+team's own lines just do not count while older code runs.
 
 **At the line:**
 

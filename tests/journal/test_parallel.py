@@ -125,7 +125,7 @@ class TestAfterField:
         assert s.to_dict()["after"] == ["a", "c"]
         assert Status.from_json(s.to_json()).after == ["a", "c"]
         plain = Status.new(id="b", title="B", persona="P")
-        # Exactly what 0.7.0 reads: no key at all.
+        # Exactly what 0.6.2, which rejects unknown keys, reads: no key.
         assert "after" not in plain.to_dict()
         assert Status.from_json(plain.to_json()).after == []
 

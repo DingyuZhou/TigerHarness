@@ -111,9 +111,10 @@ def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
         tigerharness_bin=tigerharness_bin, path_env=path_env, settings=settings))
     return template
 
-#: The timer as tigerharness 0.7.0 rendered it, before the watcher: the
-#: live Shohoku unit's bytes, team path aside.
-TIMER_0_7_0 = dt._stamped("""\
+#: The timer as tigerharness rendered it before the watcher (a 0.7 checkout
+#: of 2026-12-09, never on PyPI): the live Shohoku unit's bytes, team path
+#: aside.
+TIMER_BEFORE_WATCHER = dt._stamped("""\
 [Unit]
 Description=Start the journal drive for team Shohoku on a schedule
 
@@ -713,15 +714,15 @@ def test_refresh_mode_never_starts(tmp_path: Path, linux: None) -> None:
 def test_refresh_adds_the_watcher_to_a_team_installed_without_one(
     tmp_path: Path, linux: None,
 ) -> None:
-    """A team installed by 0.7.0 has a service and a timer. A refresh adds
-    the watcher and restarts the changed timer only if it runs, which
-    starts the watcher through the timer's Wants=; a stopped timer stays
-    stopped, and so does the watcher."""
+    """A team installed before the watcher has a service and a timer. A
+    refresh adds the watcher and restarts the changed timer only if it
+    runs, which starts the watcher through the timer's Wants=; a stopped
+    timer stays stopped, and so does the watcher."""
     team = _team(tmp_path)
     _install(tmp_path, team)
     units = tmp_path / "units"
     (units / WATCHER).unlink()
-    (units / TIMER).write_text(TIMER_0_7_0)
+    (units / TIMER).write_text(TIMER_BEFORE_WATCHER)
     run = Recorder()
     res = _install(tmp_path, team, run, start=False, refresh=True)
     assert res.ok and res.changed
