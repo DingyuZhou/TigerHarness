@@ -1660,9 +1660,12 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "bf479dd90c1dce7dd3b68022a3089f56997c2fe44dcded585895f05f8661a582",
     # 2026-12-22 (92cfa59): fix: the token check follows a Mac's /.resolve front, and says why
     "9aee720d7dcc047d1b76f45725cb92c33f48f0bc88baca3adabbe5392f13ce56",
+    # 2026-12-22 (cd318bf): before the cloud-claude rule: a session's shell could
+    # start Claude Code's cloud review (claude ultrareview --post) or a cloud session.
+    "a80e60395fdcdc6c319325725d9b0b1bb60b1e7868d993901209fae0eed693c1",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "a80e60395fdcdc6c319325725d9b0b1bb60b1e7868d993901209fae0eed693c1"
+_CURRENT_HARD_LIMITS_HASH = "29b694db3e7ded81460de7856a436423163c46c7646a2052277a6a32f0472d87"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
