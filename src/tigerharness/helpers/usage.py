@@ -113,8 +113,8 @@ class Hold:
     def roll_line(self) -> str:
         """The helper's line in the roll call (ADR 0016)."""
         if self.unread:
-            return "paused: its plan usage cannot be read"
-        return f"paused at its usage line {self.until_text()}"
+            return f"{github.PAUSED_LINE}: its plan usage cannot be read"
+        return f"{github.PAUSED_LINE} at its usage line {self.until_text()}"
 
 
 def hold(cfg: Config, now: float) -> Hold | None:

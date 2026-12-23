@@ -12,6 +12,7 @@ import functools
 import io
 import json
 import errno
+import logging
 import os
 import plistlib
 import pwd
@@ -19,6 +20,7 @@ import shutil
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from unittest import mock
 from pathlib import Path
@@ -30,10 +32,11 @@ import pytest
 from tigerharness import usage_guard
 from tigerharness.helpers import github, helper, hours, sandbox, usage
 from tigerharness.helpers.github import (
-    HERE_HEAD, ORDER_END, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD,
-    Config, GitHub,
+    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
+    RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub,
     SetupError, Unknown, account, clean, find_order, gh_token, has_mark,
-    is_login, is_name, is_repo, leaks, load_config, mark, write_config,
+    is_login, is_name, is_repo, leaks, load_config, mark, numbered,
+    numbered_mark, write_config,
 )
 from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 
@@ -51,6 +54,19 @@ def order(text: str = "Fix the thing.", name: str = "Sai") -> str:
     return f"{mark(ORDER_HEAD, name)}\n{text}\n{ORDER_END}"
 
 
+#: The real ``detach``, before :func:`spawned` replaces it in every test.
+DETACH = helper.detach
+
+
+@pytest.fixture(autouse=True)
+def spawned(monkeypatch) -> list[list[str]]:
+    """What the commands would start as processes of their own: recorded,
+    never run."""
+    started: list[list[str]] = []
+    monkeypatch.setattr(helper, "detach", started.append)
+    return started
+
+
 @pytest.fixture(autouse=True)
 def no_settings_of_this_computer(monkeypatch, tmp_path):
     """Setup reads Claude Code's settings of this computer: an
@@ -63,6 +79,17 @@ def no_settings_of_this_computer(monkeypatch, tmp_path):
 
 #: The real check: :func:`below_its_lines` stands in for it.
 REAL_HOLD = usage.hold
+
+
+#: The real one: :func:`a_mac` stands in for it.
+REAL_HERE_HEAD = helper.here_head
+
+
+@pytest.fixture(autouse=True)
+def a_mac(monkeypatch):
+    """The roll call's marker of a helper whose watcher lives: a Mac's.
+    :class:`TestHereOnLinux` puts the real one back."""
+    monkeypatch.setattr(helper, "here_head", lambda: HERE_HEAD)
 
 
 @pytest.fixture(autouse=True)
@@ -1238,7 +1265,8 @@ class TestContinue:
         lease = json.loads(self.lease(cfg_path, 4).read_text())
         assert abs(lease.pop("at") - time.time()) < 60
         assert lease == {"issue": 4, "take": 1, "pid": os.getpid(),
-                         "session": "s-1", "seen": True}
+                         "session": "s-1", "checkout": os.getcwd(),
+                         "seen": True}
 
     def test_a_gone_sessions_order_comes_first_and_is_continued(
             self, fake, cfg_path):
@@ -1418,16 +1446,20 @@ class TestContinue:
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.REFUSED and "still works on it" in out
 
-    @pytest.mark.parametrize("draft,state,finished", [
-        (False, "open", True), (True, "closed", True), (False, "closed", True),
-        (True, "open", False),
+    @pytest.mark.parametrize("draft,state,finished,by", [
+        (False, "open", True, HELPER), (True, "closed", True, HELPER),
+        (False, "closed", True, HELPER), (True, "open", False, HELPER),
+        (False, "open", False, STRANGER), (False, "closed", False, STRANGER),
     ])
     def test_a_ready_or_closed_pull_request_finishes_it(
-            self, fake, cfg_path, draft, state, finished):
+            self, fake, cfg_path, draft, state, finished, by):
+        """Only one the helper opened: anybody can open one from its
+        pushed branch (review finding)."""
         fake.issue(4, OPERATOR[0], order())
         ended(fake, cfg_path, "take", "4")
         fake.pulls = [("someone:helper/issue-4", False, "open"),
                       (f"{HELPER[1]}:helper/issue-4", draft, state)]
+        fake.pull_extra[2] = {"user": {"id": by[0], "login": by[1]}}
         code, out = run(fake, cfg_path, "take", "4")
         if finished:
             assert code == helper.REFUSED and "is ready or closed" in out
@@ -1441,14 +1473,22 @@ class TestContinue:
         else:
             assert code == 0 and "Continuing" in out
 
-    def test_a_pull_request_of_another_shape_is_unknown(self, fake, cfg):
+    @pytest.mark.parametrize("answer,match", [
+        ('[{"draft": "yes", "state": "open"}]', "a pull request of an unknown"),
+        ('[{"draft": false, "state": "open", "user": "x"}]', "unknown shape"),
+        ('[{"draft": false, "state": "open", "user": {"id": "900"}}]',
+         "unknown shape"),
+    ])
+    def test_a_pull_request_of_another_shape_is_unknown(self, fake, cfg,
+                                                        answer, match):
+        """Never "not mine": a failed read is not "nothing there"."""
         fake.issue(4, OPERATOR[0], order())
         c = ctx(fake, cfg)
         c._login = HELPER[1]
         assert helper.to_continue(c, 4, 1) == "alive"
         c.working = Path(fake.url.replace("http://", "/nonexistent/"))
-        fake.fail = ['raw:[{"draft": "yes", "state": "open"}]']
-        with pytest.raises(Unknown, match="a pull request of an unknown"):
+        fake.fail = [f"raw:{answer}"]
+        with pytest.raises(Unknown, match=match):
             helper.to_continue(c, 4, 1)
 
     def test_without_a_working_folder_no_lease_is_kept(self, fake, cfg,
@@ -1698,6 +1738,18 @@ class TestRollCall:
         assert "PATCH /repos/owner/project/issues/comments/50001" in (
             fake.calls)
 
+    def test_its_line_from_before_the_watcher_is_edited(self, fake,
+                                                         cfg_path):
+        """A helper built before ``watch`` wrote ``here v1``: the new one
+        edits that comment to ``v2``, and makes no second."""
+        self.roll_call(fake)
+        fake.comment(50, HELPER[0], f"{mark(HERE_V1_HEAD, 'Sai')}\nwaiting")
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert fake.posted(50) == [
+            f"{mark(HERE_HEAD, 'Sai')}\non #4 · {helper.utc_day()}"]
+        assert HERE_HEAD.endswith("here v2 helper=")
+
     def test_a_strangers_line_in_its_name_is_not_its_own(self, fake,
                                                         cfg_path):
         self.roll_call(fake)
@@ -1782,15 +1834,22 @@ class TestRollCall:
         assert code == 0
         assert self.mine(fake)[0].endswith("on #4 · " + helper.utc_day())
 
-    def test_with_no_roll_call_it_looks_once_a_day(self, fake, cfg,
-                                                   tmp_path):
+    def test_with_no_roll_call_it_looks_again_at_each_write(
+            self, fake, cfg, tmp_path):
+        """The lead opens the roll call at its first check: a helper that
+        found none finds it at its next look, not the next day."""
         working = tmp_path / "working"
         c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
                            HELPER[0], working=working)
-        for _ in range(3):
+        for _ in range(2):
             helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                              once_a_day=True)
-        assert fake.calls.count("GET /repos/owner/project/issues") == 1
+        assert fake.calls.count("GET /repos/owner/project/issues") == 2
+        self.roll_call(fake)
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
+                         once_a_day=True)
+        assert self.mine(fake) == [
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
 
     def test_a_memory_it_cannot_write_stops_nothing(self, fake, cfg,
                                                     tmp_path):
@@ -1813,7 +1872,23 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert json.loads((working / "roll-call.json").read_text()) == {
-            "line": "waiting", "day": "2026-12-17"}
+            "line": "waiting", "day": "2026-12-17", "here": HERE_HEAD}
+
+    def test_a_helper_updated_today_writes_v2_at_once(self, fake, cfg,
+                                                      tmp_path):
+        """A memory written before the marker's version was kept in it is
+        no reason to wait for the next day."""
+        self.roll_call(fake)
+        working = tmp_path / "working"
+        working.mkdir()
+        (working / "roll-call.json").write_text(
+            '{"line": "waiting", "day": "2026-12-17"}')
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=working)
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
+                         once_a_day=True)
+        assert self.mine(fake) == [
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
 
     def test_an_issue_list_of_another_shape_is_unknown(self, fake, cfg):
         fake.fail = ['raw:[{"number": "50"}]']
@@ -3150,6 +3225,1077 @@ class TestMain:
         assert helper.program() == str(tmp_path / "tigerharness")
 
 
+
+# --------------------------------------------------------------- watch
+
+def ping(n: int, name: str = "Sai") -> str:
+    return f"{numbered_mark(PING_HEAD, name, n)}\nStill there?"
+
+
+def answer(n: int, name: str = "Sai") -> str:
+    return f"{numbered_mark(ANSWER_HEAD, name, n)}\nStill on it."
+
+
+TAKEN = f"{mark(TAKEN_HEAD, 'Sai')}\nTaken."
+#: A time after any file's on this computer: the watcher's clock in tests.
+WATCH_AT = 1.9e9
+
+
+class TestHereOnLinux:
+    """Review finding: on Linux the sandbox's own process space ends the
+    watcher with the command that started it, so a Linux helper never
+    answered a ping. It writes ``here v1`` there: the lead gives it only
+    the orders named for it."""
+
+    @pytest.mark.parametrize("platform,head", [
+        ("darwin", HERE_HEAD), ("linux", HERE_V1_HEAD)])
+    def test_the_marker_follows_the_computer(self, fake, cfg, tmp_path,
+                                             monkeypatch, platform, head):
+        monkeypatch.setattr(helper, "here_head", REAL_HERE_HEAD)
+        monkeypatch.setattr(helper.sys, "platform", platform)
+        fake.issue(50, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-23")
+        assert fake.posted(50) == [
+            f"{mark(head, 'Sai')}\nwaiting · 2026-12-23"]
+        assert json.loads((tmp_path / "working" / "roll-call.json")
+                          .read_text())["here"] == head
+
+
+class TestNumberedMarks:
+    """ADR 0016: a ping and an answer carry a number, in a marker line of
+    their own, outside code; the largest counts."""
+
+    def test_it_reads_the_largest_number_for_its_helper(self):
+        text = "\n".join([ping(2), ping(7), ping(9, "Kim"), "```",
+                          ping(12), "```", f"> {ping(11)}"])
+        assert numbered(text, PING_HEAD, "sai") == 7
+        assert numbered("no marker", PING_HEAD, "Sai") is None
+
+    @pytest.mark.parametrize("line", [
+        f"{PING_HEAD}Sai -->", f"{PING_HEAD}Sai n=0 -->",
+        f"{PING_HEAD}Sai n=1000000 -->", f"{PING_HEAD}Sai n=\u0663 -->",
+        f"{PING_HEAD}Sai n=-1 -->", f"{PING_HEAD}S i n=1 -->",
+        f"{PING_HEAD}Sai n=1 --> x", f" {PING_HEAD}Sai n=1 -->",
+    ])
+    def test_a_line_of_another_shape_is_no_marker(self, line):
+        assert numbered(line, PING_HEAD, "Sai") is None
+
+    def test_the_mark_reads_back(self):
+        assert numbered(numbered_mark(ANSWER_HEAD, "Sai", 999_999),
+                        ANSWER_HEAD, "Sai") == 999_999
+
+
+class TestAnswer:
+    """ADR 0016, rules 11 and 12: one look of the watcher. It answers a
+    trusted ping that names this helper, in the issue of an order it
+    holds, with a number its answer on GitHub does not show yet, only once
+    the work moved after it first saw that ping; in one comment of its own,
+    edited."""
+
+    def setup(self, fake, cfg, tmp_path, *comments):
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], TAKEN)
+        for author, text in comments:
+            fake.comment(4, author, text)
+        return helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                              HELPER[0], HELPER[1],
+                              working=tmp_path / "working")
+
+    def look(self, c, pings, known, moved, now, secrets=()):
+        return helper._answer(c, 4, pings, known, moved, now, secrets)
+
+    def answers(self, fake):
+        return [b for b in fake.posted(4) if ANSWER_HEAD in b]
+
+    def test_only_work_that_moved_after_it_saw_the_ping_answers(
+            self, fake, cfg, tmp_path):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        pings, known = {}, set()
+        assert self.look(c, pings, known, WATCH_AT - 10, WATCH_AT)
+        assert pings == {1: WATCH_AT} and self.answers(fake) == []
+        assert self.look(c, pings, known, WATCH_AT, WATCH_AT + 300)
+        assert self.answers(fake) == []
+        assert self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
+        assert self.answers(fake) == [
+            f"{numbered_mark(ANSWER_HEAD, 'Sai', 1)}\nHelper Sai is still on "
+            f"it: its work moved after this question."]
+        calls = len(fake.calls)
+        assert self.look(c, pings, known, WATCH_AT + 900, WATCH_AT + 900)
+        assert len(self.answers(fake)) == 1
+        assert not any(x.startswith(("POST", "PATCH"))
+                       for x in fake.calls[calls:])
+
+    def paused(self, c, paused=True):
+        """The lease ``check`` leaves when it says the helper is paused."""
+        helper.write_lease(helper.lease_path(c.working, 4), {
+            "issue": 4, "take": 1, "pid": 1, "session": "s-1",
+            "paused": paused})
+
+    @staticmethod
+    def at_line() -> usage.Hold:
+        return usage.Hold((usage_guard.Limit("5-hour", 55.0, WATCH_AT + 3600),),
+                          (("5-hour", 50), ("weekly", 60)), WATCH_AT + 3600)
+
+    @pytest.mark.parametrize("paused", [True, False])
+    def test_a_paused_order_answers_as_paused_whatever_moved(
+            self, fake, cfg, tmp_path, monkeypatch, paused):
+        """An order its session paused at the usage lines (``check``, exit
+        4) answers each ping that the helper is paused, and until when,
+        though nothing moved: the order stays with it, as the session was
+        told. One not paused yet answers by what moved, as before."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        self.paused(c, paused)
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: self.at_line())
+        pings, known = {}, set()
+        assert self.look(c, pings, known, 0, WATCH_AT)
+        assert self.answers(fake) == ([
+            f"{numbered_mark(ANSWER_HEAD, 'Sai', 1)}\nHelper Sai is paused "
+            f"at its usage line until {usage._utc(WATCH_AT + 3600)}: the order "
+            f"stays taken, and its work goes on then."] if paused else [])
+        calls = len(fake.calls)
+        assert self.look(c, pings, known, 0, WATCH_AT + 300)
+        assert not any(x.startswith(("POST", "PATCH"))
+                       for x in fake.calls[calls:])
+
+    @pytest.mark.parametrize("held", ["below", "unread"])
+    def test_a_paused_order_below_its_lines_or_unread_says_nothing(
+            self, fake, cfg, tmp_path, monkeypatch, held):
+        """What moves then is the session's other work, never the order's.
+        Below the lines the wait gives the order back; with no reading (the
+        session and its reader gone, say) it is silence, as for a session
+        gone: the order goes on to the next helper."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        self.paused(c)
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: (
+            None if held == "below" else usage.Hold()))
+        pings, known = {}, set()
+        assert self.look(c, pings, known, 0, WATCH_AT)
+        assert self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert self.answers(fake) == []
+
+    def test_each_new_ping_edits_the_one_answer(self, fake, cfg, tmp_path):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        pings, known = {}, set()
+        self.look(c, pings, known, 0, WATCH_AT)
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
+        fake.issues[4].comments[1] = (OPERATOR[0], ping(2))
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
+        assert self.answers(fake) == [self.answers(fake)[0]]
+        self.look(c, pings, known, WATCH_AT + 601, WATCH_AT + 900)
+        assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 2
+        assert len(self.answers(fake)) == 1
+        assert "PATCH /repos/owner/project/issues/comments/4003" in fake.calls
+
+    def test_a_lost_edit_is_made_again(self, fake, cfg, tmp_path):
+        """Which ping it answered, it reads from GitHub: an edit whose
+        answer was lost, and that did not land, is made at the next look."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(2)),
+                       (HELPER[0], answer(1)))
+        pings, known = {2: WATCH_AT}, set()
+        fake.fail = ["", "", "", "500"]
+        with pytest.raises(Unknown):
+            self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 1
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
+        assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 2
+
+    def test_its_own_new_answer_must_show_in_later_lists(self, fake, cfg,
+                                                         tmp_path):
+        """Rule 12: an answer just made, that a later list lacks, fails
+        that look, so that no second answer comment is made."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        pings, known = {1: WATCH_AT}, set()
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert 4003 in known
+        fake.issues[4].comments[1] = (OPERATOR[0], ping(2))
+        fake.issues[4].hidden = {3}
+        with pytest.raises(Unknown, match="seen before"):
+            self.look(c, {2: WATCH_AT}, known, WATCH_AT + 9, WATCH_AT + 600)
+        assert len(self.answers(fake)) == 1
+
+    def test_a_lead_that_numbers_afresh_is_answered(self, fake, cfg,
+                                                     tmp_path):
+        """It answers any number its answer does not show, not only a
+        larger one."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)),
+                       (HELPER[0], answer(5)))
+        self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300)
+        assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 1
+
+    def test_a_ping_it_answered_is_not_answered_again(self, fake, cfg,
+                                                      tmp_path):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(3)),
+                       (HELPER[0], answer(3)))
+        pings = {}
+        assert self.look(c, pings, set(), WATCH_AT + 1, WATCH_AT)
+        assert pings == {} and len(fake.posted(4)) == 2
+
+    @pytest.mark.parametrize("author,text", [
+        (STRANGER[0], ping(1)),
+        (OPERATOR[0], ping(1, "Kim")),
+        (OPERATOR[0], f"```\n{ping(1)}\n```"),
+        (OPERATOR[0], f"> {ping(1)}"),
+        (HELPER[0], ping(1)),
+    ])
+    def test_only_a_trusted_ping_for_it_counts(self, fake, cfg, tmp_path,
+                                               author, text):
+        c = self.setup(fake, cfg, tmp_path, (author, text))
+        pings = {}
+        assert self.look(c, pings, set(), WATCH_AT + 1, WATCH_AT)
+        assert self.look(c, pings, set(), WATCH_AT + 9, WATCH_AT + 300)
+        assert pings == {} and self.answers(fake) == []
+
+    @pytest.mark.parametrize("change", [
+        "withdrawn", "returned", "newer", "closed", "ready", "a pull"])
+    def test_an_order_that_ended_ends_it(self, fake, cfg, tmp_path,
+                                         change):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        if change == "withdrawn":
+            fake.comment(4, OPERATOR[0], mark(ORDER_HEAD, "Sai"))
+        elif change == "returned":
+            fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        elif change == "newer":
+            fake.comment(4, OPERATOR[0], order("Another."))
+        elif change == "closed":
+            fake.issues[4].state = "closed"
+        elif change == "a pull":
+            fake.issues[4].pull_request = True
+        else:
+            fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
+        assert not self.look(c, {}, set(), WATCH_AT + 1, WATCH_AT)
+        assert self.answers(fake) == []
+
+    @pytest.mark.parametrize("draft,state", [
+        (True, "open"), (True, "closed"), (False, "closed")])
+    def test_a_pull_request_not_ready_now_does_not_end_it(
+            self, fake, cfg, tmp_path, draft, state):
+        """The lead pings until it sees one ready (rule 10): a draft
+        closed to open another, or one closed, ends no watcher."""
+        c = self.setup(fake, cfg, tmp_path)
+        fake.pulls = [("helper-bot:helper/issue-4", draft, state)]
+        assert self.look(c, {}, set(), WATCH_AT, WATCH_AT)
+
+    def test_a_strangers_pull_request_from_its_branch_does_not_end_it(
+            self, fake, cfg, tmp_path):
+        """Anybody can open one from the helper's pushed branch; the lead
+        counts only the helper's own (review finding: the answers
+        stopped, and a worked order was withdrawn)."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
+        fake.pull_extra[1] = {"user": {"id": STRANGER[0],
+                                       "login": STRANGER[1]}}
+        assert self.look(c, {}, set(), WATCH_AT + 1, WATCH_AT)
+        assert len(self.answers(fake)) == 1
+
+    def test_a_comment_of_a_strange_shape_fails_the_look(self, fake, cfg,
+                                                         tmp_path):
+        """Unknown, which the watcher logs and goes on from; not a crash
+        that ends it unseen (review finding)."""
+        c = self.setup(fake, cfg, tmp_path)
+        fake.fail = ["", "raw:[1]"]
+        with pytest.raises(Unknown, match="unknown shape"):
+            self.look(c, {}, set(), WATCH_AT, WATCH_AT)
+
+    def test_a_comment_whose_account_was_deleted_stays_known(
+            self, fake, cfg, tmp_path):
+        """It shows another account and is still in the list: no look
+        fails for it (review finding: every look failed)."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        known = set()
+        self.look(c, {}, known, 0, WATCH_AT)
+        fake.issues[4].comments[1] = (12345, ping(1))
+        assert self.look(c, {}, known, 0, WATCH_AT + 300)
+
+    def test_a_missing_comment_still_there_fails_the_look(self, fake, cfg,
+                                                          tmp_path):
+        """Comments deleted while the list was read shift its pages: a
+        comment of the lead's seen before must not drop out unseen."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        known = set()
+        self.look(c, {}, known, 0, WATCH_AT)
+        assert known == {4001, 4002}
+        fake.issues[4].hidden = {2}
+        with pytest.raises(Unknown, match="seen before"):
+            self.look(c, {}, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert known == {4001, 4002}
+        assert "GET /repos/owner/project/issues/comments/4002" in fake.calls
+
+    def test_a_deleted_comment_fails_one_look_and_is_forgotten(
+            self, fake, cfg, tmp_path):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], "Hello."),
+                       (OPERATOR[0], ping(1)))
+        pings, known = {}, set()
+        self.look(c, pings, known, 0, WATCH_AT)
+        fake.issues[4].deleted = {2}
+        with pytest.raises(Unknown):
+            self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert known == {4001, 4003}
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
+        assert len(self.answers(fake)) == 1
+
+    def test_a_failed_read_by_id_keeps_the_comment(self, fake, cfg,
+                                                   tmp_path):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        known = set()
+        self.look(c, {}, known, 0, WATCH_AT)
+        fake.issues[4].deleted = {2}
+        fake.fail = ["", "", "500"]
+        with pytest.raises(Unknown):
+            self.look(c, {}, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert known == {4001, 4002}
+
+    def test_a_strangers_deleted_comment_counts_for_nothing(self, fake, cfg,
+                                                           tmp_path):
+        c = self.setup(fake, cfg, tmp_path, (STRANGER[0], "Spam."),
+                       (OPERATOR[0], ping(1)))
+        pings, known = {}, set()
+        self.look(c, pings, known, 0, WATCH_AT)
+        fake.issues[4].deleted = {2}
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
+        assert len(self.answers(fake)) == 1
+
+    def test_an_answer_that_would_leak_is_not_posted(self, fake, cfg,
+                                                     tmp_path):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        c.cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids, ("moved",))
+        with pytest.raises(SetupError, match="leak"):
+            self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300)
+        with pytest.raises(SetupError, match="leak"):
+            self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300,
+                      (FAKE_GH_TOKEN,))
+        assert self.answers(fake) == []
+
+    @pytest.mark.parametrize("fail", [
+        ["raw:[]"], ["", 'raw:[{"user": {"id": 100}, "body": "x"}]'],
+        ["", "", "", "raw:{}"]])
+    def test_a_strange_answer_is_unknown(self, fake, cfg, tmp_path, fail):
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        fake.fail = fail
+        with pytest.raises(Unknown):
+            self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300)
+
+
+class WatchClock:
+    """The watcher's wall clock in a test: it moves only when the watcher
+    sleeps, and *then* runs after each sleep."""
+
+    def __init__(self, then=None):
+        self.now = WATCH_AT
+        self.then = then
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+        assert self.now < WATCH_AT + 3 * 86400, "the watcher never ended"
+        if self.then:
+            self.then(self)
+
+
+class TestWatch:
+    """ADR 0016: ``helper watch`` reads the issue every five minutes and
+    answers while the work moves; one per issue; it ends with the order,
+    with a ready pull request, after a day with nothing moved, or when
+    asked."""
+
+    def setup(self, fake, cfg, tmp_path, *comments):
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], TAKEN)
+        for author, text in comments:
+            fake.comment(4, author, text)
+        working = tmp_path / "working"
+        working.mkdir()
+        checkout = tmp_path / "checkout"
+        tree = worktree(checkout, "agent-1", "helper/issue-4")
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 1, "pid": 1, "session": "s-1",
+            "checkout": str(checkout)})
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], HELPER[1], working=working)
+        return c, tree
+
+    def run(self, c, clock, claude=None):
+        return helper.watch(c, 4, claude or Path("/nonexistent"), (),
+                            clock=clock, sleep=clock.sleep)
+
+    def test_a_ping_is_answered_once_the_work_moves(self, fake, cfg,
+                                                    tmp_path):
+        c, tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+
+        def then(clock):
+            if len(clock.slept) == 5:  # the first look is over
+                (tree / "work.py").write_text("x")
+                os.utime(tree / "work.py", (clock.now, clock.now))
+            if any(ANSWER_HEAD in b for b in fake.posted(4)):
+                fake.issues[4].state = "closed"
+        clock = WatchClock(then)
+        assert self.run(c, clock) == 0
+        assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == [
+            f"{numbered_mark(ANSWER_HEAD, 'Sai', 1)}\nHelper Sai is still on "
+            f"it: its work moved after this question."]
+        assert clock.slept[:5] == [helper.NAP_S] * 5
+        assert not helper.watch_file(c.working, 4, "lock").read_text()
+
+    def test_the_sessions_record_counts_as_work(self, fake, cfg, tmp_path):
+        c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        claude = tmp_path / "claude"
+        record = claude / "projects" / "p" / "s-1" / "subagents"
+        record.mkdir(parents=True)
+
+        def then(clock):
+            if len(clock.slept) == 5:
+                (record / "a.jsonl").write_text("{}")
+                os.utime(record / "a.jsonl", (clock.now, clock.now))
+            if any(ANSWER_HEAD in b for b in fake.posted(4)):
+                fake.issues[4].state = "closed"
+        assert self.run(c, WatchClock(then), claude) == 0
+        assert any(ANSWER_HEAD in b for b in fake.posted(4))
+
+    def test_a_thread_too_long_to_read_ends_it(self, fake, cfg, tmp_path,
+                                               monkeypatch, caplog):
+        c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        for n in range(5):
+            fake.comment(4, STRANGER[0], f"comment {n}")
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        clock = WatchClock()
+        with caplog.at_level(logging.INFO, logger="tigerharness"):
+            assert self.run(c, clock) == 0
+        assert clock.slept == []
+        assert "has more comments than a helper reads; it ends" in caplog.text
+        assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
+
+    def test_a_stuck_session_gives_no_answer_and_ends_in_a_day(
+            self, fake, cfg, tmp_path, monkeypatch):
+        c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
+        clock = WatchClock()
+        assert self.run(c, clock) == 0
+        assert clock.now - WATCH_AT == 900.0
+        assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
+
+    def test_a_file_dated_later_is_no_work(self, fake, cfg, tmp_path,
+                                           monkeypatch):
+        c, tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        (tree / "f").write_text("x")
+        os.utime(tree / "f", (WATCH_AT + 10**6, WATCH_AT + 10**6))
+        monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
+        clock = WatchClock()
+        assert self.run(c, clock) == 0
+        assert clock.now - WATCH_AT == 900.0
+        assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
+
+    def test_a_clock_that_steps_forward_never_sleeps_below_zero(
+            self, fake, cfg, tmp_path):
+        """time.sleep raises on a negative time, which would end the
+        watcher unseen (review finding)."""
+        c, _tree = self.setup(fake, cfg, tmp_path)
+
+        class Stepping(WatchClock):
+            def __call__(self):
+                self.now += 200.0  # set forward at each read
+                return self.now
+
+            def sleep(self, seconds):
+                assert seconds >= 0
+                super().sleep(seconds)
+
+        def then(clock):
+            if len(clock.slept) == 3:
+                fake.issues[4].state = "closed"
+        clock = Stepping(then)
+        assert self.run(c, clock) == 0
+        assert 0.0 in clock.slept
+
+    def test_its_log_waits_for_its_lock(self, fake, cfg, tmp_path):
+        """A second start writes nothing to the first's log."""
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        log = helper.watch_file(c.working, 4, "log")
+        log.write_text("the first watcher's line\n")
+        held = helper._lock(helper.watch_file(c.working, 4, "lock"))
+        helper.watch(c, 4, Path("/x"), (), log_to=log)
+        held.close()
+        assert log.read_text() == "the first watcher's line\n"
+        fake.issues[4].state = "closed"
+        helper.watch(c, 4, Path("/x"), (), log_to=log)
+        assert log.read_text().startswith("the first watcher's line\n")
+        assert "its order is done" in log.read_text()
+        log.write_text("x" * (helper.LOG_MAX + 1))
+        helper.watch(c, 4, Path("/x"), (), log_to=log)
+        assert not log.read_text().startswith("x")
+
+    def test_a_second_watcher_ends_at_once(self, fake, cfg, tmp_path):
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        held = helper._lock(helper.watch_file(c.working, 4, "lock"))
+        try:
+            assert self.run(c, WatchClock()) == 0
+        finally:
+            held.close()
+        assert fake.calls == []
+
+    def test_stop_ends_it(self, fake, cfg, tmp_path):
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        stop = helper.watch_file(c.working, 4, "stop")
+        clock = WatchClock(lambda clock: helper.stop_watch(c.working, 4))
+        assert self.run(c, clock) == 0
+        assert clock.slept == [helper.NAP_S]
+        assert helper._lock(helper.watch_file(c.working, 4, "lock"))
+        assert stop.exists()  # the next start removes it
+
+    def test_work_that_keeps_moving_keeps_it_on(self, fake, cfg, tmp_path,
+                                               monkeypatch):
+        """The idle end counts from the last movement, not the start."""
+        c, tree = self.setup(fake, cfg, tmp_path)
+        monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
+
+        def then(clock):
+            if clock.now - WATCH_AT < 1500:
+                (tree / "work.py").write_text("x")
+                os.utime(tree / "work.py", (clock.now, clock.now))
+        clock = WatchClock(then)
+        assert self.run(c, clock) == 0
+        assert clock.now - WATCH_AT >= 1500 + 900 - helper.NAP_S
+
+    def test_it_follows_the_session_a_new_take_names(self, fake, cfg,
+                                                     tmp_path):
+        """The lease is read at each look: a stop taken back by a new
+        take's start follows that take's session."""
+        c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        claude = tmp_path / "claude"
+        (claude / "projects" / "p").mkdir(parents=True)
+        record = claude / "projects" / "p" / "s-2.jsonl"
+
+        def then(clock):
+            if len(clock.slept) == 5:
+                helper.write_lease(helper.lease_path(c.working, 4), {
+                    "issue": 4, "take": 1, "pid": 2, "session": "s-2",
+                    "checkout": str(tmp_path / "elsewhere")})
+                record.write_text("{}")
+                os.utime(record, (clock.now, clock.now))
+            if any(ANSWER_HEAD in b for b in fake.posted(4)):
+                fake.issues[4].state = "closed"
+        assert self.run(c, WatchClock(then), claude) == 0
+        assert any(ANSWER_HEAD in b for b in fake.posted(4))
+
+    def test_a_failed_look_writes_nothing_and_goes_on(self, fake, cfg,
+                                                      tmp_path):
+        c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        fake.fail = ["500"]
+
+        def then(clock):
+            if len(clock.slept) == 5:
+                fake.issues[4].state = "closed"
+        clock = WatchClock(then)
+        assert self.run(c, clock) == 0
+        assert len(clock.slept) == 5 and len(fake.posted(4)) == 1
+        assert fake.calls.count("GET /repos/owner/project/issues/4") == 2
+
+    def test_without_the_sessions_record_it_says_so_once(
+            self, fake, cfg, tmp_path, caplog):
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        caplog.set_level("INFO", "tigerharness.helpers.helper")
+
+        def then(clock):
+            if len(clock.slept) == 10:
+                fake.issues[4].state = "closed"
+        self.run(c, WatchClock(then))
+        assert caplog.text.count("record is not found") == 1
+
+    def test_it_needs_a_working_folder(self, fake, cfg):
+        assert helper.watch(ctx(fake, cfg), 4, Path("/x"), ()) == \
+            helper.REFUSED
+
+
+def worktree(checkout: Path, name: str, on: str) -> Path:
+    """A worktree of the clone *checkout*, made as Claude Code makes one
+    (under ``.claude/worktrees/``), on branch *on*: git's own files of it
+    included."""
+    tree = checkout / ".claude" / "worktrees" / name
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {checkout}/.git/worktrees/{name}\n")
+    entry = checkout / ".git" / "worktrees" / name
+    entry.mkdir(parents=True)
+    (entry / "HEAD").write_text(f"ref: refs/heads/{on}\n")
+    (entry / "gitdir").write_text(f"{tree}/.git\n")
+    return tree
+
+
+class TestWorkMoved:
+    """ADR 0016: the work moved when a file in a worktree on the order's
+    branch changed, or the record of the session the order's lease
+    names."""
+
+    def test_it_reads_the_worktree_and_the_sessions_record(self, tmp_path):
+        working, checkout = tmp_path / "working", tmp_path / "co"
+        tree = worktree(checkout, "agent-a1", "helper/issue-4-2")
+        (tree / "src").mkdir(parents=True)
+        (tree / "src" / "a.py").write_text("x")
+        os.utime(tree / "src" / "a.py", (WATCH_AT + 5, WATCH_AT + 5))
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 2, "session": "s-1",
+            "checkout": str(checkout)})
+        claude = tmp_path / "claude"
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 5, False)
+        (claude / "projects" / "p").mkdir(parents=True)
+        (claude / "projects" / "p" / "s-1.jsonl").write_text("{}")
+        os.utime(claude / "projects" / "p" / "s-1.jsonl",
+                 (WATCH_AT + 9, WATCH_AT + 9))
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 9, True)
+
+    def test_paused_its_sessions_record_is_not_its_work(self, tmp_path):
+        """Paused at the usage lines, its session waits and does other
+        things: only the order's worktree counts, so the watcher of a pause
+        longer than a day ends, and the order goes on to the next helper."""
+        working, checkout = tmp_path / "working", tmp_path / "co"
+        tree = worktree(checkout, "agent-a1", "helper/issue-4")
+        (tree / "f").write_text("x")
+        os.utime(tree / "f", (WATCH_AT + 5, WATCH_AT + 5))
+        claude = tmp_path / "claude"
+        (claude / "projects" / "p").mkdir(parents=True)
+        (claude / "projects" / "p" / "s-1.jsonl").write_text("{}")
+        os.utime(claude / "projects" / "p" / "s-1.jsonl",
+                 (WATCH_AT + 9, WATCH_AT + 9))
+        lease = {"issue": 4, "take": 1, "session": "s-1",
+                 "checkout": str(checkout), "paused": True}
+        helper.write_lease(helper.lease_path(working, 4), lease)
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 5, True)
+        helper.write_lease(helper.lease_path(working, 4),
+                           {**lease, "paused": False})
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 9, True)
+
+    def test_the_newest_of_the_worktrees_on_its_branch(self, tmp_path):
+        """A session that continues an order may make a worktree of its
+        own while the one that ended still holds the branch."""
+        working, checkout = tmp_path / "working", tmp_path / "co"
+        for name, t in (("agent-a1", 30), ("agent-b2", 20)):
+            tree = worktree(checkout, name, "helper/issue-4")
+            (tree / "f").write_text("x")
+            os.utime(tree / "f", (WATCH_AT + t, WATCH_AT + t))
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 1, "checkout": str(checkout)})
+        assert helper.moved_at(working, 4, tmp_path / "claude") == (
+            WATCH_AT + 30, False)
+
+    def test_only_worktrees_on_the_orders_branch(self, tmp_path):
+        checkout = tmp_path / "co"
+        mine = worktree(checkout, "agent-a1", "helper/issue-4")
+        worktree(checkout, "agent-b2", "helper/issue-40")
+        worktree(checkout, "agent-c3", "worktree-agent-c3")
+        (checkout / ".git" / "worktrees" / "gone").mkdir()  # no HEAD
+        half = checkout / ".git" / "worktrees" / "half"
+        half.mkdir()
+        (half / "HEAD").write_text("ref: refs/heads/helper/issue-4\n")
+        (half / "gitdir").write_text("")  # not yet written
+        (checkout / ".git" / "worktrees" / "bad").mkdir()
+        (checkout / ".git" / "worktrees" / "bad" / "HEAD").write_bytes(b"\xff")
+        assert helper.worktrees_on(checkout, "helper/issue-4") == [mine]
+        assert helper.worktrees_on(tmp_path / "none", "helper/issue-4") == []
+
+    def test_what_a_session_wrote_never_holds_it(self, tmp_path):
+        """Review finding: a pipe for HEAD held the look for good, a link
+        to /dev/zero read without end, and a NUL in a path raised out of
+        the watcher. Each is skipped now, under a time limit."""
+        working, checkout = tmp_path / "working", tmp_path / "co"
+        good = worktree(checkout, "agent-a1", "helper/issue-4")
+        (good / "f").write_text("x")
+        os.utime(good / "f", (WATCH_AT + 5, WATCH_AT + 5))
+        git = checkout / ".git" / "worktrees"
+        (git / "fifo").mkdir()
+        os.mkfifo(git / "fifo" / "HEAD")
+        (git / "fifo" / "gitdir").write_text(str(tmp_path / "x" / ".git"))
+        (git / "zero").mkdir()
+        (git / "zero" / "HEAD").symlink_to("/dev/zero")
+        (git / "zero" / "gitdir").write_text(str(tmp_path / "x" / ".git"))
+        (git / "nul").mkdir()
+        (git / "nul" / "HEAD").write_text("ref: refs/heads/helper/issue-4\n")
+        (git / "nul" / "gitdir").write_text("/tmp/a\0b/.git\n")
+        (git / "big").mkdir()
+        (git / "big" / "HEAD").write_text("ref: refs/heads/helper/issue-4"
+                                          + " " * helper.GIT_FILE_MAX)
+        (git / "big" / "gitdir").write_text(str(tmp_path / "x" / ".git"))
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 1, "checkout": str(checkout)})
+        with mock.patch.object(helper.os, "read", wraps=os.read) as read:
+            assert helper.worktrees_on(checkout, "helper/issue-4") == [good]
+        assert all(size <= helper.GIT_FILE_MAX + 1
+                   for _fd, size in (c.args for c in read.call_args_list))
+        assert helper.moved_at(working, 4, tmp_path / "claude") == (
+            WATCH_AT + 5, False)
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 1, "checkout": "/tmp/a\0b"})
+        assert helper.moved_at(working, 4, tmp_path / "claude") == (
+            0.0, False)
+        assert helper._newest(Path("/tmp/a\0b")) == 0.0
+
+    def test_a_read_that_fails_is_no_worktree(self, tmp_path):
+        """A disk's error reading git's file skips that worktree."""
+        checkout = tmp_path / "co"
+        worktree(checkout, "agent-a1", "helper/issue-4")
+        with mock.patch.object(helper.os, "read",
+                               side_effect=OSError(5, "I/O error")):
+            assert helper.worktrees_on(checkout, "helper/issue-4") == []
+
+    @pytest.mark.parametrize("lease", [
+        "{", "[]", '{"take": "1", "checkout": "/x", "session": "s-1"}',
+        '{"session": "s-1"}'])
+    def test_a_lease_it_cannot_use_is_no_work(self, tmp_path, lease):
+        working = tmp_path / "working"
+        working.mkdir()
+        helper.lease_path(working, 4).write_text(lease)
+        assert helper.moved_at(working, 4, tmp_path)[0] == 0.0
+
+    def test_a_session_id_names_no_other_path(self, tmp_path):
+        working, claude = tmp_path / "working", tmp_path / "claude"
+        (claude / "projects" / "p").mkdir(parents=True)
+        (claude / "x.jsonl").write_text("{}")
+        helper.write_lease(helper.lease_path(working, 4),
+                           {"issue": 4, "session": "../../x"})
+        assert helper.moved_at(working, 4, claude) == (0.0, False)
+
+    def test_no_session_and_no_projects_is_no_record(self, tmp_path):
+        assert helper.session_record(tmp_path, "") == []
+        assert helper.session_record(tmp_path, "s-1") == []
+
+    def test_newest_reads_folders_files_and_stops_at_its_limit(
+            self, tmp_path):
+        top = tmp_path / "top"
+        (top / "a" / "b").mkdir(parents=True)
+        (top / "a" / "b" / "f").write_text("x")
+        for path, t in ((top, 10), (top / "a", 20), (top / "a" / "b", 30),
+                        (top / "a" / "b" / "f", 40)):
+            os.utime(path, (WATCH_AT + t, WATCH_AT + t))
+        assert helper._newest(top) == WATCH_AT + 40
+        assert helper._newest(top, limit=1) == WATCH_AT + 20
+        assert helper._newest(top / "a" / "b" / "f") == WATCH_AT + 40
+        assert helper._newest(tmp_path / "none") == 0.0
+
+    def test_newest_skips_what_it_cannot_read(self, tmp_path, monkeypatch):
+        top = tmp_path / "top"
+        (top / "shut").mkdir(parents=True)
+        (top / "f").write_text("x")
+        os.utime(top, (WATCH_AT, WATCH_AT))
+        real = os.scandir
+
+        class Entry:
+            path = str(top / "f")
+
+            def stat(self, follow_symlinks=True):
+                raise FileNotFoundError("gone meanwhile")
+
+        class Listing:
+            def __init__(self, path):
+                self.path = path
+
+            def __enter__(self):
+                if self.path.endswith("shut"):
+                    raise PermissionError("shut")
+                return [Entry()] + [e for e in real(self.path)
+                                    if e.name == "shut"]
+
+            def __exit__(self, *exc):
+                return False
+        monkeypatch.setattr(helper.os, "scandir", Listing)
+        assert helper._newest(top) >= WATCH_AT
+
+
+class TestStartWatch:
+    """ADR 0016: every ``take`` starts the watcher, a continued one too,
+    and so does ``check`` when none runs; a second for the same issue
+    does not start."""
+
+    def argv(self, cfg_path, number):
+        return [helper.program_path(), "helper", "--config",
+                str(cfg_path.absolute()), "watch", str(number)]
+
+    def test_a_linked_trust_file_is_passed_as_linked(self, fake, cfg_path,
+                                                     spawned, tmp_path):
+        """The watcher's working folder is beside the path given, as the
+        take's is: a resolved link would put it beside the target, where
+        no lease is (review finding)."""
+        elsewhere = tmp_path / "dotfiles"
+        elsewhere.mkdir()
+        target = elsewhere / "helper.json"
+        cfg_path.rename(target)
+        cfg_path.symlink_to(target)
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert spawned == [self.argv(cfg_path, 4)]
+        assert helper.lease_path(cfg_path.parent / "working", 4).exists()
+
+    def test_take_starts_it(self, fake, cfg_path, spawned):
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert spawned == [self.argv(cfg_path, 4)]
+
+    def test_continuing_starts_it(self, fake, cfg_path, spawned):
+        fake.issue(4, OPERATOR[0], order())
+        ended(fake, cfg_path, "take", "4")
+        spawned.clear()
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and out.startswith("Continuing")
+        assert spawned == [self.argv(cfg_path, 4)]
+
+    def test_a_take_refused_starts_none(self, fake, cfg_path, spawned):
+        fake.issue(4, OPERATOR[0], "No order.")
+        assert run(fake, cfg_path, "take", "4")[0] == helper.REFUSED
+        assert spawned == []
+
+    def test_check_starts_one_when_none_runs(self, fake, cfg_path,
+                                             spawned):
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4")
+        spawned.clear()
+        lock = helper.watch_file(cfg_path.parent / "working", 4, "lock")
+        held = helper._lock(lock)
+        assert run(fake, cfg_path, "check", "4")[0] == 0
+        assert spawned == []
+        held.close()
+        stop = helper.watch_file(cfg_path.parent / "working", 4, "stop")
+        stop.touch()
+        assert run(fake, cfg_path, "check", "4")[0] == 0
+        assert spawned == [self.argv(cfg_path, 4)] and not stop.exists()
+
+    def test_check_at_the_usage_lines_starts_one_too(self, fake, cfg_path,
+                                                     spawned, monkeypatch):
+        """The skill stops the watcher when the sub-agent says it paused,
+        then runs ``check``: the watcher starts again, to tell the lead
+        that the helper is paused."""
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4")
+        spawned.clear()
+        helper.watch_file(cfg_path.parent / "working", 4, "stop").touch()
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: usage.Hold())
+        assert run(fake, cfg_path, "check", "4")[0] == usage.PAUSED
+        assert spawned == [self.argv(cfg_path, 4)]
+
+    def test_a_stop_not_yet_seen_is_taken_back(self, fake, cfg, tmp_path):
+        """A watcher asked to end, that has not yet seen it, goes on: the
+        new order is watched at once, and no second starts."""
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        started = []
+        c.spawn = started.append
+        helper.stop_watch(c.working, 4)
+        held = helper._lock(helper.watch_file(c.working, 4, "lock"))
+        slept = []
+        helper.start_watch(c, 4, slept.append)
+        held.close()
+        assert started == [] and len(slept) == 20
+        assert not helper.watch_file(c.working, 4, "stop").exists()
+
+    def test_one_ending_is_waited_for(self, fake, cfg, tmp_path):
+        """One that saw its stop and is ending lets go of its lock: then a
+        new one starts (review finding: the new order had no watcher)."""
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        started = []
+        c.spawn = started.append
+        helper.stop_watch(c.working, 4)
+        held = helper._lock(helper.watch_file(c.working, 4, "lock"))
+        helper.start_watch(c, 4, lambda s: held.close())
+        assert started == [4]
+
+    def test_check_starts_none_without_a_lease(self, fake, cfg_path,
+                                               spawned):
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], TAKEN)
+        assert run(fake, cfg_path, "check", "4")[0] == 0
+        assert spawned == []
+
+    def test_a_start_that_fails_stops_nothing(self, fake, cfg, tmp_path,
+                                              caplog):
+        fake.issue(4, OPERATOR[0], order())
+
+        def fail(number):
+            raise FileNotFoundError("no tigerharness")
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working",
+                           spawn=fail)
+        caplog.set_level("INFO", "tigerharness.helpers.helper")
+        assert helper.take(c, 4, tmp_path / "take.lock", ()) == 0
+        assert "did not start" in caplog.text
+
+    def test_with_no_working_folder_none_starts(self, fake, cfg):
+        started = []
+        c = ctx(fake, cfg)
+        c.spawn = started.append
+        helper.start_watch(c, 4)
+        assert started == []
+
+    def test_detach_starts_a_process_in_a_session_of_its_own(self,
+                                                             tmp_path):
+        out = tmp_path / "sid"
+        DETACH([sys.executable, "-c",
+                       "import os, sys; open(sys.argv[1] + '.tmp', 'w')"
+                       ".write(str(os.getsid(0))); "
+                       "os.replace(sys.argv[1] + '.tmp', sys.argv[1])",
+                       str(out)])
+        for _ in range(200):
+            if out.exists():
+                break
+            time.sleep(0.05)
+        assert int(out.read_text()) not in (0, os.getsid(0))
+
+
+class TestStopWatch:
+    """ADR 0016: the skill stops the watcher when the order's sub-agent no
+    longer runs, and a wait stops those of its own session, in case a stop
+    was missed."""
+
+    def test_stop_asks_it_to_end(self, fake, cfg_path):
+        code, out = run(fake, cfg_path, "watch", "4", "--stop")
+        assert code == 0 and "asked to end" in out
+        assert helper.watch_file(cfg_path.parent / "working", 4,
+                                 "stop").exists()
+        assert fake.calls == []
+
+    def test_stop_never_writes_through_a_link(self, tmp_path):
+        """Run in a terminal, outside the sandbox: a link a session left
+        in its place is taken away, not followed (review finding)."""
+        working, target = tmp_path / "working", tmp_path / "elsewhere"
+        working.mkdir()
+        stop = helper.watch_file(working, 4, "stop")
+        stop.symlink_to(target)
+        helper.stop_watch(working, 4)
+        assert not target.exists() and not stop.is_symlink()
+        assert stop.is_file()
+        helper.stop_watch(working, 4)  # one there already: still one
+        assert stop.is_file()
+
+    def test_a_stop_made_again_meanwhile_stands(self, tmp_path,
+                                                monkeypatch):
+        working = tmp_path / "working"
+        working.mkdir()
+        stop = helper.watch_file(working, 4, "stop")
+        stop.symlink_to(tmp_path / "elsewhere")
+        real = os.open
+
+        def raced(path, flags, *mode):
+            if flags & os.O_EXCL:
+                Path(path).touch()  # another stop, made just then
+            return real(path, flags, *mode)
+        monkeypatch.setattr(helper.os, "open", raced)
+        helper.stop_watch(working, 4)
+        assert stop.is_file() and not (tmp_path / "elsewhere").exists()
+
+    @pytest.mark.parametrize("what", ["pipe", "folder"])
+    def test_a_stop_there_already_never_holds_it(self, tmp_path, what):
+        """Review finding: a pipe a session left there held the wait for
+        good, its lock too, and a folder crashed it."""
+        working = tmp_path / "working"
+        working.mkdir()
+        stop = helper.watch_file(working, 4, "stop")
+        if what == "pipe":
+            os.mkfifo(stop)
+        else:
+            stop.mkdir()
+        done = threading.Event()
+
+        def stop_it():
+            helper.stop_watch(working, 4)
+            done.set()
+        thread = threading.Thread(target=stop_it, daemon=True)
+        thread.start()
+        finished = done.wait(5)
+        if not finished and what == "pipe":  # free it, so the run ends
+            os.close(os.open(stop, os.O_RDONLY | os.O_NONBLOCK))
+        thread.join(5)
+        assert finished and stop.exists()
+
+    def test_another_failure_to_stop_is_said(self, tmp_path, monkeypatch):
+        working = tmp_path / "working"
+        working.mkdir()
+
+        def refused(*_a, **_k):
+            raise PermissionError(13, "Permission denied")
+        monkeypatch.setattr(helper.os, "open", refused)
+        with pytest.raises(PermissionError):
+            helper.stop_watch(working, 4)
+
+    def test_stop_needs_the_trust_file(self, fake, tmp_path):
+        code, out = run(fake, tmp_path / "none.json", "watch", "4", "--stop")
+        assert code == helper.REFUSED and "does not exist" in out
+
+    def test_a_wait_stops_its_own_sessions_watchers(self, fake, cfg,
+                                                    tmp_path):
+        working = tmp_path / "working"
+        working.mkdir()
+        for number, record in ((4, {"issue": 4, "session": "s-1"}),
+                               (5, {"issue": 5, "session": "s-2"}),
+                               (7, {"issue": "7", "session": "s-1"})):
+            helper.write_lease(helper.lease_path(working, number), record)
+        helper.lease_path(working, 6).write_text("{")
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=working)
+        clock = Clock()
+        helper.wait(c, tmp_path / "helper.lock", alive=lambda: True,
+                    minutes=0, clock=clock, sleep=clock.sleep,
+                    now=clock.wall, session="s-1")
+        assert sorted(p.name for p in working.glob("*.stop")) == [
+            "watch-4.stop"]
+
+    def test_a_wait_leaves_the_watcher_of_an_order_it_paused(self,
+                                                             tmp_path):
+        """That one tells the lead that the helper is paused, while it is
+        (``check`` noted the pause in the lease)."""
+        working = tmp_path / "working"
+        for number, paused in ((4, True), (5, False)):
+            helper.write_lease(helper.lease_path(working, number), {
+                "issue": number, "session": "s-1", "paused": paused})
+        helper.stop_own_watchers(working, "s-1")
+        assert sorted(p.name for p in working.glob("*.stop")) == [
+            "watch-5.stop"]
+
+    def test_the_wait_command_names_its_session(self, fake, cfg_path):
+        working = cfg_path.parent / "working"
+        helper.write_lease(helper.lease_path(working, 4),
+                           {"issue": 4, "session": "s-1"})
+        code, _out = run(fake, cfg_path, "wait", "--minutes", "0",
+                         env={"CLAUDE_CODE_SESSION_ID": "s-1"})
+        assert helper.watch_file(working, 4, "stop").exists()
+
+    def test_a_deleted_folder_leaves_the_lease_without_a_checkout(
+            self, monkeypatch):
+        """``check`` and ``wait`` ran in a deleted folder before the
+        watcher; they still do (review finding)."""
+        def gone():
+            raise FileNotFoundError(2, "No such file or directory")
+        monkeypatch.setattr(helper.os, "getcwd", gone)
+        assert helper._here() == ""
+
+    def test_a_wait_with_no_session_stops_none(self, tmp_path):
+        working = tmp_path / "working"
+        helper.write_lease(helper.lease_path(working, 4),
+                           {"issue": 4, "session": ""})
+        helper.stop_own_watchers(working, "")
+        helper.stop_own_watchers(None, "s-1")
+        assert list(working.glob("*.stop")) == []
+
+
+class TestWatchCommand:
+    def test_it_logs_to_its_own_file(self, fake, cfg_path, monkeypatch):
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], TAKEN)
+        fake.issues[4].state = "closed"
+        code, out = run(fake, cfg_path, "watch", "4")
+        log = helper.watch_file(cfg_path.parent / "working", 4, "log")
+        assert code == 0 and out == ""
+        assert "its order is done" in log.read_text()
+        assert not any(isinstance(h, logging.FileHandler) for h in
+                       logging.getLogger("tigerharness.helpers.helper")
+                       .handlers)
+
+    def test_claude_dir_follows_its_setting(self, tmp_path):
+        assert helper.claude_dir({"CLAUDE_CONFIG_DIR": str(tmp_path)}) == \
+            tmp_path
+        assert helper.claude_dir({}) == github.real_home() / ".claude"
+
+
 class TestWhereAPushGoes:
     """Rule 4: the fork a helper pushes to, and the addresses that name
     it."""
@@ -3654,9 +4800,10 @@ class TestSandbox:
     #: Where the tests' own program is, as setup finds it.
     INSTALLS = (Path(sys.prefix), helper.PACKAGE, Path(sys.base_prefix))
 
-    def expected(self, clone, trust, home, gh, programs=(),
+    def expected(self, clone, trust, home, gh, programs=(), claude=None,
                  installs=INSTALLS):
         """The settings setup writes off a Mac, in full."""
+        claude = claude or home / ".claude"
         return {
             "sandbox": {
                 "enabled": True, "failIfUnavailable": True,
@@ -3670,7 +4817,7 @@ class TestSandbox:
                         clone, trust.parent, gh,
                         # The plan usage `helper start` keeps read.
                         home / ".local/state/tigerharness",
-                        home / ".gitconfig",
+                        claude / "projects", home / ".gitconfig",
                         home / ".config/git/config",
                         home / ".config/git/ignore",
                         home / ".config/git/attributes",
@@ -3713,19 +4860,39 @@ class TestSandbox:
                     ".bash_aliases",
                     ".config/environment.d/**", ".local/lib/**",
                     "Library/Python/**")),
+                # And Claude Code's folder where CLAUDE_CONFIG_DIR puts it.
+                *(f"Edit(/{claude}/{name})" for name in (
+                    "settings.json", "settings.local.json", "CLAUDE.md",
+                    "skills/**", "agents/**", "commands/**", "hooks/**",
+                    "rules/**", "output-styles/**", "plugins/**",
+                    ".claude.json") if claude != home / ".claude"),
                 *(f"Edit(/{path}/**)" for path in installs),
                 f"Edit(/{home}/.local/state/tigerharness/**)"],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
+
+    def test_claude_codes_records_are_where_its_settings_say(self, fake,
+                                                             tmp_path):
+        """``helper watch``, which the session starts in the sandbox,
+        reads them."""
+        code, out = run(fake, tmp_path / "helper.json", *SETUP,
+                        env={"CLAUDE_CONFIG_DIR": str(tmp_path / "cc")})
+        assert code == 0
+        reads = json.loads(sandbox.settings_path(
+            tmp_path / "clone").read_text())["sandbox"]["filesystem"][
+                "allowRead"]
+        assert str(tmp_path / "cc" / "projects") in reads
+        assert str(Path.home() / ".claude" / "projects") not in reads
 
     def test_the_settings_in_full(self, tmp_path):
         home, clone = tmp_path / "home", tmp_path / "clone"
         trust = home / ".config" / "tigerharness" / "helper.json"
         gh = home / "gh-helper"
+        claude = tmp_path / "claude-config"
         tool = home / ".local" / "share" / "uv" / "tools" / "tigerharness"
         got = sandbox.block(clone, trust, home, gh, False, [home / "bin"],
-                            installs=[tool])
+                            claude, installs=[tool])
         assert got == self.expected(clone, trust, home, gh, [home / "bin"],
-                                    [tool])
+                                    claude, installs=[tool])
         # Nothing of setup's may be written, and no rule starts from the
         # session's own folder, which may be a worktree.
         writes = got["sandbox"]["filesystem"]["allowWrite"]
@@ -3737,7 +4904,7 @@ class TestSandbox:
                                 f"Edit(/{home}/**)")
                     or rule.startswith(f"Edit(/{home}/.claude/projects")]
         mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
-                            installs=[tool])
+                            claude, installs=[tool])
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
         # Every login's home folder is closed, the helper's own paths
         # opened again: a Mac keeps them in /Users.
@@ -3873,12 +5040,19 @@ class TestSandbox:
 
     def test_setup_says_what_weakens_the_sandbox(self, fake, tmp_path,
                                                  monkeypatch):
-        monkeypatch.setattr(sandbox, "problems",
-                            lambda: ["/m.json turns Claude Code's sandbox off"])
+        read = []
+        monkeypatch.setattr(sandbox, "problems", lambda user: (
+            read.append(user), ["/m.json turns Claude Code's sandbox off"])[1])
         code, out = run(fake, tmp_path / "helper.json", *SETUP)
         assert code == 0
         assert ("Note: /m.json turns Claude Code's sandbox off: Claude "
                 "Code's sandbox is weaker in this clone.") in out
+        assert read == [github.real_home() / ".claude" / "settings.json"]
+        # The login's own settings where CLAUDE_CONFIG_DIR puts them.
+        moved = tmp_path / "moved"
+        code, out = run(fake, tmp_path / "helper.json", *SETUP,
+                        env={"CLAUDE_CONFIG_DIR": str(moved)})
+        assert code == 0 and read[-1] == moved / "settings.json"
 
     @pytest.mark.parametrize("platform, which, weaker, lacking", [
         ("darwin", None, True, False), ("linux", None, False, True),
@@ -4115,13 +5289,27 @@ class TestSandbox:
         for odd in ("a*", "b[1]", "c)", "d e"):
             (home / ".claude" / odd).write_text("")
         deny = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json", home,
-                             Path("/gh"), False, [], installs=[])["deny"]
+                             Path("/gh"), False, [], home / ".claude",
+                             installs=[])["deny"]
         assert f"Edit(/{home}/.claude/statusline.sh)" in deny
         assert f"Edit(/{home}/.claude/link)" in deny
         assert deny.count(f"Edit(/{home}/.claude/settings.json)") == 1
+        assert f"Edit(/{home}/.claude/.claude.json)" not in deny
         assert not [rule for rule in deny if "projects" in rule]
         assert sandbox.files_in(home / ".claude") == [
             "link", "settings.json", "statusline.sh"]
+        # Where CLAUDE_CONFIG_DIR puts it, the same rules follow it.
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "statusline.sh").write_text("")
+        moved = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json",
+                              home, Path("/gh"), False, [], other,
+                              installs=[])["deny"]
+        for name in ("settings.json", "skills/**", "hooks/**", "plugins/**",
+                     ".claude.json", "statusline.sh"):
+            assert f"Edit(/{other}/{name})" in moved
+        assert not [rule for rule in moved if "projects" in rule]
+        assert len(moved) == len(set(moved))
         assert sandbox.odd_files_in(home / ".claude") == [
             "a*", "b[1]", "c)", "d e"]
         assert sandbox.files_in(tmp_path / "none") == []

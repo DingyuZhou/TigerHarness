@@ -7,13 +7,14 @@ computer's folders. From the next session started in the clone:
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
   not be run outside it. Of the logins' home folders (all of ``/Users``
   on a Mac, ``/home`` elsewhere) it reads only the clone, TigerHarness's
-  folder, the helper's own GitHub CLI folder, git's settings and the
-  programs it runs (and Claude Code opens some of its own files). It
-  writes the clone, uv's cache (in the clone, also from a worktree), the
-  helper's two lock files, its notes in ``working/`` and its temporary
-  folder. It reads, and never writes, the plan usage that ``helper
-  start`` keeps read beside the session (:mod:`.usage`). Its hosts are
-  GitHub's and PyPI's;
+  folder, the helper's own GitHub CLI folder, Claude Code's records of
+  sessions (``helper watch`` reads when the work moved), git's settings
+  and the programs it runs (and Claude Code opens some of its own
+  files). It writes the clone, uv's cache (in the clone, also from a
+  worktree), the helper's two lock files, its notes in ``working/`` and
+  its temporary folder. It reads, and never writes, the plan usage that
+  ``helper start`` keeps read beside the session (:mod:`.usage`). Its
+  hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone;
 - deny rules keep Bash commands, and the Edit and Write tools, which the
   sandbox does not bind, off the trust file, the program the hook runs
@@ -240,14 +241,15 @@ def open_homes(own: Path, top: Path, programs: tuple[Path, ...] = (),
 
 
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path], *, installs: list[Path]) -> dict[str, Any]:
+          programs: list[Path], claude: Path, *,
+          installs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
     Edit and Write in the clone: it takes away the EnterWorktree tool.)"""
     reads = list(dict.fromkeys([
         clone, trust.parent, gh, usage.reading_folder(home),
-        home / ".gitconfig",
+        claude / "projects", home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
         *(home / ".local" / "share" / "uv" / name
@@ -277,14 +279,19 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         "permissions": {"blockReadsOutsideWorkingDirectories": True},
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
-        "deny": [f"Edit(/{trust})",
-                 *(f"Edit(/{clone}/{name})" for name in KEPT),
-                 *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
-                 *(f"Edit(/{home}/.claude/{name})"
-                   for name in files_in(home / ".claude")
-                   if f".claude/{name}" not in HOME_KEPT),
-                 *(f"Edit(/{path}/**)" for path in installs),
-                 f"Edit(/{usage.reading_folder(home)}/**)"],
+        "deny": list(dict.fromkeys([
+            f"Edit(/{trust})",
+            *(f"Edit(/{clone}/{name})" for name in KEPT),
+            *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
+            # Claude Code's folder, wherever CLAUDE_CONFIG_DIR puts it: the
+            # same, and the files right in it.
+            *(f"Edit(/{claude}/{name})" for name in (
+                *(name.removeprefix(".claude/") for name in HOME_KEPT
+                  if name.startswith(".claude/")),
+                *([] if claude == home / ".claude" else [".claude.json"]),
+                *files_in(claude))),
+            *(f"Edit(/{path}/**)" for path in installs),
+            f"Edit(/{usage.reading_folder(home)}/**)"])),
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }
 

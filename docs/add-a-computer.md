@@ -247,7 +247,19 @@ tigerharness helpers add Kim --account kim-helper
 
 The first time, it also needs `--repo DingyuZhou/TigerHarness`.
 
-**Check:** `tigerharness helpers list` on the lead's computer shows `Kim`.
+If you gave the helper hours in step 6, send them too, with this computer's time
+zone, so that the lead gives it orders for any helper only then:
+
+```sh
+tigerharness helpers hours Kim --zone America/Los_Angeles --hours "22:00-24:00"
+```
+
+A helper on Linux gets no order for any helper for now, only the orders the
+Operator names for it: Claude Code's sandbox there ends the watcher that
+answers the lead together with the command that started it (ADR 0016).
+
+**Check:** `tigerharness helpers list` on the lead's computer shows `Kim`, and
+when it looks for work.
 
 ## 8. Start the loop
 
@@ -327,10 +339,14 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   paused, whatever its lines: with extra usage on, Claude Code goes on past
   the plan's limit, so nothing else would stop it. Tell the Operator: whether
   such a helper may work without a reading is their call.
-- **The lead** does not read the roll call yet. A helper paused at its lines
-  sets off its messages as one that is away would: an order not taken after an
-  hour ("Is that computer on?"), and an order taken, then paused for more than
-  four hours (the helper "has been silent"). The roll call says why.
+- **The lead** reads the roll call: it gives no order for any helper (ADR 0016)
+  to a helper paused at its lines. While a paused helper holds such an order,
+  its watcher answers the lead's "still there?" that it is paused, and until
+  when, so the order stays with it; after a day of pause (the weekly line, say)
+  it goes on to another helper. An order the Operator named for this helper
+  sets off the lead's messages as one that is away would: not taken after an
+  hour ("Is that computer on?"), or taken, then paused for more than four hours
+  (the helper "has been silent"). The roll call says why.
 
 ## When something goes wrong
 
@@ -371,4 +387,7 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   session continues the order from its branch.
 - **To stop.** End the Claude Code session; the reader `helper start` started
   ends with it. An order it took stays taken. Start the loop again to continue
-  it, or ask the Operator to withdraw it.
+  it, or ask the Operator to withdraw it. Its watcher, which answers the lead
+  while the work moves, ends by itself after a day with nothing moved;
+  `tigerharness helper watch <issue> --stop` ends it within a minute, once a
+  look in progress is done.
