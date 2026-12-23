@@ -319,6 +319,18 @@ class Status:
             raise JournalModelError(
                 f"status.json has unknown keys: {sorted(unknown)}"
             )
+        # Text where this module writes text. A list there loaded, and a
+        # deep one raised RecursionError wherever it was printed (from
+        # Python 3.14 json.loads parses deeper than repr() prints); a
+        # list as the kind raised TypeError out of the check below.
+        for key in ("id", "title", "kind", "created_at", "updated_at",
+                    "next_action", "session_ref"):
+            value = data.get(key)
+            if not isinstance(value, str) and (
+                    key in required or value is not None):
+                raise JournalModelError(
+                    f"{key} must be a string; got {type(value).__name__}"
+                )
         try:
             state = State(data["state"])
         except ValueError as exc:
@@ -335,7 +347,7 @@ class Status:
         try:
             sessions = int(data["sessions"])
             max_sessions = int(data["max_sessions"])
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:  # 1e400: inf
             raise JournalModelError(
                 f"sessions / max_sessions must be ints; got "
                 f"{data['sessions']!r} / {data['max_sessions']!r}"
@@ -417,9 +429,9 @@ class Status:
 
     @classmethod
     def from_json(cls, text: str) -> "Status":
-        """Parse and check one ``status.json``. Raises only
-        :class:`JournalModelError` for what the file holds: a drive can
-        write it, and any other raise stopped :func:`sweep`.
+        """Parse and check one ``status.json``. What the file holds is
+        refused with :class:`JournalModelError`, never another raise: a
+        drive can write it, and any other raise stopped :func:`sweep`.
 
         A value nested too deep raises ``RecursionError`` in the parse, or,
         once parsed, in :meth:`from_dict`, where the message that refuses
@@ -430,18 +442,23 @@ class Status:
         Both are refused alike."""
         try:
             data = json.loads(text)
-            if not isinstance(data, dict):
-                raise JournalModelError(
-                    f"status.json must be a JSON object; got "
-                    f"{type(data).__name__}"
-                )
-            return cls.from_dict(data)
-        except json.JSONDecodeError as exc:
+        except RecursionError:
+            raise JournalModelError(_TOO_DEEP) from None
+        except ValueError as exc:  # not JSON, or a number past 4,300 digits
             raise JournalModelError(
                 f"status.json is not valid JSON: {exc}"
             ) from exc
+        if not isinstance(data, dict):
+            raise JournalModelError(
+                f"status.json must be a JSON object; got {type(data).__name__}"
+            )
+        try:
+            return cls.from_dict(data)
         except RecursionError:
-            raise JournalModelError("status.json is nested too deep") from None
+            raise JournalModelError(_TOO_DEEP) from None
+
+
+_TOO_DEEP = "status.json is nested too deep"
 
 
 def check_after(after: list[object], task_id: object) -> list[str]:

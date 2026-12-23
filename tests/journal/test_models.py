@@ -160,6 +160,31 @@ class TestJsonRoundTrip:
         with pytest.raises(JournalModelError, match="nested too deep"):
             Status.from_json(good)
 
+    @pytest.mark.parametrize("key", ["id", "title", "kind", "created_at",
+                                     "updated_at", "next_action",
+                                     "session_ref"])
+    def test_from_json_refuses_text_that_is_not_text(self, key):
+        """A list loaded where text belongs (and printed, a deep one raised
+        RecursionError later); as the kind it raised TypeError, out of
+        sweep(). Each is refused now; the two optional ones may be null."""
+        good = json.loads(self._make().to_json())
+        with pytest.raises(JournalModelError,
+                           match=f"{key} must be a string; got list"):
+            Status.from_json(json.dumps({**good, key: []}))
+        if key in ("next_action", "session_ref"):
+            assert getattr(Status.from_json(json.dumps(
+                {**good, key: None})), key) in ("", None)
+
+    @pytest.mark.parametrize("value, says", [
+        ("1e400", "must be ints"),  # inf: int() raised OverflowError
+        ("9" * 4301, "not valid JSON"),  # json.loads raised ValueError
+    ])
+    def test_from_json_refuses_numbers_python_cannot_hold(self, value, says):
+        text = json.dumps({**json.loads(self._make().to_json()),
+                           "sessions": "@"}).replace('"@"', value)
+        with pytest.raises(JournalModelError, match=says):
+            Status.from_json(text)
+
     def test_from_dict_rejects_missing_required(self):
         with pytest.raises(JournalModelError) as exc:
             Status.from_dict({"id": "x"})
