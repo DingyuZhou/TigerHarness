@@ -9,11 +9,13 @@ found:
 1. **the team's own**, in its journal (:func:`team_file`,
    ``journal/usage-lines.json``: ``{"5-hour": 40, "weekly": 75}``, either
    alone), written by ``tigerharness journal usage --five-hour N --weekly
-   N``. Only this version reads it: an older one (0.7.0, or an undo) uses
-   the next two, so the file never breaks it;
+   N``. Only code with that command reads it: an older 0.7 build (GitHub's
+   ``main`` before 2026-12-21, or an undo) uses the next two, so the file
+   never breaks it;
 2. **the computer's**, one line for both limits of every team that sets
    none (:func:`line_file`, ``{"pause_at_percent": N}``), written by
-   ``tigerharness drive-timer usage N``; its shape is the one 0.7.0 reads;
+   ``tigerharness drive-timer usage N``; its shape is the one that older
+   build reads;
 3. :data:`DEFAULT_LINE` percent.
 
 The usage reading stays one for the computer: every team draws on the same

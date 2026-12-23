@@ -3412,8 +3412,9 @@ def build_parser() -> argparse.ArgumentParser:
             "both lines, and where each comes from. --five-hour and "
             "--weekly set either line or both (1 to 100, in percent); "
             "`none` drops that line of this team's. They are kept in "
-            "journal/usage-lines.json, which tigerharness 0.7.0 does not "
-            "read: it uses the computer's line. Set them in the team root "
+            "journal/usage-lines.json, which an older tigerharness, one "
+            "without this command, does not read: it uses the computer's "
+            "line. Set them in the team root "
             "or with --journal-dir. A drive does not set them."
         ),
     )

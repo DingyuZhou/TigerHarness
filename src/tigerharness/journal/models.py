@@ -191,7 +191,7 @@ class Status:
     # The tasks this one waits for: a pending task starts only once every
     # one is done and was not aborted (``journal.deps``). Suppressed from
     # JSON when empty, so a task without one is exactly what tigerharness
-    # 0.7.0, which rejects unknown keys, reads.
+    # 0.6.2, which rejects unknown keys, reads.
     after: list[str] = field(default_factory=list)
     # When the Operator asked for this task to stop (``journal stop``)
     # while a session was on it; None when nobody has, and again once the
