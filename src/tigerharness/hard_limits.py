@@ -288,6 +288,7 @@ GitHub, an approval before a release publishes).
 """
 from __future__ import annotations
 
+import errno
 import functools
 import itertools
 import json
@@ -4113,10 +4114,12 @@ _UNFOLLOWED_REASON = (
     f"the lead's GitHub token (ADR 0015, rule 4): write the path plainer, "
     f"or leave it alone.")
 
-#: A Mac's ``/.resolve/<number>`` in front of a path, as its kernel takes
-#: it: only at the start, in small letters, once. The kernel opens the
-#: rest, but will not look at ``/.resolve/<number>`` alone, so the
-#: guard's walk name by name stops there.
+#: A Mac's ``/.resolve/<number>`` in front of a path, where its kernel
+#: takes one: only at the start, in small letters, once. It opens the
+#: rest (macOS 15 for 0 and 1, and refuses other numbers), but will not
+#: look at ``/.resolve/<number>`` alone (EINVAL), so the guard's walk name
+#: by name stops there. Any number matches: following the rest reads at
+#: least what the kernel opens.
 _RESOLVE_FRONT = re.compile(r"/\.resolve/[0-9]+(?=/|\Z)")
 
 #: :data:`LEAD_GH`'s name with any run of what a shell may take out
@@ -4145,11 +4148,13 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
     followed within the guard's bounds (:func:`_resolved`), so planted
     ones cannot run a call out of time; a reading they cannot be followed
     in (a loop, more than :data:`_MAX_LINKS` of them, a full path past the
-    system's limit that the kernel still walks, a name the guard may not
-    look at) may lead anywhere and counts, whatever it names, with words
-    of its own (:data:`_UNFOLLOWED_REASON`); behind a Mac's
-    ``/.resolve/<number>`` (:data:`_RESOLVE_FRONT`) the rest is followed,
-    as the kernel opens it. One holding a NUL, which no tool opens,
+    system's limit that the kernel still walks, more than
+    :data:`_MAX_NAMES` names, a name the guard may not look at) may lead
+    anywhere and counts, whatever it names, with words of its own
+    (:data:`_UNFOLLOWED_REASON`); behind a Mac's ``/.resolve/<number>``
+    (:data:`_RESOLVE_FRONT`), when the kernel will not look at it alone,
+    the rest is followed, as the kernel opens it. One holding a NUL, which
+    no tool opens,
     counts when the path names the folder; the folder itself, when its
     links cannot be followed, is judged as written."""
     top = _top(_folded(_resolved(home / LEAD_GH) or home / LEAD_GH))
@@ -4169,7 +4174,8 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                     return _LEAD_GH_REASON
                 found = _resolved(Path(each))
                 front = _RESOLVE_FRONT.match(each)
-                if found is None and front:
+                if found is None and front and _refused_alone(
+                        each[:front.end()]):
                     found = _resolved(Path("/" + each[front.end():]))
                 if found is None:
                     if "\x00" not in each:
@@ -4185,6 +4191,18 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                             holder and _inside(folder, seen)):
                         return _LEAD_GH_REASON
     return None
+
+
+def _refused_alone(front: str) -> bool:
+    """Whether the kernel will not look at *front* alone (EINVAL), as a
+    Mac's will not at a ``/.resolve/<number>`` it takes in front of a
+    path. Where that is a plain name (Linux, or a folder made there), a
+    walk that failed past it is not read again without it."""
+    try:
+        os.lstat(front)
+    except OSError as e:
+        return e.errno == errno.EINVAL
+    return False
 
 
 def _top(path: Path) -> Path:

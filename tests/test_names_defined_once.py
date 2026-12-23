@@ -3,30 +3,17 @@ definition silently stands for both: develop's bounded ``_resolved`` in
 the hard-limits guard and the token check's own once did, which undid
 develop's bounds, and a test defined twice drops the first one unseen.
 Each module and test file defines each of its names once: a top-level
-function, class or assigned name, and a method of a class. A property's
-setter or deleter and an ``@overload`` stub share a name by design, and a
-definition under ``if`` or ``try`` is not looked at: there two ways of
-defining one name are the point."""
+function, class or assigned name, and a method of a class. A definition
+under ``if`` or ``try`` is not looked at: there two ways of defining one
+name are the point. Nothing here uses a property's setter or an
+``@overload`` stub, which share a name by design; one that does needs a
+narrow exception here."""
 from __future__ import annotations
 
 import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _again_by_design(node: ast.stmt) -> bool:
-    """Whether *node* is a function that shares its name by design: a
-    property's ``setter``, ``getter`` or ``deleter``, or an ``overload``."""
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    for each in node.decorator_list:
-        if isinstance(each, ast.Attribute) and each.attr in (
-                "setter", "getter", "deleter", "overload"):
-            return True
-        if isinstance(each, ast.Name) and each.id == "overload":
-            return True
-    return False
 
 
 def _twice(source: str) -> list[str]:
@@ -38,8 +25,6 @@ def _twice(source: str) -> list[str]:
         seen: dict[str, int] = {}
         for node in body:
             names: list[str] = []
-            if _again_by_design(node):
-                continue
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                                  ast.ClassDef)):
                 names = [node.name]
@@ -68,19 +53,10 @@ def test_the_check_finds_each_kind() -> None:
     assert _twice(source) == ["C.t: lines 4 and 5", "f: lines 1 and 6",
                               "x: lines 2 and 7"]
     assert _twice("y: int\ny = 1\nz = 1\nz += 1\n") == []
-    by_design = (
-        "class P:\n    @property\n    def v(self): pass\n"
-        "    @v.setter\n    def v(self, x): pass\n"
-        "    @v.deleter\n    def v(self): pass\n"
-        "@overload\ndef f(x: int) -> int: ...\n"
-        "@typing.overload\ndef f(x: str) -> str: ...\n"
-        "def f(x): return x\n"
+    alternatives = (
         "try:\n    import a\nexcept ImportError:\n    a = None\n"
         "if a:\n    def g(): pass\nelse:\n    def g(): pass\n")
-    assert _twice(by_design) == []
-    assert _twice("class P:\n    @property\n    def v(self): pass\n"
-                  "    @property\n    def v(self): pass\n") == [
-        "P.v: lines 3 and 5"]
+    assert _twice(alternatives) == []
 
 
 def test_no_name_is_defined_twice() -> None:

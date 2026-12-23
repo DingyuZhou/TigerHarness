@@ -1,10 +1,12 @@
 """Tests for the team hard-limits PreToolUse guard (ADR 0014)."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -1488,10 +1490,45 @@ def test_a_path_whose_links_cannot_be_followed_counts(
         hl._UNFOLLOWED_REASON)
     assert hl._at_lead_gh("link/token", team, lead_home, False) == (
         hl._LEAD_GH_REASON)
-    # A name too long to look at, behind a Mac's front too.
-    for path in ("x" * 300, "/.resolve/1/" + "x" * 300):
-        assert hl._at_lead_gh(path, team, lead_home, False) == (
-            hl._UNFOLLOWED_REASON)
+    # A name too long to look at.
+    assert hl._at_lead_gh("x" * 300, team, lead_home, False) == (
+        hl._UNFOLLOWED_REASON)
+
+
+def test_behind_a_macs_front_the_rest_is_followed(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac's kernel opens ``/.resolve/<n>/<path>``, but will not look at
+    ``/.resolve/<n>`` alone (EINVAL): the rest is followed. Here lstat
+    answers as a Mac's does, on any system. Where the front cannot be
+    looked at for another reason, or is a plain folder (one made on
+    Linux), a walk that failed is not read again without it."""
+    real = os.lstat
+    #: What lstat answers for a path: an errno, or None for a folder.
+    answers: dict[str, int | None] = {}
+
+    def lstat(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        text = os.fspath(path)
+        if text in answers:
+            if answers[text] is None:
+                return real(team)
+            raise OSError(answers[text], os.strerror(answers[text]), text)
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(os, "lstat", lstat)
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    notes = team / "notes.md"
+
+    def check(path: str) -> str | None:
+        return hl._at_lead_gh(path, team, lead_home, False)
+    answers.update({"/.resolve/0": errno.EINVAL, "/.resolve/1": errno.EINVAL})
+    assert check(f"/.resolve/1{token}") == hl._LEAD_GH_REASON
+    assert check(f"/.resolve/0{notes}") is None
+    assert check("/.resolve/1/" + "a/" * (hl._MAX_NAMES + 1)) == (
+        hl._UNFOLLOWED_REASON)
+    answers["/.resolve/0"] = errno.EACCES
+    assert check(f"/.resolve/0{notes}") == hl._UNFOLLOWED_REASON
+    answers.update({"/.resolve/1": None, "/.resolve/1/locked": errno.EACCES})
+    assert check("/.resolve/1/locked/notes.md") == hl._UNFOLLOWED_REASON
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root looks at any folder")
