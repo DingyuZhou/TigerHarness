@@ -35,7 +35,8 @@ def _no_tool_look(monkeypatch: pytest.MonkeyPatch) -> None:
     the claude shim."""
     from tigerharness import tool_check
 
-    monkeypatch.setattr(tool_check, "check", lambda *args, **kw: [])
+    monkeypatch.setattr(tool_check, "check",
+                        lambda argv, *args, **kw: tool_check.Verdict(argv))
 
 SERVICE = "claude-drive-shohoku.service"
 

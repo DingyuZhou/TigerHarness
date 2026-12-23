@@ -269,19 +269,20 @@ def _team_fix(paths: "JournalPaths") -> str:
             f"usage --five-hour N --weekly N` to write it again.")
 
 
-def _read_small(path: Path, limit: int = TEAM_FILE_MAX, *,
-                follow: bool = False) -> bytes:
+def _read_small(path: Path | str, limit: int = TEAM_FILE_MAX, *,
+                follow: bool = False, dir_fd: int | None = None) -> bytes:
     """The bytes of *path*, a regular file of at most *limit* bytes. Never
     waits: a FIFO or a device is refused once open (``O_NONBLOCK``). A link
     is refused at once (``O_NOFOLLOW``), unless *follow*, for a file of a
     person's own settings; then what it leads to must be a regular file
-    too. Raises FileNotFoundError when there is none, :class:`LineError`
-    with fixed words for anything else."""
+    too. A relative *path* is in the folder open as *dir_fd*, when given.
+    Raises FileNotFoundError when there is none, :class:`LineError` with
+    fixed words for anything else."""
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
     if not follow:
         flags |= os.O_NOFOLLOW
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, flags, dir_fd=dir_fd)
     except FileNotFoundError:
         raise
     except OSError as exc:
