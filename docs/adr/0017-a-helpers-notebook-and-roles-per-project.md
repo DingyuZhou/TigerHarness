@@ -186,8 +186,9 @@ The rest sets a direction, and names the questions each later step must answer f
        anything back; last, it deletes the copy, and ends with exit 2. Stopped at
        any point, it runs again and finishes, with the same result;
      - `before`, `after` and `wait`'s check take the take lock once each, waiting
-       for it two minutes at most (then they refuse: a process left running may
-       hold it); the check inside `before` runs under that same hold;
+       for it one minute at most, under Claude Code's two minutes for a command
+       (then they refuse: a process left running may hold it); the check inside
+       `before` runs under that same hold;
      - the session then tells the Operator, who looks at the `.changed` folder,
        keeps any note worth keeping, and deletes it. The notebook is clean already,
        so the loop goes on meanwhile;

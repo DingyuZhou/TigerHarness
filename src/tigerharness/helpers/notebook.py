@@ -155,11 +155,18 @@ def settings_path(clone: Path) -> Path:
 
 
 def read_settings(path: Path) -> dict[str, Any]:
-    """The clone's local settings; none when the file is missing."""
+    """The clone's local settings; none when the file is missing. Read
+    as the notebook's files are, never through a link, a pipe or a
+    device, and at most :data:`MAX_FILE` bytes: ``wait`` and ``before``
+    read it, and must never hang."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_file(str(path), None, MAX_FILE))
     except FileNotFoundError:
         return {}
+    except (_NotAFile, _TooBig):
+        raise SetupError(f"{path} is not a plain file of at most "
+                         f"{MAX_FILE >> 20} MiB: fix it, or move it "
+                         f"aside") from None
     except (OSError, ValueError, RecursionError) as exc:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__}): "
                          f"fix it, or move it aside") from None
@@ -256,8 +263,9 @@ SESSION_CHARS = frozenset("0123456789abcdefABCDEF-")
 #: The highest issue number a copy may name.
 MAX_ISSUE = 10 ** 9
 #: How long these wait for the take lock, in seconds: a process left
-#: running may hold it for good.
-LOCK_S = 120.0
+#: running may hold it for good. Under Claude Code's two minutes for a
+#: command, so the session sees the refusal.
+LOCK_S = 60.0
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -279,6 +287,10 @@ class _TooBig(Exception):
 
 class _NotAFile(Exception):
     """What was opened as a file is none (a folder, a pipe)."""
+
+
+class _Locked(Exception):
+    """Another process held the take lock for :data:`LOCK_S`."""
 
 
 def _too_big(top: Path) -> Refusal:
@@ -773,8 +785,9 @@ def _top(folder: str) -> Path:
     return Path(folder)
 
 
-def _lock(fd: int, sleep: Callable[[float], None] = time.sleep) -> None:
-    """Take the take lock on *fd*, waiting at most :data:`LOCK_S`."""
+def _lock(fd: int) -> None:
+    """Take the take lock on *fd*, waiting at most :data:`LOCK_S`
+    (:class:`_Locked`)."""
     end = time.monotonic() + LOCK_S
     while True:
         try:
@@ -782,9 +795,8 @@ def _lock(fd: int, sleep: Callable[[float], None] = time.sleep) -> None:
             return
         except BlockingIOError:
             if time.monotonic() >= end:
-                raise OSError(errno.EWOULDBLOCK, "another process holds the "
-                              "take lock") from None
-            sleep(0.2)
+                raise _Locked from None
+            time.sleep(0.2)
 
 
 class _Held:
@@ -807,6 +819,13 @@ class _Held:
                 raise OSError(errno.EINVAL, "the take lock is no plain file")
             _lock(self.held)
             self.fd = os.open(self.working, _DIR)
+        except _Locked:
+            os.close(self.held)
+            raise Refusal(
+                f"another process has held the take lock {self.lock} for "
+                f"{LOCK_S:.0f} seconds. Nothing was done: the Operator finds "
+                f"it (`fuser -v {self.lock}` on Linux, `lsof {self.lock}` on "
+                f"a Mac) and runs this again once it has ended") from None
         except OSError as exc:
             os.close(self.held)
             raise self.refusal(exc) from None

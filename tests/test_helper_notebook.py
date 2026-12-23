@@ -343,6 +343,28 @@ class TestPieces:
         settings.write_text(text)
         assert why in notebook.setting_problem(str(tmp_path / "b"), tmp_path)
 
+    @pytest.mark.parametrize("plant", ["pipe", "huge", "link", "device"])
+    def test_settings_read_as_the_notes_are(self, tmp_path, plant):
+        """``wait`` and ``before`` read them: never a hang, nor an
+        endless read (Kogure's review of ADR 0017, round 4)."""
+        settings = notebook.settings_path(tmp_path)
+        settings.parent.mkdir()
+        if plant == "pipe":
+            os.mkfifo(settings)
+        elif plant == "huge":
+            with open(settings, "wb") as fh:
+                fh.truncate(notebook.MAX_FILE + 1)
+        elif plant == "link":
+            (tmp_path / "real.json").write_text(
+                json.dumps({"autoMemoryDirectory": str(tmp_path / "b")}))
+            settings.symlink_to(tmp_path / "real.json")
+        else:
+            settings.symlink_to("/dev/zero")
+        said = finishes(lambda: notebook.setting_problem(
+            str(tmp_path / "b"), tmp_path))
+        assert ("cannot be read (OSError)" if plant in ("link", "device")
+                else "is not a plain file of at most 1 MiB") in said
+
     def test_a_line_in_another_case_names_the_notebook(self, tmp_path):
         book = tmp_path / "Book"
         book.mkdir()
@@ -1093,6 +1115,17 @@ class TestBounds:
             book.working, book.lock, str(book.top), ME))
         assert told == "" and "cannot be read (it is no file)" in stays
 
+    def test_a_note_at_the_deepest_goes_round(self, book):
+        """The deepest note ``before`` reads, ``after`` reads back and
+        puts back (Kogure's review of ADR 0017, round 4)."""
+        deep = book.top / "/".join("d" * (notebook.MAX_DEPTH - 1)) / "n.md"
+        deep.parent.mkdir(parents=True)
+        deep.write_text("deep\n")
+        book.before()
+        deep.write_text("changed\n")
+        assert book.after()[0] == notebook.CHANGED
+        assert deep.read_text() == "deep\n"
+
     @pytest.mark.parametrize("plant", ["a big note", "too deep",
                                        "too many", "too much"])
     def test_a_notebook_past_its_bounds(self, book, monkeypatch, plant):
@@ -1266,13 +1299,15 @@ class TestStoppedHalfway:
     def test_a_lock_held_for_good_is_waited_for_a_while(self, book,
                                                           monkeypatch):
         """A process left running may hold it: never a silent hang."""
-        monkeypatch.setattr(notebook, "LOCK_S", 0.5)
+        monkeypatch.setattr(notebook, "LOCK_S", 1.0)
         book.lock.write_text("")
         other = os.open(book.lock, os.O_RDONLY)
         try:
             notebook.fcntl.flock(other, notebook.fcntl.LOCK_EX)
             with pytest.raises(notebook.Refusal,
-                               match="another process holds the take lock"):
+                               match="another process has held the take "
+                                     "lock .* for 1 seconds. Nothing was "
+                                     "done: .*`fuser -v "):
                 finishes(lambda: book.after(None))
         finally:
             os.close(other)
