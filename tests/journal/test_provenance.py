@@ -154,12 +154,39 @@ class TestSweepFlagsMisplacement:
             assert pending == [other]
             [bad] = result.malformed
             assert bad.task_id == task_id
-            assert ("journal_root must be a string; got int"
-                    if planted == "number" else "nested too deep") in bad.error
+            if planted == "number":
+                assert "journal_root must be a string; got int" in bad.error
+            # Nested: too deep to parse, or parsed and a list, as the
+            # machine's stack decides (below); malformed either way.
         else:  # flagged, and still a task
             assert sorted(pending) == sorted([task_id, other])
             assert result.misplaced == [(task_id, data["journal_root"])]
             assert main(["--journal-dir", str(journal), "due"]) == 0
+
+    @pytest.mark.parametrize("key", ["state", "after", "stop_asked",
+                                     "journal_root"])
+    @pytest.mark.parametrize("depth", [30_000, 60_000, 100_000])
+    def test_a_status_nested_deep_stops_no_sweep_on_any_stack(
+            self, tmp_path, capsys, key: str, depth: int) -> None:
+        """(Task 151b043b.) From Python 3.14 how deep json.loads goes is
+        set by the C stack, not the recursion limit: with 8 MiB, one
+        aarch64 computer parses about 65,000 levels, and others differ.
+        Parsed, a value too deep to print raised RecursionError out of
+        Status.from_dict, so out of sweep() (3.15 there at 30,000, 3.14
+        at 60,000). On every Python and stack the task is malformed, and
+        the other one is still read: this asserts only that outcome
+        (test_models pins each of the two ways deterministically)."""
+        journal = tmp_path / "j"
+        task_id = self._scaffold(journal, tmp_path, capsys)
+        other = self._scaffold(journal, tmp_path, capsys)
+        status_path = journal / "active" / task_id / "status.json"
+        data = json.loads(status_path.read_text())
+        text = json.dumps({**data, key: "@"}).replace(
+            '"@"', "[" * depth + "]" * depth)
+        status_path.write_text(text)
+        result = sweep(JournalPaths(root=journal))
+        assert [s.id for s in result.pending] == [other]
+        assert [bad.task_id for bad in result.malformed] == [task_id]
 
 
 class TestSchedulingGuard:

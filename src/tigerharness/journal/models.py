@@ -417,19 +417,31 @@ class Status:
 
     @classmethod
     def from_json(cls, text: str) -> "Status":
+        """Parse and check one ``status.json``. Raises only
+        :class:`JournalModelError` for what the file holds: a drive can
+        write it, and any other raise stopped :func:`sweep`.
+
+        A value nested too deep raises ``RecursionError`` in the parse, or,
+        once parsed, in :meth:`from_dict`, where the message that refuses
+        it prints it (``{value!r}``). Which of the two depends on the
+        machine: from Python 3.14 how deep ``json.loads`` goes is set by
+        the C stack, not by the recursion limit (with 8 MiB of it, about
+        65,000 levels on one aarch64 computer; other machines differ).
+        Both are refused alike."""
         try:
             data = json.loads(text)
+            if not isinstance(data, dict):
+                raise JournalModelError(
+                    f"status.json must be a JSON object; got "
+                    f"{type(data).__name__}"
+                )
+            return cls.from_dict(data)
         except json.JSONDecodeError as exc:
             raise JournalModelError(
                 f"status.json is not valid JSON: {exc}"
             ) from exc
-        except RecursionError:  # a drive can write it: a raise stopped sweep()
+        except RecursionError:
             raise JournalModelError("status.json is nested too deep") from None
-        if not isinstance(data, dict):
-            raise JournalModelError(
-                f"status.json must be a JSON object; got {type(data).__name__}"
-            )
-        return cls.from_dict(data)
 
 
 def check_after(after: list[object], task_id: object) -> list[str]:
