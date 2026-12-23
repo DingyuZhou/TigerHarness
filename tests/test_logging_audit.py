@@ -37,11 +37,15 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.agent_sdk.examples.multi_turn",
     "tigerharness.agent_sdk.examples.streaming",
     "tigerharness.cli",                   # thin dispatch; subcommands log
+    "tigerharness.helpers",               # package docstring only
+    "tigerharness.helpers.hours",         # pure time arithmetic
+    "tigerharness.helpers.sandbox",       # setup prints what it does
     "tigerharness.journal",               # re-exports
     "tigerharness.journal.ids",           # pure id helpers
     "tigerharness.journal.models",        # dataclasses + (de)serialization
     "tigerharness.journal.operating_template",  # template text constant
     "tigerharness.journal.paths",         # pure path resolution
+    "tigerharness.shipped",               # a reader: its errors raise to callers
     "tigerharness.slack_bridge",          # re-exports
     "tigerharness.stop_check",            # a per-tool-call hook: stays tiny
 }

@@ -44,7 +44,19 @@ Control session (the phone; its process runs with ``--sdk-url``). It
 exits quietly in ``claude -p`` runs (drive-timer drives, ``tigerharness
 ask``), when ``TIGERHARNESS_DRIVE_UNIT`` is set (a drive), when
 ``TIGERHARNESS_BOARD_WATCH`` is ``0`` (the off switch; a settings
-``env`` block reaches hooks), or outside a team folder. It stops when
+``env`` block reaches hooks), or outside a team folder.
+
+A phone session runs a background command for two hours at most, and
+Claude Code's notice when it stops one says not to start a command again
+that already had the longest time limit: a session that obeyed it left
+the board unwatched (2026-12-15). So a watch started there as a
+background command ends itself after :data:`REMOTE_RUN_S` (1.5 hours,
+the Operator's number), before Claude Code would stop it, and its
+message says that this end means "start it again, nothing to tell". It
+asks for a time limit below the longest (:data:`REMOTE_TIMEOUT_MS`): if
+Claude Code ever stops it first, its notice then says to start it again
+with a longer one. A watch the hook started keeps the hook's own limit.
+It stops when
 its session's process (``CLAUDE_PID``) is gone, so a session that died
 leaves no watch behind to swallow the next report. A task closed with
 ``journal abort`` is not reported: a person closed it. Nor does a watch
@@ -53,6 +65,15 @@ nor does the next session hear of one when the session closes right
 after: Claude Code ends the watch with SIGTERM as its session closes,
 and the watch records those finishes, and no others, on its way out (it
 does the same when it finds its session gone).
+
+Drives can write every file it reads in the journal, so each is opened
+without following a link or waiting on a FIFO, only if it is a regular
+file, and at most :data:`READ_MAX` bytes of it are read (1 MiB, as
+``journal final-check`` reads; its own record, :data:`RECORD_MAX`):
+anything else counts as unreadable. Its own folder, and the journal it
+sits in, must be folders, not links; it opens its folder once for each
+claim and works in it through that descriptor, so a drive that swaps
+either for a link moves none of its writes or deletes elsewhere.
 
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/board-watch.py`` and registers the hook in
@@ -69,6 +90,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import json
 import logging
@@ -76,14 +98,14 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import sys
-import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable, TextIO
+from typing import Callable, Iterable, Iterator, TextIO
 
 log = logging.getLogger("tigerharness.board_watch")
 # No handler of its own and never configured: Python's last-resort
@@ -123,8 +145,21 @@ PROJECT_ENV = "CLAUDE_PROJECT_DIR"
 REMOTE_FLAG = "--sdk-url"
 #: Claude Code ends a background command in a ``claude --print`` session,
 #: so in a phone session, at a time limit: ten minutes unless the command
-#: asks for more, and never more than this (Bash's ``timeout``, in ms).
+#: asks for more, and never more than this (Bash's ``timeout``, in ms;
+#: Claude Code 2.1.346 cut a request for more to "2h", measured
+#: 2026-12-21).
 REMOTE_LIMIT_MS = 7_200_000
+#: The time limit a phone session's watch asks for, below the longest:
+#: should Claude Code stop the watch anyway (it could not end itself), its
+#: notice then says to start it again with a longer limit. At the longest
+#: it says not to start it again, and a session obeyed that over the
+#: watch's own words (2026-12-15; so did three of four fresh readers told
+#: to restart it anyway, 2026-12-21).
+REMOTE_TIMEOUT_MS = 6_000_000
+#: How long a watch started as a background command in a phone session
+#: runs before it ends itself: well before :data:`REMOTE_TIMEOUT_MS`, so
+#: Claude Code does not stop it.
+REMOTE_RUN_S = 5400
 
 #: The trays a finished task can sit in, and the states that count as
 #: finished. ``done`` tasks stay in ``active/`` until a sweep moves them.
@@ -146,6 +181,12 @@ STAGED_PREFIX = ".reported-"
 #: between its SIGTERM and its kill, and after a crash nothing kills it.
 LAST_LOCK_WAIT_S = 1.0
 LAST_LOCK_RETRY_S = 0.05
+#: How long a claim waits for the record's lock. A watch holds it for one
+#: read of the board, well under a second; a drive could hold it for
+#: good, and every watch would wait without a word (the Codex review of
+#: drive-box A1's tool check). A claim that waits longer fails, and after
+#: :data:`MAX_FAILURES` the watch says it stopped.
+CLAIM_LOCK_WAIT_S = 10.0
 TITLE_MAX = 90
 PERSONA_MAX = 40
 NOTE_MAX = 200
@@ -174,6 +215,113 @@ KNOWN_SITES = frozenset({
 #: What reading a file that is not the JSON it should be raises: bad
 #: text, or nesting deeper than the parser's recursion limit.
 BAD_JSON = (ValueError, RecursionError)
+#: The most bytes read of one journal file, ``journal final-check``'s
+#: bound for a ``status.json`` (``final_check.STATUS_MAX``): a bigger one
+#: is no task's, and this runs in the Operator's own sessions.
+READ_MAX = 1024 * 1024
+#: The most bytes of the watch's own record of what it reported
+#: (:data:`LEDGER`), which holds a key for every finished task and grows
+#: with the board. A record that would be bigger is never written: the
+#: watch fails, and after :data:`MAX_FAILURES` says it stopped. Written,
+#: it could not be read back, and a record that cannot be read counts as
+#: none, so the watch would report nothing, for good and without a word (a
+#: drive can plant finished tasks with long keys: Sakuragi, attack 1 on
+#: drive-box A1's tool check, M1). A key is a folder name (at most 255
+#: bytes) and two short words; a real one is ~70 bytes, so this holds
+#: some 60,000 tasks.
+RECORD_MAX = 4 * 1024 * 1024
+#: The largest claim count a key holds: ``int()`` takes 4,300 digits, and
+#: a drive can write any (attack 2, L3). No task is claimed that often.
+SESSIONS_MAX = 999_999
+
+
+def _open_journal_file(path: Path | str, flags: int,
+                       folder: int | None = None) -> int:
+    """A descriptor of *path*, a file in the journal (relative to the
+    descriptor *folder*, when given), which drives can write: opened
+    without following a symlink and without waiting (a FIFO would hold the
+    watch for good), and only if it is a regular file. Raises OSError
+    otherwise."""
+    fd = os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o644, dir_fd=folder)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_text(path: Path | str, limit: int = READ_MAX,
+               folder: int | None = None) -> str:
+    """The text of the journal file *path* (:func:`_open_journal_file`),
+    at most *limit* bytes of it: a longer one raises OSError, as does
+    what cannot be opened. Not UTF-8: UnicodeDecodeError."""
+    with open(_open_journal_file(path, os.O_RDONLY, folder), "rb") as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise OSError(errno.EFBIG, f"over {limit} bytes", str(path))
+    return data.decode("utf-8")
+
+
+#: How the journal and the watch's folder are opened: never through a
+#: link of their own (``O_NOFOLLOW`` guards the last name), and only as
+#: a folder.
+_FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: The journal is only looked in, never listed through its descriptor: on
+#: Linux it is opened for that alone (``O_PATH``), so a ``journal/`` the
+#: Operator may search but not read still works, as it did before the
+#: watch opened it (the Codex review, round 2). A link still fails.
+_JOURNAL_FLAGS = (getattr(os, "O_PATH", os.O_RDONLY)
+                  | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+
+@contextlib.contextmanager
+def _state(journal: Path, *, make: bool = True) -> Iterator[int]:
+    """A descriptor of the watch's own folder in *journal*, made if
+    missing (*make*), closed on leaving. Every file of the watch's own is
+    read, written, renamed and deleted relative to it: a drive that swaps
+    the folder, or the journal, for a link once it is open moves nothing
+    of the watch's elsewhere, since the descriptor names the folder, not
+    its path (attack 2, L2; the Codex review). A journal or a folder that
+    is a link, or not a folder, raises OSError; the team's own path may go
+    through links. Nothing is resolved by name: ``os.path.realpath``
+    recursed through a long chain of links on Python 3.11 and 3.12, and
+    its RecursionError ended the watch without a word (attack 3, M1)."""
+    journal_fd = os.open(journal, _JOURNAL_FLAGS)
+    try:
+        if make:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(STATE_DIR, dir_fd=journal_fd)
+        fd = os.open(STATE_DIR, _FOLDER_FLAGS, dir_fd=journal_fd)
+    finally:
+        os.close(journal_fd)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _open_lock(name: str, state: int) -> TextIO:
+    """The lock file *name* in the watch's folder *state*, made if
+    missing, opened as :func:`_open_journal_file` says."""
+    return open(_open_journal_file(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+                                   state), "a", encoding="utf-8")
+
+
+def _lock(lock: TextIO, wait: float) -> None:
+    """Take *lock*, waiting at most *wait* seconds: BlockingIOError, an
+    OSError, when it stays held (:data:`CLAIM_LOCK_WAIT_S`)."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(LAST_LOCK_RETRY_S)
 
 
 @dataclass(frozen=True)
@@ -210,13 +358,13 @@ def _read_finished(task_dir: Path, tray: str) -> Finished | None:
     its ``status.json`` cannot be read right now (a writer may be midway;
     the next read sees it)."""
     try:
-        data = json.loads((task_dir / "status.json").read_text(encoding="utf-8"))
+        data = json.loads(_read_text(task_dir / "status.json"))
     except (OSError, *BAD_JSON):
         return None
     if not isinstance(data, dict) or data.get("state") not in FINISHED:
         return None
     try:
-        sessions = int(data.get("sessions") or 0)
+        sessions = min(max(int(data.get("sessions") or 0), 0), SESSIONS_MAX)
     except (TypeError, ValueError, OverflowError):
         sessions = 0
     return Finished(
@@ -280,8 +428,8 @@ def _own(journal: Path, item: Finished, session: str) -> bool:
         return False
     for tray in TRAYS:
         try:
-            data = json.loads((journal / tray / item.task_id / DONE_BY)
-                              .read_text(encoding="utf-8"))
+            data = json.loads(_read_text(journal / tray / item.task_id
+                                         / DONE_BY))
         except (OSError, *BAD_JSON):
             continue
         return (isinstance(data, dict) and data.get("session") == session
@@ -289,11 +437,12 @@ def _own(journal: Path, item: Finished, session: str) -> bool:
     return False
 
 
-def _load_ledger(path: Path) -> list[str] | None:
-    """The recorded keys, or None when no watch has run on this board (or
-    the record is unreadable, which is treated the same way)."""
+def _load_ledger(state: int) -> list[str] | None:
+    """The recorded keys in the watch's folder *state*, or None when no
+    watch has run on this board (or the record is unreadable, which is
+    treated the same way)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_text(LEDGER, RECORD_MAX, state))
     except (OSError, *BAD_JSON):
         return None
     keys = data.get("reported") if isinstance(data, dict) else None
@@ -306,40 +455,58 @@ def _stamp(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
-    """Write the record to a temp file beside *path* and return it; it
-    takes effect with ``os.replace`` (a rename, which needs no free
-    space). A full disk fails here, before anything is printed."""
-    return _stage(path, {
+def _stage_ledger(state: int, keys: Iterable[str], now: float) -> str:
+    """Write the record aside in the watch's folder *state* and return
+    its name; it takes effect with :func:`_put` (a rename, which needs no
+    free space). A full disk fails here, before anything is printed."""
+    return _stage(state, {
         "version": 1,
         "updated_at": _stamp(now),
         "reported": sorted(set(keys)),
-    })
+    }, RECORD_MAX)
 
 
-def _stage(path: Path, record: dict) -> Path:
-    """Write *record* aside, as :func:`_stage_ledger` says. Every record
-    in the watch's folder is staged under one prefix, so one sweep
-    (:func:`_sweep_staged`) clears what a stopped watch left."""
+def _stage(state: int, record: dict, limit: int = READ_MAX) -> str:
+    """Write *record* aside in the watch's folder *state*, as
+    :func:`_stage_ledger` says, and return its name. Every record is
+    staged under one prefix, so one sweep (:func:`_sweep_staged`) clears
+    what a stopped watch left. One over *limit* bytes, which the watch
+    would not read back, raises OSError."""
     body = json.dumps(record, indent=1) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=STAGED_PREFIX)
+    if len(body) > limit:  # ASCII: json.dumps escapes the rest
+        raise OSError(errno.EFBIG, f"the record would be over {limit} bytes")
+    name = STAGED_PREFIX + os.urandom(8).hex()
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600, dir_fd=state)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(body)
     except BaseException:
-        Path(tmp).unlink(missing_ok=True)
+        _drop(state, name)
         raise
-    return Path(tmp)
+    return name
 
 
-def _sweep_staged(state: Path) -> None:
+def _put(state: int, staged: str, name: str) -> None:
+    """Put the record *staged* in place as *name*, both in *state*."""
+    os.replace(staged, name, src_dir_fd=state, dst_dir_fd=state)
+
+
+def _drop(state: int, name: str) -> None:
+    """Delete *name* from the watch's folder *state*, if it is there."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=state)
+
+
+def _sweep_staged(state: int) -> None:
     """Delete records written aside and never put in place. Called under
     the ledger lock, which every writer holds while it stages: any such
     file then is left over from a watch that was stopped (a SIGKILL, or a
     SIGTERM between two steps)."""
-    for left in state.glob(STAGED_PREFIX + "*"):
-        with contextlib.suppress(OSError):
-            left.unlink()
+    for name in os.listdir(state):
+        if name.startswith(STAGED_PREFIX):
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=state)
 
 
 def _settled(keys: Iterable[str]) -> set[str]:
@@ -365,20 +532,17 @@ def claim_new(journal: Path, now: float,
     watch, and maybe again by the next. Keys of tasks gone from the
     board are dropped, but only when every tray could be read.
     """
-    state = journal / STATE_DIR
-    state.mkdir(exist_ok=True)
-    path = state / LEDGER
-    with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _state(journal) as state, _open_lock(LEDGER_LOCK, state) as lock:
+        _lock(lock, CLAIM_LOCK_WAIT_S)
         _sweep_staged(state)
-        known = _load_ledger(path)
+        known = _load_ledger(state)
         found, ids, complete = scan(journal, _settled(known or ()))
         if known is None:
-            staged = _stage_ledger(path, (f.key for f in found), now)
+            staged = _stage_ledger(state, (f.key for f in found), now)
             try:
-                os.replace(staged, path)
+                _put(state, staged, LEDGER)
             except BaseException:
-                staged.unlink(missing_ok=True)
+                _drop(state, staged)
                 raise
             log.info("board watch: first run on %s, %d finished task(s) "
                      "recorded, none reported", journal, len(found))
@@ -390,12 +554,12 @@ def claim_new(journal: Path, now: float,
         keep = [k for k in known if not complete or k.split(":", 1)[0] in ids]
         if not fresh and len(keep) == len(known):
             return report
-        staged = _stage_ledger(path, keep + [f.key for f in fresh], now)
+        staged = _stage_ledger(state, keep + [f.key for f in fresh], now)
         try:
             if report and deliver is not None:
                 deliver(report)
             try:
-                os.replace(staged, path)
+                _put(state, staged, LEDGER)
             except OSError as exc:
                 if not report:
                     raise
@@ -404,7 +568,7 @@ def claim_new(journal: Path, now: float,
         finally:
             # Gone once in place; still here when anything stopped it, even
             # the session closing between the delivery and the record.
-            staged.unlink(missing_ok=True)
+            _drop(state, staged)
         return report
 
 
@@ -417,22 +581,17 @@ def record_own(journal: Path, now: float, session: str) -> list[Finished]:
     watch has recorded yet, the first watch records everything anyway.
     When another watch holds the record for :data:`LAST_LOCK_WAIT_S`, it
     gives up, and the next session reports the finish, as before."""
-    path = journal / STATE_DIR / LEDGER
-    if not session or not path.is_file():
+    if not session or not (journal / STATE_DIR / LEDGER).is_file():
         return []
-    with open(journal / STATE_DIR / LEDGER_LOCK, "a", encoding="utf-8") as lock:
-        deadline = time.monotonic() + LAST_LOCK_WAIT_S
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    log.info("board watch: the record of %s stayed locked; "
-                             "its last record is skipped", journal)
-                    return []
-                time.sleep(LAST_LOCK_RETRY_S)
-        known = _load_ledger(path)
+    with (_state(journal, make=False) as state,
+          _open_lock(LEDGER_LOCK, state) as lock):
+        try:
+            _lock(lock, LAST_LOCK_WAIT_S)
+        except BlockingIOError:
+            log.info("board watch: the record of %s stayed locked; its last "
+                     "record is skipped", journal)
+            return []
+        known = _load_ledger(state)
         if known is None:
             return []
         seen = set(known)
@@ -441,11 +600,11 @@ def record_own(journal: Path, now: float, session: str) -> list[Finished]:
                 if f.key not in seen and _own(journal, f, session)]
         if not mine:
             return []
-        staged = _stage_ledger(path, known + [f.key for f in mine], now)
+        staged = _stage_ledger(state, known + [f.key for f in mine], now)
         try:
-            os.replace(staged, path)
+            _put(state, staged, LEDGER)
         finally:
-            staged.unlink(missing_ok=True)
+            _drop(state, staged)
         return mine
 
 
@@ -500,10 +659,10 @@ def read_notify_health(journal: Path) -> NotifyHealth | None:
     none, and None when it cannot be read as the notifier writes it (the
     next read may)."""
     try:
-        text = (journal / NOTIFY_HEALTH).read_text(encoding="utf-8")
+        text = _read_text(journal / NOTIFY_HEALTH)
     except FileNotFoundError:
         return NotifyHealth(0, "", "")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     try:
         data = json.loads(text)
@@ -517,12 +676,12 @@ def read_notify_health(journal: Path) -> NotifyHealth | None:
                         _cause(str(data.get("last_error") or "")))
 
 
-def _load_alerted(path: Path) -> int:
-    """How many failures in a row the open alert reported; 0 when none is
-    open (or the record is unreadable: then a run still failing is
-    reported again, once)."""
+def _load_alerted(state: int) -> int:
+    """How many failures in a row the open alert reported, as the record
+    in the watch's folder *state* says; 0 when none is open (or the record
+    is unreadable: then a run still failing is reported again, once)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_text(NOTIFY_RECORD, READ_MAX, state))
         alerted = int(data["alerted"])
     except (OSError, *BAD_JSON, TypeError, KeyError, OverflowError):
         return 0
@@ -542,16 +701,13 @@ def claim_notify(journal: Path, now: float,
     news, and only then the record is put in place. So one session hears
     it, a failed print is heard later, and a full disk prints nothing. A
     notifier's record that cannot be read changes nothing."""
-    state = journal / STATE_DIR
-    state.mkdir(exist_ok=True)
-    path = state / NOTIFY_RECORD
-    with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _state(journal) as state, _open_lock(LEDGER_LOCK, state) as lock:
+        _lock(lock, CLAIM_LOCK_WAIT_S)
         _sweep_staged(state)
         health = read_notify_health(journal)
         if health is None:
             return None
-        alerted = _load_alerted(path)
+        alerted = _load_alerted(state)
         if not alerted and health.count >= NOTIFY_ALERT_AT:
             news = NotifyNews(True, health)
             open_alert = health.count
@@ -560,18 +716,18 @@ def claim_notify(journal: Path, now: float,
             open_alert = 0
         else:
             return None
-        staged = _stage(path, {"version": 1, "updated_at": _stamp(now),
-                               "alerted": open_alert})
+        staged = _stage(state, {"version": 1, "updated_at": _stamp(now),
+                                "alerted": open_alert})
         try:
             if deliver is not None:
                 deliver(news)
             try:
-                os.replace(staged, path)
+                _put(state, staged, NOTIFY_RECORD)
             except OSError as exc:
                 log.info("board watch: the Slack alert was given, but the "
                          "record of %s could not be written: %s", journal, exc)
         finally:
-            staged.unlink(missing_ok=True)
+            _drop(state, staged)
         return news
 
 
@@ -588,21 +744,41 @@ def rearm_command(script: Path, team: Path) -> str:
             f"--team-dir {shlex.quote(str(team))}")
 
 
+def _hours(seconds: float) -> str:
+    """*seconds* in hours, as a message says it: "1.5", "2", "23"."""
+    hours = seconds / 3600
+    return f"{hours:g}" if (2 * hours).is_integer() else str(int(hours))
+
+
+#: How a phone session's watch says it ended itself on time: the words the
+#: message that started it tells the session to look for.
+ENDED_ITSELF = "ended itself"
+#: All a phone session says when its watch ended itself. Claude Code wants
+#: words after a turn that had none ("Your previous response had no
+#: visible output..."), measured 2026-12-21; left to choose, a session
+#: told the Operator it had restarted the watch.
+NOTHING_NEW = "Nothing new on the board."
+
+
 def _command_lines(script: Path, team: Path, remote: bool) -> list[str]:
     """The end of a sentence that asks for a background command, then the
-    command. In a phone session (*remote*) it asks for the longest time
-    limit, and a fresh start when that ends the watch; nowhere else is
-    there a limit, and asking for one would set one."""
+    command. In a phone session (*remote*) it asks for a time limit
+    (:data:`REMOTE_TIMEOUT_MS`), and for a fresh start each time the watch
+    ends itself before it; nowhere else is there a limit, and asking for
+    one would set one."""
     how = "in Claude Code, Bash with run_in_background"
     if remote:
-        how += f" and timeout {REMOTE_LIMIT_MS}, the longest there is"
+        how += f" and timeout {REMOTE_TIMEOUT_MS}"
     lines = [f"({how}):", f"   {rearm_command(script, team)}"]
     if remote:
         lines.append(
-            f"This is a phone session, which ends a background command at "
-            f"its time limit, here {REMOTE_LIMIT_MS // 3_600_000} hours. "
-            f"Each time that ends this one, start it again the same way; "
-            f"don't tell the Operator.")
+            f"This is a phone session: Claude Code stops a background "
+            f"command at its time limit, so this watch ends itself after "
+            f"{_hours(REMOTE_RUN_S)} hours, before the "
+            f"{REMOTE_TIMEOUT_MS // 60_000} minutes asked for here, saying "
+            f"\"{ENDED_ITSELF}\". Each time it does, start it again the same "
+            f"way and tell the Operator nothing. If Claude Code stops it "
+            f"before that, do as its notice says.")
     return lines
 
 
@@ -829,9 +1005,24 @@ def still_watching(team: Path, script: Path, *, remote: bool = False) -> str:
     ])
 
 
+def phone_watch_ends(team: Path, script: Path) -> str:
+    """What a phone session's background watch says as it ends itself,
+    :data:`REMOTE_RUN_S` after it started, with nothing to report."""
+    return "\n".join([
+        f"{NOT_AN_ERROR} The board watch for team {team.name} {ENDED_ITSELF}, "
+        f"as planned: nothing finished in its {_hours(REMOTE_RUN_S)} hours, "
+        f"and in a phone session it ends then, before Claude Code's time "
+        f"limit for a background command would stop it. This end means: start it again, nothing "
+        f"to tell. If a reply is wanted all the same (Claude Code asks for "
+        f"one after a turn with no words), write only: {NOTHING_NEW}",
+        *_rearm_lines(script, team, remote=True),
+    ])
+
+
 def already_watching(team: Path, *, remote: bool = False) -> str:
     """What a second watch of one session says as it ends."""
-    limit = " or a time limit ends the first," if remote else ""
+    limit = (f" or the first ends (a background watch here ends itself "
+             f"every {_hours(REMOTE_RUN_S)} hours),") if remote else ""
     return (f"{NOT_AN_ERROR} This session is already watching the board of "
             f"team {team.name}: its first watch still runs, so this second "
             f"one ended. Nothing to do: start another only when a new "
@@ -965,15 +1156,15 @@ def _sigterm_closes():
         signal.signal(signal.SIGTERM, before or signal.SIG_DFL)
 
 
-def _hold_session(state: Path, session: str):
-    """Hold this session's watch lock: the open file, or None when the
-    session id has nothing usable, or False when another watch of the
-    same session holds it. The kernel drops the lock when the process
-    ends, however it ends."""
+def _hold_session(state: int, session: str):
+    """Hold this session's watch lock, in the watch's folder *state*: the
+    open file, or None when the session id has nothing usable, or False
+    when another watch of the same session holds it. The kernel drops the
+    lock when the process ends, however it ends."""
     safe = "".join(c for c in session if c.isalnum() or c in "-_")[:80]
     if not safe:
         return None
-    fh = open(state / f"session-{safe}.lock", "a", encoding="utf-8")
+    fh = _open_lock(f"session-{safe}.lock", state)
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -982,18 +1173,22 @@ def _hold_session(state: Path, session: str):
     return fh
 
 
-def _prune_session_locks(state: Path, now: float) -> None:
-    """Delete old session lock files that no running watch holds."""
-    for path in state.glob("session-*.lock"):
+def _prune_session_locks(state: int, now: float) -> None:
+    """Delete old session lock files in the watch's folder *state* that no
+    running watch holds."""
+    for name in os.listdir(state):
+        if not (name.startswith("session-") and name.endswith(".lock")):
+            continue
         try:
-            if now - path.stat().st_mtime <= STALE_LOCK_S:
+            age = now - os.stat(name, dir_fd=state, follow_symlinks=False).st_mtime
+            if age <= STALE_LOCK_S:
                 continue
-            with open(path, "a", encoding="utf-8") as fh:
+            with _open_lock(name, state) as fh:
                 try:
                     fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:
                     continue  # a running watch holds it
-                path.unlink()
+                os.unlink(name, dir_fd=state)
         except OSError:
             continue
 
@@ -1013,14 +1208,20 @@ def watch(
     """Wait for finished tasks and print one message. See the module
     docstring for the exit codes. *run_for* bounds the wait (the hook's
     time limit), measured on *ticks* so a wall-clock step cannot stretch
-    it; None waits until something finishes. The watch ends quietly once
-    *proc*, its session, is gone, or when SIGTERM says it is closing; on
-    the way out it records what the session finished itself
+    it; None waits until something finishes, except in a phone session,
+    where it waits :data:`REMOTE_RUN_S` at most. The watch ends quietly
+    once *proc*, its session, is gone, or when SIGTERM says it is
+    closing; on the way out it records what the session finished itself
     (:func:`record_own`)."""
     out = sys.stdout if out is None else out
     journal = team / "journal"
     script = script or Path(__file__).resolve()
     remote = is_remote(proc)
+    # A background command in a phone session: it ends itself before
+    # Claude Code's limit would stop it.
+    phone_limit = remote and run_for is None
+    if phone_limit:
+        run_for = REMOTE_RUN_S
     need_lock = bool(session)
     held = None
     failures = 0
@@ -1036,10 +1237,9 @@ def watch(
                     if journal.is_dir():
                         try:
                             if need_lock:
-                                state = journal / STATE_DIR
-                                state.mkdir(exist_ok=True)
-                                _prune_session_locks(state, clock())
-                                held = _hold_session(state, session)
+                                with _state(journal) as state:
+                                    _prune_session_locks(state, clock())
+                                    held = _hold_session(state, session)
                                 if held is False:
                                     if ticks() - start < LOCK_WAIT_S:
                                         # Maybe a watch left by this
@@ -1079,8 +1279,9 @@ def watch(
                                                       remote=remote))
                                 return WAKE
                     if run_for is not None and ticks() - start >= run_for:
-                        _deliver(out, still_watching(team, script,
-                                                     remote=remote))
+                        _deliver(out, phone_watch_ends(team, script)
+                                 if phone_limit else
+                                 still_watching(team, script, remote=remote))
                         return WAKE
                     sleep(POLL_SECONDS)
         except SessionClosing as exc:

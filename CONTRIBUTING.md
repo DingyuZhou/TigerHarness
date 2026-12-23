@@ -107,12 +107,12 @@ tests/
     journal/                 Journal backend tests
     test_drive_timer*.py     Drive timer tests
     test_remote_control*.py  Remote Control unit tests
-    test_hard_limits.py      The hard-limits guard (and its shipped hash)
+    test_hard_limits.py      The hard-limits guard
     test_release_workflow.py The release and CI workflows (pins, the PyPI gate)
-    test_board_watch.py      The board watch (and its shipped hash)
+    test_board_watch.py      The board watch
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
-    test_skill_hash_guard.py Bundled-skill manifest guard
+    test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
     test_docs_refs_guard.py  Docs cross-reference guard
     test_main_modules.py     __main__.py entrypoint tests
 examples/
@@ -140,10 +140,19 @@ docs/
 ```
 
 Skills live in exactly one place: `src/tigerharness/_bundled_skills/`.
-That is the set `tigerharness init` installs into a team, and the one
-`tests/test_skill_hash_guard.py` guards. Changing a skill means rolling
-its hash in `init.py` (`_CURRENT_SKILL_HASHES`, with the old hash added
-to `_PRIOR_SKILL_HASHES` once it is on `develop`).
+That is the set `tigerharness init` installs into a team.
+
+A team's copy of a skill, a hook or `OPERATING.md` is refreshed only when
+its hash is registered in `src/tigerharness/_shipped/` (one file per
+version: see `src/tigerharness/shipped.py`). You register nothing when you
+change one of those files: the landing (`develop.py land`) registers each
+version it puts live, and refuses any other change to `_shipped/`, so two
+branches that change the same file never conflict over hashes.
+`tests/test_skill_hash_guard.py` checks that every version teams hold is
+registered; if it names a file to add, the change reached `develop` or
+`main` without a landing (a pull request into `main`), and you add that
+file in the same pull request. To retire a skill, delete its folder and
+name it in `init._RETIRED_SKILLS`.
 
 ## Examples
 

@@ -36,11 +36,78 @@ may not have this package. External services (systemd units, crons) that
 already call the module form keep working; the module path is why the
 package is still named `slack_bridge`.
 
-`--task <id>` threads the message into the task's recorded origin, read
-from the `deferred_origin.json` sidecar only the retired `journal
-materialize` wrote, so it serves tasks made before the upgrade. Without
-one it logs a warning and sends the plain DM. `--thread`, `--channel` and
-`--log` always win.
+**A message about a task says what it is.** Every DM comes from the same
+bot, so a question for the Operator once looked like any other message
+(they could not find it among five). Name the kind and the task, and
+tigerharness writes the first line itself:
+
+```bash
+tigerharness notify text 'Which old pages may go? Yes: ... No: ...' \
+    --kind question --task <task-id>
+```
+
+```text
+*Question from Kim:* "Docs cleanup: drop the old pages"
+To answer, tell Lee in a session, or run: `tigerharness journal answer <task-id> --say 'your answer'`
+Kim wrote:
+> Which old pages may go? Yes: ... No: ...
+```
+
+The kinds are `question`, `blocked`, `paused`, `done`, `broken`, `risk`
+and `news`. The first line holds the kind's word, the task's persona and
+its title, quoted and cleaned as the board watch quotes what a drive
+wrote (a backtick made a quote). A persona is named only when it is on
+the team's roster (an alias shows as the roster's name) and its name is
+one word as `tigerharness init` takes one: ASCII letters, digits, `-`
+and `_`, at most 32 characters. Any other is "a teammate". A drive can
+write the roster too, so this keeps out a sentence, a look-alike letter
+or an invisible one, though not a few words joined by hyphens; the
+kind's word before the name is always tigerharness's. The roster is read with PyYAML, which
+`tigerharness[all]` installs: without it nobody is named. A question gets a line on how to answer: tell the team's
+`default_persona` (named on the same terms) in a session, or the
+`journal answer` command, left out for a task id not shaped like one
+`journal new` mints. The command names `tigerharness` bare, to be run
+from the team's folder with the Operator's own install: a path in a line
+tigerharness writes would be one the sending drive chose (its folder, its
+`PATH`), so these lines name none. A yes to landing a commit is `journal answer --ok`,
+with no words, and words land nothing, so when the last question in the
+task's `questions.md` names one commit on a `tip:` line (as an approver's
+landing question does), the lines say so:
+
+```text
+*Question from Kim:* "Approve work/2026-12-22-docs"
+For a yes to landing commit 0123456789ab, run: `tigerharness journal answer <task-id> --ok 0123456789abcdef0123456789abcdef01234567`, with no words.
+For anything else, tell Lee in a session, or run: `tigerharness journal answer <task-id> --say 'your answer'`. Words land nothing, not even "yes".
+```
+
+The commit is read as `journal answer --ok` checks it
+([journal-operator-questions.md](journal-operator-questions.md)): a whole
+40-hex id, alone on its line. A question that names more than one gets
+the plain line and "It names more than one commit, so no answer can land
+one." `questions.md` is read as `status.json` is, a regular file and no
+link, of at most the 4 MB `journal answer` reads; one that is there but
+cannot be read sends nothing. The text, which may be left out, follows under
+"<persona> wrote:": cut to 3,000 characters, every line quoted with `>`,
+`& < >` escaped and control characters made spaces, so none of it can
+pass for one of the lines above or carry Slack's link or mention markup
+(a bare web address still shows as a link, as in any message). A task
+that cannot be found or read (`status.json` must be a regular file of at
+most 1 MB), or a question whose task is not parked in `needs_input/`,
+sends nothing (exit 2, with the reason). `--kind` needs `--task`, and a
+question goes to the Operator's DM: not with `--log` or `--channel`, and
+not into a pre-0.7 task's origin thread. A message without `--kind` that
+opens like one ("Question from Kim:" for a persona on the roster,
+"*Done from a teammate:*") is refused the same way and points to
+`--kind`; a sentence that only starts alike ("Blocked from merging: CI
+is red") goes. The first line says what the journal says of the task; it is
+no proof of who sent the message, since whoever can run notify can send
+any text.
+
+`--task <id>` names the task a message is about. A task made from a Slack
+message before 0.7 also has a `deferred_origin.json` sidecar (only the
+retired `journal materialize` wrote one) naming that message's thread,
+and the post goes into it; any other task's goes where it would without
+`--task`. `--thread`, `--channel` and `--log` always win.
 
 **A DM, or the log channel.** The team's sessions DM the user only what they
 would want to be interrupted for: what needs them, something they asked for
@@ -53,7 +120,8 @@ team's copy to change it.
 Exit codes: **0** sent (it prints `Sent to Slack.`), **1** Slack refused
 the send, the network failed (a dropped connection, a reply that is not
 from Slack), or the file is missing or empty (the log line says why),
-**2** no token or no user id was found.
+**2** no token or no user id was found, or a `--kind` message's task
+could not be used (nothing was sent).
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message

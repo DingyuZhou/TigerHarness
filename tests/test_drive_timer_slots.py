@@ -26,6 +26,18 @@ from tigerharness import guard_check as gc
 from tigerharness import remote_control as rc
 from tigerharness.journal.paths import JournalPaths
 
+
+@pytest.fixture(autouse=True)
+def _no_tool_look(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most of these run made-up commands no probe can read (``c``,
+    ``/bin/claude``), so the tool check passes here; its own tests are
+    in tests/test_tool_check.py, and other files' drives run it through
+    the claude shim."""
+    from tigerharness import tool_check
+
+    monkeypatch.setattr(tool_check, "check",
+                        lambda argv, *args, **kw: tool_check.Verdict(argv))
+
 SERVICE = "claude-drive-shohoku.service"
 
 

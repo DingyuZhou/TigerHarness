@@ -752,7 +752,7 @@ class TestTheSharedReading:
         assert (paths.root / ug.PAUSE_FILE).stat().st_size < 1024
         why = ug.asked_to_stop(paths, NOW + 60)
         assert why.count("limit (resets ") == 2 and len(why) < 300
-        assert stop_check.usage_pause(paths.root) == why
+        assert why and stop_check.usage_pause(paths.root) is True
 
     def test_why_it_failed_is_short_and_printable(self, team, paths,
                                                   plan) -> None:

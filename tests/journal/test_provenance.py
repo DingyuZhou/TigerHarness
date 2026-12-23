@@ -124,6 +124,44 @@ class TestSweepFlagsMisplacement:
         ]
 
 
+    @pytest.mark.parametrize("planted", ["nul", "loop", "number", "nested"])
+    def test_a_planted_status_stops_no_sweep(self, tmp_path, capsys,
+                                             planted: str) -> None:
+        """(Task b8120312.) Any drive can write a task's status.json. Each
+        of these raised out of sweep(): the drive timer started no drive,
+        and the usage check wrote no pause. A value that is no text, or
+        JSON nested too deep, is a malformed task; a path no folder can
+        have, or links that cannot be followed, name another journal. The
+        other task is still read."""
+        journal = tmp_path / "j"
+        task_id = self._scaffold(journal, tmp_path, capsys)
+        other = self._scaffold(journal, tmp_path, capsys)
+        status_path = journal / "active" / task_id / "status.json"
+        data = json.loads(status_path.read_text())
+        loop = tmp_path / "loop"
+        loop.mkdir()
+        (loop / "a").symlink_to(loop / "b")
+        (loop / "b").symlink_to(loop / "a")
+        data["journal_root"] = {"nul": "/x\0y", "loop": str(loop / "a" / "j"),
+                                "number": 0, "nested": []}[planted]
+        text = json.dumps(data)
+        if planted == "nested":
+            text = text.replace("[]", "[" * 100_000 + "]" * 100_000)
+        status_path.write_text(text)
+        result = sweep(JournalPaths(root=journal))
+        pending = [s.id for s in result.pending]
+        if planted in ("number", "nested"):
+            assert pending == [other]
+            [bad] = result.malformed
+            assert bad.task_id == task_id
+            assert ("journal_root must be a string; got int"
+                    if planted == "number" else "nested too deep") in bad.error
+        else:  # flagged, and still a task
+            assert sorted(pending) == sorted([task_id, other])
+            assert result.misplaced == [(task_id, data["journal_root"])]
+            assert main(["--journal-dir", str(journal), "due"]) == 0
+
+
 class TestSchedulingGuard:
     """`new` refuses the silent XDG fallback."""
 

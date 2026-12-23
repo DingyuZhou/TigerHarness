@@ -1,0 +1,4 @@
+8b24350c502a85316bd1b6fc16320353124ccbe5c0d6046337efeaa3b6601d4e
+# 2026-12-08 (bb2fec8, phase 4 C7): the last long render (21 KB), with
+# the one-task drive and process-based crash detection, before C9 cut
+# it to the 8 KB contract with the review and notify rules.

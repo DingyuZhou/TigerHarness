@@ -12,7 +12,6 @@ they use. Prose may change freely around those pins.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import shlex
 from pathlib import Path
@@ -209,8 +208,9 @@ def test_the_operators_words():
     assert "is a teammate's claim" in FLAT
     assert "this is a rule, not a wall" in FLAT
     assert "`operator/grandfathered.txt`" in FLAT
-    assert ("tigerharness journal answer <task-id> --say '<answer>' "
-            "[--ok <tip>]") in FLAT
+    assert "tigerharness journal answer <task-id> --say '<answer>'` " in FLAT
+    assert "`--ok <tip>` instead is a yes to land that commit" in FLAT
+    assert "with no words: a no goes without it." in FLAT
     assert "journal new --operator-words" in FLAT
 
 
@@ -230,28 +230,6 @@ def test_no_workflow_sub_protocols_remain():
 # Hash manifest
 # ---------------------------------------------------------------------------
 
-def test_current_template_not_in_prior_hash_manifest():
-    from tigerharness.journal import scaffold
-    current = hashlib.sha256(OPERATING_MD.encode("utf-8")).hexdigest()
-    assert current not in scaffold._PRIOR_OPERATING_HASHES
-
-
-def test_current_template_matches_the_current_hash_manifest():
-    """Edit OPERATING_MD without rolling the manifest and every existing
-    journal silently stops getting protocol updates; this turns that into
-    a failure that says what to do."""
-    from tigerharness.journal import scaffold
-    current = hashlib.sha256(OPERATING_MD.encode("utf-8")).hexdigest()
-    assert current == scaffold._CURRENT_OPERATING_HASH, (
-        f"OPERATING_MD changed: it now hashes to {current} but "
-        f"scaffold._CURRENT_OPERATING_HASH says "
-        f"{scaffold._CURRENT_OPERATING_HASH}. Fix in scaffold.py: "
-        f"(i) add the OLD hash {scaffold._CURRENT_OPERATING_HASH!r} to "
-        f"_PRIOR_OPERATING_HASHES so existing journals auto-refresh, and "
-        f"(ii) set _CURRENT_OPERATING_HASH = {current!r}."
-    )
-
-
 @pytest.mark.parametrize(
     "pre_edit",
     [
@@ -266,10 +244,10 @@ def test_current_template_matches_the_current_hash_manifest():
     ],
 )
 def test_pre_edit_render_registered_as_prior(pre_edit):
-    """Each render that shipped is on some journal's disk; it must stay in
-    _PRIOR_OPERATING_HASHES or that journal stops being refreshed."""
-    from tigerharness.journal import scaffold
-    assert pre_edit in scaffold._PRIOR_OPERATING_HASHES
+    """Each render that shipped is on some journal's disk; it must stay
+    registered or that journal stops being refreshed."""
+    from tigerharness import shipped
+    assert pre_edit in shipped.known(shipped.OPERATING_MD)
 
 
 # ---------------------------------------------------------------------------

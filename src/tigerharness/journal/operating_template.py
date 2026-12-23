@@ -6,14 +6,13 @@ The scaffolder installs this to ``<journal>/OPERATING.md`` through
 - no file on disk -> write the current template;
 - on-disk content byte-identical to the current template -> no-op;
 - on-disk content byte-identical to a *previously shipped* template
-  (its sha256 is in ``scaffold._PRIOR_OPERATING_HASHES``) -> **refresh**
+  (its sha256 is in ``shipped.known(shipped.OPERATING_MD)``) -> **refresh**
   it to the current template, so an upgrade reaches an existing journal
   on its next ``journal new`` or ``init --refresh``;
 - otherwise (a hand-edited file) -> leave it untouched.
 
-When you change this string, move ``scaffold._CURRENT_OPERATING_HASH``
-into ``_PRIOR_OPERATING_HASHES`` and set it to the new hash;
-``tests/journal/test_operating_template.py`` fails until you do.
+A change to this string registers nothing by hand: the landing registers
+each version it puts live (:mod:`tigerharness.shipped`).
 
 It is the contract a drive reads, written for a strong model: what the
 states mean, which command changes which, and why. History (removed
@@ -161,11 +160,11 @@ asking for the `drive-journal` skill.
   one finished step under persona `<P>` (default: the task's persona)
   and adds one line to `progress.md`. It changes no state. Use it to
   record work another persona did, such as a review.
-- `tigerharness journal answer <task-id> --say '<answer>' [--ok <tip>]`
+- `tigerharness journal answer <task-id> --say '<answer>'`
   (the Operator's, never a drive's) records their answer in
   `operator/<task-id>.md` and moves the task back to `active/`, idle.
-  `--ok`: also their OK to land that commit, which the question names on
-  a line `tip: <40 hex>`.
+  `--ok <tip>` instead is a yes to land that commit (`tip: <40 hex>` in
+  the question), with no words: a no goes without it.
 - `tigerharness journal stop <task-id>` (when the Operator asks) asks
   its session to stop, and `--now` ends its drive at once; `tigerharness
   journal resume <task-id>` lets it go on.
@@ -202,9 +201,9 @@ To park, write the question to a file, run
 `release --state needs_input --question <file>`, notify, and end the
 drive. Do not wait in the session for a reply: an unattended drive has
 nobody watching. The task moves to `needs_input/` and the question is
-added to `questions.md`; the Operator answers with `journal answer
---say`. When you resume, read their answer in `operator/<task-id>.md`
-first: text under `**Answer:**` in `questions.md` is not theirs.
+added to `questions.md`; the Operator runs `journal answer`. When you
+resume, read their answer in `operator/<task-id>.md` first: text under
+`**Answer:**` in `questions.md` is not theirs.
 
 ## The Operator's words
 

@@ -1,0 +1,5 @@
+02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc
+# 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
+# pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
+# that stopped at the autodrive-only key, so a reader following it
+# would still conclude a team-wide ops channel is not inherited.

@@ -37,3 +37,10 @@ class TestBuildWorks:
         assert not [n for n in names if "/tiger_memory/" in n]
         assert "Provides-Extra: all" in metadata
         assert "Provides-Extra: memory" not in metadata
+        # Every registered version ships: without them, every team's
+        # unedited copies would read as edited and stop updating.
+        src = Path(__file__).resolve().parent.parent / "src"
+        registry = {str(p.relative_to(src)) for p in
+                    (src / "tigerharness" / "_shipped").rglob("*") if p.is_file()}
+        assert len(registry) > 200
+        assert registry <= set(names)

@@ -826,7 +826,7 @@ class TestNotInActive:
         assert main(["--journal-dir", str(journal_dir), *argv]) == 1
         assert capsys.readouterr().err == (
             f"error: task t1 waits for the Operator's answer. Leave it; "
-            f"`tigerharness journal answer t1 --say ...`, once they have "
+            f"`tigerharness journal answer t1`, once they have "
             f"answered, puts it back. It is in {paths.needs_input}\n")
 
     @pytest.mark.parametrize("state, kind, broken", [
@@ -1728,6 +1728,9 @@ class TestReleaseOriginThreadLine:
         out = capsys.readouterr().out
         assert "Parked t1" in out
         assert "origin thread: 1.618 --" in out  # no channel suffix
+        # The command that tells the Operator, with who asks and about what.
+        assert ("`tigerharness notify text '<what you ask, in plain words>' "
+                "--kind question --task t1`") in out
 
     @pytest.mark.parametrize("payload", [
         "{not json",
@@ -1958,7 +1961,7 @@ class TestNeedsInputParkAndAnswer:
                       ["release", "t1", "--state", "blocked"]):
             assert main([*run, *words]) == 1
             assert ("task t1 waits for the Operator's answer. Leave it; "
-                    "`tigerharness journal answer t1 --say ...`, once they "
+                    "`tigerharness journal answer t1`, once they "
                     "have answered") in capsys.readouterr().err
         os.utime(paths.active, (1, 1))
         assert main([*run, "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]) == 0

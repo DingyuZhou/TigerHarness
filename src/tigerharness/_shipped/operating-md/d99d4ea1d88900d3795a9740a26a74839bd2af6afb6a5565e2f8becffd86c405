@@ -1,0 +1,4 @@
+d99d4ea1d88900d3795a9740a26a74839bd2af6afb6a5565e2f8becffd86c405
+# first-round needs_input render (d770195): the parking feature shipped,
+# but before the cascade-after-park clarification made parking flow into
+# the step-6 cascade ("a clean stop, not a turn-end").

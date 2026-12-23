@@ -1,0 +1,4 @@
+f3a4d521209476b1b6255ee49ff212db611e01134055b13c0344fbc16b0f2fa4
+# 2026-08-11 (wrong-thread notify fix): miyagi: pre link-fix ship --
+# intro still carried relative markdown links to ../../docs/*.md,
+# dead in every scaffolded team copy.

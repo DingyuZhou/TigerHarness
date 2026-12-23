@@ -37,6 +37,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from tigerharness import shipped
 from tigerharness.journal.ids import JournalIdError, new_task_id
 from tigerharness.journal.models import JournalModelError, Status
 from tigerharness.journal.operating_template import OPERATING_MD
@@ -47,163 +48,6 @@ log = logging.getLogger("tigerharness.journal.scaffold")
 #: Where ``journal new`` builds a task before renaming it into ``active/``.
 #: Inside the journal root, so the rename stays on one filesystem.
 STAGING_DIR = ".new"
-
-# sha256 of *prior shipped* OPERATING.md templates. On scaffold, an
-# on-disk OPERATING.md byte-identical to one of these (an unmodified
-# earlier ship) is refreshed to the current template -- so a protocol
-# update propagates to existing journals -- while a human-edited file
-# (matching neither current nor a prior ship) is left untouched. **When
-# you change OPERATING_MD, append the OLD rendered content's sha256 here.**
-_PRIOR_OPERATING_HASHES = {
-    # 2026-12-12 (4187a53, branch work/2026-12-12-operator-words, unreleased):
-    # an A5 draft.
-    "b1076f40ac29cb35dd64120c7f8802ee93f2f7f6ae18e2410f9033e0a094f685",
-    # 2026-12-12 (22aea73, branch work/2026-12-12-operator-words, unreleased):
-    # an A5 draft.
-    "05274cf8ebb9e15ba549af7c114305c690f9cd2c07aa4a0129b1d10a69dc4961",
-    # 2026-12-12 (40180ca): before the Operator's words lived in
-    # journal/operator/ (drive-box A5).
-    "4c0a96c0ec1b382377e3d8ad2d5b7922fa832bbaa4198de9f47fae386c568a7c",
-    # 2026-12-10 (fe98366): before the log channel (`notify --log`); every
-    # outcome of a drive was a DM.
-    "69bac166616808cc76bb4f83831f68d397435d523a529957be7db9e6904aa87c",
-    # 2026-12-10 (9cec6bd): said a task out of tries becomes blocked by itself.
-    "830e5271bc6d1772ec2d2eb7276d15aa67ecf27e1cfda887bf1a26a0573e8914",
-    # 2026-12-10 (a8604eb): before the docs audit said what the six-hour
-    # clock counts.
-    "465d0b255be37bed5d090a8067f6d15128168826d5f823c2a69a6e8903e19a9d",
-    # 2026-12-10 (a4da655): before drives paused at the usage line.
-    "39f96c4d8b22b0ca3f5c12e0c13878f6b305c26a1b1551677101c960327f36b4",
-    # 2026-12-09 (d05690d): parallel drives, before a running task could be
-    # stopped (`journal stop`, the `paused` state).
-    "83e4e32718266dc2b8a6d1573af59cc36f0183194e5587f6166d5386f37e5110",
-    # 2026-12-08 (5948134, phase 6 review fixes): one task at a time --
-    # any busy task held pending work back, no `after` waits, no drive
-    # started for a named task.
-    "4d543fdd6fbca10c6c35fe6aca3bd0f6d75105c1774334a8b58ea0993947f18f",
-    # 2026-12-08 (27fdb43, phase 6 C6.3): the render that said Slack "is
-    # becoming send-only", before the phase 6 review fixes said it is.
-    "c639fe11a7a6b05509400dd7d3ecf52c4783e539ab8e6c30cf29f691c16791fa",
-    # 2026-12-08 (0684ee8, phase 4 review fixes): the last render that sent
-    # a drive to the tiger-memory briefing and said the worklog went into
-    # tiger-memory, before agent files and notebooks replaced both (C6.3).
-    "6d00e181d65095fcc6df830ae171e5e9121779f67bccc42c40cd907a82529da1",
-    # 2026-12-08 (d0fba88, phase 4 C9): the first 8 KB contract, before the
-    # review fixes named unknown owners as busy, the claim's new exits, the
-    # stale-busy report, `tigerharness notify` and the billing marker.
-    "27936679bd38eac00368fd8dde68f5a3a6fca3012f90158a4f43895c57629b93",
-    # 2026-12-08 (bb2fec8, phase 4 C7): the last long render (21 KB), with
-    # the one-task drive and process-based crash detection, before C9 cut
-    # it to the 8 KB contract with the review and notify rules.
-    "8b24350c502a85316bd1b6fc16320353124ccbe5c0d6046337efeaa3b6601d4e",
-    # 2026-12-08 (4620122, phase 4 C6): the last render with the heartbeat
-    # (stuck_timeout), early_exit and the session cascade, before C7 made
-    # crash detection process-based and a drive one task long.
-    "d62c7edff693ae68d178bc54b058769fc16fdd0c71ea7672d03509af518b422a",
-    # 2026-12-08 (cb92c92, phase 4 C5): the last render with the
-    # kind=workflow compile / graph-walk / step-append sub-protocols,
-    # before C6 removed the workflow compiler.
-    "f707245adf11b3831cbc87275b25680ba542bb67c24d18ae1805387822b4528a",
-    # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone, before C5 removed
-    # step 2d (materialize the deferred inbox).
-    "1b079a4247e01a7d6cd486dae921249157bf645addaac0d132f001d85d7a26b4",
-    # 2026-12-08 (c043ace, phase 4 C2): the billing-guard render, before
-    # C4 removed the drive-lane rules (claim exit 3, --any-lane, handoff).
-    "63d03720a856f95d774e0e8944214a92b8e93d333b87128494524680f627e52a",
-    # 2026-09-13 (e81cb3c, shipped in v0.6.0-v0.6.2): the last render with
-    # the Slack rail rule (ADR 0013), before ADR 0014 replaced it with the
-    # billing guard.
-    "723714b9cc6f2fe3e81200896a19f671690475f4d4f3f954c4f21e5a87093f9d",
-    # 2026-09-13 (e8c4aae): review-pass render, before the Slack-drives
-    # team setting (ADR 0013) made the rail rule conditional.
-    "e9eea10a9c00c42285c9db8d8633b587d72bd838f959fec35a70ca024498dc57",
-    # 2026-09-13 (6627029): drive-lanes render before the review pass
-    # (claim exit-code table, lane-idle turn end).
-    "2a7d5fa442246b04f4a7330e50d53a5de2d8e0b4a016664b930edc623d5a22fe",
-    # 2026-09-13 (ADR 0011 ship, pre drive-lanes): before the lane rules
-    # (sweep --driver lane view, claim/step-done lane gate, handoff cue).
-    "ef7ddfa1281dc2e24a40b36bddfb00fb0ba21dd48f396f4b61fc5913f5e4338d",
-    # Each entry is a previously-shipped rendered OPERATING.md an existing
-    # journal may still have on disk; all refresh to the current (merged
-    # cascade + per-persona-memory) template.
-    # 2026-08-14 (step files carry bodies): pre step-body render -- before
-    # graph-walk step 1 described the frontmatter/body split and told the
-    # seat to read its per-run instructions below the closing ---. Journals
-    # scaffolded on the preceding wording fix carry this one.
-    "5cd76431b04dbf9d1ebab7f54ed6c386099eca502f65d8e1f39461800190a5d8",
-    # 2026-08-14 (graph-walk step-1 wording): pre step-file-carries-no-
-    # instructions render -- before graph-walk step 1 said the compiled
-    # steps/<id>.md holds frontmatter only and named playbook_snapshot.md
-    # / task_brief.md / artifacts/ / worklog/ as the real sources. Live
-    # journals (Shohoku's included) carry this one.
-    "41e3ddf1e9070ff476a7334b40e3513f54471e460f38e0eaf7d1e13f6ed41d97",
-    # 2026-08-11 (wrong-thread notify fix): pre origin-thread-routing
-    # render -- before step 5's "route task notifies to the task's origin
-    # thread" rule (notify --task) and the park-notify --task pointer.
-    "07f32e1eda187d026ac3d0a13bd0e76b3d7ef00b5733c8fe25cae88136c535b1",
-    # 2026-08-02 (memory read-path wiring): pre persona-memory-read render
-    # -- before step 3's adopt-with-memory instruction and the
-    # persona-switch briefing read (practicality audit: drives never
-    # loaded any persona's memory). Shohoku's live journal carries this.
-    "c7772ce348c1a43f46e198a8920eec140f950d446cbc7652d39d659d44d13ece",
-    # first idle-maintenance-tail render (ba03eef) -- called compact-idle
-    # "model-free"; superseded by the accurate one-bounded-/compact-turn
-    # wording from the critique round.
-    "eda898564daf7e9651a6ed1d43645807fc5b2d69fe1993d35c9751ef0d3d4d39",
-    # pre idle-maintenance-tail render (before the drained-queue
-    # compact-idle + sweep-memory tail was added to the cascade section).
-    "d3766194aeb76ac3e0a29da9b35669c825eaf39ca59ccf32d4de7864ecb7d20f",
-    # pre-cascade-after-materialize render (origin/main before the step-2d
-    # "materialize is not a turn-end" clarification).
-    "95b1f0667cd6f260770727ab35f662f1421f66412d6c0e35fc1d1180260ad634",
-    # a live-team render carried on disk (Shohoku's journal) that predates
-    # this clarification and was not previously registered -- register it so
-    # that journal auto-refreshes rather than looking hand-edited.
-    "f3f82feeea1b8b751861877ca084aa40cdacbedbc7b5068b969b4a431d6514ba",
-    # pre-redesign template (origin/main before the cascade rewrite).
-    "fe942cf538e662ce7fd4de854e38023c64f11a4a197e14caff2594ed4dfbbf1c",
-    # per-persona-memory template (origin/main after PR #43/#44, before the
-    # cascade redesign merged in).
-    "7446e45e52745ae31548a192801173bacb01e36368b713dd8250eae1d1838ce8",
-    # f92eb69 render (workflow-mode termination clarification) -- shipped
-    # but never registered here; Shohoku's live journal carried it, so any
-    # journal on this version would otherwise never auto-refresh.
-    "e274e368d55f0f6bc838b09f827ca8c071877e7dfb6f994285092c3457d11841",
-    # pre-Slack-rail-rule template (before the cost-discipline section
-    # was added on work/2026-06-11-slack-cost-discipline).
-    "a48ca1f1df272f8c6911a92c4c1af94ecb3da477918793a92a9e05aadeb26cae",
-    # branch-only renders (consolidation, 2026-06-11): a journal
-    # refreshed from either branch holds one of these. Shohoku's live
-    # OPERATING.md carries the cost-discipline render ...
-    "353a4caccbe0b57f6fff0e546e67a2ade3f2707b575d128618b556f64bfd5f56",
-    # ... and the compaction-redesign render covers any journal
-    # refreshed from that branch before the merge.
-    "b8d70e4c009cda4a6ebe1201a456bd051c6e425ed058840e4dd97ecbc78bd3e5",
-    # pre-needs_input render (origin/main before the parking-on-an-
-    # Operator-question feature added the needs_input state + tray and
-    # the "Parking on an Operator question" protocol section).
-    "f34f4366a168c56730aa4dac76f3b68b11e3f15b83e50679bc5673f7a7f9d775",
-    # first-round needs_input render (d770195): the parking feature shipped,
-    # but before the cascade-after-park clarification made parking flow into
-    # the step-6 cascade ("a clean stop, not a turn-end").
-    "d99d4ea1d88900d3795a9740a26a74839bd2af6afb6a5565e2f8becffd86c405",
-    # 2026-12-21 (develop c3296b5): before important tasks went first
-    # (`journal important`).
-    "bf830a3789739d0641aca4a4668d62254a0002d2f040b24bc2deab6ff9f774b2",
-}
-
-# sha256 of the CURRENT OPERATING_MD, mirroring init._CURRENT_SKILL_HASHES.
-# The set above is an instruction with no enforcement: editing OPERATING_MD
-# and registering nothing leaves the whole suite green while every existing
-# journal silently stops receiving protocol updates. Two entries above are
-# that mistake being repaired after the fact ("shipped but never registered
-# here"). This constant turns it into a test failure instead -- change the
-# template and the guard in test_scaffold fails, telling you to move this
-# value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
-# prior a provenance the suite itself pinned while that template was live.
-_CURRENT_OPERATING_HASH = (
-    "1a628e416166d4fbd451732e97bcd5241193d2b45e48533c34ce4be18ef40015"
-)
 
 
 class JournalScaffoldError(ValueError):
@@ -267,7 +111,7 @@ def refresh_operating_md(path: Path, *, create: bool = True) -> str:
       (only when *create*; otherwise ``"absent"`` and nothing is written);
     - ``"current"``: already the current template;
     - ``"updated"``: byte-identical to a previously shipped template
-      (``_PRIOR_OPERATING_HASHES``), so it was replaced;
+      (``shipped.known(shipped.OPERATING_MD)``), so it was replaced;
     - ``"hand-edited"``: it matches no shipped template, so it is left
       alone: OPERATING.md is the team's contract, and their edits win.
 
@@ -285,7 +129,7 @@ def refresh_operating_md(path: Path, *, create: bool = True) -> str:
     on_disk = path.read_bytes()
     if on_disk == OPERATING_MD.encode("utf-8"):
         return "current"
-    if hashlib.sha256(on_disk).hexdigest() in _PRIOR_OPERATING_HASHES:
+    if hashlib.sha256(on_disk).hexdigest() in shipped.known(shipped.OPERATING_MD):
         _write_atomic(path, OPERATING_MD)
         return "updated"
     return "hand-edited"

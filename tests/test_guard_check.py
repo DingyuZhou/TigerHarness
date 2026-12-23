@@ -23,7 +23,7 @@ from tests.conftest import guard_team
 from tigerharness import billing
 from tigerharness import guard_check as gc
 from tigerharness import init as init_mod
-from tigerharness import web_check
+from tigerharness import shipped, web_check
 from tigerharness.init import HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY
 
 OLD_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true'
@@ -121,22 +121,25 @@ def test_a_guard_that_is_not_a_file(team: Path) -> None:
     assert [p.what for p in _check_within(team)] == [problem.what]
 
 
-def test_an_earlier_ship_is_in_force(team: Path, monkeypatch) -> None:
+def test_an_earlier_ship_is_in_force(team: Path, registry) -> None:
     """A team between an upgrade and its refresh runs an older guard."""
     hook = team / HARD_LIMITS_HOOK
     hook.write_text("an older guard\n")
     assert _keys(team) == ["hook-edited"]
-    monkeypatch.setattr(gc, "_PRIOR_HARD_LIMITS_HASHES", {
-        hashlib.sha256(b"an older guard\n").hexdigest()})
+    registry(shipped.HARD_LIMITS, hashlib.sha256(b"an older guard\n").hexdigest())
     assert gc.check(team) == []
+    registry(shipped.STOP_CHECK, hashlib.sha256(b"an edited guard\n").hexdigest())
+    hook.write_text("an edited guard\n")
+    assert _keys(team) == ["hook-edited"]
 
 
-def test_the_installed_source_is_in_force_before_its_hash_is_rolled(
-    team: Path, monkeypatch,
+def test_the_installed_source_is_in_force_before_it_is_registered(
+    team: Path, registry,
 ) -> None:
-    """On a checkout where hard_limits.py just changed, the copy init
-    installs is still a shipped one."""
-    monkeypatch.setattr(gc, "_CURRENT_HARD_LIMITS_HASH", "0" * 64)
+    """On a branch where hard_limits.py just changed, its version is
+    registered only when it lands; the copy init installs from it is a
+    shipped one all the same."""
+    registry(shipped.HARD_LIMITS)
     assert gc.check(team) == []
 
 
@@ -346,7 +349,11 @@ def test_a_hooks_folder_that_cannot_be_listed(team: Path, monkeypatch) -> None:
     _write(team, {**HARD_LIMITS_HOOK_ENTRY,
                   "hooks": [{"type": "command", "command": FIRST_COMMAND}]})
 
+    real = os.scandir
+
     def scandir(path):
+        if isinstance(path, int):  # the registry's reader lists by fd
+            return real(path)
         raise PermissionError(13, "denied")
     monkeypatch.setattr(gc.os, "scandir", scandir)
     [problem] = gc.check(team)

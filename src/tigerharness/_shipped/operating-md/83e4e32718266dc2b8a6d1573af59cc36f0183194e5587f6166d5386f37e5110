@@ -1,0 +1,3 @@
+83e4e32718266dc2b8a6d1573af59cc36f0183194e5587f6166d5386f37e5110
+# 2026-12-09 (d05690d): parallel drives, before a running task could be
+# stopped (`journal stop`, the `paused` state).

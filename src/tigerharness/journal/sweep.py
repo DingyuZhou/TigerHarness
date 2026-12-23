@@ -345,6 +345,19 @@ def _archive_done(paths: JournalPaths, task_id: str, result: SweepResult,
     log.info("sweep: archived %s (done -> done/)", task_id)
 
 
+def _names_root(recorded: str, root: Path) -> bool:
+    """Whether *recorded*, a task's ``journal_root``, names the journal
+    *root*. A drive can write the value: one that holds a NUL, or whose
+    links cannot be followed (a loop or a long chain, on Python 3.11 and
+    3.12), names none. (Each raised out of :func:`sweep`, as a value that
+    is no text did before :meth:`Status.from_dict` refused it: no drive
+    started, and the usage check wrote no pause.)"""
+    try:
+        return Path(recorded).resolve() == root.resolve()
+    except (ValueError, OSError, RuntimeError):
+        return False
+
+
 def sweep(
     paths: JournalPaths,
     *,
@@ -395,7 +408,7 @@ def sweep(
         # whatever its state -- a misplaced done task matters too.
         if status.journal_root is None:
             result.provenance_unknown.append(task_id)
-        elif Path(status.journal_root).resolve() != paths.root.resolve():
+        elif not _names_root(status.journal_root, paths.root):
             result.misplaced.append((task_id, status.journal_root))
             log.warning(
                 "sweep: %s is MISPLACED -- scheduled into %s but "

@@ -1,0 +1,2 @@
+1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35
+# 2026-12-22 (9d7887f): fix: the token check reads /.vol behind a front and before links

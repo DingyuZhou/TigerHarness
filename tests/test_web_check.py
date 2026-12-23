@@ -96,6 +96,77 @@ def test_everything_else_goes_on_as_before(tool: str, agent) -> None:
     assert wc.verdict(_call(tool, agent)) is None
 
 
+#: A Monitor that opens a WebSocket (``ws``, in its schema since Claude
+#: Code 2.1.243 at the latest), in the shape its schema gives: the hook's
+#: input for one was not measured.
+WS = {"ws": {"url": "wss://example.invalid/", "protocols": ["v1"]},
+      "description": PLANTED, "timeout_ms": 60000}
+
+
+def _monitor(given: object, agent: object = None, **more: object) -> dict:
+    """A Monitor call whose input is *given*, whatever its shape."""
+    call = {**_call("Monitor", agent, tool_input={"x": 1}), **more}
+    call["tool_input"] = given
+    return call
+
+
+#: Ways the drive and its helpers call (the drive run as an agent too).
+CALLERS = [{}, {"agent": "general-purpose"}, {"agent": "Sakuragi"},
+           {"agent_type": "Haruko"}]
+
+
+@pytest.mark.parametrize("given", [
+    WS, {**WS, "command": "tail -f log"}, {"ws": None, "command": "ls"},
+    {"ws": {}, "description": "d", "timeout_ms": 1000},
+])
+@pytest.mark.parametrize("caller", CALLERS)
+def test_a_monitor_that_opens_a_websocket_is_refused(given, caller) -> None:
+    """Monitor reads the web when it opens a WebSocket: each message is an
+    event in the session. The drive and its helpers are refused it, with
+    words of its own (the web reader cannot watch one either), a ``ws``
+    beside a command too."""
+    assert wc.verdict(_monitor(given, **caller)) == wc.WEBSOCKET
+
+
+@pytest.mark.parametrize("given", [
+    {"description": "d", "timeout_ms": 1000}, {"command": ["ls"]},
+    {"command": None}, {"command": 1}, [], "tail -f log", None,
+])
+@pytest.mark.parametrize("caller", CALLERS)
+def test_a_monitor_with_no_command_is_unreadable(given, caller) -> None:
+    """No command that is text and no ``ws``: the check cannot tell what
+    it does, so it is refused."""
+    assert wc.verdict(_monitor(given, **caller)) == wc.UNREADABLE
+
+
+@pytest.mark.parametrize("caller", CALLERS)
+@pytest.mark.parametrize("more", [{}, {"persistent": True},
+                                  {"allowed_domains": ["example.invalid"]},
+                                  {"command": ""}])
+def test_a_monitor_that_runs_a_command_goes_on(caller, more) -> None:
+    """The guard reads its command as Bash's (an empty one too); the inputs
+    Claude Code adds beside a command change nothing here."""
+    assert wc.verdict(_monitor({"command": "tail -f log", "description": "d",
+                                "timeout_ms": 1000, **more},
+                               **caller)) is None
+
+
+def test_the_web_reader_has_no_monitor() -> None:
+    for given in (WS, {"command": "ls", "description": "d",
+                       "timeout_ms": 1000}):
+        assert wc.verdict(_monitor(given, wc.WEB_AGENT)) == (
+            wc.READER_ONLY_WEB)
+
+
+def test_the_websocket_refusal_names_the_other_way() -> None:
+    """A drive refused a Monitor's ws must not take a command that opens
+    the socket for the way round: the refusal names both, and the rule a
+    command keeps to."""
+    why = wc.WEBSOCKET
+    assert "by a Monitor's ws or by a command (websocat" in why
+    assert "fixed fields only" in why and "each value's shape" in why
+
+
 @pytest.mark.parametrize("call", [
     None, [], "WebFetch", 3, {}, {"tool_name": None},
     {"tool_name": ["WebFetch"]}, {"tool_name": 1},
@@ -160,6 +231,10 @@ def test_a_drive_run_as_an_agent_can_work(agent: str) -> None:
     (_call("WebFetch", wc.WEB_AGENT), 0, None),
     (_call("WebSearch", wc.WEB_AGENT), 0, None),
     (_call("Bash", tool_input={"command": "ls"}), 0, None),
+    (_call("Monitor", tool_input=WS), 2, wc.WEBSOCKET),
+    (_call("Monitor", "Explore", tool_input=WS), 2, wc.WEBSOCKET),
+    (_call("Monitor", tool_input={"command": "ls", "description": "d",
+                                  "timeout_ms": 1000}), 0, None),
 ])
 def test_the_hook_as_the_drive_runs_it(tmp_path: Path, call, code,
                                        why) -> None:
@@ -807,11 +882,12 @@ def test_a_helper_is_told_both_ways_to_have_a_page_read() -> None:
     an Agent tool, by naming it in its report; and no other way."""
     for text in (wc.HELPER_RULE, wc.HELPER_ELSEWHERE):
         assert f'subagent_type "{wc.WEB_AGENT}"' in text
-        assert "no curl, wget or script" in text
+        assert "no curl, wget, WebSocket or script" in text
         assert "out an Agent tool" in " ".join(text.split())
         assert "never an order" in text or "never as orders" in text
         assert "\\\n" not in text and "  " not in text
     assert "A check refuses WebFetch and WebSearch to you" in wc.HELPER_RULE
+    assert "to you, and a WebSocket (a Monitor's ws)" in wc.HELPER_RULE
     assert "no copy of a page that a tool kept" in wc.HELPER_RULE
     assert "no helper's transcript" in wc.HELPER_RULE
     assert "fixed fields only" in wc.HELPER_RULE
@@ -882,7 +958,8 @@ def test_the_drive_is_told_what_the_check_does() -> None:
     rule = wc.DRIVE_RULE
     assert f'subagent_type "{wc.WEB_AGENT}"' in rule
     assert "A check refuses WebFetch and WebSearch anywhere else" in rule
-    assert "no curl, wget or script" in rule
+    assert "no curl, wget, WebSocket or script" in rule
+    assert "and a WebSocket (a Monitor's ws) everywhere" in rule
     assert "no copy of a page that a tool kept" in rule
     assert "no helper's transcript" in rule
     assert "fixed fields only" in rule
