@@ -1347,6 +1347,9 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
     # Not a front; a Mac's kernel refuses the name (EINVAL), and a path the
     # guard cannot follow counts.
     ("Read", "file_path", "/.resolve/x/etc/hosts", sys.platform == "darwin"),
+    # A front: the kernel opens the rest, which the guard follows.
+    ("Read", "file_path", "/.resolve/1/etc/hosts", False),
+    ("Read", "file_path", "/.resolve/0/etc", False),
     ("Read", "file_path", "/.volume/x", False),
     # Behind a front, and with `..` after it, which the Mac reads from
     # the file `/.vol` names.
@@ -1485,6 +1488,25 @@ def test_a_path_whose_links_cannot_be_followed_counts(
         hl._UNFOLLOWED_REASON)
     assert hl._at_lead_gh("link/token", team, lead_home, False) == (
         hl._LEAD_GH_REASON)
+    # A name too long to look at, behind a Mac's front too.
+    for path in ("x" * 300, "/.resolve/1/" + "x" * 300):
+        assert hl._at_lead_gh(path, team, lead_home, False) == (
+            hl._UNFOLLOWED_REASON)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks at any folder")
+def test_a_path_in_a_folder_the_guard_may_not_look_in_counts(
+        team: Path, lead_home: Path) -> None:
+    """A name in a folder the guard has no permission to look in (EACCES)
+    may be a link to the token's folder: it counts, in the same words."""
+    locked = team / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        assert hl._at_lead_gh(str(locked / "x"), team, lead_home, False) == (
+            hl._UNFOLLOWED_REASON)
+    finally:
+        locked.chmod(0o700)
 
 
 def test_a_folder_whose_links_cannot_be_followed_is_judged_as_written(
@@ -1503,13 +1525,13 @@ def test_a_folder_whose_links_cannot_be_followed_is_judged_as_written(
         return _denied({"tool_name": "Read", "cwd": str(team),
                         "tool_input": {"file_path": path}}, team, lead_home)
     assert not read("notes.md")
+    assert hl._at_lead_gh(f"~/.config/tigerharness/{LEAD_GH}/token", team,
+                          lead_home, False) == hl._LEAD_GH_REASON
     asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
         "file_path": "/etc/x.conf"}},
         team_root=team, home=lead_home)
     assert asked is not None and asked["hookSpecificOutput"][
         "permissionDecision"] == "ask"
-    monkeypatch.setattr(hl, "_resolved", lambda path: None)
-    assert read(f"~/.config/tigerharness/{LEAD_GH}/token")
 
 
 def _past_the_limit(root: Path, target: Path) -> Path:
@@ -5664,7 +5686,7 @@ def test_a_zone_root_planted_as_a_self_link_still_asks(hooked) -> None:
                                        "content": "x"}).decision() == "allow"
 
 
-def test_a_written_path_through_a_chain_asks(tmp_path: Path) -> None:
+def test_a_written_path_through_a_chain_is_denied(tmp_path: Path) -> None:
     """On 3.11 and 3.12 the written path's own resolve raised: silence.
     Linux follows 40 links at most, so such a write fails anyway; it still
     counts as outside. (Through a loop, 3.13 leaves the path half-resolved
