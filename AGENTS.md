@@ -25,10 +25,11 @@ standard library first, no feature the platform already has.
 
 ## As a helper
 
-1. Once per computer the Operator sets the helper up: a computer login of its
-   own, its own GitHub account, signed in through its own `GH_CONFIG_DIR`, its
-   fork cloned, and `tigerharness helper setup` run in a terminal. Never sign
-   in, fork or run setup yourself. In that clone `origin` is your fork and
+1. Once per computer the Operator sets the helper up, as
+   [docs/add-a-computer.md](docs/add-a-computer.md) says: a computer login of
+   its own, its own GitHub account, signed in through its own `GH_CONFIG_DIR`,
+   its fork cloned, and `tigerharness helper setup` run in a terminal. Never
+   sign in, fork or run setup yourself. In that clone `origin` is your fork and
    `upstream` is the project.
 2. For each piece of work: `git fetch upstream`, then a worktree that Claude
    Code makes (the EnterWorktree tool; in the sandbox git cannot add one),
