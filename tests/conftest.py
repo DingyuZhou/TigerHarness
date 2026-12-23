@@ -411,6 +411,23 @@ def sandbox_helpers_list(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.fixture(autouse=True)
+def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
+                     tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Autouse: a helper's clone is a per-test folder, and the notebook's
+    default sits under a per-test home (ADR 0017). ``helper setup`` writes
+    the clone's ``.claude/settings.local.json``: never this checkout's
+    own, nor the real ``~/.local/share``."""
+    from tigerharness.helpers import notebook
+
+    base = tmp_path_factory.mktemp("notebook")
+    clone = base / "clone"
+    clone.mkdir()
+    monkeypatch.setattr(notebook, "clone_root", lambda run=None: clone)
+    monkeypatch.setattr(notebook, "data_home", lambda: base / "share")
+    return clone
+
+
+@pytest.fixture(autouse=True)
 def sandbox_systemd_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> list[list[str]]:

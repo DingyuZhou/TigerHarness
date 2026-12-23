@@ -2213,12 +2213,21 @@ def hook(config: Path | None, out: TextIO,
 
 def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           words: list[str], out: TextIO, ask: Callable[[str], str],
-          clone: Path, env: dict[str, str], mac: bool,
+          notebook: str | None, claude: Path, clone: Path,
+          env: dict[str, str], mac: bool,
           lines: dict[str, int] | None = None) -> int:
-    """Look up *logins*, show them, and write the trust file, and Claude
-    Code's sandbox into *clone* (:mod:`.sandbox`), once the person at this
-    computer confirms. *lines* are the usage lines given (by limit name);
-    the others stay as the trust file had them, else the defaults."""
+    """Look up *logins*, show them, and write the trust file, and into
+    *clone*'s local settings Claude Code's sandbox (:mod:`.sandbox`) and
+    the helper's notebook as its memory, once the person at this computer
+    confirms. *lines* are the usage lines given (by limit name); the
+    others stay as the trust file had them, else the defaults. The
+    notebook (ADR 0017): *notebook*, else the one the trust file names
+    for this project, else :func:`.notebook.default_folder`. The folder is
+    made. The notes in Claude Code's own place for this clone (under
+    *claude*) are copied in only the first time: a project's first
+    notebook, made by setup, in a clone that named none. Else setup names
+    them, since a note deleted from the notebook since would come back."""
+    from . import notebook as nb
     bad = [x for x in logins if not is_login(x)]
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
@@ -2273,6 +2282,16 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"it orders. Nothing was written.", file=out)
         return REFUSED
     before = load_config(path) if path.exists() else None
+    kept_book = (before.notebook if before and before.repo.lower()
+                 == repo.lower() else "")  # another project gets its own
+    folder = nb.chosen_folder(
+        notebook or kept_book or str(nb.default_folder(repo)),
+        clone, path.parent, claude)
+    new = not os.path.lexists(folder)
+    settings = sandbox.settings_path(clone)
+    # One that cannot be read, or holds settings of a wrong shape, stops
+    # here.
+    named = sandbox.read(settings).get(nb.SETTING)
     old = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old, *(w.strip() for w in words
                                         if w.strip())]))
@@ -2288,7 +2307,8 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           f"{dict(limits)['5-hour']}% of its 5-hour limit or "
           f"{dict(limits)['weekly']}% of its weekly limit (its own Claude "
           f"plan).", file=out)
-    settings = sandbox.settings_path(clone)
+    print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
+          f"memory for this clone.", file=out)
     # The password entry's, not $HOME: `sudo -u` may keep another's.
     home = github.real_home()
     programs = sandbox.program_folders(
@@ -2298,7 +2318,7 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     walls = sandbox.block(
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
-        mac, programs, claude,
+        mac, programs, claude, folder,
         installs=[Path(sys.prefix), PACKAGE, Path(sys.base_prefix)])
     for other in sandbox.open_homes(home, sandbox.homes(mac),
                                     tuple(programs)):
@@ -2324,25 +2344,55 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         own = ask("Is this computer login the helper's alone: no person's "
                   "own work, passwords, GitHub sign-in or company files on "
                   "it? [y/N] ")
-        answer = ask(f"Write this to {path}, and Claude Code's sandbox to "
-                     f"{settings}? [y/N] ")
+        answer = ask(f"Write this to {path}, and Claude Code's sandbox and "
+                     f"memory to {settings}? [y/N] ")
     except EOFError:
         own = answer = ""  # no terminal to ask in
     if answer.strip().lower() != "y":
         print("Nothing was written.", file=out)
         return REFUSED
-    cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork,
+    cfg = Config(repo, helper, frozenset(ids), kept, me,
+                 notebook=str(folder), fork=fork,
                  login="own" if own.strip().lower() == "y" else "",
                  usage_lines=limits)
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    place = nb.claude_place(claude, clone)
+    # Only the first time: after that, the notes in Claude Code's own
+    # place are older than the notebook, and one deleted since would come
+    # back, also into a notebook chosen anew.
+    first = new and not kept_book and named is None
+    copied = nb.copy_notes(place, folder) if first else []
+    left = [] if first or not nb.setting_problem(str(folder), clone) \
+        else nb.note_files(place)
     # Read again: Claude Code may have written it while the person read.
-    sandbox.write(clone, path, sandbox.merged(sandbox.read(settings), walls))
-    print(f"Written: {settings}: Claude Code's sandbox, for each session "
-          f"started in this clone from now on.", file=out)
+    data = sandbox.merged(sandbox.read(settings), walls)
+    was = data.get(nb.SETTING)
+    sandbox.write(clone, path, {**data, nb.SETTING: str(folder)})
+    print(f"Written: {settings}: Claude Code's sandbox and memory, for each "
+          f"session started in this clone from now on" + (
+              f" (it named {was}: the notes there stay there; move what you "
+              f"want by hand)" if was not in (None, str(folder))
+              else "") + ".", file=out)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    if copied:
+        print(f"From Claude Code's own place for this clone, {place}: "
+              f"{len(copied)} note file(s) copied into the notebook. Claude "
+              f"Code no longer reads that folder; delete it when you like.",
+              file=out)
+    if left:
+        print(f"Claude Code's own place for this clone, {place}, holds "
+              f"{len(left)} note file(s) ({', '.join(p.name for p in left)}). "
+              f"None is copied: they are older than the helper's notebook, "
+              f"and a note deleted from it since would come back. Add what "
+              f"you want by hand.", file=out)
+    if was != str(folder):
+        print("Restart each Claude Code session open in this clone, so that "
+              "it keeps its notes in the notebook (`tigerharness helper start "
+              "--continue` takes up its conversation again).", file=out)
     _git(functools.partial(subprocess.run, cwd=clone), "config", "--local",
          PROGRAM_KEY, program_path())
     print(f"Written: {PROGRAM_KEY} in {clone}'s git config: "
@@ -2462,6 +2512,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
     _line_flags(p)
+    p.add_argument("--notebook", metavar="FOLDER", default=None,
+                   help="the helper's notebook (default: the one the trust "
+                        "file names for this project, else ~/.local/share/"
+                        "tigerharness/notebooks/<owner>/<repo>)")
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,
@@ -2532,6 +2586,22 @@ def _parser() -> argparse.ArgumentParser:
                                  "usage read beside it: give claude's own "
                                  "options after it, such as "
                                  "--permission-mode auto")
+    p = sub.add_parser("notebook", help="save the notebook before an "
+                                        "order's sub-agent runs, and put it "
+                                        "back after (ADR 0017)")
+    books = p.add_subparsers(dest="step", required=True)
+    q = books.add_parser("before", help="save a copy of the notebook")
+    q.add_argument("issue", type=int)
+    q = books.add_parser("after", help="put the notebook back as the copy "
+                                       "holds it (exit 2: it had changed)")
+    q.add_argument("issue", type=int, nargs="?", default=None,
+                   help="the order's issue (default: the copy's own)")
+    q.add_argument("--holder-gone", metavar="SESSION", default="",
+                   help="the Operator only: that session is gone, though "
+                        "its process may run")
+    q.add_argument("--set-aside", action="store_true",
+                   help="the Operator only: move a copy that cannot be "
+                        "read aside, whole")
     p = sub.add_parser("watch", help="answer the lead's pings while an "
                                      "order is worked (take starts it)")
     p.add_argument("issue", type=int)
@@ -2638,6 +2708,21 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             print(f"The watcher of issue #{args.issue} is asked to end; it "
                   f"does within a minute.", file=out)
             return 0
+        if args.cmd == "notebook":
+            from . import notebook as nb
+            mine = (session_pid(env), session_id(env))
+            working, held = path.with_name("working"), path.with_name(
+                TAKE_LOCK)
+            if args.step == "after":
+                return nb.after(working, held, args.issue, mine, out,
+                                holder_gone=args.holder_gone,
+                                set_aside=args.set_aside)
+            folder = load_config(path).notebook
+            problem = nb.setting_problem(folder, nb.clone_root())
+            if problem:
+                print(nb.setup_hint(problem), file=out)
+                return REFUSED
+            return nb.before(working, held, folder, args.issue, mine, out)
         if args.cmd == "scan":
             secret = ()
             try:
@@ -2688,8 +2773,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if lines is None:
                 return REFUSED
             return setup(gh, path, args.repo, args.name, args.trust,
-                         args.private_word, out, ask,
-                         (clone or clone_root)(), env, mac, lines)
+                         args.private_word, out, ask, args.notebook,
+                         claude_dir(env), (clone or clone_root)(), env, mac,
+                         lines)
         # Not resolved: its working folder is beside the path given, a
         # link included, as this command's is.
         config, spawn = str(path.absolute()), spawn or detach
@@ -2703,6 +2789,29 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         if args.cmd == "wait":
             if ctx.cfg.login != "own":
                 raise SetupError(NO_WALL)
+            from . import notebook as nb
+            problem = nb.setting_problem(ctx.cfg.notebook, nb.clone_root())
+            if problem:
+                print(nb.setup_hint(problem), file=out)
+                return REFUSED
+            changed, stays = nb.sweep(ctx.working, path.with_name(TAKE_LOCK),
+                                      (session_pid(env), session_id(env)))
+            if changed and not stays:
+                print(changed + " Then run `tigerharness helper wait` "
+                      "again.", file=out)
+                return WAKE
+            if stays:  # `notebook before` would refuse any order taken
+                if changed:
+                    print(changed, file=out)
+                print(f"tigerharness helper: no order is taken while a copy "
+                      f"of the notebook stays: {stays}. Nothing else was "
+                      f"done.", file=out)
+                return REFUSED
+            problem = nb.root_problem(ctx.cfg.notebook)
+            if problem:  # `notebook before` would refuse too
+                print(f"tigerharness helper: no order is taken: {problem}. "
+                      f"Nothing else was done.", file=out)
+                return REFUSED
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
                         mine=(session_pid(env), session_id(env)),

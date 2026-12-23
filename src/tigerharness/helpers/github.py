@@ -524,6 +524,9 @@ class Config:
     #: time), as :mod:`.hours` reads them.
     every_minutes: int = EVERY_MINUTES
     hours: tuple[str, ...] = ()
+    #: The helper's notebook, a full path; "" before setup made one
+    #: (ADR 0017).
+    notebook: str = ""
     #: The helper's fork of the project, owner/name, as setup found it on
     #: GitHub: the one repository its pushes go to. "" in a trust file
     #: from before: the project's name under the helper's own account.
@@ -541,8 +544,9 @@ class Config:
                 "private_words": list(self.private_words),
                 "account": self.account,
                 "every_minutes": self.every_minutes,
-                "hours": list(self.hours), "fork": self.fork,
-                "login": self.login, "usage_lines": dict(self.usage_lines)}
+                "hours": list(self.hours), "notebook": self.notebook,
+                "fork": self.fork, "login": self.login,
+                "usage_lines": dict(self.usage_lines)}
 
 
 def usage_lines(given: Any, before: dict[str, int] | None = None
@@ -577,6 +581,7 @@ def load_config(path: Path) -> Config:
     ids, words = data.get("trusted_ids"), data.get("private_words", [])
     own = data.get("account", 0)
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
+    notebook = data.get("notebook", "")
     fork, login = data.get("fork", ""), data.get("login", "")
     try:
         lines = usage_lines(data.get("usage_lines", {}))
@@ -610,9 +615,12 @@ def load_config(path: Path) -> Config:
         windows = [hours_.parse(h).text() for h in hours]
     except ValueError as exc:
         raise SetupError(f"{path}: \"hours\": {exc}") from None
+    if not (isinstance(notebook, str)
+            and (not notebook or Path(notebook).is_absolute())):
+        raise SetupError(f"{path}: \"notebook\" is not a full path")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  fork, login, lines)
+                  notebook, fork, login, lines)
 
 
 def write_config(path: Path, config: Config) -> None:

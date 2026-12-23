@@ -341,9 +341,10 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      computer's folders. Each Bash command of a session started in the clone, a
      sub-agent's too, runs inside it, and none may run outside it. Such a command:
      - reads, of all the logins' home folders (`/Users` on a Mac, `/home`
-       elsewhere), only the clone, `~/.config/tigerharness/`, the helper's own
-       GitHub CLI folder, Claude Code's records of sessions (its `projects`
-       folder: `helper watch` reads when the work moved), git's settings (not
+       elsewhere), only the clone, `~/.config/tigerharness/`, the helper's
+       notebook (ADR 0017), the helper's own GitHub CLI folder, Claude Code's
+       records of sessions (its `projects` folder: `helper watch` reads when
+       the work moved), git's settings (not
        its `credentials` file), the folder of the plan usage's last reading
        (`~/.local/state/tigerharness/`, read only: a deny rule keeps Edit off
        it), and the folders of git, gh, uv, uv's Pythons and tools, and the
@@ -352,10 +353,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        start` starts before it becomes Claude Code: inside, Claude Code's own
        sign-in cannot be read;
      - writes the clone but for what the deny rules below keep, its temporary
-       folder, the two lock files and the notes in `working/`, never the trust
-       file nor the reading. uv's cache is in the clone (`.uv-cache`), and may
-       be written also from a worktree a session moved into: one in the home
-       folder is shared with programs that run outside the sandbox;
+       folder, the two lock files, the notes in `working/` and the notebook
+       (ADR 0017), never the trust file nor the reading. uv's cache is in the
+       clone (`.uv-cache`), and may be written also from a worktree a session
+       moved into: one in the home folder is shared with programs that run
+       outside the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
        another host for Claude Code's checks to allow; only the login's own
        settings can forbid that (`sandbox.network.strictAllowlist`). On a Mac
@@ -402,8 +404,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      folders), ssh's settings and keys, uv's settings, `~/.local/bin` and
      Python's packages for this login. The files right in `~/.claude` are kept
      as setup finds them, those named with letters, digits, `.`, `_` and `-`
-     (setup names the others, to be renamed). Not all of
-     `~/.claude`: a session writes its memory there. A script a hook runs from
+     (setup names the others, to be renamed). Not all of `~/.claude`: Claude
+     Code writes its records of each session there. A script a hook runs from
      elsewhere is not kept. Work happens in an order's worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone

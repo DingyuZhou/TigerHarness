@@ -159,10 +159,33 @@ folder, that `tigerharness helper schedule` still reads the file:
 while it cannot, every push is refused. Add `--five-hour 40 --weekly 70` to
 set the helper's usage lines (**Usage lines**, below) at other than 50 and 60.
 
+Setup also makes the helper's **notebook**
+([ADR 0017](adr/0017-a-helpers-notebook-and-roles-per-project.md)): the folder
+where Claude Code keeps what the helper learns, from one session to the next. It
+is named after the project, `~/.local/share/tigerharness/notebooks/<owner>/<repo>/`
+in lower case, and setup writes it as `autoMemoryDirectory` into
+`.claude/settings.local.json`, keeping `GH_CONFIG_DIR`. Add `--notebook FOLDER`
+to choose another, a folder for the notebook alone: the helper puts back
+anything else that changes in it while an order runs. It can neither be inside
+nor hold this clone, `~/.config/tigerharness/` or Claude Code's own folder
+(`~/.claude/`, or `$CLAUDE_CONFIG_DIR`). The first time, notes Claude
+Code kept for this clone before are copied in. Any other time setup copies none,
+since a note deleted from the notebook would come back; while this clone does
+not name the notebook yet, it lists them, to add by hand. Restart
+any Claude Code session open in this clone afterwards, as setup says. The
+notebook stays when this clone is deleted or moved, but not when the home folder
+goes. Claude Code's `/memory` command shows whether its auto memory is on; it is
+by default.
+Run setup again, with the same options, whenever the helper says the notebook is
+not set up in this clone, as in a new clone: it keeps the notebook it set up
+before.
+
 **Check:** it prints `Written:` and the path of `.claude/settings.local.json`,
-then `Written:` and a path in `~/.config/tigerharness/`. If it notes another
-login's home folder, step 4 closes it. If it notes settings that weaken the
-sandbox, the helper still works: they weaken the second layer.
+then `Written:` and a path in `~/.config/tigerharness/`. `cat
+.claude/settings.local.json` shows `sandbox`, and `autoMemoryDirectory` with
+the notebook's folder. If it notes another login's home folder, step 4 closes
+it. If it notes settings that weaken the sandbox, the helper still works: they
+weaken the second layer.
 If it says the account can write to the project,
 start over, whichever account it names: the sign-in, the fork and the clone's
 email may all have come from it. Close every private window, then, in a new
@@ -280,6 +303,14 @@ says auto mode is not available, start it without the option
 not take alone. Then say: **start the helper loop**. The session runs the repository's `helper-loop` skill. While it waits,
 it costs no tokens, and its last line says `Waiting for work orders.`
 
+In this folder, never check out, open a worktree on, merge or rebase onto a
+branch someone else wrote, an order's branch (`helper/issue-<n>`) included: a
+branch can bring a `.claude/settings.json` with hooks that every later session
+here would run. Use only what the lead landed (`develop`, `main`) and the
+`helper/` branches you write with the helper's session. Read an order's work
+from here with `git diff upstream/develop...<branch>` and `git log`, another's
+pull request with `gh pr diff <number>`.
+
 Leave the terminal open and the computer on and awake while it should look for
 work: a computer that sleeps makes no looks. On a Mac, `caffeinate -i` in
 another terminal keeps it awake while that runs, but a closed lid still sleeps.
@@ -385,9 +416,36 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   helper waits and looks again, and never takes "no answer" for "no work".
 - **The session closed mid-order.** Start the loop again (step 8). The new
   session continues the order from its branch.
+- **"The notebook is not set up in this clone".** Run step 3's command again
+  in this folder.
+- **"The notebook changed after its copy was saved".** The helper has
+  put it back. What changed is in
+  `~/.config/tigerharness/working/notebook-<issue>.changed/`: read it, tell the
+  helper's session which notes to keep, in its own words, and delete the folder.
+- **`wait` or `notebook before` refuses: a copy of the notebook stays.** No
+  order is taken meanwhile. If another session holds it, wait for that order to
+  end. Only if you know that session is gone (ended, though its program
+  may still run): `tigerharness helper notebook after --holder-gone
+  <session id>`, with the id it printed. For a copy that cannot be read:
+  `tigerharness helper notebook after --set-aside`, then compare the
+  folder in `~/.config/tigerharness/working/notebook-unread/` with the notebook
+  by hand. Then start the loop again.
 - **To stop.** End the Claude Code session; the reader `helper start` started
   ends with it. An order it took stays taken. Start the loop again to continue
   it, or ask the Operator to withdraw it. Its watcher, which answers the lead
   while the work moves, ends by itself after a day with nothing moved;
   `tigerharness helper watch <issue> --stop` ends it within a minute, once a
   look in progress is done.
+
+## When the helper becomes a team
+
+Its notebook has the shape of a persona's notebook in a team
+([native-personas.md](native-personas.md#the-notebook)), so it moves by copying:
+
+1. In this folder, scan it: `tigerharness helper scan
+   ~/.local/share/tigerharness/notebooks/<owner>/<repo>/*.md`, and take out what
+   it names.
+2. Copy its note files into `<team>/.claude/agent-memory/<Persona>/`, and its
+   index lines into that folder's `MEMORY.md`. A note whose file name is taken
+   there gets a new name, in its `name:` line and in its index line.
+3. Only the first 200 lines of `MEMORY.md` load, so trim the index after.
