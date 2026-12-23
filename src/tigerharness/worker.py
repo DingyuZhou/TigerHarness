@@ -1,0 +1,1137 @@
+"""The team's worker server (goal #2; the team's ``knowledge/workers-plan.md``,
+sections 3.1 to 3.3 and 3.6).
+
+A worker is a Remote Control session that works the team's journal tasks
+in place of a ``claude -p`` drive. The Operator opens one in the Claude
+app, in the team's worker server: one more always-on systemd user unit per
+team, ``claude-worker-<team>.service``, beside the Operator's own
+``claude-rc-<team>``, serving its own folder ``<team>/.worker``. A server
+takes no ``--strict-mcp-config``, ``--tools``, ``--agents`` or
+``--append-system-prompt``, so everything that holds a drive in comes from
+one settings file (``--settings``, read once at the server's start) and
+from the files ``prepare`` writes into ``.worker``.
+
+``tigerharness worker``:
+
+- ``install`` writes, enables and starts the unit (by hand only: nothing
+  installs it by itself until the plan's T8); it refuses a second server
+  for the folder;
+- ``show`` prints the unit ``install`` would write;
+- ``remove`` stops, disables and deletes it, and refuses from inside it,
+  as ``dismiss`` does;
+- ``prepare`` is the unit's ``ExecStartPre``: before every start of the
+  server (:func:`prepare`).
+
+**The settings** (:func:`worker_settings`): exactly a drive's
+(:func:`tigerharness.guard_check.drive_settings`: the hard-limits guard,
+the agent check, the web check, ``disableAllHooks`` false, connectors off,
+other sessions' messages refused, the ``env`` blanks and the deny list)
+plus the worker's own additions, all from this one function:
+
+- more denies, :data:`WORKER_DENY`: what reaches past the session (the
+  account, other sessions, claude.ai), the tools that wait for a tap on
+  the Operator's phone, and the tools a drive was allowed only because
+  its session ends with its turn (:data:`WORKER_TOOLS` reviews every tool
+  a drive may have again, for a session that lives for days);
+- MCP off (``enableAllProjectMcpServers`` false, ``allowedMcpServers``
+  empty), and a ``PreToolUse`` hook that refuses every ``mcp__`` call, the
+  second lock should a deny ever miss one (T1 found the ``claude-artifacts``
+  server in chats the Operator opened, kept out by no key but its deny);
+- the stop check, by absolute path into the installed package, as a
+  drive's settings give the guard;
+- the drive rule and the worker's own words as ``SessionStart`` and
+  ``SubagentStart`` hook text (:mod:`tigerharness.worker_hook`);
+- auto-compact on, set explicitly, and the team's ``autoMemoryDirectory``
+  (its ``.claude/settings.local.json`` does not load in ``.worker``);
+- ``env``: the worker marker and the team's journal.
+
+The team root reaches the hooks of the drive's settings from
+``CLAUDE_PROJECT_DIR``, which in a worker is ``.worker`` (T1): giving
+them ``--team-dir``, and making the markers one check, is the plan's T3,
+which changes the guard's files. Until it is live no worker server is
+installed (T6).
+
+**The folder** ``.worker`` holds exactly what ``prepare`` writes
+(:data:`WRITTEN`): ``CLAUDE.md``, the team's ``AGENTS.md`` with the team
+lessons put in place of their ``@`` line (Claude Code does not follow that
+import from a subfolder: T1); the two agent files, ``web-reader`` and
+``worker-task``; a ``.gitignore`` that ignores the folder; and one link,
+``.claude/agent-memory``, to the team's notebooks. Claude Code loads files
+from the folder into every later session (settings, ``CLAUDE.local.md``,
+``.mcp.json``, skills, commands, agents), so anything else there keeps the
+server down. Empty folders do not: nothing loads from them.
+
+Measured on Claude Code 2.1.346 (T2, a fake model): a persona helper
+started from ``.worker`` gets its notebook at
+``.worker/.claude/agent-memory/<Name>/``, and with that folder a link to
+the team's, its writes land in the team's notebook; but its ``MEMORY.md``
+is not loaded through the link, so the ``SubagentStart`` text names it.
+
+**How it writes.** The settings folder, ``.worker`` and its subfolders can
+all be written by a worker or a drive (they run as the Operator's user).
+So every folder is opened once, from a trusted root and one name at a time
+with ``O_NOFOLLOW`` (a link anywhere on the way is refused, never
+followed), and every file is written whole as a new file in that folder
+and renamed over its name: a link at the file or a second name (a hard
+link) is replaced, and what it pointed to is left as it was. Sources (the
+team's ``AGENTS.md`` and team lessons) are read the same way, and only as
+regular files with one name, at most :data:`SOURCE_MAX` bytes: a FIFO
+would hang the start, a link would copy any file into every worker.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import errno
+import json
+import logging
+import os
+import secrets
+import shlex
+import stat
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterator
+
+from . import remote_control as rc
+from ._logging import ALSO_PRINTED
+from .guard_check import DRIVE_DENY
+
+log = logging.getLogger("tigerharness.worker")
+
+UNIT_PREFIX = "claude-worker-"
+#: Set in the unit and in the settings' ``env``: every worker session has it.
+INSIDE_ENV = "TIGERHARNESS_WORKER_UNIT"
+#: Journal commands in a worker find the team's journal through it
+#: (:mod:`tigerharness.journal.paths`), from ``.worker``.
+JOURNAL_ENV = "TIGERHARNESS_JOURNAL_DIR"
+FOLDER = ".worker"
+#: The worker's first message, the look's prompt (blocked by its hook).
+LOOK_PROMPT = "work"
+#: Each look's deadline and both looks' (a second when tools are turned
+#: off); the unit gives ``prepare`` :data:`START_TIMEOUT` in all.
+LOOK_S = 90.0
+LOOKS_S = 150.0
+START_TIMEOUT = "5min"
+#: The most bytes of one source of ``.worker/CLAUDE.md`` (the team lessons
+#: are kept under 12,000 characters).
+SOURCE_MAX = 256 * 1024
+#: The most entries ``prepare`` looks at in ``.worker``.
+ENTRIES_MAX = 1000
+#: How long ``prepare`` waits for the Operator's note to go.
+NOTE_WAIT_S = 20.0
+#: The team's bootstrap, and the one import put in place of its line.
+BOOTSTRAP = "AGENTS.md"
+IMPORTS = ("knowledge/team-lessons.md",)
+#: The link to the team's notebooks, and where it points, from the team root.
+NOTEBOOKS = ".claude/agent-memory"
+#: The files ``prepare`` writes into ``.worker``, and the link; nothing else
+#: may be there.
+WRITTEN = (".gitignore", "CLAUDE.md", ".claude/agents/web-reader.md",
+           ".claude/agents/worker-task.md")
+#: The settings file and the copy kept beside it (the check compares the
+#: file with the copy: plan 3.3), the binary record, and the told-once
+#: record.
+SETTINGS = "settings.json"
+PREPARED = "prepared-settings.json"
+BINARY = "claude.json"
+TOLD = "told.json"
+
+#: What a worker is denied beyond a drive's
+#: (:data:`~tigerharness.guard_check.DRIVE_DENY`), each with why.
+#: Remote Control gives its sessions tools a ``claude -p`` drive never
+#: has (T1 measured those of chats the Operator opened); and a worker's
+#: session waits for days between tasks, where a drive's ended with its
+#: one task.
+WORKER_DENY = (
+    # Reach past the session: notices and files to the Operator's apps,
+    # Chrome (a project's session follows this computer's /chrome), the
+    # account's bridge (``send_message``, ``create_session``,
+    # ``create_trigger``), claude.ai artifacts (publishes pages: T1), and
+    # other sessions or a claude.ai project (T1: W1).
+    "ReadNotifications", "SendUserFile", "mcp__claude-in-chrome__*",
+    "mcp__claude-code-remote", "mcp__claude-code-remote__*",
+    "mcp__claude-artifacts", "mcp__claude-artifacts__*",
+    "SendToProject", "SendToProjectContext", "FetchInboxMessage",
+    # Wait for a tap on the phone, holding a claimed task: a worker asks
+    # through `journal release --state needs_input`. Plan mode's way out
+    # is such a tap (W15).
+    "AskUserQuestion", "ExitPlanMode", "EnterPlanMode",
+    # Allowed a drive only because its session ends with its turn (W5):
+    # a wake-up later with a prompt the model chose and no task claimed;
+    # a command's output reaching the session after its task; a move of
+    # the waiting session into a worktree, for every later task.
+    "ScheduleWakeup", "Monitor", "EnterWorktree", "ExitWorktree",
+)
+#: Every tool a worker may be offered, reviewed for a session that lives
+#: for days and takes one task after another (plan 3.3, W4 to W6): each
+#: tool a drive may have (:data:`~tigerharness.guard_check.DRIVE_TOOLS`)
+#: is here or in :data:`WORKER_DENY`, and the names only Remote Control
+#: sessions are offered (T1) are here or denied. The first wait's
+#: ``--tools`` belt (T4a) judges by this list.
+WORKER_TOOLS = {
+    "Bash": "the shell; the guard sees every call, and refuses a "
+            "helper's background command (T3); `worker done` ends what a "
+            "task left running (T4c)",
+    "Read": "reads a file; the guard sees every call",
+    "Edit": "edits a file; the guard sees every call",
+    "Write": "writes a file; the guard sees every call",
+    "NotebookEdit": "edits a notebook file; the guard sees every call",
+    "Task": "starts a helper, kept on this computer by the agent check, "
+            "and in the foreground in a worker (T3): a task's helper "
+            "returns before the next task",
+    "Agent": "the helper tool's other name (Remote Control's, and the "
+             "model's)",
+    "Skill": "loads one of the team's skills into this session",
+    "ToolSearch": "loads the description of another tool of this list",
+    "TaskStop": "stops a background command or helper of this session "
+                "only",
+    "McpTaskCheck": "reads how a task of an MCP server is going; no "
+                    "server starts in a worker, and every mcp__ call is "
+                    "refused",
+    "CronList": "lists scheduled jobs; making or deleting one is denied",
+    "ReportFindings": "hands a review's findings to this session's output",
+    "WebSearch": "a web search; the web check keeps it to the web reader",
+    "WebFetch": "reads a page; the web check keeps it to the web reader",
+    "MarkChapter": "marks a point in this session's own transcript for "
+                   "the app's view (Remote Control only, T1); it reaches "
+                   "nothing outside the session",
+}
+#: The deny a look judges a worker by: a drive's and the worker's own.
+#: (Claude Code's own web helper, :data:`~tigerharness.guard_check.WEB_DENY`,
+#: is denied by its agent name, never offered as a tool.)
+LOOK_DENY = (*DRIVE_DENY, *WORKER_DENY)
+
+#: The ``PreToolUse`` hook that refuses every ``mcp__`` call (exit 2), in
+#: fixed words. A shell line: it needs nothing to start.
+MCP_REFUSAL = ("echo 'refused: a worker calls no MCP tool (mcp__); that "
+               "refusal is how workers work, not an error to get around.' "
+               ">&2; exit 2")
+
+Runner = rc.Runner
+
+
+# ------------------------------------------------------------------ names
+
+
+def unit_name(team_dir: Path) -> str:
+    return f"{UNIT_PREFIX}{rc.unit_slug(team_dir)}.service"
+
+
+def worker_dir(team_dir: Path) -> Path:
+    return team_dir / FOLDER
+
+
+def config_dir(team_dir: Path, home: Path | None = None) -> Path:
+    """Where ``prepare`` keeps the settings file, its copy and the binary
+    record: outside the team, so no team file names them."""
+    return ((home or Path.home()) / ".config" / "tigerharness" / "workers"
+            / rc.unit_slug(team_dir))
+
+
+def settings_path(team_dir: Path, home: Path | None = None) -> Path:
+    return config_dir(team_dir, home) / SETTINGS
+
+
+def state_dir(team_dir: Path, home: Path | None = None) -> Path:
+    """The worker's own state, outside every write zone (plan 3.2)."""
+    return ((home or Path.home()) / ".local" / "state" / "tigerharness"
+            / "workers" / rc.unit_slug(team_dir))
+
+
+# --------------------------------------------------------------- settings
+
+
+def _python_command(module_file: str, *args: str) -> str:
+    """A hook command: this interpreter, ``-I``, the package's own file
+    *module_file* and *args*, quoted for the shell a hook runs in."""
+    here = Path(__file__).resolve().with_name(module_file)
+    return " ".join(shlex.quote(part) for part in (
+        sys.executable, "-I", str(here), *args))
+
+
+def stop_check_command() -> str:
+    return _python_command("stop_check.py")
+
+
+def hook_text_command(event: str, team_dir: Path) -> str:
+    return _python_command("worker_hook.py", event, str(team_dir))
+
+
+def auto_memory(team_dir: Path) -> str | None:
+    """The team's ``autoMemoryDirectory``, from its
+    ``.claude/settings.local.json``, when it is a plain absolute path
+    inside the team and outside its worker folder (a worker's memory
+    written there would keep the server down at its next start); else
+    None (logged). The file is read the safe way (:func:`_read_at`): a
+    drive can write it."""
+    try:
+        with _opened(team_dir) as team:
+            data = _read_at(team, ".claude/settings.local.json", SOURCE_MAX)
+    except FileNotFoundError:
+        return None
+    except _Refused as exc:
+        log.warning("worker: the team's settings.local.json is not read: %s",
+                    exc)
+        return None
+    try:
+        value = json.loads(data.decode("utf-8")).get("autoMemoryDirectory")
+    except (ValueError, AttributeError):
+        log.warning("worker: the team's settings.local.json is not a JSON "
+                    "object")
+        return None
+    if value is None:
+        return None
+    root = str(team_dir).rstrip("/") + "/"
+    own = str(worker_dir(team_dir)) + "/"
+    if not (isinstance(value, str) and value.startswith(root)
+            and not (value.rstrip("/") + "/").startswith(own)
+            and value.isprintable() and len(value) <= 4096
+            and ".." not in Path(value).parts
+            and os.path.normpath(value) == value.rstrip("/")):
+        log.warning("worker: the team's autoMemoryDirectory is not a plain "
+                    "path inside the team; the worker goes without it")
+        return None
+    return value
+
+
+def worker_settings(team_dir: Path) -> str:
+    """The worker server's settings JSON for the team root *team_dir*: a
+    drive's plus the worker's additions (module docstring). The one
+    source of both: a test holds every key of a drive's to its value."""
+    from .guard_check import drive_settings
+
+    team_dir = Path(team_dir)
+    settings = json.loads(drive_settings())
+    settings["permissions"]["deny"].extend(WORKER_DENY)
+    settings["enableAllProjectMcpServers"] = False
+    settings["allowedMcpServers"] = []
+    settings["autoCompactEnabled"] = True
+    memory = auto_memory(team_dir)
+    if memory:
+        settings["autoMemoryDirectory"] = memory
+    settings["env"].update({INSIDE_ENV: unit_name(team_dir),
+                            JOURNAL_ENV: str(team_dir / "journal")})
+    hooks = settings["hooks"]
+    hooks["PreToolUse"].append({"matcher": "mcp__.*", "hooks": [
+        {"type": "command", "command": MCP_REFUSAL}]})
+    hooks["PostToolUse"].append({"matcher": "*", "hooks": [
+        {"type": "command", "command": stop_check_command()}]})
+    hooks.setdefault("SessionStart", []).append({"hooks": [
+        {"type": "command",
+         "command": hook_text_command("session-start", team_dir)}]})
+    hooks["SubagentStart"].append({"hooks": [
+        {"type": "command",
+         "command": hook_text_command("subagent-start", team_dir)}]})
+    return json.dumps(settings)
+
+
+def look_argv(claude_bin: Path, settings: str) -> list[str]:
+    """The command the tool look starts (:func:`tigerharness.tool_check.check`):
+    the settings as JSON on the command line, which the look reads and
+    turns tools off in, and ``--strict-mcp-config`` as a drive's command
+    has it, so no ``.mcp.json`` starts a server during the look."""
+    return [str(claude_bin), "--settings", settings, "--strict-mcp-config",
+            "-p", "--permission-mode", "bypassPermissions", LOOK_PROMPT]
+
+
+# ------------------------------------------------------- the worker folder
+
+
+WEB_READER = """\
+---
+name: web-reader
+description: {description}
+tools: {tools}
+---
+{prompt}"""
+
+WORKER_TASK = """\
+---
+name: worker-task
+description: "Works one journal task for this team's worker, as a drive's session would. Started only by the waiting worker session, with the prompt the worker skill gives."
+---
+You work one journal task for this team's worker, as a drive's session \
+would: do what your prompt says, with the drive-journal skill, until the \
+task is done, blocked or needs the Operator, and release it. Work as the \
+task's persona. Start your own helpers (reviews, the web reader, persona \
+passes) in the foreground and wait for them: every Agent call here must \
+say `run_in_background: false`, and a check refuses one that leaves it out \
+or says true. Start no command in the background either. Those refusals \
+are how workers work, not errors to get around. Never run a `tigerharness \
+worker` command: the waiting session does that once you have returned.
+"""
+
+
+def web_reader_file() -> str:
+    """The web reader as an agent file, from :mod:`tigerharness.web_check`:
+    a server takes no ``--agents``. The web check holds an agent of that
+    name to the web tools, and every other agent off them, so an edited
+    file gives it nothing more."""
+    from . import web_check
+
+    return WEB_READER.format(description=json.dumps(web_check.DESCRIPTION),
+                             tools=", ".join(web_check.WEB_TOOLS),
+                             prompt=web_check.PROMPT)
+
+
+def bootstrap(team_dir: Path) -> str:
+    """``.worker/CLAUDE.md``: the team's :data:`BOOTSTRAP` with each line
+    that imports one of :data:`IMPORTS` replaced by that file's text,
+    under a first line that says so. Only those: any other ``@`` line
+    stays as it is (Claude Code does not follow it here either), so no
+    edit of the bootstrap can copy another team file, a secret say, into
+    every worker. Raises :class:`_Refused` for a source that is not a
+    regular file with one name of at most :data:`SOURCE_MAX` bytes of
+    UTF-8, or that is missing."""
+    with _opened(team_dir) as team:
+        text = _source(team, BOOTSTRAP)
+        lines = []
+        for line in text.splitlines(keepends=True):
+            name = line.strip().removeprefix("@")
+            if line.strip().startswith("@") and name in IMPORTS:
+                lines.append(_source(team, name).rstrip("\n") + "\n")
+            else:
+                lines.append(line)
+    head = (f"<!-- Written by `tigerharness worker prepare` from {BOOTSTRAP} "
+            f"and {', '.join(IMPORTS)} (put in place of its import line, "
+            f"which Claude Code does not follow in this folder). Do not edit "
+            f"it: the worker writes it anew. -->\n\n")
+    return head + "".join(lines)
+
+
+def _source(team: int, name: str) -> str:
+    try:
+        return _read_at(team, name, SOURCE_MAX).decode("utf-8")
+    except FileNotFoundError:
+        raise _Refused(f"the team's {name} is missing") from None
+    except UnicodeDecodeError:
+        raise _Refused(f"the team's {name} is not text") from None
+    except _Refused as exc:
+        raise _Refused(f"the team's {name} {exc}") from None
+
+
+def planted(team_dir: Path, worker: int) -> list[str]:
+    """What is in the worker folder (open as *worker*) that ``prepare``
+    does not write, as paths inside it: a file or link off
+    :data:`WRITTEN`, one of those names that is not a regular file, and
+    the notebook link when it is not exactly ours. Empty folders are not
+    listed: nothing loads from one. More than :data:`ENTRIES_MAX` entries
+    are a find of their own."""
+    found: list[str] = []
+    seen = [0]
+    link = str(team_dir / NOTEBOOKS)
+
+    def walk(fd: int, where: str) -> None:
+        with os.scandir(fd) as entries:
+            listed = sorted(entries, key=lambda e: e.name)
+        for entry in listed:
+            seen[0] += 1
+            if seen[0] > ENTRIES_MAX:
+                raise _Refused(f"it holds more than {ENTRIES_MAX} entries")
+            path = f"{where}{entry.name}"
+            if entry.is_symlink():
+                if path != NOTEBOOKS or os.readlink(entry.name, dir_fd=fd) != link:
+                    found.append(path)
+            elif entry.is_dir(follow_symlinks=False):
+                sub = _open_dir(fd, entry.name)
+                try:
+                    walk(sub, path + "/")
+                finally:
+                    os.close(sub)
+            elif not (path in WRITTEN and entry.is_file(follow_symlinks=False)):
+                found.append(path)
+
+    walk(worker, "")
+    return found
+
+
+# ------------------------------------------------------------- safe files
+
+
+class _Refused(Exception):
+    """A folder or file is not what it must be; the message says how, in
+    fixed words."""
+
+
+def _open_dir(parent: int, name: str, *, make: bool = False) -> int:
+    """The folder *name* in *parent*, opened without following a link;
+    made (mode 700) when missing and *make*. Raises :class:`_Refused` for a
+    link or anything else that is not a folder, FileNotFoundError for a
+    missing one."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        return os.open(name, flags, dir_fd=parent)
+    except FileNotFoundError:
+        if not make:
+            raise
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise _Refused(f"{name} is a link or not a folder") from None
+        raise
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(name, 0o700, dir_fd=parent)
+    return _open_dir(parent, name)
+
+
+@contextlib.contextmanager
+def _opened(root: Path, *names: str, make: bool = False) -> Iterator[int]:
+    """The folder *root*/*names*, opened one name at a time from *root*
+    (absolute, and trusted as it is: the team root the unit names, or the
+    home folder), each without following a link."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for name in names:
+            sub = _open_dir(fd, name, make=make)
+            os.close(fd)
+            fd = sub
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _read_at(root: int, relpath: str, limit: int) -> bytes:
+    """The bytes of *relpath* below the folder *root*: every folder on the
+    way and the file itself opened without following a link, and the file
+    a regular file with one name of at most *limit* bytes (a FIFO is
+    opened without blocking, and refused). Raises FileNotFoundError when
+    it is missing, :class:`_Refused` otherwise."""
+    *folders, name = relpath.split("/")
+    fds: list[int] = []
+    try:
+        fd = root
+        for folder in folders:
+            fd = _open_dir(fd, folder)
+            fds.append(fd)
+        try:
+            file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                           | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=fd)
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                raise FileNotFoundError(relpath) from None
+            raise _Refused("is a link" if exc.errno == errno.ELOOP else
+                           "cannot be read") from None
+        try:
+            info = os.fstat(file)
+            if not stat.S_ISREG(info.st_mode):
+                raise _Refused("is not a regular file")
+            if info.st_nlink != 1:
+                raise _Refused("has more than one name (a hard link)")
+            data = b""
+            while len(data) <= limit:
+                chunk = os.read(file, limit + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(file)
+        if len(data) > limit:
+            raise _Refused(f"is bigger than {limit // 1024} KiB")
+        return data
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _write_at(folder: int, name: str, data: bytes, mode: int = 0o600) -> None:
+    """*data* as the file *name* in *folder*, whole: a new file of its own
+    (``O_EXCL``, never through a planted name), then a rename over *name*,
+    which replaces a link or a second name there and leaves what they
+    pointed to as it was."""
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, mode, dir_fd=folder)
+    try:
+        try:
+            os.fchmod(fd, mode)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
+
+
+def _write_folder(team_dir: Path, worker: int) -> None:
+    """Write what ``prepare`` puts in the worker folder, open as *worker*
+    (:data:`WRITTEN`, and the notebook link when it is missing)."""
+    _write_at(worker, ".gitignore", b"*\n", 0o644)
+    _write_at(worker, "CLAUDE.md", bootstrap(team_dir).encode("utf-8"), 0o644)
+    claude = _open_dir(worker, ".claude", make=True)
+    try:
+        agents = _open_dir(claude, "agents", make=True)
+        try:
+            _write_at(agents, "web-reader.md",
+                      web_reader_file().encode("utf-8"), 0o644)
+            _write_at(agents, "worker-task.md", WORKER_TASK.encode("utf-8"),
+                      0o644)
+        finally:
+            os.close(agents)
+        name = NOTEBOOKS.rpartition("/")[2]
+        with contextlib.suppress(FileExistsError):  # ours: planted() said so
+            os.symlink(str(team_dir / NOTEBOOKS), name, dir_fd=claude)
+    finally:
+        os.close(claude)
+
+
+# --------------------------------------------------------------- prepare
+
+
+@dataclass(frozen=True)
+class Trouble:
+    """Why ``prepare`` keeps the server down: *key* for the told-once
+    record, *what* for the Operator, in fixed words."""
+
+    key: str
+    what: str
+
+
+Notifier = Callable[[], object]
+Look = Callable[..., object]
+
+
+def prepare(
+    team_dir: Path,
+    claude_bin: Path,
+    *,
+    home: Path | None = None,
+    look: Look | None = None,
+    notifier: Notifier | None = None,
+    now: Callable[[], float] = time.time,
+) -> int:
+    """The unit's ``ExecStartPre``: 0 lets the server start, 1 keeps it
+    down (systemd tries again, backing off to a minute).
+
+    In order: the worker folder holds nothing ``prepare`` does not write
+    (:func:`planted`); the hard-limits guard is in force
+    (:func:`tigerharness.guard_check.check`, as before every drive);
+    ``prepare`` writes the folder (:func:`_write_folder`); the tool look
+    (:func:`tigerharness.tool_check.check`, or *look*) runs in the worker
+    folder on :func:`worker_settings`, judged by the worker's rules
+    (:data:`LOOK_DENY`, :data:`WORKER_TOOLS`), and its answer's settings,
+    with any tools it turned off denied, are written to the settings file
+    and to the copy beside it, with the ``claude`` binary the look ran.
+    The server starts only on that file: with tools turned off, the first
+    settings would offer one nobody reviewed. Tools turned off go to the
+    drives' record, so the team hears of each once
+    (:func:`tigerharness.drive_feed.tools_turned_off`).
+
+    Anything wrong, a ``claude`` that cannot be started too, keeps the
+    server down and tells the Operator once (:func:`_tell`) until it is
+    put right; a start that works clears the record, so the next trouble
+    is told again. Runs with the team root as its folder (the Slack
+    credentials are found from there); the look runs in ``.worker``."""
+    team_dir = Path(team_dir).resolve()
+    home = home or Path.home()
+    if not rc._is_team_root(team_dir):
+        print(f"worker prepare: {team_dir} is not a team root (no "
+              f"configs/personas.yaml)", file=sys.stderr)
+        return 1
+    os.chdir(team_dir)
+    trouble, verdict = _prepare(team_dir, Path(claude_bin), home, look, now)
+    if trouble is not None:
+        print(f"worker prepare: the worker server stays down: {trouble.what}",
+              file=sys.stderr)
+        _tell(team_dir, home, trouble, notifier, now)
+        return 1
+    _clear_told(team_dir, home)
+    off = getattr(verdict, "off", ())
+    if off:
+        from . import drive_feed
+
+        print(f"worker prepare: turned off in the worker, since nobody has "
+              f"reviewed them yet: {', '.join(off)}", file=sys.stderr)
+        drive_feed.tools_turned_off(team_dir, tuple(off), now())
+    print(f"worker prepare: {unit_name(team_dir)} may start", file=sys.stderr)
+    return 0
+
+
+def _prepare(team_dir: Path, claude_bin: Path, home: Path,
+             look: Look | None, now: Callable[[], float]
+             ) -> tuple[Trouble | None, object]:
+    """:func:`prepare`'s steps: the trouble, or None and the look's
+    verdict."""
+    from . import guard_check, tool_check
+
+    try:
+        with _opened(team_dir) as team:
+            worker = _open_dir(team, FOLDER, make=True)
+    except (_Refused, OSError) as exc:
+        return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot be "
+                       f"opened as a folder of its own ({_said(exc)})"), None
+    try:
+        try:
+            found = planted(team_dir, worker)
+        except (_Refused, OSError) as exc:
+            return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot "
+                           f"be looked through ({_said(exc)})"), None
+        if found:
+            log.warning("worker: not written by prepare, in %s: %s",
+                        worker_dir(team_dir), json.dumps(found[:50]))
+            many = len(found)
+            return Trouble("worker-planted", (
+                f"{worker_dir(team_dir)} holds {many} "
+                f"{'thing' if many == 1 else 'things'} the worker did not put "
+                f"there (the names are in the log of {unit_name(team_dir)}). "
+                f"Claude Code loads files from that folder into every worker, "
+                f"so none opens until only the worker's own files are left: "
+                f"look at them, move them out, and the server starts by itself "
+                f"within a minute")), None
+        problems = guard_check.check(team_dir)
+        if problems:
+            return Trouble(guard_check.key(problems),
+                           guard_check.describe(problems)), None
+        try:
+            _write_folder(team_dir, worker)
+        except (_Refused, OSError) as exc:
+            return Trouble("worker-write", f"the worker's files in "
+                           f"{worker_dir(team_dir)} could not be written "
+                           f"({_said(exc)})"), None
+        try:
+            verdict = (look or tool_check.check)(
+                look_argv(claude_bin, worker_settings(team_dir)),
+                _look_env(os.environ), setup=_in_folder(worker),
+                deadline=LOOK_S, total=LOOKS_S, deny=LOOK_DENY,
+                reviewed=WORKER_TOOLS)
+        except tool_check.CannotStart as exc:
+            return Trouble("worker-cannot-start", (
+                f"{claude_bin} cannot be started "
+                f"({type(exc.cause).__name__}), so the tools a worker would "
+                f"be offered cannot be looked at")), None
+    finally:
+        os.close(worker)
+    problems = getattr(verdict, "problems", None)
+    if problems:
+        return Trouble(guard_check.key(problems),
+                       guard_check.describe(problems)), verdict
+    try:
+        _record(team_dir, home, claude_bin, verdict.argv[2], now())  # type: ignore[attr-defined]
+    except (_Refused, OSError) as exc:
+        return Trouble("worker-settings", (
+            f"the worker's settings could not be written to "
+            f"{config_dir(team_dir, home)} ({_said(exc)})")), verdict
+    return None, verdict
+
+
+def _said(exc: BaseException) -> str:
+    """*exc* in a few fixed words: its own text for :class:`_Refused`, the
+    error's name for an OSError (whose text may hold a path)."""
+    if isinstance(exc, _Refused):
+        return str(exc)
+    return os.strerror(exc.errno) if getattr(exc, "errno", None) else type(exc).__name__
+
+
+def _look_env(environ: "os._Environ[str] | dict[str, str]") -> dict[str, str]:
+    """The look's environment: *environ* without what turns every hook off
+    or runs something before the guard, as a drive's (the unit unsets them
+    too: :data:`UNSET`)."""
+    from . import guard_check
+
+    dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+    return {k: v for k, v in environ.items() if k not in dropped}
+
+
+def _in_folder(worker: int) -> Callable[[], None]:
+    """The look's ``preexec_fn``: start ``claude`` in the worker folder,
+    by its descriptor, so no link moved in since can send it elsewhere."""
+    def setup() -> None:
+        os.fchdir(worker)
+    return setup
+
+
+def _record(team_dir: Path, home: Path, claude_bin: Path, settings: str,
+            at: float) -> None:
+    """Write the settings file, the copy beside it and the binary record
+    into :func:`config_dir`, opened one name at a time from *home*."""
+    data = settings.encode("utf-8")
+    binary = json.dumps({"claude": str(claude_bin),
+                         "binary": os.path.realpath(claude_bin),
+                         "at": at}) + "\n"
+    names = config_dir(team_dir, home).relative_to(home).parts
+    with _opened(home.resolve(), *names, make=True) as folder:
+        os.fchmod(folder, 0o700)
+        _write_at(folder, PREPARED, data)
+        _write_at(folder, SETTINGS, data)
+        _write_at(folder, BINARY, binary.encode("utf-8"))
+
+
+def _state(team_dir: Path, home: Path, *, make: bool) -> contextlib.AbstractContextManager[int]:
+    names = state_dir(team_dir, home).relative_to(home).parts
+    return _opened(home.resolve(), *names, make=make)
+
+
+def _told_key(team_dir: Path, home: Path) -> str | None:
+    """The trouble last told, or None."""
+    try:
+        with _state(team_dir, home, make=False) as folder:
+            data = _read_at(folder, TOLD, 4096)
+        key = json.loads(data.decode("utf-8")).get("key")
+    except (OSError, _Refused, ValueError, AttributeError):
+        return None
+    return key if isinstance(key, str) else None
+
+
+def _tell(team_dir: Path, home: Path, trouble: Trouble,
+          notifier: Notifier | None, now: Callable[[], float]) -> None:
+    """Send the Operator one DM for *trouble*, unless it is the one told
+    last: systemd starts ``prepare`` again every minute. Recorded before it
+    is sent (a record that cannot be kept would have it said every minute),
+    and taken back when Slack does not take it, to be tried at the next
+    start. Never raises."""
+    if _told_key(team_dir, home) == trouble.key:
+        log.info("worker: the Operator was told of this already (%s)",
+                 trouble.key)
+        return
+    record = json.dumps({"key": trouble.key, "at": now()}).encode("utf-8")
+    try:
+        with _state(team_dir, home, make=True) as folder:
+            _write_at(folder, TOLD, record)
+    except (OSError, _Refused) as exc:
+        log.warning("worker: not told, since it could not be recorded: %s",
+                    _said(exc))
+        return
+    text = (f"{team_dir.name}: no worker can open, because the worker server "
+            f"stays down: {trouble.what} It tries again every minute; you "
+            f"hear of this once.")
+    if not _send(text, notifier):
+        _clear_told(team_dir, home)
+
+
+def _send(text: str, notifier: Notifier | None) -> bool:
+    """Send *text* as a DM, in a thread waited for :data:`NOTE_WAIT_S`
+    (a socket's timeout bounds each read, not the call). True when it
+    went."""
+    sent: list[bool] = []
+
+    def send() -> None:
+        try:
+            if notifier is None:
+                from .slack_bridge.notify import SlackNotifier
+                backend = SlackNotifier.try_load()
+            else:
+                backend = notifier()
+            sent.append(bool(backend is not None
+                             and backend.dm_text(text)))  # type: ignore[attr-defined]
+        except Exception as exc:  # not its repr, which can hold the .env
+            log.warning("worker: the Slack note failed: %s", type(exc).__name__)
+
+    thread = threading.Thread(target=send, daemon=True)
+    thread.start()
+    thread.join(NOTE_WAIT_S)
+    if not sent or not sent[0]:
+        log.warning("worker: the Operator's note did not go")
+        return False
+    return True
+
+
+def _clear_told(team_dir: Path, home: Path) -> None:
+    with contextlib.suppress(OSError, _Refused):
+        with _state(team_dir, home, make=False) as folder:
+            os.unlink(TOLD, dir_fd=folder)
+
+
+# ----------------------------------------------------------------- the unit
+
+
+#: Limits: the Remote Control unit's (:data:`tigerharness.remote_control.LIMITS`,
+#: ``OOMPolicy=continue``: a hog dies alone and the other workers go on),
+#: and a drive's ``OOMScoreAdjust``: when the computer runs out, workers go
+#: first, before the Operator's own chat (plan 3.6).
+LIMITS = (*rc.LIMITS, ("OOMScoreAdjust", "500"))
+
+
+def unset_names() -> list[str]:
+    """What the unit takes out of the user manager's environment: what turns
+    every hook off, runs something before the guard, or sends the traffic
+    elsewhere. A drive's ``claude`` starts without them (``drive-timer
+    run``); the server's starts straight from systemd, whose environment
+    any session can change (``systemctl --user set-environment``)."""
+    from . import guard_check
+
+    return sorted(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+                  | guard_check.ROUTE_ENV)
+
+
+def render_unit(*, team_dir: Path, claude_bin: Path, tigerharness_bin: Path,
+                path_env: str, home: Path | None = None) -> str:
+    """The unit's text, under its render stamp. Raises ValueError for a
+    path that cannot be written into a unit."""
+    slug = rc.unit_slug(team_dir)
+    name = unit_name(team_dir)
+    claude = rc._exec_path(str(claude_bin))
+    prepare_cmd = " ".join([
+        rc._exec_path(str(tigerharness_bin)), "worker", "prepare",
+        "--team-dir", rc._exec_word(str(team_dir)),
+        "--claude", rc._exec_word(str(claude_bin))])
+    settings = rc._exec_word(str(settings_path(team_dir, home)))
+    limits = "\n".join(f"{key}={value}" for key, value in LIMITS)
+    return rc._stamped(f"""\
+[Unit]
+Description=Claude Code worker server for team {rc._spec(team_dir.name)} (journal tasks)
+After=network-online.target
+Wants=network-online.target
+# Never stop retrying, as the Remote Control server: it exits after ~10
+# minutes offline, and prepare keeps it down while something is wrong.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory={rc._spec(str(worker_dir(team_dir)))}
+Environment="PATH={rc._spec(path_env)}"
+Environment={INSIDE_ENV}={name}
+Environment="{JOURNAL_ENV}={rc._spec(str(team_dir / 'journal'))}"
+# What turns every hook off, runs something before the guard, or sends the
+# traffic elsewhere: never from the user manager's environment.
+UnsetEnvironment={' '.join(unset_names())}
+# Before every start: the folder holds only the worker's files, the guard
+# is in force, the tools are as reviewed; then the settings file is
+# written. Anything wrong keeps the server down and tells the Operator once.
+ExecStartPre={prepare_cmd}
+TimeoutStartSec={START_TIMEOUT}
+# --no-chrome: no worker gets this computer's Chrome. The settings are the
+# file prepare just wrote; bypassPermissions: nobody approves a worker's
+# tool calls.
+ExecStart={claude} remote-control --spawn=same-dir --no-create-session-in-dir --no-chrome --remote-control-session-name-prefix {slug}-worker --settings {settings} --permission-mode bypassPermissions
+Restart=always
+RestartSec=10
+RestartSteps=3
+RestartMaxDelaySec=60
+# Limits, for all of the team's workers together (plan 3.6).
+{limits}
+Nice=10
+# Logs: journalctl --user -u {name.removesuffix(".service")}
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+""")
+
+
+def owned_units(team_dir: Path, unit_dir: Path) -> list[Path]:
+    """Every unit file in *unit_dir* that serves the worker folder of
+    *team_dir* (its ``WorkingDirectory=``), whatever its name: one folder
+    has one server."""
+    folder = worker_dir(team_dir.resolve())
+    return [p for p in sorted(unit_dir.glob("*.service"))
+            if rc.read_working_directory(p) == folder]
+
+
+def _tigerharness_bin(team_dir: Path) -> Path | None:
+    bin_dir = rc.team_bin_dir(team_dir)
+    return bin_dir / "tigerharness" if bin_dir else None
+
+
+class Result(rc.Result):
+    """What :func:`install` or :func:`remove` did."""
+
+    def fail(self, message: str) -> "Result":
+        self.ok = False
+        self.messages.append(message)
+        log.warning("worker: %s", message, extra=ALSO_PRINTED)
+        return self
+
+
+def _inside(names: list[str]) -> str | None:
+    """The one of the units *names* this process runs in, by its marker or
+    its control group (a marker can be unset)."""
+    from . import units
+
+    marked = os.environ.get(INSIDE_ENV)
+    return marked if marked in names else units.unit_inside(names)
+
+
+def install(team_dir: Path, *, claude_bin: Path | None = None,
+            unit_dir: Path | None = None, runner: Runner | None = None,
+            home: Path | None = None,
+            linger_dir: Path = Path("/var/lib/systemd/linger"),
+            user: str | None = None) -> Result:
+    """Write, enable and start the team's worker server. Idempotent: an
+    unchanged unit is left running. Refuses a second server for the
+    folder, and a unit of this name that serves another folder."""
+    team_dir = team_dir.resolve()
+    unit_dir = unit_dir or rc.default_unit_dir(home)
+    result = Result(ok=True)
+    if not rc._is_linux():
+        return result.fail(f"the worker server is a systemd user unit "
+                           f"(Linux); this is {sys.platform!r}")
+    if runner is None:
+        if not rc._have_systemctl():
+            return result.fail("systemctl not found: this machine has no "
+                               "systemd user manager to run the server")
+        runner = rc._systemctl
+    if not rc._is_team_root(team_dir):
+        return result.fail(f"{team_dir} is not a team root (no "
+                           f"configs/personas.yaml)")
+    claude_bin = claude_bin or rc.find_claude(home=home)
+    if claude_bin is None:
+        return result.fail("claude not found (looked in ~/.local/bin and on "
+                           "PATH); pass --claude PATH")
+    claude_bin = claude_bin.absolute()
+    tigerharness_bin = _tigerharness_bin(team_dir)
+    if tigerharness_bin is None:
+        return result.fail(f"no tigerharness for the unit to run: none in "
+                           f"{team_dir}/.venv, {team_dir.parent}/.venv or on "
+                           f"PATH (outside a temporary folder)")
+    target = unit_dir / unit_name(team_dir)
+    result.unit_path = target
+    if target.exists() and rc.read_working_directory(target) != worker_dir(team_dir):
+        return result.fail(
+            f"{target.name} already serves "
+            f"{rc.read_working_directory(target) or 'an unreadable folder'}, "
+            f"not {worker_dir(team_dir)}: two teams share a folder name")
+    others = [u.name for u in owned_units(team_dir, unit_dir) if u != target]
+    if others:
+        return result.fail(f"{worker_dir(team_dir)} is already served by "
+                           f"{', '.join(others)}: one folder has one server")
+    try:
+        with _opened(team_dir) as team:
+            os.close(_open_dir(team, FOLDER, make=True))
+    except (_Refused, OSError) as exc:
+        return result.fail(f"{worker_dir(team_dir)} cannot be made a folder "
+                           f"of its own ({_said(exc)})")
+    path_env = rc.path_with_bin_dir(
+        rc.service_path(os.environ.get("PATH", ""), claude_bin),
+        tigerharness_bin.parent)
+    try:
+        text = render_unit(team_dir=team_dir, claude_bin=claude_bin,
+                           tigerharness_bin=tigerharness_bin,
+                           path_env=path_env, home=home)
+        previous = target.read_text(encoding="utf-8") if target.exists() else None
+        result.changed = previous != text
+        if result.changed:
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, target)
+            result.messages.append(f"wrote {target}")
+    except (OSError, ValueError) as exc:
+        return result.fail(f"could not write {target}: {exc}")
+    name = target.name
+    if not (rc._run(runner, ["daemon-reload"], result)
+            and rc._run(runner, ["enable", name], result)):
+        return result
+    restart = result.changed and previous is not None
+    if restart and _inside([name]):
+        result.messages.append(
+            f"{name} updated, restart deferred: this session runs under it. "
+            f"Run `systemctl --user restart {name}` from a terminal.")
+    elif rc._run(runner, ["restart" if restart else "start", name], result):
+        result.messages.append(
+            f"{name} enabled and {'restarted' if restart else 'started'}")
+    else:
+        return result
+    user = user or os.environ.get("USER") or Path.home().name
+    if not (linger_dir / user).exists():
+        result.messages.append(
+            f"note: linger is off for {user}, so the server runs only while "
+            f"you are logged in. `sudo loginctl enable-linger {user}` starts "
+            f"it at boot.")
+    return result
+
+
+def remove(team_dir: Path, *, unit_dir: Path | None = None,
+           runner: Runner | None = None) -> Result:
+    """Stop, disable and delete every unit that serves the team's worker
+    folder. Refuses from inside one: stopping it would end this command
+    halfway. A unit that fails to stop keeps its file. The folder and the
+    settings stay: ``install`` uses them again."""
+    team_dir = team_dir.resolve()
+    runner = runner or rc._systemctl
+    unit_dir = unit_dir or rc.default_unit_dir()
+    result = Result(ok=True)
+    units = owned_units(team_dir, unit_dir)
+    if not units:
+        result.messages.append(f"no worker server serves {worker_dir(team_dir)}")
+        return result
+    inside = _inside([u.name for u in units])
+    if inside:
+        return result.fail(f"this session runs under {inside}; stopping it "
+                           f"would end this command halfway. Run remove from "
+                           f"a terminal.")
+    for unit in units:
+        if not rc._run(runner, ["stop", unit.name], result):
+            result.messages.append(f"kept {unit}: the server may still run")
+            continue
+        rc._run(runner, ["disable", unit.name], result)
+        unit.unlink(missing_ok=True)
+        result.changed = True
+        result.messages.append(f"removed {unit}")
+    rc._run(runner, ["daemon-reload"], result)
+    return result
+
+
+# ------------------------------------------------------------------ the CLI
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tigerharness worker",
+        description=(
+            "The team's worker server: Remote Control sessions that work the "
+            "journal's tasks, with a drive's locks, in <team>/.worker "
+            "(knowledge/workers-plan.md). Nothing installs it by itself."),
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name, help_text in (
+        ("install", "write, enable and start the team's worker server"),
+        ("show", "print the unit install would write, change nothing"),
+        ("remove", "stop, disable and delete the team's worker server"),
+        ("prepare", "the server's ExecStartPre: check, then write its "
+                    "settings and folder"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--team-dir", default=".", type=Path,
+                       help="the team root (default: current directory)")
+        if name != "remove":
+            p.add_argument("--claude", default=None, type=Path,
+                           help="the claude binary (default: "
+                                "~/.local/bin/claude, else PATH)")
+    args = parser.parse_args(argv)
+    team_dir = args.team_dir.resolve()
+    if args.cmd in ("show", "prepare"):
+        claude_bin = args.claude or rc.find_claude()
+        if claude_bin is None:
+            print("error: claude not found; pass --claude PATH",
+                  file=sys.stderr)
+            return 1
+        if args.cmd == "prepare":
+            return prepare(team_dir, claude_bin.absolute())
+        tigerharness_bin = _tigerharness_bin(team_dir)
+        if tigerharness_bin is None:
+            print("error: no tigerharness for the unit to run",
+                  file=sys.stderr)
+            return 1
+        path_env = rc.path_with_bin_dir(
+            rc.service_path(os.environ.get("PATH", ""), claude_bin.absolute()),
+            tigerharness_bin.parent)
+        print(render_unit(team_dir=team_dir, claude_bin=claude_bin.absolute(),
+                          tigerharness_bin=tigerharness_bin,
+                          path_env=path_env), end="")
+        print(f"# would be saved as {rc.default_unit_dir() / unit_name(team_dir)}",
+              file=sys.stderr)
+        return 0
+    if args.cmd == "install":
+        result = install(team_dir, claude_bin=args.claude)
+    else:
+        result = remove(team_dir)
+    stream = sys.stdout if result.ok else sys.stderr
+    for line in result.messages:
+        print(line, file=stream)
+    if args.cmd == "install" and result.ok:
+        print("In the Claude app, open a new chat in "
+              f"{rc.unit_slug(team_dir)}-worker and send: work")
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

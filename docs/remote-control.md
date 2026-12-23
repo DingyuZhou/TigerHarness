@@ -193,6 +193,26 @@ EOF
 systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPolicy
 ```
 
+## The worker server (not in use yet)
+
+`tigerharness worker install --team-dir <team>` installs a second server for
+the team, `claude-worker-<team>.service`, beside this one. It serves its own
+folder, `<team>/.worker`, where each chat you open works the journal's tasks
+one after another, as a drive does today. Nothing installs it by itself, and
+the code that pauses and stops a worker is still being built: the team's
+plan for it is `knowledge/workers-plan.md` in the team folder. Until that
+plan says the trial has started, leave it uninstalled.
+
+Before every start, `tigerharness worker prepare` checks that `.worker`
+holds only the files it writes (Claude Code loads settings, skills and
+servers from there into every worker), that the hard-limits guard is in
+force, and that the tools a worker would be offered are the reviewed ones;
+then it writes the server's settings to
+`~/.config/tigerharness/workers/<team>/settings.json`. Anything wrong keeps
+the server down and sends you one Slack message; it tries again every
+minute. `tigerharness worker show` prints the unit; `worker remove` and
+`dismiss` remove it.
+
 ## Limits worth knowing
 
 These come from Claude Code and cannot be changed:

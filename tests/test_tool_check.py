@@ -1007,7 +1007,7 @@ def test_the_second_look_gets_what_is_left_of_the_total(
 ) -> None:
     deadlines = []
 
-    def look(argv, env, setup, deadline, off=()):
+    def look(argv, env, setup, deadline, off=(), rules=None):
         deadlines.append(deadline)
         if not off:
             time.sleep(0.3)

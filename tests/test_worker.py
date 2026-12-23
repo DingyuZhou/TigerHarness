@@ -1,0 +1,1284 @@
+"""The team's worker server (``tigerharness worker``; the team's
+knowledge/workers-plan.md, T2). No test starts a real ``claude`` or touches
+the real systemd: the tool look runs a stand-in, and ``systemctl`` is the
+suite's recorder."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import guard_team
+from tigerharness import drive_feed, guard_check, init, tool_check, web_check
+from tigerharness import remote_control as rc
+from tigerharness import worker, worker_hook
+from tigerharness.cli import main as cli_main
+
+LESSON = "A lesson line every session reads."
+
+
+def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
+    team = tmp_path / name
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text("personas: []\n")
+    (team / "knowledge").mkdir()
+    (team / "knowledge" / "team-lessons.md").write_text(f"# Lessons\n\n- {LESSON}\n")
+    (team / "AGENTS.md").write_text(
+        "# Bootstrap\n\nRead the lessons:\n\n@knowledge/team-lessons.md\n\n"
+        "@configs/.env\n")
+    (team / "configs" / ".env").write_text("SLACK_BOT_TOKEN=secret\n")
+    guard_team(team)
+    return team.resolve()
+
+
+def _claude(tmp_path: Path) -> Path:
+    claude = tmp_path / "bin" / "claude"
+    claude.parent.mkdir(parents=True, exist_ok=True)
+    claude.write_text("#!/bin/sh\n")
+    claude.chmod(0o755)
+    return claude
+
+
+class Look:
+    """A tool look that records its call and answers *verdict* (or the
+    command it was given, unchanged)."""
+
+    def __init__(self, problems=(), off=(), raises=None):
+        self.calls: list[dict] = []
+        self.problems, self.off, self.raises = list(problems), tuple(off), raises
+
+    def __call__(self, argv, env, **kwargs):
+        self.calls.append({"argv": argv, "env": env, **kwargs})
+        if self.raises:
+            raise self.raises
+        if self.off:
+            argv = tool_check.denying(argv, self.off)
+        return tool_check.Verdict(argv, self.problems, self.off)
+
+
+class Told:
+    """A notifier that records each DM, and answers *ok*."""
+
+    def __init__(self, ok: bool = True):
+        self.texts: list[str] = []
+        self.ok = ok
+
+    def __call__(self):
+        return self
+
+    def dm_text(self, text: str) -> bool:
+        self.texts.append(text)
+        return self.ok
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    return home
+
+
+@pytest.fixture
+def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)  # prepare moves to the team root
+    return _team(tmp_path)
+
+
+def _prepare(team: Path, home: Path, look=None, told=None, claude=None):
+    look = look if look is not None else Look()
+    told = told if told is not None else Told()
+    code = worker.prepare(team, claude or Path("/bin/claude"), home=home,
+                          look=look, notifier=told, now=lambda: 1000.0)
+    return code, look, told
+
+
+# ------------------------------------------------------------------ names
+
+
+def test_names_and_places(tmp_path: Path) -> None:
+    team = Path("/teams/Sai Team")
+    assert worker.unit_name(team) == "claude-worker-sai-team.service"
+    assert worker.worker_dir(team) == team / ".worker"
+    assert worker.settings_path(team, tmp_path) == (
+        tmp_path / ".config/tigerharness/workers/sai-team/settings.json")
+    assert worker.state_dir(team, tmp_path) == (
+        tmp_path / ".local/state/tigerharness/workers/sai-team")
+    assert worker.config_dir(team).parent == (
+        Path.home() / ".config/tigerharness/workers")
+
+
+# --------------------------------------------------------------- settings
+
+
+def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
+    team: Path,
+) -> None:
+    drive = json.loads(guard_check.drive_settings())
+    settings = json.loads(worker.worker_settings(team))
+    for key, value in drive.items():
+        if key not in ("permissions", "env", "hooks"):
+            assert settings[key] == value, key
+    deny = settings["permissions"]["deny"]
+    assert deny == drive["permissions"]["deny"] + list(worker.WORKER_DENY)
+    assert set(settings["permissions"]) == {"deny"}
+    assert settings["env"] == {**drive["env"],
+                               "TIGERHARNESS_WORKER_UNIT": "claude-worker-shohoku.service",
+                               "TIGERHARNESS_JOURNAL_DIR": str(team / "journal")}
+    for event, entries in drive["hooks"].items():
+        assert settings["hooks"][event][:len(entries)] == entries, event
+    added = {event: entries[len(drive["hooks"].get(event, [])):]
+             for event, entries in settings["hooks"].items()}
+    assert added == {
+        "PreToolUse": [{"matcher": "mcp__.*", "hooks": [
+            {"type": "command", "command": worker.MCP_REFUSAL}]}],
+        "PostToolUse": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": worker.stop_check_command()}]}],
+        "PostToolUseFailure": [], "SessionEnd": [],
+        "SessionStart": [{"hooks": [{"type": "command", "command":
+                                     worker.hook_text_command("session-start", team)}]}],
+        "SubagentStart": [{"hooks": [{"type": "command", "command":
+                                      worker.hook_text_command("subagent-start", team)}]}],
+    }
+    extra = set(settings) - set(drive)
+    assert extra == {"enableAllProjectMcpServers", "allowedMcpServers",
+                     "autoCompactEnabled"}
+    assert settings["enableAllProjectMcpServers"] is False
+    assert settings["allowedMcpServers"] == []
+    assert settings["autoCompactEnabled"] is True
+
+
+def test_the_hook_commands_are_the_packages_own_files() -> None:
+    py = sys.executable
+    stop = worker.stop_check_command()
+    assert stop.startswith(py) and " -I " in stop
+    assert stop.endswith(str(Path(worker.__file__).with_name("stop_check.py").resolve()))
+    text = worker.hook_text_command("session-start", Path("/t/O'Neil"))
+    assert "worker_hook.py" in text and text.endswith("session-start '/t/O'\"'\"'Neil'")
+
+
+def test_every_drive_tool_is_reviewed_again_for_a_worker() -> None:
+    """Plan 3.3, W5: each tool a drive may have is kept with a reason or
+    denied, never both; Remote Control's own names from T1 likewise."""
+    for name in guard_check.DRIVE_TOOLS:
+        kept = name in worker.WORKER_TOOLS
+        denied = tool_check.denies(name, worker.LOOK_DENY)
+        assert kept != denied, name
+    for name in ("Agent", "MarkChapter", "EnterPlanMode", "FetchInboxMessage",
+                 "SendToProject", "SendToProjectContext", "AskUserQuestion",
+                 "ExitPlanMode", "mcp__claude-artifacts__publish_files",
+                 "mcp__claude-code-remote__send_message",
+                 "mcp__claude-in-chrome__navigate"):
+        assert (name in worker.WORKER_TOOLS) != tool_check.denies(
+            name, worker.LOOK_DENY), name
+    assert not [t for t in worker.WORKER_TOOLS
+                if tool_check.denies(t, worker.LOOK_DENY)]
+    for name in ("ScheduleWakeup", "Monitor", "EnterWorktree", "ExitWorktree"):
+        assert name in guard_check.DRIVE_TOOLS and name in worker.WORKER_DENY
+    assert all(reason for reason in worker.WORKER_TOOLS.values())
+
+
+def test_the_mcp_hook_refuses_every_call_in_fixed_words() -> None:
+    done = subprocess.run(["/bin/sh", "-c", worker.MCP_REFUSAL],
+                          capture_output=True, text=True)
+    assert done.returncode == 2
+    assert done.stderr.startswith("refused: a worker calls no MCP tool")
+
+
+def _local(team: Path, value: object, raw: str | None = None) -> None:
+    (team / ".claude" / "settings.local.json").write_text(
+        raw if raw is not None else json.dumps({"autoMemoryDirectory": value}))
+
+
+def test_the_teams_memory_folder_is_copied_when_it_is_plainly_inside(
+    team: Path,
+) -> None:
+    assert worker.auto_memory(team) is None  # no file
+    inside = str(team / ".claude" / "agent-memory" / "Anzai")
+    _local(team, inside)
+    assert worker.auto_memory(team) == inside
+    assert json.loads(worker.worker_settings(team))["autoMemoryDirectory"] == inside
+    _local(team, inside + "/")
+    assert worker.auto_memory(team) == inside + "/"
+
+
+@pytest.mark.parametrize("value", [
+    "/elsewhere/memory", "relative/memory", 7, "TEAM/../other",
+    "TEAM/a//b", "TEAM/a\nb", "TEAM-other/x", "TEAM/.worker",
+    "TEAM/.worker/memory",
+])
+def test_a_memory_folder_outside_the_team_is_left_out(
+    team: Path, value: object, caplog: pytest.LogCaptureFixture,
+) -> None:
+    if isinstance(value, str):
+        value = value.replace("TEAM", str(team))
+    _local(team, value)
+    assert worker.auto_memory(team) is None
+    assert "autoMemoryDirectory" not in json.loads(worker.worker_settings(team))
+    assert "not a plain path inside the team" in caplog.text
+
+
+def test_a_memory_setting_that_cannot_be_read_is_left_out(
+    team: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    _local(team, None, raw="[1, 2]")
+    assert worker.auto_memory(team) is None
+    _local(team, None, raw="{not json")
+    assert worker.auto_memory(team) is None
+    assert "not a JSON object" in caplog.text
+    _local(team, None, raw="{}")
+    assert worker.auto_memory(team) is None
+    elsewhere = tmp_path / "planted.json"
+    elsewhere.write_text(json.dumps({"autoMemoryDirectory": str(team / "x")}))
+    local = team / ".claude" / "settings.local.json"
+    local.unlink()
+    local.symlink_to(elsewhere)
+    assert worker.auto_memory(team) is None
+    assert "is a link" in caplog.text
+    local.unlink()
+    os.mkfifo(local)
+    assert _in_time(lambda: worker.auto_memory(team)) is None
+    assert "not a regular file" in caplog.text
+
+
+def _in_time(call, seconds: float = 10.0):
+    """*call*'s answer (or what it raised), or a failure when it takes
+    longer (a FIFO read)."""
+    answer: list = []
+
+    def run() -> None:
+        try:
+            answer.append((True, call()))
+        except BaseException as exc:
+            answer.append((False, exc))
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert answer, "it hung"
+    ok, value = answer[0]
+    if not ok:
+        raise value
+    return value
+
+
+# ------------------------------------------------------------- hook texts
+
+
+def _hook(argv: list[str], stdin: str = "") -> tuple[int, str]:
+    import io
+
+    out = io.StringIO()
+    code = worker_hook.main(argv, io.StringIO(stdin), out)
+    return code, out.getvalue()
+
+
+def test_the_session_start_text_is_the_drive_rule_and_the_workers_words(
+) -> None:
+    code, out = _hook(["session-start", "/teams/Shohoku"])
+    said = json.loads(out)["hookSpecificOutput"]
+    assert code == 0 and said["hookEventName"] == "SessionStart"
+    text = said["additionalContext"]
+    assert text.startswith(web_check.DRIVE_RULE)
+    assert "worker of the team at /teams/Shohoku" in text
+    assert "/teams/Shohoku/.worker (not in a cloud container)" in text
+    assert "`worker` skill" in text
+    assert "must say `run_in_background: false`, the hand-off of a task too" in text
+
+
+def test_a_helper_hears_of_the_refusals_and_its_notebook() -> None:
+    code, out = _hook(["subagent-start", "/teams/Shohoku"],
+                      json.dumps({"agent_type": "Mitsui"}))
+    said = json.loads(out)["hookSpecificOutput"]
+    assert code == 0 and said["hookEventName"] == "SubagentStart"
+    text = said["additionalContext"]
+    assert "must say `run_in_background: false`" in text
+    assert "Start no command in the background" in text
+    assert "/teams/Shohoku/.claude/agent-memory/<your name>/" in text
+    assert "MEMORY.md is not loaded by itself" in text
+    assert "worker skill" not in text and "is a worker" not in text
+    assert _hook(["subagent-start", "/t"], "not json")[1]  # unnamed: told
+    assert _hook(["subagent-start", "/t"], "[]")[1]
+
+
+def test_the_web_reader_gets_no_helper_text() -> None:
+    assert web_check.WEB_AGENT == "web-reader"
+    assert _hook(["subagent-start", "/t"],
+                 json.dumps({"agent_type": "web-reader"})) == (0, "")
+
+
+@pytest.mark.parametrize("root", [
+    "relative", "/a\nb", "/a`b", "/ä", "/" + "a" * 1024, "",
+])
+def test_a_team_root_that_is_not_plain_is_never_printed(root: str) -> None:
+    assert _hook(["session-start", root]) == (0, "")
+    assert worker_hook.plain_root(root) is None
+
+
+def test_the_hook_refuses_words_it_does_not_take() -> None:
+    assert _hook(["session-start"])[0] == 2
+    assert _hook(["other", "/t"])[0] == 2
+
+
+def test_the_hooks_run_through_the_commands_the_settings_register(
+    team: Path,
+) -> None:
+    """As Claude Code runs them: through the shell, from the settings."""
+    settings = json.loads(worker.worker_settings(team))
+    start = settings["hooks"]["SessionStart"][-1]["hooks"][0]["command"]
+    helper = settings["hooks"]["SubagentStart"][-1]["hooks"][0]["command"]
+    out = subprocess.run(["/bin/sh", "-c", start], capture_output=True,
+                         text=True, stdin=subprocess.DEVNULL, check=True).stdout
+    assert str(team) in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    out = subprocess.run(["/bin/sh", "-c", helper], capture_output=True,
+                         text=True, input='{"agent_type": "Rukawa"}',
+                         check=True).stdout
+    assert "agent-memory" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+# --------------------------------------------------------------- bootstrap
+
+
+def test_the_bootstrap_carries_the_lessons_in_place_of_their_line(
+    team: Path,
+) -> None:
+    text = worker.bootstrap(team)
+    first, _, rest = text.partition("\n")
+    assert first.startswith("<!-- Written by `tigerharness worker prepare` "
+                            "from AGENTS.md and knowledge/team-lessons.md")
+    assert f"Read the lessons:\n\n# Lessons\n\n- {LESSON}\n\n@configs/.env" in rest
+    assert "@knowledge/team-lessons.md" not in rest
+    assert "secret" not in text  # another @ line is never followed
+
+
+def _broken(team: Path, tmp_path: Path, kind: str, name: str) -> None:
+    path = team / name
+    if kind != "folder-link":
+        path.unlink()
+    if kind == "link":
+        other = tmp_path / "other.md"
+        other.write_text("# Anything\n")
+        path.symlink_to(other)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "hardlink":
+        os.link(team / "configs" / "personas.yaml", path)
+    elif kind == "big":
+        path.write_text("x" * (worker.SOURCE_MAX + 1))
+    elif kind == "binary":
+        path.write_bytes(b"\xff\xfe")
+    elif kind == "folder-link":
+        shutil.move(str(team / "knowledge"), str(tmp_path / "knowledge"))
+        (team / "knowledge").symlink_to(tmp_path / "knowledge")
+
+
+@pytest.mark.parametrize("kind, name, why", [
+    ("link", "AGENTS.md", "AGENTS.md is a link"),
+    ("fifo", "AGENTS.md", "AGENTS.md is not a regular file"),
+    ("hardlink", "AGENTS.md", "AGENTS.md has more than one name"),
+    ("big", "AGENTS.md", "AGENTS.md is bigger than 256 KiB"),
+    ("binary", "AGENTS.md", "AGENTS.md is not text"),
+    ("missing", "AGENTS.md", "AGENTS.md is missing"),
+    ("link", "knowledge/team-lessons.md", "team-lessons.md is a link"),
+    ("fifo", "knowledge/team-lessons.md", "team-lessons.md is not a regular"),
+    ("folder-link", "knowledge/team-lessons.md", "knowledge is a link"),
+])
+def test_a_source_that_is_not_a_plain_file_is_refused_not_read(
+    team: Path, home: Path, tmp_path: Path, kind: str, name: str, why: str,
+) -> None:
+    _broken(team, tmp_path, kind, name)
+    with pytest.raises(worker._Refused, match=why):
+        _in_time(lambda: worker.bootstrap(team))
+    code, look, told = _in_time(lambda: _prepare(team, home))
+    assert code == 1 and look.calls == [] and len(told.texts) == 1
+    assert "could not be written" in told.texts[0] and why in told.texts[0]
+    assert not (team / ".worker" / "CLAUDE.md").exists()
+
+
+# ----------------------------------------------------------------- prepare
+
+
+def test_prepare_writes_the_folder_and_the_settings_the_look_passed(
+    team: Path, home: Path,
+) -> None:
+    code, look, told = _prepare(team, home)
+    assert code == 0 and told.texts == []
+    folder = team / ".worker"
+    found = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+    assert found == [".claude", ".claude/agent-memory", ".claude/agents",
+                     ".claude/agents/web-reader.md",
+                     ".claude/agents/worker-task.md", ".gitignore", "CLAUDE.md"]
+    assert os.readlink(folder / ".claude" / "agent-memory") == str(
+        team / ".claude" / "agent-memory")
+    assert (folder / ".gitignore").read_text() == "*\n"
+    assert (folder / "CLAUDE.md").read_text() == worker.bootstrap(team)
+    reader = (folder / ".claude" / "agents" / "web-reader.md").read_text()
+    assert reader.startswith("---\nname: web-reader\ndescription: \"")
+    assert "\ntools: WebFetch, WebSearch\n---\n" in reader
+    assert reader.endswith(web_check.PROMPT)
+    task = (folder / ".claude" / "agents" / "worker-task.md").read_text()
+    assert "name: worker-task" in task and "`run_in_background: false`" in task
+    assert "background:" not in task.split("---")[1]
+    (call,) = look.calls
+    assert call["argv"] == worker.look_argv(Path("/bin/claude"),
+                                            worker.worker_settings(team))
+    assert call["argv"][1:4] == ["--settings", worker.worker_settings(team),
+                                 "--strict-mcp-config"]
+    assert call["deny"] == worker.LOOK_DENY
+    assert call["reviewed"] is worker.WORKER_TOOLS
+    assert (call["deadline"], call["total"]) == (worker.LOOK_S, worker.LOOKS_S)
+    config = worker.config_dir(team, home)
+    settings = (config / "settings.json").read_bytes()
+    assert settings == worker.worker_settings(team).encode()
+    assert (config / "prepared-settings.json").read_bytes() == settings
+    assert stat.S_IMODE((config / "settings.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE(config.stat().st_mode) == 0o700
+    binary = json.loads((config / "claude.json").read_text())
+    assert binary == {"claude": "/bin/claude",
+                      "binary": os.path.realpath("/bin/claude"), "at": 1000.0}
+    assert Path.cwd() == team  # it found the Slack credentials from there
+    assert _prepare(team, home)[0] == 0  # again: its own files pass
+
+
+def test_the_agent_files_pass_the_agent_check(team: Path, home: Path) -> None:
+    """The agent check refuses a definition with a backslash in its front
+    matter, or an isolation it does not allow: neither of the worker's
+    own may have one."""
+    from tigerharness import agent_check
+
+    for text in (worker.web_reader_file(), worker.WORKER_TASK):
+        assert agent_check.definition_trouble(
+            text, guard_check.LOCAL_ISOLATION) is None
+
+
+def test_the_look_env_lacks_what_turns_hooks_off(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_SIMPLE", "1")
+    monkeypatch.setenv("LD_PRELOAD", "/x.so")
+    monkeypatch.setenv("KEPT_HERE", "1")
+    env = _prepare(team, home)[1].calls[0]["env"]
+    assert "CLAUDE_CODE_SIMPLE" not in env and "LD_PRELOAD" not in env
+    assert env["KEPT_HERE"] == "1"
+
+
+def test_tools_turned_off_are_in_the_file_the_server_starts_on(
+    team: Path, home: Path,
+) -> None:
+    """The brief: a Verdict with off set, and the file the server starts
+    on holds those names in its deny; never the first settings."""
+    (team / "journal").mkdir()
+    code, _, told = _prepare(team, home, Look(off=("Teleport", "Fly")))
+    assert code == 0 and told.texts == []
+    file = json.loads(worker.settings_path(team, home).read_text())
+    assert file["permissions"]["deny"][-2:] == ["Teleport", "Fly"]
+    copy = worker.config_dir(team, home) / "prepared-settings.json"
+    assert copy.read_bytes() == worker.settings_path(team, home).read_bytes()
+    from tigerharness.journal.paths import JournalPaths
+
+    paths = JournalPaths(root=team / "journal")
+    assert set(drive_feed._tool_names(paths, drive_feed.TOOLS_OFF_FILE, "off",
+                                      2000.0)) == {"Teleport", "Fly"}
+
+
+@pytest.mark.parametrize("key", sorted(tool_check.KEYS))
+def test_a_look_with_any_problem_keeps_the_server_down_and_tells_once(
+    team: Path, home: Path, key: str,
+) -> None:
+    problem = guard_check.Problem(key, f"a {key} find", "the fix")
+    told = Told()
+    for _ in range(3):
+        code, look, _ = _prepare(team, home, Look([problem]), told)
+        assert code == 1 and len(look.calls) == 1
+    assert len(told.texts) == 1
+    assert told.texts[0].startswith("Shohoku: no worker can open, because "
+                                    "the worker server stays down: ")
+    assert f"a {key} find" in told.texts[0]
+    assert not worker.settings_path(team, home).exists()
+
+
+def test_a_claude_that_cannot_start_keeps_it_down_and_tells_once(
+    team: Path, home: Path,
+) -> None:
+    told = Told()
+    raised = tool_check.CannotStart(FileNotFoundError(2, "gone"))
+    for _ in range(2):
+        code, _, _ = _prepare(team, home, Look(raises=raised), told)
+        assert code == 1
+    assert len(told.texts) == 1
+    assert "/bin/claude cannot be started (FileNotFoundError)" in told.texts[0]
+    assert not worker.settings_path(team, home).exists()
+
+
+def test_each_new_trouble_is_told_and_a_good_start_forgets_the_last(
+    team: Path, home: Path,
+) -> None:
+    told = Told()
+    first = guard_check.Problem("tools-probe", "one", "fix")
+    second = guard_check.Problem("tools-missing", "two", "fix")
+    _prepare(team, home, Look([first]), told)
+    _prepare(team, home, Look([second]), told)
+    _prepare(team, home, Look([second]), told)
+    assert [("one" in t, "two" in t) for t in told.texts] == [
+        (True, False), (False, True)]
+    assert _prepare(team, home, Look(), told)[0] == 0
+    _prepare(team, home, Look([second]), told)
+    assert len(told.texts) == 3
+
+
+def test_a_note_slack_did_not_take_is_tried_again(
+    team: Path, home: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    problem = [guard_check.Problem("tools-probe", "one", "fix")]
+    refused = Told(ok=False)
+    _prepare(team, home, Look(problem), refused)
+    _prepare(team, home, Look(problem), refused)
+    assert len(refused.texts) == 2
+    assert "note did not go" in caplog.text
+
+    def broken():
+        raise RuntimeError("SLACK_BOT_TOKEN=xoxb-secret")
+    _prepare(team, home, Look(problem), broken)
+    assert "xoxb" not in caplog.text and "RuntimeError" in caplog.text
+    _prepare(team, home, Look(problem), lambda: None)
+    told = Told()
+    _prepare(team, home, Look(problem), told)
+    assert len(told.texts) == 1
+
+
+def test_no_note_goes_when_it_cannot_be_recorded(
+    team: Path, home: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    (home / ".local").mkdir()
+    (home / ".local" / "state").symlink_to(home)
+    told = Told()
+    code, _, _ = _prepare(team, home, Look(
+        [guard_check.Problem("tools-probe", "one", "fix")]), told)
+    assert code == 1 and told.texts == []
+    assert "not told, since it could not be recorded" in caplog.text
+
+
+def test_a_told_record_that_cannot_be_read_counts_as_none(
+    team: Path, home: Path,
+) -> None:
+    state = worker.state_dir(team, home)
+    state.mkdir(parents=True)
+    (state / "told.json").write_text("[1]")
+    told = Told()
+    _prepare(team, home, Look([guard_check.Problem("tools-probe", "x", "f")]), told)
+    (state / "told.json").write_text('{"key": 7}')
+    _prepare(team, home, Look([guard_check.Problem("tools-missing", "x", "f")]), told)
+    assert len(told.texts) == 2
+
+
+def test_the_slack_credentials_are_the_teams(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tigerharness.slack_bridge import notify
+
+    seen = []
+    monkeypatch.setattr(notify.SlackNotifier, "try_load",
+                        classmethod(lambda cls: seen.append(Path.cwd())))
+    worker.prepare(team, Path("/bin/claude"), home=home, look=Look(
+        [guard_check.Problem("tools-probe", "x", "f")]))
+    assert seen == [team]
+
+
+def test_a_guard_not_in_force_keeps_it_down_before_any_look(
+    team: Path, home: Path,
+) -> None:
+    (team / ".claude" / "hooks" / "hard-limits.py").write_text("# edited\n")
+    code, look, told = _prepare(team, home)
+    assert code == 1 and look.calls == []
+    assert "the hard-limits guard is not in force" in told.texts[0]
+
+
+def test_prepare_refuses_a_folder_that_is_no_team(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = worker.prepare(tmp_path, Path("/bin/claude"), home=home, look=Look())
+    assert code == 1 and "is not a team root" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("plant", [
+    ".claude/settings.json", ".claude/settings.local.json", "CLAUDE.local.md",
+    ".mcp.json", ".claude/skills/x/SKILL.md", ".claude/commands/x.md",
+    "sub/CLAUDE.md", ".claude/agents/extra.md", "notes.txt",
+    "link", "notebook-elsewhere", "claude-md-folder", "fifo",
+])
+def test_anything_planted_in_the_folder_keeps_the_server_down(
+    team: Path, home: Path, tmp_path: Path, plant: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert _prepare(team, home)[0] == 0
+    folder = team / ".worker"
+    if plant == "link":
+        (folder / "CLAUDE.md").unlink()
+        (folder / "CLAUDE.md").symlink_to(team / "AGENTS.md")
+    elif plant == "notebook-elsewhere":
+        (folder / ".claude" / "agent-memory").unlink()
+        (folder / ".claude" / "agent-memory").symlink_to(tmp_path)
+    elif plant == "claude-md-folder":
+        (folder / "CLAUDE.md").unlink()
+        (folder / "CLAUDE.md").mkdir()
+        (folder / "CLAUDE.md" / "x").write_text("x")
+    elif plant == "fifo":
+        (folder / "CLAUDE.md").unlink()
+        os.mkfifo(folder / "CLAUDE.md")
+    else:
+        (folder / plant).parent.mkdir(parents=True, exist_ok=True)
+        (folder / plant).write_text("planted\n")
+    told = Told()
+    for _ in range(2):
+        code, look, _ = _in_time(lambda: _prepare(team, home, told=told))
+        assert code == 1 and look.calls == []
+    (text,) = told.texts
+    assert "holds 1 thing the worker did not put there" in text
+    assert plant.split("/")[-1] not in text.replace(str(folder), "")
+    assert "not written by prepare" in caplog.text
+
+
+def test_empty_folders_are_no_plant(team: Path, home: Path) -> None:
+    assert _prepare(team, home)[0] == 0
+    (team / ".worker" / "a" / "b").mkdir(parents=True)
+    (team / ".worker" / ".claude" / "skills").mkdir()
+    assert _prepare(team, home)[0] == 0
+
+
+def test_too_many_entries_are_a_find_of_their_own(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(worker, "ENTRIES_MAX", 3)
+    (team / ".worker" / "a" / "b" / "c" / "d").mkdir(parents=True)
+    code, look, told = _prepare(team, home)
+    assert code == 1 and "more than 3 entries" in told.texts[0]
+
+
+def test_a_worker_folder_that_is_a_link_is_never_written_through(
+    team: Path, home: Path, tmp_path: Path,
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (team / ".worker").symlink_to(elsewhere)
+    code, look, told = _prepare(team, home)
+    assert code == 1 and look.calls == [] and list(elsewhere.iterdir()) == []
+    assert ".worker is a link or not a folder" in told.texts[0]
+
+
+def test_writes_through_a_link_at_the_file_or_a_hard_link_stay_in_place(
+    team: Path, home: Path, tmp_path: Path,
+) -> None:
+    """A link at the settings file and a second name of it: the write
+    replaces the name, and what they pointed to keeps its bytes."""
+    config = worker.config_dir(team, home)
+    config.mkdir(parents=True)
+    target = tmp_path / "target.json"
+    target.write_text("keep\n")
+    (config / "settings.json").symlink_to(target)
+    os.link(target, config / "prepared-settings.json")
+    assert _prepare(team, home)[0] == 0
+    assert target.read_text() == "keep\n" and target.stat().st_nlink == 1
+    for name in ("settings.json", "prepared-settings.json"):
+        info = os.lstat(config / name)
+        assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    hard = tmp_path / "hard.md"
+    os.link(team / ".worker" / "CLAUDE.md", hard)
+    before = hard.read_bytes()
+    (team / "knowledge" / "team-lessons.md").write_text("- new lesson\n")
+    assert _prepare(team, home)[0] == 0
+    assert hard.read_bytes() == before
+    assert "new lesson" in (team / ".worker" / "CLAUDE.md").read_text()
+
+
+def test_a_link_one_folder_up_moves_no_write(
+    team: Path, home: Path, tmp_path: Path,
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    workers = home / ".config" / "tigerharness" / "workers"
+    workers.mkdir(parents=True)
+    (workers / "shohoku").symlink_to(elsewhere)
+    code, _, told = _prepare(team, home)
+    assert code == 1 and list(elsewhere.iterdir()) == []
+    assert "settings could not be written" in told.texts[0]
+    assert "shohoku is a link or not a folder" in told.texts[0]
+    (workers / "shohoku").unlink()
+    claude = team / ".worker" / ".claude"
+    shutil.rmtree(claude)
+    claude.symlink_to(elsewhere)
+    code, _, told = _prepare(team, home)
+    assert code == 1 and list(elsewhere.iterdir()) == []
+    assert "did not put there" in told.texts[0]
+
+
+def test_a_folder_that_cannot_be_written_keeps_it_down(
+    team: Path, home: Path,
+) -> None:
+    assert _prepare(team, home)[0] == 0
+    agents = team / ".worker" / ".claude" / "agents"
+    agents.chmod(0o500)
+    try:
+        code, look, told = _prepare(team, home)
+    finally:
+        agents.chmod(0o700)
+    assert code == 1 and look.calls == []
+    assert "files in" in told.texts[0] and "Permission denied" in told.texts[0]
+
+
+def test_a_worker_folder_that_cannot_be_opened_keeps_it_down(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = worker._open_dir
+
+    def failing(parent, name, *, make=False):
+        if name == ".worker":
+            raise PermissionError(13, "denied")
+        return real(parent, name, make=make)
+    monkeypatch.setattr(worker, "_open_dir", failing)
+    code, _, told = _prepare(team, home)
+    assert code == 1 and "Permission denied" in told.texts[0]
+
+
+def test_a_folder_that_cannot_be_listed_keeps_it_down(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing(fd):
+        raise PermissionError(13, "denied")
+    monkeypatch.setattr(worker.os, "scandir", failing)
+    code, _, told = _prepare(team, home)
+    assert code == 1 and "cannot be looked through" in told.texts[0]
+
+
+def test_an_open_dir_error_other_than_a_link_is_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        (tmp_path / "x").mkdir(mode=0o000)
+        try:
+            with pytest.raises(PermissionError):
+                worker._open_dir(fd, "x")
+        finally:
+            (tmp_path / "x").chmod(0o700)
+        with pytest.raises(FileNotFoundError):
+            worker._open_dir(fd, "missing")
+        made = worker._open_dir(fd, "made", make=True)
+        assert os.path.samestat(os.fstat(made), (tmp_path / "made").stat())
+        os.close(made)
+    finally:
+        os.close(fd)
+
+
+def test_a_file_that_cannot_be_opened_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "f").write_text("x")
+    (tmp_path / "f").chmod(0o000)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(worker._Refused, match="cannot be read"):
+            worker._read_at(fd, "f", 10)
+    finally:
+        os.close(fd)
+        (tmp_path / "f").chmod(0o600)
+
+
+def test_a_failed_write_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    monkeypatch.setattr(worker.os, "fsync", lambda f: (_ for _ in ()).throw(OSError(5, "io")))
+    try:
+        with pytest.raises(OSError):
+            worker._write_at(fd, "x", b"data")
+    finally:
+        os.close(fd)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_said_names_an_error_without_its_text() -> None:
+    assert worker._said(OSError("a /path/with secret")) == "OSError"
+    assert worker._said(OSError(2, "x")) == os.strerror(2)
+
+
+# ------------------------------------- the look itself, through a stand-in
+
+
+#: A stand-in for ``claude`` as the tool look starts it: it runs its
+#: settings' ``SessionStart`` hooks (the look's marker), records the
+#: folder it started in, and offers $WORKER_SHIM_OFFER minus what its
+#: settings deny.
+_SHIM = """\
+import json, os, subprocess, sys, time
+settings = json.loads(sys.argv[2])
+for entry in settings["hooks"].get("SessionStart", []):
+    for hook in entry["hooks"]:
+        subprocess.run(["/bin/sh", "-c", hook["command"]], check=True,
+                       stdout=subprocess.DEVNULL)
+with open(os.environ["WORKER_SHIM_LOG"], "a") as log:
+    log.write(json.dumps({"cwd": os.getcwd(), "argv": sys.argv[3:]}) + "\\n")
+deny = settings["permissions"]["deny"]
+tools = [t for t in json.loads(os.environ["WORKER_SHIM_OFFER"]) if t not in deny]
+print(json.dumps({"type": "system", "subtype": "init", "tools": tools}),
+      flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.fixture
+def shim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "bin" / "claude-worker-shim"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!{sys.executable}\n{_SHIM}")
+    path.chmod(0o755)
+    monkeypatch.setenv("WORKER_SHIM_LOG", str(tmp_path / "shim.log"))
+    return path
+
+
+BASE = ["Bash", "Read", "Edit", "Write", "Skill", "Task"]
+
+
+def _offer(monkeypatch: pytest.MonkeyPatch, *extra: str) -> None:
+    monkeypatch.setenv("WORKER_SHIM_OFFER", json.dumps([*BASE, *extra]))
+
+
+def test_the_real_look_turns_a_new_tool_off_in_the_file(
+    team: Path, home: Path, shim: Path, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _offer(monkeypatch, "Teleport")
+    told = Told()
+    code = worker.prepare(team, shim, home=home, notifier=told)
+    assert code == 0 and told.texts == []
+    file = json.loads(worker.settings_path(team, home).read_text())
+    assert file["permissions"]["deny"][-1] == "Teleport"
+    runs = [json.loads(line) for line in (tmp_path / "shim.log").read_text().splitlines()]
+    assert [r["cwd"] for r in runs] == [str(team / ".worker")] * 2
+    assert runs[0]["argv"][:5] == ["--strict-mcp-config", "-p", "--permission-mode",
+                                   "bypassPermissions", "work"]
+
+
+def test_a_tool_only_a_worker_denies_keeps_it_down_and_a_drive_is_unchanged(
+    team: Path, home: Path, shim: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shim offers Monitor whatever the deny says (a deny that
+    missed): a worker's look finds a denied tool; a drive's look of the
+    same answer finds nothing, as before."""
+    monkeypatch.setenv("WORKER_SHIM_OFFER", "[]")
+    _SHIM_MONITOR = ["Monitor", "MarkChapter"]
+    real_judge = tool_check.judge
+
+    def judge(init, started, off=(), *rules):
+        init = dict(init, tools=[*BASE, *_SHIM_MONITOR])
+        return real_judge(init, started, off, *rules)
+    monkeypatch.setattr(tool_check, "judge", judge)
+    told = Told()
+    code = worker.prepare(team, shim, home=home, notifier=told)
+    assert code == 1
+    assert "Monitor, which its --settings denies" in told.texts[0]
+    found, new = tool_check.judge({"tools": []}, True)
+    assert found == [] and new == ["MarkChapter"]
+    found, new = tool_check.judge({"tools": []}, True, (),
+                                  worker.LOOK_DENY, worker.WORKER_TOOLS)
+    assert [p.key for p in found] == ["tools-denied"] and new == []
+
+
+# ------------------------------------------------------------------- the unit
+
+
+def _bins(tmp_path: Path) -> tuple[Path, Path]:
+    claude = _claude(tmp_path)
+    th = tmp_path / "bin" / "tigerharness"
+    th.write_text("#!/bin/sh\n")
+    th.chmod(0o755)
+    return claude, th
+
+
+PINNED = """\
+[Unit]
+Description=Claude Code worker server for team Shohoku (journal tasks)
+After=network-online.target
+Wants=network-online.target
+# Never stop retrying, as the Remote Control server: it exits after ~10
+# minutes offline, and prepare keeps it down while something is wrong.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/t/Shohoku/.worker
+Environment="PATH=/usr/bin:/bin"
+Environment=TIGERHARNESS_WORKER_UNIT=claude-worker-shohoku.service
+Environment="TIGERHARNESS_JOURNAL_DIR=/t/Shohoku/journal"
+# What turns every hook off, runs something before the guard, or sends the
+# traffic elsewhere: never from the user manager's environment.
+UnsetEnvironment=UNSET
+# Before every start: the folder holds only the worker's files, the guard
+# is in force, the tools are as reviewed; then the settings file is
+# written. Anything wrong keeps the server down and tells the Operator once.
+ExecStartPre=/b/tigerharness worker prepare --team-dir /t/Shohoku --claude /b/claude
+TimeoutStartSec=5min
+# --no-chrome: no worker gets this computer's Chrome. The settings are the
+# file prepare just wrote; bypassPermissions: nobody approves a worker's
+# tool calls.
+ExecStart=/b/claude remote-control --spawn=same-dir --no-create-session-in-dir --no-chrome --remote-control-session-name-prefix shohoku-worker --settings /h/.config/tigerharness/workers/shohoku/settings.json --permission-mode bypassPermissions
+Restart=always
+RestartSec=10
+RestartSteps=3
+RestartMaxDelaySec=60
+# Limits, for all of the team's workers together (plan 3.6).
+MemoryMax=75%
+MemorySwapMax=0
+TasksMax=512
+OOMPolicy=continue
+OOMScoreAdjust=500
+Nice=10
+# Logs: journalctl --user -u claude-worker-shohoku
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def test_the_units_text_is_pinned() -> None:
+    text = worker.render_unit(team_dir=Path("/t/Shohoku"),
+                              claude_bin=Path("/b/claude"),
+                              tigerharness_bin=Path("/b/tigerharness"),
+                              path_env="/usr/bin:/bin", home=Path("/h"))
+    assert rc.stamp_matches(text)
+    assert text.split("\n", 1)[1] == PINNED.replace(
+        "UNSET", " ".join(worker.unset_names()))
+    unset = set(worker.unset_names())
+    assert {"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "LD_PRELOAD",
+            "BASH_ENV", "ANTHROPIC_BASE_URL", "HTTPS_PROXY"} <= unset
+    assert unset == set(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+                        | guard_check.ROUTE_ENV)
+    assert dict(worker.LIMITS) == {"MemoryMax": "75%", "MemorySwapMax": "0",
+                                   "TasksMax": "512", "OOMPolicy": "continue",
+                                   "OOMScoreAdjust": "500"}
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None,
+                    reason="no systemd-analyze here")
+def test_systemd_takes_the_unit(tmp_path: Path) -> None:
+    """``systemd-analyze verify`` reads the file offline: no manager is
+    asked anything."""
+    team = _team(tmp_path / "teams", "Sai Team")
+    (team / ".worker").mkdir()
+    claude, th = _bins(tmp_path)
+    unit = tmp_path / "units" / "claude-worker-sai-team.service"
+    unit.parent.mkdir()
+    unit.write_text(worker.render_unit(team_dir=team, claude_bin=claude,
+                                       tigerharness_bin=th,
+                                       path_env="/usr/bin:/bin",
+                                       home=tmp_path / "h"))
+    env = {k: v for k, v in os.environ.items()
+           if k != "DBUS_SESSION_BUS_ADDRESS"}
+    env["XDG_RUNTIME_DIR"] = str(tmp_path)
+    done = subprocess.run(["systemd-analyze", "--man=no", "--generators=no",
+                           "verify", str(unit)], capture_output=True, text=True,
+                          env=env, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+class Recorder:
+    def __init__(self, fail: dict[str, int] | None = None):
+        self.calls: list[list[str]] = []
+        self.fail = fail or {}
+
+    def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(args))
+        return subprocess.CompletedProcess(args, self.fail.get(args[0], 0), "", "")
+
+
+@pytest.fixture
+def installable(team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Linux, a claude, and the team's own tigerharness (a temporary
+    folder's on PATH would not do: a unit would outlive it)."""
+    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    claude = _claude(tmp_path)
+    th = team / ".venv" / "bin" / "tigerharness"
+    th.parent.mkdir(parents=True)
+    th.write_text("#!/bin/sh\n")
+    th.chmod(0o755)
+    units = tmp_path / "units"
+    return claude, units
+
+
+def _install(team: Path, installable, runner=None, **kwargs):
+    claude, units = installable
+    return worker.install(team, claude_bin=claude, unit_dir=units,
+                          runner=runner or Recorder(), linger_dir=units,
+                          user="nobody", **kwargs)
+
+
+def test_install_writes_enables_and_starts(team: Path, installable) -> None:
+    runner = Recorder()
+    result = _install(team, installable, runner)
+    assert result.ok and result.changed
+    unit = installable[1] / "claude-worker-shohoku.service"
+    assert rc.read_working_directory(unit) == team / ".worker"
+    assert (team / ".worker").is_dir()
+    assert runner.calls == [["daemon-reload"], ["enable", unit.name],
+                            ["start", unit.name]]
+    assert any("linger is off" in m for m in result.messages)
+    again = Recorder()
+    assert not _install(team, installable, again).changed
+    assert again.calls[-1] == ["start", unit.name]
+
+
+def test_install_restarts_a_changed_unit_unless_it_runs_inside(
+    team: Path, installable, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(team, installable)
+    unit = installable[1] / "claude-worker-shohoku.service"
+    unit.write_text(unit.read_text() + "# edited\n")
+    runner = Recorder()
+    assert _install(team, installable, runner).changed
+    assert runner.calls[-1] == ["restart", unit.name]
+    unit.write_text(unit.read_text() + "# edited\n")
+    monkeypatch.setenv(worker.INSIDE_ENV, unit.name)
+    runner = Recorder()
+    result = _install(team, installable, runner)
+    assert ["restart", unit.name] not in runner.calls
+    assert any("restart deferred" in m for m in result.messages)
+
+
+def test_install_refuses_a_second_server_for_the_folder(
+    team: Path, installable,
+) -> None:
+    units = installable[1]
+    units.mkdir()
+    (units / "my-own.service").write_text(
+        f"[Service]\nWorkingDirectory={team / '.worker'}\n")
+    result = _install(team, installable)
+    assert not result.ok
+    assert "already served by my-own.service: one folder has one server" in result.messages[-1]
+    assert not (units / "claude-worker-shohoku.service").exists()
+
+
+def test_install_refuses_a_unit_of_its_name_serving_another_folder(
+    team: Path, installable,
+) -> None:
+    units = installable[1]
+    units.mkdir()
+    (units / "claude-worker-shohoku.service").write_text(
+        "[Service]\nWorkingDirectory=/elsewhere/.worker\n")
+    result = _install(team, installable)
+    assert not result.ok and "two teams share a folder name" in result.messages[-1]
+
+
+@pytest.mark.parametrize("what, why", [
+    ("not-linux", "systemd user unit (Linux)"),
+    ("no-systemctl", "systemctl not found"),
+    ("no-team", "is not a team root"),
+    ("no-claude", "claude not found"),
+    ("no-tigerharness", "no tigerharness for the unit to run"),
+    ("folder-link", "cannot be made a folder of its own"),
+    ("bad-path", "could not write"),
+])
+def test_install_refuses_what_it_cannot_run(
+    team: Path, installable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    what: str, why: str,
+) -> None:
+    claude, units = installable
+    kwargs: dict = {}
+    if what == "not-linux":
+        monkeypatch.setattr(rc, "_is_linux", lambda: False)
+    elif what == "no-systemctl":
+        monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    elif what == "no-team":
+        (team / "configs" / "personas.yaml").unlink()
+    elif what == "no-claude":
+        monkeypatch.setattr(rc, "find_claude", lambda home=None: None)
+    elif what == "no-tigerharness":
+        shutil.rmtree(team / ".venv")
+    elif what == "folder-link":
+        (team / ".worker").symlink_to(tmp_path)
+    elif what == "bad-path":
+        kwargs["home"] = Path('/h"ome')
+    runner = None if what in ("no-systemctl", "not-linux") else Recorder()
+    result = worker.install(team, claude_bin=None if what == "no-claude" else claude,
+                            unit_dir=units, runner=runner, linger_dir=units,
+                            user="u", **kwargs)
+    assert not result.ok and why in result.messages[-1]
+
+
+def test_install_stops_at_a_failed_step(team: Path, installable) -> None:
+    runner = Recorder({"daemon-reload": 1})
+    assert not _install(team, installable, runner).ok
+    assert runner.calls == [["daemon-reload"]]
+    runner = Recorder({"start": 1})
+    assert not _install(team, installable, runner).ok
+
+
+def test_install_with_linger_on_says_nothing_of_it(
+    team: Path, installable,
+) -> None:
+    claude, units = installable
+    units.mkdir()
+    (units / "nobody").write_text("")
+    result = _install(team, installable)
+    assert result.ok and not any("linger is off" in m for m in result.messages)
+
+
+def test_install_takes_the_default_systemctl(
+    team: Path, installable, sandbox_systemd_user: list[list[str]],
+) -> None:
+    claude, units = installable
+    assert worker.install(team, claude_bin=claude, unit_dir=units).ok
+    assert ["enable", "claude-worker-shohoku.service"] in sandbox_systemd_user
+
+
+def test_remove_stops_disables_and_deletes(team: Path, installable) -> None:
+    _install(team, installable)
+    units = installable[1]
+    runner = Recorder()
+    result = worker.remove(team, unit_dir=units, runner=runner)
+    assert result.ok and result.changed
+    assert not (units / "claude-worker-shohoku.service").exists()
+    assert runner.calls == [["stop", "claude-worker-shohoku.service"],
+                            ["disable", "claude-worker-shohoku.service"],
+                            ["daemon-reload"]]
+    assert (team / ".worker").is_dir()
+    again = worker.remove(team, unit_dir=units, runner=Recorder())
+    assert again.ok and "no worker server serves" in again.messages[0]
+
+
+def test_remove_keeps_a_unit_that_did_not_stop(team: Path, installable) -> None:
+    _install(team, installable)
+    units = installable[1]
+    result = worker.remove(team, unit_dir=units, runner=Recorder({"stop": 1}))
+    assert (units / "claude-worker-shohoku.service").exists()
+    assert any(m.startswith("kept ") for m in result.messages)
+
+
+def test_remove_refuses_inside_by_marker_or_control_group(
+    team: Path, installable, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tigerharness import units
+
+    _install(team, installable)
+    unit_dir = installable[1]
+    monkeypatch.setenv(worker.INSIDE_ENV, "claude-worker-shohoku.service")
+    result = worker.remove(team, unit_dir=unit_dir, runner=Recorder())
+    assert not result.ok and "runs under claude-worker-shohoku" in result.messages[-1]
+    monkeypatch.delenv(worker.INSIDE_ENV)
+    monkeypatch.setattr(units, "_own_cgroup", lambda: (
+        "0::/user.slice/user@1000.service/app.slice/"
+        "claude-worker-shohoku.service\n"))
+    runner = Recorder()
+    result = worker.remove(team, unit_dir=unit_dir, runner=runner)
+    assert not result.ok and runner.calls == []
+    assert (unit_dir / "claude-worker-shohoku.service").exists()
+
+
+def test_remove_takes_the_default_systemctl(
+    team: Path, sandbox_systemd_user: list[list[str]],
+) -> None:
+    assert worker.remove(team).ok
+
+
+def test_dismiss_refuses_inside_the_worker_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tigerharness import dismiss
+
+    home = tmp_path / "home"
+    teams = tmp_path / "teams"
+    team = _team(teams, "Shohoku")
+    unit_dir = rc.default_unit_dir(home)
+    unit_dir.mkdir(parents=True)
+    unit = unit_dir / "claude-worker-shohoku.service"
+    unit.write_text(f"[Service]\nWorkingDirectory={team / '.worker'}\n")
+    plan = dismiss.build_team_plan(team="Shohoku", teams_root=teams, home=home)
+    assert any(a.target == str(unit) for a in plan.service_actions)
+    assert any("worker server" in a.description for a in plan.service_actions)
+    monkeypatch.setenv(worker.INSIDE_ENV, unit.name)
+    with pytest.raises(ValueError, match="runs under claude-worker-shohoku"):
+        dismiss.build_team_plan(team="Shohoku", teams_root=teams, home=home)
+
+
+def test_nothing_installs_the_server_by_itself() -> None:
+    """Until the plan's T8 only a person runs ``worker install``: no
+    module but this one's own command calls it, and no other module
+    names the unit's prefix to write one."""
+    src = Path(worker.__file__).parent
+    for path in src.rglob("*.py"):
+        if path.name != "worker.py":
+            text = path.read_text()
+            assert "worker.install" not in text, path
+            assert "claude-worker" not in text, path
+    assert "worker" not in Path(init.__file__).read_text().replace(
+        "workers", "").replace("worker_", "")
+
+
+# -------------------------------------------------------------------- the CLI
+
+
+def test_show_prints_the_unit(
+    team: Path, installable, capsys: pytest.CaptureFixture[str],
+) -> None:
+    claude, _ = installable
+    assert cli_main(["worker", "show", "--team-dir", str(team),
+                     "--claude", str(claude)]) == 0
+    out, err = capsys.readouterr()
+    assert rc.stamp_matches(out) and "--no-chrome" in out
+    assert "would be saved as" in err
+
+
+def test_show_needs_claude_and_tigerharness(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(rc, "find_claude", lambda home=None: None)
+    assert worker.main(["show", "--team-dir", str(team)]) == 1
+    assert worker.main(["prepare", "--team-dir", str(team)]) == 1
+    assert "claude not found" in capsys.readouterr().err
+    assert worker.main(["show", "--team-dir", str(team),
+                        "--claude", str(_claude(tmp_path))]) == 1
+    assert "no tigerharness" in capsys.readouterr().err
+
+
+def test_install_and_remove_from_the_command_line(
+    team: Path, installable, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    claude, _ = installable
+    assert worker.main(["install", "--team-dir", str(team),
+                        "--claude", str(claude)]) == 0
+    assert "shohoku-worker and send: work" in capsys.readouterr().out
+    assert worker.main(["remove", "--team-dir", str(team)]) == 0
+    monkeypatch.setattr(rc, "_is_linux", lambda: False)
+    assert worker.main(["install", "--team-dir", str(team)]) == 1
+
+
+def test_prepare_from_the_command_line(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = []
+    monkeypatch.setattr(worker, "prepare",
+                        lambda team_dir, claude: seen.append((team_dir, claude)) or 0)
+    assert worker.main(["prepare", "--team-dir", str(team),
+                        "--claude", "/b/claude"]) == 0
+    assert seen == [(team, Path("/b/claude"))]
+
+
+def test_the_look_starts_in_the_worker_folder_by_its_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ``preexec_fn`` runs in the child, out of coverage's sight: here
+    it runs in this process, whose folder ``monkeypatch`` puts back."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "w").mkdir()
+    fd = os.open(tmp_path / "w", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        (tmp_path / "w").rename(tmp_path / "moved")
+        worker._in_folder(fd)()
+        assert Path.cwd() == tmp_path / "moved"
+    finally:
+        os.close(fd)

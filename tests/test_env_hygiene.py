@@ -318,6 +318,7 @@ NOT_A_SETTING = {
     ),
     "a unit tigerharness wrote sets it": (
         "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
+        "TIGERHARNESS_WORKER_UNIT",
     ),
     "the GitHub CLI's own: helper setup lets the sandbox read the folder "
     "it names": ("GH_CONFIG_DIR",),

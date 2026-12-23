@@ -740,6 +740,14 @@ def build_team_plan(
         # kill this very process before disable/remove ever ran, leaving
         # the unit enabled and back at the next boot.
         raise _runs_inside(inside, team)
+    # The team's worker server, owned the same way: its WorkingDirectory is
+    # this team's worker folder. Refused from inside it by its marker or by
+    # this process's control group (a marker can be unset).
+    from . import worker
+    worker_units = worker.owned_units(team_dir, unit_dir)
+    inside = worker._inside([u.name for u in worker_units])
+    if inside:
+        raise _runs_inside(inside, team)
     # The team's drive timer (ADR 0014), owned the same way: the service's
     # WorkingDirectory is this team root, and its timer goes with it.
     # Timer first, so it cannot start a drive while the service is removed.
@@ -762,7 +770,7 @@ def build_team_plan(
             f"cannot list the units in {unit_dir} ({exc}), so it cannot be "
             f"told which of them work in {team!r}."
         ) from None
-    known = {*rc_units, *drive_units,
+    known = {*rc_units, *drive_units, *worker_units,
              *bridge_units_of_root(teams_root, unit_dir)}
     ours = [u.path for u in found.units if u.here and u.path not in known]
     own = [p for p in ours if p.parent == unit_dir and not _is_alias(p)]
@@ -776,6 +784,7 @@ def build_team_plan(
     for unit_path, whose in (
         *((p, "made by the team") for p in own_triggers),
         *((p, "Remote Control server") for p in rc_units),
+        *((p, "worker server") for p in worker_units),
         *((p, "drive timer") for p in drive_units),
         *((p, "made by the team") for p in own_services),
     ):

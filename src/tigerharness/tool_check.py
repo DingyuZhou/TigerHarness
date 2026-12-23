@@ -226,7 +226,8 @@ def offers_no_tools(argv: list[str]) -> bool:
 
 def check(argv: list[str], env: Mapping[str, str], *,
           setup: Setup | None = None, deadline: float = DEADLINE_S,
-          total: float | None = None) -> Verdict:
+          total: float | None = None, deny: tuple[str, ...] = DRIVE_DENY,
+          reviewed: Mapping[str, str] = DRIVE_TOOLS) -> Verdict:
     """Whether, and on what command, the drive's guarded command *argv*
     (:func:`~tigerharness.guard_check.guarded_argv`) may start, as looked
     at by starting it as a probe (module docstring), once, or twice when
@@ -234,12 +235,15 @@ def check(argv: list[str], env: Mapping[str, str], *,
     with *total*, the second within what is left of that many, with the
     environment *env* the drive gets and *setup* as its ``preexec_fn``.
     Raises :class:`CannotStart` when the program cannot be started at
-    all; any other failure is a problem itself."""
+    all; any other failure is a problem itself. *deny* and *reviewed* are
+    the rules a tool offered is judged by (:func:`judge`): a drive's, or a
+    worker's, which denies more (:mod:`tigerharness.worker`)."""
     refused = _refused(argv)
     if refused:
         return Verdict(argv, [refused])
     begun = time.monotonic()
-    found, new, offered = _look_once(argv, env, setup, deadline)
+    rules = (deny, reviewed)
+    found, new, offered = _look_once(argv, env, setup, deadline, (), rules)
     off = () if found else turn_off(new)
     if not off:
         if new:
@@ -257,7 +261,7 @@ def check(argv: list[str], env: Mapping[str, str], *,
                                      "read")])
     if total is not None:
         deadline = min(deadline, max(total - (time.monotonic() - begun), 0.0))
-    found, new, again = _look_once(drive, env, setup, deadline, off)
+    found, new, again = _look_once(drive, env, setup, deadline, off, rules)
     if new:
         found.append(_unreviewed(new, "; it was offered once the others "
                                       "were turned off"))
@@ -292,7 +296,9 @@ def denying(argv: list[str], names: tuple[str, ...]) -> list[str]:
 
 
 def _look_once(argv: list[str], env: Mapping[str, str], setup: Setup | None,
-               deadline: float, off: tuple[str, ...] = ()
+               deadline: float, off: tuple[str, ...] = (),
+               rules: tuple[tuple[str, ...], Mapping[str, str]] = (
+                   DRIVE_DENY, DRIVE_TOOLS),
                ) -> tuple[list[Problem], list[str], list[str]]:
     """One look at *argv* (:func:`_look`): what stops the drive, the
     tools offered that nobody reviewed, apart, and every tool offered
@@ -303,7 +309,8 @@ def _look_once(argv: list[str], env: Mapping[str, str], setup: Setup | None,
         return [failed(f"no folder could be made for its marker "
                        f"({type(exc).__name__})")], [], []
     try:
-        return _look(argv, env, folder / "started", setup, deadline, off)
+        return _look(argv, env, folder / "started", setup, deadline, off,
+                     rules)
     except CannotStart:
         raise
     except Exception as exc:  # proves nothing, so no drive on its word
@@ -345,7 +352,9 @@ def probe_argv(argv: list[str], marker: Path) -> list[str]:
 
 
 def _look(argv: list[str], env: Mapping[str, str], marker: Path,
-          setup: Setup | None, deadline: float, off: tuple[str, ...]
+          setup: Setup | None, deadline: float, off: tuple[str, ...],
+          rules: tuple[tuple[str, ...], Mapping[str, str]] = (
+              DRIVE_DENY, DRIVE_TOOLS),
           ) -> tuple[list[Problem], list[str], list[str]]:
     try:
         words = probe_argv(argv, marker)
@@ -379,7 +388,7 @@ def _look(argv: list[str], env: Mapping[str, str], marker: Path,
                 return [failed(why)], [], []
     finally:
         signal.signal(signal.SIGCHLD, chld)
-    found, new = judge(init, started, off)
+    found, new = judge(init, started, off, *rules)
     tools = init.get("tools") if isinstance(init, dict) else None
     offered = tools if isinstance(tools, list) else []
     return found, new, [t for t in offered if isinstance(t, str)]
@@ -570,12 +579,16 @@ def _is_file(path: Path) -> bool:
         return False
 
 
-def judge(init: dict | None, started: bool, off: tuple[str, ...] = ()
+def judge(init: dict | None, started: bool, off: tuple[str, ...] = (),
+          deny: tuple[str, ...] = DRIVE_DENY,
+          reviewed: Mapping[str, str] = DRIVE_TOOLS,
           ) -> tuple[list[Problem], list[str]]:
     """What the start line *init* says is wrong, *started* telling whether
     the probe's start hook ran, *off* the tools the command was to turn
     off (module docstring); and apart, the tools offered that nobody has
-    reviewed (:func:`check` decides what they mean)."""
+    reviewed (:func:`check` decides what they mean). A tool *deny* names
+    (:func:`denies`) offered is a problem; one neither it nor *reviewed*
+    names is not reviewed."""
     tools = init.get("tools") if isinstance(init, dict) else None
     if not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
         return [failed("claude's start line has no list of tool names")], []
@@ -586,7 +599,7 @@ def judge(init: dict | None, started: bool, off: tuple[str, ...] = ()
             "start hook did not run), so its guard and its denied tools would "
             "be missing too", REPAIR))
     tools = list(dict.fromkeys(tools))
-    denied = [t for t in tools if denies(t)]
+    denied = [t for t in tools if denies(t, deny)]
     if denied:
         found.append(Problem(
             "tools-denied", f"a drive would be offered {_said(denied)}, which "
@@ -603,8 +616,8 @@ def judge(init: dict | None, started: bool, off: tuple[str, ...] = ()
             "tools-missing", f"a drive would not be offered "
             f"{', '.join(missing)}, which the drives need (Claude Code may "
             f"have renamed it or dropped it)", GONE))
-    unreviewed = [t for t in tools if t not in DRIVE_TOOLS and not denies(t)
-                  and t not in off]
+    unreviewed = [t for t in tools if t not in reviewed
+                  and not denies(t, deny) and t not in off]
     if found or unreviewed:
         log.warning("tool check: offered %s, denied %s, not reviewed %s, "
                     "still offered %s, missing %s", len(tools),
@@ -622,11 +635,11 @@ def _unreviewed(names: list[str], why: str) -> Problem:
         f"or by a switch on Anthropic's side){why}", REVIEW)
 
 
-def denies(tool: str) -> bool:
-    """Whether :data:`~tigerharness.guard_check.DRIVE_DENY` names *tool*:
-    exactly, or by a prefix ending in ``*``."""
+def denies(tool: str, deny: tuple[str, ...] = DRIVE_DENY) -> bool:
+    """Whether *deny* (:data:`~tigerharness.guard_check.DRIVE_DENY` unless
+    given) names *tool*: exactly, or by a prefix ending in ``*``."""
     return any(tool.startswith(rule[:-1]) if rule.endswith("*") else tool == rule
-               for rule in DRIVE_DENY)
+               for rule in deny)
 
 
 def _plain(name: str) -> bool:
