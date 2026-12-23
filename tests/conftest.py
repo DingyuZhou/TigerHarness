@@ -319,6 +319,26 @@ def scrub_env(
         monkeypatch.delenv(var)
 
 
+@pytest.fixture
+def registry(tmp_path_factory: pytest.TempPathFactory,
+             monkeypatch: pytest.MonkeyPatch):
+    """A registry of shipped versions of the test's own, in place of the
+    package's (:mod:`tigerharness.shipped`): ``registry(area, *hashes)``
+    registers each hash; no other version of anything is registered."""
+    from tigerharness import shipped
+
+    root = tmp_path_factory.mktemp("shipped")
+    monkeypatch.setattr(shipped, "ROOT", root)
+
+    def register(area: str, *hashes: str) -> None:
+        folder = root / area
+        folder.mkdir(parents=True, exist_ok=True)
+        for sha in hashes:
+            (folder / sha).write_text(sha + "\n", encoding="utf-8")
+
+    return register
+
+
 @pytest.fixture(autouse=True)
 def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: scrub every ``*_ENV_VARS`` family before every test (a

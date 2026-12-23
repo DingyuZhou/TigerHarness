@@ -1,0 +1,4 @@
+d88cb0860201785fc3aedc9daec7d01c935d3cbabf975968de88e35255d965bb
+# 2026-07-22 (idle-maintenance): ayako: pre idle-maintenance-tail ship
+# -- before the step-6 callout + tail section (compact-idle + memory
+# sweep when the queue drains).

@@ -1,0 +1,4 @@
+13e4192d65d15c6ba9bc475a01cb5a96870e53141a2baf0b1d30a395f5501b87
+# 2026-06-17 (b5-doc-draft): anzai: tiger-memory CLI verb list -> live set
+# (init/rebuild/pin/state/plan/ingest-extraction/ingest-staged/sweep-*);
+# dropped search/drill/tree/raw/bootstrap/resummarize/ingest-summary.

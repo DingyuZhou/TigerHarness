@@ -1,0 +1,2 @@
+6ab89079d113af958d23453555e9b4127e4ec540d1ba45edb2318293334874d9
+# 2026-12-11 (982b33a): mitsui: guard reads a branch named on a tag line as a branch, refuses -c mirror

@@ -1,0 +1,4 @@
+6818e4e7c349bf4b2ce32bb1041df4c10b6170512a76387a566eaca912aaf3da
+# 2026-07-23 (topic-store revamp, ADR 0007): anzai: pre topic-store
+# ship -- the last 4-store-era bundle (@@DIARY@@ contract, in-sweep
+# meditation) before topics + staged compaction replaced them.

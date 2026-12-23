@@ -116,7 +116,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import billing
+from . import billing, shipped
 from .init import (
     BOARD_WATCH_HOOK,
     GUARDED_TOOLS,
@@ -126,8 +126,6 @@ from .init import (
     OLD_HOOK_COMMANDS,
     READ_TOOLS,
     STOP_CHECK_HOOK,
-    _CURRENT_HARD_LIMITS_HASH,
-    _PRIOR_HARD_LIMITS_HASHES,
     hook_objects,
 )
 
@@ -670,9 +668,9 @@ def _hook_problem(team_dir: Path) -> Problem | None:
         return Problem("hook-unreadable", f"{rel} cannot be read "
                        f"({type(exc).__name__})", replace)
     source = Path(hard_limits.__file__).read_bytes()
-    shipped = {_CURRENT_HARD_LIMITS_HASH, *_PRIOR_HARD_LIMITS_HASHES,
-               hashlib.sha256(source).hexdigest()}
-    if sha in shipped:
+    versions = {*shipped.known(shipped.HARD_LIMITS),
+                hashlib.sha256(source).hexdigest()}
+    if sha in versions:
         return None
     return Problem("hook-edited", f"{rel} is not a shipped copy (it was "
                    f"edited)", f"see what changed in it, then {replace}")

@@ -22,6 +22,7 @@ from tests.hookrun import SMALL_KIB, Run, run_hook
 from tigerharness import guard_check
 from tigerharness import hard_limits as hl
 from tigerharness import init as init_mod
+from tigerharness import shipped
 from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY, hard_limits_registered,
@@ -1908,21 +1909,6 @@ def test_registered(tmp_path: Path) -> None:
     assert hard_limits_registered(tmp_path)
 
 
-def test_current_hash_is_rolled() -> None:
-    """Change hard_limits.py and this fails until you append the old hash
-    to _PRIOR_HARD_LIMITS_HASHES and roll _CURRENT_HARD_LIMITS_HASH, so
-    teams holding the old copy keep getting fixes."""
-    source = Path(hl.__file__).read_text(encoding="utf-8")
-    current = init_mod._sha256_text(source)
-    assert current == init_mod._CURRENT_HARD_LIMITS_HASH, (
-        "hard_limits.py changed: add the previous _CURRENT_HARD_LIMITS_HASH "
-        "to _PRIOR_HARD_LIMITS_HASHES and set _CURRENT_HARD_LIMITS_HASH to "
-        f"{current}"
-    )
-    assert current not in init_mod._PRIOR_HARD_LIMITS_HASHES
-    assert all(len(h) == 64 for h in init_mod._PRIOR_HARD_LIMITS_HASHES)
-
-
 # Finding 6: an unedited earlier guard is replaced; a hand-edited one stays.
 @pytest.mark.parametrize("on_disk, status, replaced", [
     (None, "created", True),
@@ -1931,11 +1917,10 @@ def test_current_hash_is_rolled() -> None:
     ("current", "current", True),
 ])
 def test_install_refreshes_only_unedited_guards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, registry,
     on_disk: str | None, status: str, replaced: bool,
 ) -> None:
-    monkeypatch.setattr(init_mod, "_PRIOR_HARD_LIMITS_HASHES",
-                        {init_mod._sha256_text("old guard\n")})
+    registry(shipped.HARD_LIMITS, init_mod._sha256_text("old guard\n"))
     source = Path(hl.__file__).read_text(encoding="utf-8")
     target = tmp_path / HARD_LIMITS_HOOK
     if on_disk is not None:
@@ -2423,11 +2408,10 @@ def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
 
 def test_refresh_replaces_an_earlier_ship(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+    registry,
 ) -> None:
     team = _new_team(tmp_path)
-    monkeypatch.setattr(init_mod, "_PRIOR_HARD_LIMITS_HASHES",
-                        {init_mod._sha256_text("old guard\n")})
+    registry(shipped.HARD_LIMITS, init_mod._sha256_text("old guard\n"))
     (team / HARD_LIMITS_HOOK).write_text("old guard\n")
     out = _refresh(tmp_path, capsys)
     assert "Refreshed the unmodified hard-limits guard" in out

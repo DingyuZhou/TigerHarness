@@ -15,7 +15,7 @@ import pytest
 from tests.hookrun import SMALL_KIB, Run, run_hook
 from tests.journal.test_cli import _seed
 from tests.test_board_watch import _new_team, _refresh, _settings
-from tigerharness import drive_timer, init as init_mod, usage_guard
+from tigerharness import drive_timer, init as init_mod, shipped, usage_guard
 from tigerharness import stop_check as sc
 from tigerharness.init import STOP_CHECK_HOOK, STOP_CHECK_HOOK_ENTRY
 from tigerharness.journal import final_check
@@ -242,21 +242,6 @@ def test_hook_entry() -> None:
     assert hook["command"].endswith("|| true")
 
 
-def test_current_hash_is_rolled() -> None:
-    """Change stop_check.py and this fails until you append the old hash
-    to _PRIOR_STOP_CHECK_HASHES and roll _CURRENT_STOP_CHECK_HASH, so
-    teams holding the old copy keep getting fixes."""
-    current = init_mod._sha256_text(
-        Path(sc.__file__).read_text(encoding="utf-8"))
-    assert current == init_mod._CURRENT_STOP_CHECK_HASH, (
-        "stop_check.py changed: add the previous _CURRENT_STOP_CHECK_HASH "
-        "to _PRIOR_STOP_CHECK_HASHES and set _CURRENT_STOP_CHECK_HASH to "
-        f"{current}"
-    )
-    assert current not in init_mod._PRIOR_STOP_CHECK_HASHES
-    assert all(len(h) == 64 for h in init_mod._PRIOR_STOP_CHECK_HASHES)
-
-
 def test_new_team_gets_it(tmp_path: Path) -> None:
     team = _new_team(tmp_path)
     assert (team / STOP_CHECK_HOOK).is_file()
@@ -291,11 +276,10 @@ def test_refresh_adds_it_to_an_existing_team(
 
 def test_refresh_replaces_an_earlier_ship(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+    registry,
 ) -> None:
     team = _new_team(tmp_path)
-    monkeypatch.setattr(init_mod, "_PRIOR_STOP_CHECK_HASHES",
-                        {init_mod._sha256_text("old check\n")})
+    registry(shipped.STOP_CHECK, init_mod._sha256_text("old check\n"))
     (team / STOP_CHECK_HOOK).write_text("old check\n")
     out = _refresh(tmp_path, capsys)
     assert "Refreshed the unmodified stop check" in out

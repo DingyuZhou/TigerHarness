@@ -1,0 +1,2 @@
+4b20e0d5c0c74e15bf91ca598cf9035c310ac4248cb525543647b60acd4c63d2
+# 2026-12-21 (cfd793f): fix: the guard reads $'' quoting in the name as nothing too

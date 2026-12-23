@@ -1,0 +1,4 @@
+f707245adf11b3831cbc87275b25680ba542bb67c24d18ae1805387822b4528a
+# 2026-12-08 (cb92c92, phase 4 C5): the last render with the
+# kind=workflow compile / graph-walk / step-append sub-protocols,
+# before C6 removed the workflow compiler.

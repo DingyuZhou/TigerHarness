@@ -1,0 +1,5 @@
+9ea39fcc6dce4d3255033f4e928dc2123257eaae7a28b616a32646573cbe1b78
+# 2026-08-03 (slack-bootstrap sweep): miyagi: pre split-gate ship --
+# plain team-floor gate (no --own-persona/--exclude-session, no
+# scope/own JSON keys, no Slack-bootstrap notify-first flow) and
+# billing-framed executor rationale.

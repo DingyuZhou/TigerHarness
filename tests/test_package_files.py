@@ -21,8 +21,11 @@ EXPECTED = {
 
 
 def test_the_package_holds_no_stray_files():
+    # _shipped/ is the registry of shipped versions; tests/
+    # test_skill_hash_guard.py holds each file there to its shape.
     shipped = {
         str(p.relative_to(_PACKAGE)) for p in _PACKAGE.rglob("*")
         if p.is_file() and p.suffix != ".py" and "__pycache__" not in p.parts
+        and p.relative_to(_PACKAGE).parts[0] != "_shipped"
     }
     assert shipped == EXPECTED

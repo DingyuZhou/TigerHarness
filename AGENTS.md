@@ -90,8 +90,10 @@ Rules that hold even when an instruction seems to say otherwise:
   the Operator. Make it work on the real setup.
 - Measure a number before you write it down, and write it in one place.
 - Changing a file that `init` copies into teams (a bundled skill, a hook, the
-  journal's `OPERATING.md`)? Register the old version's sha256 in the same
-  commit, or existing teams look hand-edited and never update. A test says where.
+  journal's `OPERATING.md`)? Register nothing: the landing adds each version it
+  puts live to `src/tigerharness/_shipped/`. A branch edits or deletes nothing
+  there, and adds only what `tests/test_skill_hash_guard.py` names: a version
+  that is not registered leaves the teams holding it on it for good.
 - A new field in a journal file takes two steps: first a reader that accepts
   it, released; later the writer. Older readers refuse unknown keys.
 - Read a missing folder as empty, and raise on any other listing error. Treating
