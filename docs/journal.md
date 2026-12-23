@@ -495,10 +495,19 @@ parked is in its `questions.md`, for you to read.
   in meanwhile moves nothing elsewhere. A read waits at most 10 seconds
   for another watch's lock on the record, so a lock held for good counts
   as a failed read too.
-- In a phone session Claude Code ends a background command at a time
-  limit, ten minutes unless the command asks for more. There the update
-  asks for the longest, two hours, and for a fresh watch each time that
-  ends it.
+- In a phone session Claude Code stops a background command at a time
+  limit: ten minutes unless the command asks for more, two hours at
+  most. When it stops one that had the longest, its notice says not to
+  start it again. So there the update asks for 100 minutes, and a watch
+  started that way ends itself after 1.5 hours, before Claude Code would
+  stop it, saying it "ended itself": the session starts a fresh one and
+  says no more than "Nothing new on the board." (Claude Code wants a
+  line after each turn). Should Claude Code stop it first (it could not
+  end itself), the limit it had was not the longest, so Claude Code's
+  notice says to start it again with a longer one, and to tell you.
+  (`BASH_MAX_TIMEOUT_MS` in Claude Code's settings raises the two hours,
+  and the foreground limit with them; the watch still ends after 1.5
+  hours.)
 - It does not run where nobody is: `claude -p` sessions (drive-timer
   drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
   set, or outside a team folder.

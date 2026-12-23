@@ -44,7 +44,19 @@ Control session (the phone; its process runs with ``--sdk-url``). It
 exits quietly in ``claude -p`` runs (drive-timer drives, ``tigerharness
 ask``), when ``TIGERHARNESS_DRIVE_UNIT`` is set (a drive), when
 ``TIGERHARNESS_BOARD_WATCH`` is ``0`` (the off switch; a settings
-``env`` block reaches hooks), or outside a team folder. It stops when
+``env`` block reaches hooks), or outside a team folder.
+
+A phone session runs a background command for two hours at most, and
+Claude Code's notice when it stops one says not to start a command again
+that already had the longest time limit: a session that obeyed it left
+the board unwatched (2026-12-15). So a watch started there as a
+background command ends itself after :data:`REMOTE_RUN_S` (1.5 hours,
+the Operator's number), before Claude Code would stop it, and its
+message says that this end means "start it again, nothing to tell". It
+asks for a time limit below the longest (:data:`REMOTE_TIMEOUT_MS`): if
+Claude Code ever stops it first, its notice then says to start it again
+with a longer one. A watch the hook started keeps the hook's own limit.
+It stops when
 its session's process (``CLAUDE_PID``) is gone, so a session that died
 leaves no watch behind to swallow the next report. A task closed with
 ``journal abort`` is not reported: a person closed it. Nor does a watch
@@ -133,8 +145,21 @@ PROJECT_ENV = "CLAUDE_PROJECT_DIR"
 REMOTE_FLAG = "--sdk-url"
 #: Claude Code ends a background command in a ``claude --print`` session,
 #: so in a phone session, at a time limit: ten minutes unless the command
-#: asks for more, and never more than this (Bash's ``timeout``, in ms).
+#: asks for more, and never more than this (Bash's ``timeout``, in ms;
+#: Claude Code 2.1.346 cut a request for more to "2h", measured
+#: 2026-12-21).
 REMOTE_LIMIT_MS = 7_200_000
+#: The time limit a phone session's watch asks for, below the longest:
+#: should Claude Code stop the watch anyway (it could not end itself), its
+#: notice then says to start it again with a longer limit. At the longest
+#: it says not to start it again, and a session obeyed that over the
+#: watch's own words (2026-12-15; so did three of four fresh readers told
+#: to restart it anyway, 2026-12-21).
+REMOTE_TIMEOUT_MS = 6_000_000
+#: How long a watch started as a background command in a phone session
+#: runs before it ends itself: well before :data:`REMOTE_TIMEOUT_MS`, so
+#: Claude Code does not stop it.
+REMOTE_RUN_S = 5400
 
 #: The trays a finished task can sit in, and the states that count as
 #: finished. ``done`` tasks stay in ``active/`` until a sweep moves them.
@@ -719,21 +744,41 @@ def rearm_command(script: Path, team: Path) -> str:
             f"--team-dir {shlex.quote(str(team))}")
 
 
+def _hours(seconds: float) -> str:
+    """*seconds* in hours, as a message says it: "1.5", "2", "23"."""
+    hours = seconds / 3600
+    return f"{hours:g}" if (2 * hours).is_integer() else str(int(hours))
+
+
+#: How a phone session's watch says it ended itself on time: the words the
+#: message that started it tells the session to look for.
+ENDED_ITSELF = "ended itself"
+#: All a phone session says when its watch ended itself. Claude Code wants
+#: words after a turn that had none ("Your previous response had no
+#: visible output..."), measured 2026-12-21; left to choose, a session
+#: told the Operator it had restarted the watch.
+NOTHING_NEW = "Nothing new on the board."
+
+
 def _command_lines(script: Path, team: Path, remote: bool) -> list[str]:
     """The end of a sentence that asks for a background command, then the
-    command. In a phone session (*remote*) it asks for the longest time
-    limit, and a fresh start when that ends the watch; nowhere else is
-    there a limit, and asking for one would set one."""
+    command. In a phone session (*remote*) it asks for a time limit
+    (:data:`REMOTE_TIMEOUT_MS`), and for a fresh start each time the watch
+    ends itself before it; nowhere else is there a limit, and asking for
+    one would set one."""
     how = "in Claude Code, Bash with run_in_background"
     if remote:
-        how += f" and timeout {REMOTE_LIMIT_MS}, the longest there is"
+        how += f" and timeout {REMOTE_TIMEOUT_MS}"
     lines = [f"({how}):", f"   {rearm_command(script, team)}"]
     if remote:
         lines.append(
-            f"This is a phone session, which ends a background command at "
-            f"its time limit, here {REMOTE_LIMIT_MS // 3_600_000} hours. "
-            f"Each time that ends this one, start it again the same way; "
-            f"don't tell the Operator.")
+            f"This is a phone session: Claude Code stops a background "
+            f"command at its time limit, so this watch ends itself after "
+            f"{_hours(REMOTE_RUN_S)} hours, before the "
+            f"{REMOTE_TIMEOUT_MS // 60_000} minutes asked for here, saying "
+            f"\"{ENDED_ITSELF}\". Each time it does, start it again the same "
+            f"way and tell the Operator nothing. If Claude Code stops it "
+            f"before that, do as its notice says.")
     return lines
 
 
@@ -960,9 +1005,24 @@ def still_watching(team: Path, script: Path, *, remote: bool = False) -> str:
     ])
 
 
+def phone_watch_ends(team: Path, script: Path) -> str:
+    """What a phone session's background watch says as it ends itself,
+    :data:`REMOTE_RUN_S` after it started, with nothing to report."""
+    return "\n".join([
+        f"{NOT_AN_ERROR} The board watch for team {team.name} {ENDED_ITSELF}, "
+        f"as planned: nothing finished in its {_hours(REMOTE_RUN_S)} hours, "
+        f"and in a phone session it ends then, before Claude Code's time "
+        f"limit for a background command would stop it. This end means: start it again, nothing "
+        f"to tell. If a reply is wanted all the same (Claude Code asks for "
+        f"one after a turn with no words), write only: {NOTHING_NEW}",
+        *_rearm_lines(script, team, remote=True),
+    ])
+
+
 def already_watching(team: Path, *, remote: bool = False) -> str:
     """What a second watch of one session says as it ends."""
-    limit = " or a time limit ends the first," if remote else ""
+    limit = (f" or the first ends (a background watch here ends itself "
+             f"every {_hours(REMOTE_RUN_S)} hours),") if remote else ""
     return (f"{NOT_AN_ERROR} This session is already watching the board of "
             f"team {team.name}: its first watch still runs, so this second "
             f"one ended. Nothing to do: start another only when a new "
@@ -1148,14 +1208,20 @@ def watch(
     """Wait for finished tasks and print one message. See the module
     docstring for the exit codes. *run_for* bounds the wait (the hook's
     time limit), measured on *ticks* so a wall-clock step cannot stretch
-    it; None waits until something finishes. The watch ends quietly once
-    *proc*, its session, is gone, or when SIGTERM says it is closing; on
-    the way out it records what the session finished itself
+    it; None waits until something finishes, except in a phone session,
+    where it waits :data:`REMOTE_RUN_S` at most. The watch ends quietly
+    once *proc*, its session, is gone, or when SIGTERM says it is
+    closing; on the way out it records what the session finished itself
     (:func:`record_own`)."""
     out = sys.stdout if out is None else out
     journal = team / "journal"
     script = script or Path(__file__).resolve()
     remote = is_remote(proc)
+    # A background command in a phone session: it ends itself before
+    # Claude Code's limit would stop it.
+    phone_limit = remote and run_for is None
+    if phone_limit:
+        run_for = REMOTE_RUN_S
     need_lock = bool(session)
     held = None
     failures = 0
@@ -1213,8 +1279,9 @@ def watch(
                                                       remote=remote))
                                 return WAKE
                     if run_for is not None and ticks() - start >= run_for:
-                        _deliver(out, still_watching(team, script,
-                                                     remote=remote))
+                        _deliver(out, phone_watch_ends(team, script)
+                                 if phone_limit else
+                                 still_watching(team, script, remote=remote))
                         return WAKE
                     sleep(POLL_SECONDS)
         except SessionClosing as exc:
