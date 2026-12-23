@@ -346,6 +346,29 @@ def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     scrub_env(monkeypatch)
 
 
+#: How argparse lays out help and usage depends on the shell that runs the
+#: suite: it wraps at ``COLUMNS``, and from Python 3.14 it colors them when
+#: ``FORCE_COLOR`` or ``PYTHON_COLORS=1`` asks. A test that reads help text
+#: then fails with nothing broken: measured 2026-12-22, ``COLUMNS=116`` or
+#: ``173`` split ``--five-hour`` in the drive-timer help, and ``FORCE_COLOR=1``
+#: on 3.15 colored notify's usage line. So every test sees what CI sees:
+#: 80 columns and no color. ``PYTHON_COLORS=0`` beats every other color
+#: setting in Python, but Python started with ``-I`` or ``-E`` (the hooks)
+#: skips it, so ``NO_COLOR`` too, which such a child still reads. A test
+#: about width or color sets its own. (Named so ``test_env_hygiene`` does
+#: not take it for a scrub family.)
+PLAIN_HELP_ENV = {"COLUMNS": "80", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+
+
+@pytest.fixture(autouse=True)
+def plain_help_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: help text is 80 columns wide and has no color, whatever the
+    caller's terminal settings (:data:`PLAIN_HELP_ENV`)."""
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    for name, value in PLAIN_HELP_ENV.items():
+        monkeypatch.setenv(name, value)
+
+
 #: Scrubbed, then set again by :func:`sandbox_state_home` to a temp folder.
 #: (Named so ``test_env_hygiene`` does not take it for a scrub family.)
 SANDBOXED_ENV_NAMES = ("XDG_STATE_HOME",)
