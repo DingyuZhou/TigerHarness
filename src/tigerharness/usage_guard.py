@@ -508,15 +508,15 @@ def usage_file() -> Path:
             / "plan-usage.json")
 
 
-def last() -> Reading:
-    """The reading on file; an empty one when there is none or it cannot
-    be read. Every team's drives can write the file, so only what
-    :func:`read` itself could have written is kept (:func:`_kept`): times
-    that are numbers, and why it failed only as :func:`_printable` makes
-    it. A record with a time that is not a number (``1e400`` reads as
-    infinity) counts as none."""
+def last(path: Path | None = None) -> Reading:
+    """The reading on file (at *path*, else :func:`usage_file`); an empty
+    one when there is none or it cannot be read. Every team's drives can
+    write the file, so only what :func:`read` itself could have written
+    is kept (:func:`_kept`): times that are numbers, and why it failed
+    only as :func:`_printable` makes it. A record with a time that is not
+    a number (``1e400`` reads as infinity) counts as none."""
     try:
-        data = _json_object(_read_small(usage_file(), STATE_FILE_MAX))
+        data = _json_object(_read_small(path or usage_file(), STATE_FILE_MAX))
         times = (float(data["tried_at"]), float(data["read_at"]),
                  # Not in a record an earlier version left.
                  float(data.get("failing_since", 0)))

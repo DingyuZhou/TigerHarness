@@ -27,7 +27,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tigerharness.helpers import github, helper, hours, sandbox
+from tigerharness import usage_guard
+from tigerharness.helpers import github, helper, hours, sandbox, usage
 from tigerharness.helpers.github import (
     HERE_HEAD, ORDER_END, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD,
     Config, GitHub,
@@ -58,6 +59,18 @@ def no_settings_of_this_computer(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "MANAGED_PLISTS", ())
     monkeypatch.setattr(sandbox, "user_settings",
                         lambda: tmp_path / "no-user-settings.json")
+
+
+#: The real check: :func:`below_its_lines` stands in for it.
+REAL_HOLD = usage.hold
+
+
+@pytest.fixture(autouse=True)
+def below_its_lines(monkeypatch):
+    """The helper's plan is used below its lines, as read a minute ago.
+    :class:`TestUsageLines` puts the real check back, with readings of
+    its own."""
+    monkeypatch.setattr(usage, "hold", lambda cfg, now: None)
 
 
 @pytest.fixture
@@ -212,7 +225,7 @@ def wait(fake, cfg, tmp_path, clock, *, alive=lambda: True, minutes=None):
     c = ctx(fake, cfg)
     code = helper.wait(c, tmp_path / "helper.lock", alive=alive,
                        minutes=minutes, clock=clock, sleep=clock.sleep,
-                       now=clock.wall)
+                       now=clock.wall, epoch=lambda: clock.wall().timestamp())
     return code, c.out.getvalue()
 
 
@@ -1284,7 +1297,7 @@ class TestContinue:
         lease["at"] -= 61
         path.write_text(json.dumps(lease))
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
-        assert code == helper.WAKE and "Started." in out
+        assert code == helper.WAKE and "issue #4 holds a work order" in out
         assert "it took or checked the order more than 6 hours ago" in out
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and out.startswith("Continuing: issue #4.")
@@ -1315,7 +1328,7 @@ class TestContinue:
         renewed = json.loads(path.read_text())
         assert renewed.pop("at") >= int(time.time()) - 5
         old.pop("at")
-        assert renewed == old
+        assert renewed == {**old, "paused": False}
         assert "still works on it" in run(fake, cfg_path, "take", "4")[1]
         # The same session started again (`claude --continue`: its id,
         # another process), its old process gone: the lease names the new.
@@ -3654,7 +3667,10 @@ class TestSandbox:
                 "filesystem": {
                     "denyRead": ["~/", "/home"],
                     "allowRead": [str(p) for p in [
-                        clone, trust.parent, gh, home / ".gitconfig",
+                        clone, trust.parent, gh,
+                        # The plan usage `helper start` keeps read.
+                        home / ".local/state/tigerharness",
+                        home / ".gitconfig",
                         home / ".config/git/config",
                         home / ".config/git/ignore",
                         home / ".config/git/attributes",
@@ -3697,7 +3713,8 @@ class TestSandbox:
                     ".bash_aliases",
                     ".config/environment.d/**", ".local/lib/**",
                     "Library/Python/**")),
-                *(f"Edit(/{path}/**)" for path in installs)],
+                *(f"Edit(/{path}/**)" for path in installs),
+                f"Edit(/{home}/.local/state/tigerharness/**)"],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
     def test_the_settings_in_full(self, tmp_path):
@@ -4216,3 +4233,477 @@ class TestSandbox:
         with pytest.raises(github.SetupError, match="cannot be read"):
             helper.clone_root(lambda cmd, **kw: subprocess.CompletedProcess(
                 cmd, 0, f"{broken}\n".encode(), b""))
+
+
+# ------------------------------------------------------- the usage lines
+
+#: A reset time far ahead, and one an hour ahead of a reading's time.
+LATER = 4102444800.0  # 2100-01-01 UTC
+
+
+def reading(at: float, five_hour=10, weekly=20, *, resets=(LATER, LATER),
+            error="", path=None) -> Path:
+    """A reading on file, as :func:`usage_guard.read` writes it, made at
+    *at* (epoch seconds), where ``helper start``'s reader keeps it."""
+    limits = tuple(usage_guard.Limit(name, percent, when) for name, percent,
+                   when in (("5-hour", five_hour, resets[0]),
+                            ("weekly", weekly, resets[1]))
+                   if percent is not None)
+    record = usage_guard.Reading(tried_at=at, error=error, read_at=at,
+                                 limits=limits)
+    path = path or usage.reading_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**dataclasses.asdict(record), "limits": [
+        dataclasses.astuple(w) for w in limits]}))
+    return path
+
+
+class TestUsageLines:
+    """A helper takes no work order at or past its usage lines, or with no
+    reading of its own plan in the last hour; the reading is the team's
+    own (usage_guard), made by ``helper start`` beside the session."""
+
+    @pytest.fixture(autouse=True)
+    def real_check(self, monkeypatch):
+        monkeypatch.setattr(usage, "hold", REAL_HOLD)
+
+    # -------------------------------------------------- the trust file
+
+    def test_the_operators_lines_count_by_default(self, cfg, tmp_path):
+        assert dict(cfg.usage_lines) == {"5-hour": 50, "weekly": 60}
+        path = tmp_path / "helper.json"
+        write_config(path, cfg)
+        assert json.loads(path.read_text())["usage_lines"] == {
+            "5-hour": 50, "weekly": 60}
+        # A trust file from before the lines has none: the defaults.
+        data = json.loads(path.read_text())
+        del data["usage_lines"]
+        path.write_text(json.dumps(data))
+        assert load_config(path) == cfg
+        # One line alone keeps the other's default.
+        path.write_text(json.dumps({**data, "usage_lines": {"weekly": 70}}))
+        assert dict(load_config(path).usage_lines) == {"5-hour": 50,
+                                                       "weekly": 70}
+
+    @pytest.mark.parametrize("lines", [
+        [], {"monthly": 50}, {"5-hour": "50"}, {"5-hour": True},
+        {"weekly": 0}, {"weekly": 101}, {"weekly": 50.0}])
+    def test_lines_not_as_setup_writes_them_are_refused(self, cfg, tmp_path,
+                                                        lines):
+        path = tmp_path / "helper.json"
+        write_config(path, cfg)
+        data = json.loads(path.read_text())
+        path.write_text(json.dumps({**data, "usage_lines": lines}))
+        with pytest.raises(SetupError, match='"usage_lines"'):
+            load_config(path)
+
+    # -------------------------------------------------------- the hold
+
+    def test_below_its_lines_it_works(self, cfg):
+        now = time.time()
+        reading(now - 60, 49.9, 59)
+        assert usage.hold(cfg, now) is None
+
+    def test_at_a_line_it_is_held_until_that_limit_resets(self, cfg):
+        now = time.time()
+        reading(now - 60, 50, 20, resets=(now + 1800, LATER))
+        held = usage.hold(cfg, now)
+        assert held and not held.unread
+        assert [w.name for w in held.over] == ["5-hour"]
+        assert held.until == now + 1800
+        assert held.why() == "50% of its 5-hour limit, its line 50%"
+        # Once it resets, the old reading says nothing of it.
+        assert usage.hold(cfg, now + 1800) is None
+
+    def test_past_both_it_waits_for_the_later_reset(self, cfg):
+        now = time.time()
+        reading(now, 80, 60.5, resets=(now + 600, now + 86400))
+        held = usage.hold(cfg, now)
+        assert held.until == now + 86400
+        assert held.why() == ("80% of its 5-hour limit, its line 50%; 60.5% "
+                              "of its weekly limit, its line 60%")
+        at = time.strftime("%Y-%m-%d %H:%M UTC",
+                           time.gmtime(now + 86400 + 30))
+        assert held.roll_line() == f"paused at its usage line until {at}"
+        assert held.until_text() == f"until {at}"
+
+    def test_a_limit_with_no_reset_time_holds_until_it_reads_lower(self, cfg):
+        now = time.time()
+        reading(now, 10, 90, resets=(LATER, None))
+        held = usage.hold(cfg, now)
+        assert held.until is None
+        assert held.roll_line() == ("paused at its usage line until it is "
+                                    "below its line again")
+        reading(now + 60, 10, 30, resets=(LATER, None))
+        assert usage.hold(cfg, now + 60) is None
+
+    def test_its_own_lines_count(self, cfg):
+        now = time.time()
+        reading(now, 30, 40)
+        mine = dataclasses.replace(cfg, usage_lines=(("5-hour", 25),
+                                                     ("weekly", 90)))
+        assert [w.name for w in usage.hold(mine, now).over] == ["5-hour"]
+
+    @pytest.mark.parametrize("age", [None, usage_guard.TRUST_S, -120])
+    def test_no_reading_in_the_last_hour_is_a_pause(self, cfg, age):
+        """None at all, one an hour old, or one from the future."""
+        now = time.time()
+        if age is not None:
+            reading(now - age, 1, 1)
+        held = usage.hold(cfg, now)
+        assert held and held.unread
+        assert held.roll_line() == "paused: its plan usage cannot be read"
+        # An hour less a second still counts.
+        reading(now - usage_guard.TRUST_S + 1, 1, 1)
+        assert usage.hold(cfg, now) is None
+
+    def test_a_reading_that_cannot_be_read_is_a_pause(self, cfg):
+        now = time.time()
+        path = reading(now, 1, 1)
+        path.write_text("{")
+        assert usage.hold(cfg, now).unread
+        path.unlink()
+        path.symlink_to(reading(now, 1, 1, path=path.with_name("real.json")))
+        assert usage.hold(cfg, now).unread  # never through a link
+
+    def test_it_reads_this_logins_own_home_not_home(self, cfg, monkeypatch,
+                                                    tmp_path):
+        now = time.time()
+        monkeypatch.setenv("HOME", str(tmp_path / "planted"))
+        reading(now, 1, 1, path=tmp_path / "planted" / ".local" / "state"
+                / "tigerharness" / "plan-usage.json")
+        assert usage.hold(cfg, now).unread
+        assert usage.reading_path().is_relative_to(github.real_home())
+
+    def test_a_time_no_calendar_holds_is_not_shown(self):
+        assert usage._utc(1e300) == ""
+        held = usage.Hold((usage_guard.Limit("weekly", 70, 1e300),),
+                          (("weekly", 60),), 1e300)
+        assert held.until_text() == "until it is below its line again"
+
+    # ------------------------------------------- what the commands do
+
+    def test_wait_takes_no_order_at_its_line_and_says_until_when(
+            self, fake, cfg, tmp_path, monkeypatch):
+        """It asks GitHub for nothing but the roll call, reads the file
+        each minute, and looks again once the limit resets."""
+        fake.issue(4, OPERATOR[0], order())
+        fake.issue(50, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        clock = Clock()
+        start = clock.wall().timestamp()
+        reading(start, 55, 20, resets=(start + 1800, LATER))
+        looks = looking(monkeypatch, clock)
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        code = helper.wait(c, tmp_path / "helper.lock", alive=lambda: True,
+                           minutes=20, clock=clock, sleep=clock.sleep,
+                           now=clock.wall,
+                           epoch=lambda: clock.wall().timestamp())
+        out = c.out.getvalue()
+        assert code == helper.WAKE and looks == []
+        assert out.startswith("Paused at the usage line: 55% of its 5-hour "
+                              "limit, its line 50%. It takes no work order "
+                              "until ")
+        assert "Start the wait again, silently" in out
+        assert set(clock.slept) == {helper.NAP_S}
+        [line] = [b for b in fake.posted(50) if HERE_HEAD in b]
+        at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(start + 1830))
+        assert f"\npaused at its usage line until {at} · " in line
+        # Written once, not each minute.
+        assert len([x for x in fake.calls if x.startswith("POST")]) == 1
+        # The limit resets meanwhile: the next look offers the order (whose
+        # take puts "on #4" in the roll call).
+        c.out = io.StringIO()
+        code = helper.wait(c, tmp_path / "helper.lock", alive=lambda: True,
+                           minutes=30, clock=clock, sleep=clock.sleep,
+                           now=clock.wall,
+                           epoch=lambda: clock.wall().timestamp())
+        assert code == helper.WAKE
+        assert "#4 holds a work order" in c.out.getvalue()
+        assert looks == [start + 1800 - clock.start.timestamp()]
+
+    def test_a_new_reading_below_the_line_ends_the_pause(
+            self, fake, cfg, tmp_path, monkeypatch):
+        fake.issue(4, OPERATOR[0], order())
+        clock = Clock()
+        start = clock.wall().timestamp()
+        reading(start, 10, 70)
+
+        def read_again(clock):
+            if clock.now >= 300:
+                reading(clock.wall().timestamp(), 10, 40)
+        clock.then = read_again
+        looks = looking(monkeypatch, clock)
+        code, out = wait(fake, cfg, tmp_path, clock)
+        assert code == helper.WAKE and "issue #4 holds a work order" in out
+        assert looks == [300.0]
+
+    def test_wait_with_no_reading_asks_for_the_operator(self, fake, cfg,
+                                                        tmp_path):
+        fake.issue(4, OPERATOR[0], order())
+        code, out = wait(fake, cfg, tmp_path, Clock(), minutes=5)
+        assert code == helper.WAKE
+        assert out.startswith("Paused: this helper's plan usage cannot be "
+                              "read: no reading of it was made in the last "
+                              "hour, so it takes no work order. Tell the "
+                              "Operator in a line, once in this session: ")
+        assert "`tigerharness helper start`" in out
+        assert "#4" not in out
+
+    def test_outside_its_hours_the_lines_are_not_read(self, fake, cfg,
+                                                      tmp_path, monkeypatch):
+        """Nothing is taken there anyway: it says it did not look."""
+        calls = []
+        monkeypatch.setattr(usage, "hold",
+                            lambda *a: calls.append(a) or usage.Hold())
+        cfg = dataclasses.replace(cfg, hours=("03:00-05:00",))
+        code, out = wait(fake, cfg, tmp_path, Clock(), minutes=10)
+        assert code == helper.WAKE and calls == []
+        assert "Paused" not in out
+
+    def test_take_at_its_line_takes_nothing(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order())
+        reading(time.time(), 10, 60)
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.PAUSED == 4
+        assert out == ("Paused: it is at its usage line (60% of its weekly "
+                       "limit, its line 60%). Nothing was taken. Start the "
+                       "wait again without skipping issue #4: it offers the "
+                       "order again once the helper is below its lines.\n")
+        assert fake.posted(4) == [] and fake.calls == []
+        reading(time.time(), 1, 1).unlink()
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.PAUSED and "cannot be read" in out
+        reading(time.time(), 10, 59)
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+
+    def test_check_stops_the_work_at_a_safe_point_and_the_wait_gives_it_back(
+            self, fake, cfg_path):
+        """The order stays taken; once under the line, the wait offers it
+        to the session that paused (and to no other while it runs), and
+        take continues it."""
+        fake.issue(4, OPERATOR[0], order("Do Y."))
+        mine = {"CLAUDE_PID": str(os.getpid()),
+                "CLAUDE_CODE_SESSION_ID": "s1"}
+        other = {**mine, "CLAUDE_CODE_SESSION_ID": "s2"}
+        lease = cfg_path.parent / "working" / "issue-4.json"
+        reading(time.time(), 10, 20)
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == 0
+        assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+        assert json.loads(lease.read_text())["paused"] is False
+        # Not paused: the wait offers its own order to no one.
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=mine)
+        assert code == helper.WAKE and "#4" not in out
+        reading(time.time(), 50, 20)
+        code, out = run(fake, cfg_path, "check", "4", env=mine)
+        assert code == helper.PAUSED
+        assert out == (
+            "The order in issue #4 stands, but this helper is at its usage "
+            "line (50% of its 5-hour limit, its line 50%). Stop at a safe "
+            "point: finish the git step you are on, push only whole "
+            "commits, open or mark no pull request, and answer \"Paused at "
+            "the usage line.\" The order stays taken, and the loop "
+            "continues it once the helper is below its lines.\n")
+        assert json.loads(lease.read_text())["paused"] is True
+        assert fake.posted(4)[-1].startswith(mark(TAKEN_HEAD, "Sai"))
+        # Still at the line: the wait offers nothing.
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=mine)
+        assert code == helper.WAKE and out.startswith("Paused at the usage")
+        # Below it: to the session that paused, as an order to continue;
+        # another session that runs meanwhile is not offered it.
+        reading(time.time(), 10, 20)
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=other)
+        assert "#4" not in out
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=mine)
+        assert code == helper.WAKE and "#4" in out and "continue" in out
+        code, out = run(fake, cfg_path, "take", "4", env=mine)
+        assert code == 0 and out.startswith("Continuing: issue #4.")
+        assert "paused" not in json.loads(lease.read_text())
+        assert len(fake.posted(4)) == 1  # no second taken mark
+
+    def test_check_with_no_reading_stops_the_work_too(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order())
+        reading(time.time(), 10, 20)
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        usage.reading_path().unlink()
+        code, out = run(fake, cfg_path, "check", "4")
+        assert code == helper.PAUSED
+        assert "but this helper's plan usage cannot be read" in out
+        # An order that does not stand is said first: stop at once.
+        fake.comment(4, OPERATOR[0], order("Do Z instead."))
+        assert run(fake, cfg_path, "check", "4")[0] == helper.REFUSED
+
+    def test_a_lease_of_another_order_or_unread_is_not_paused(self,
+                                                              tmp_path):
+        path = tmp_path / "issue-4.json"
+        assert not helper._paused(path, 1)
+        for text, take, paused in (('{"take": 2, "paused": true}', 1, False),
+                                   ('{"paused": true}', 1, True),
+                                   ('{"paused": 1}', 1, False),
+                                   ("[]", 1, False), ("{", 1, False)):
+            path.write_text(text)
+            assert helper._paused(path, take) is paused
+
+    # ------------------------------------------- setting the lines
+
+    def test_setup_writes_the_lines_and_keeps_them(self, fake, tmp_path):
+        path = tmp_path / "helper.json"
+        args = ["setup", "--repo", "owner/project", "--name", "Sai",
+                "--trust", OPERATOR[1]]
+        code, out = run(fake, path, *args)
+        assert code == 0
+        assert ("It takes no new work order at or past 50% of its 5-hour "
+                "limit or 60% of its weekly limit (its own Claude plan).\n"
+                ) in out
+        code, out = run(fake, path, *args, "--five-hour", "40%",
+                        "--weekly", "75")
+        assert code == 0 and "at or past 40% of its 5-hour limit or 75%" in out
+        run(fake, path, *args, "--weekly", "65")
+        assert dict(load_config(path).usage_lines) == {"5-hour": 40,
+                                                       "weekly": 65}
+        before = path.read_text()
+        code, out = run(fake, path, *args, "--five-hour", "0")
+        assert code == helper.REFUSED
+        assert out == ("--five-hour: the line must be from 1 to 100 percent, "
+                       "not 0. Nothing was written.\n")
+        assert path.read_text() == before
+
+    def test_usage_shows_and_sets_the_lines(self, fake, cfg_path):
+        now = time.time()
+        code, out = run(fake, cfg_path, "usage")
+        assert code == 0 and out.splitlines() == [
+            "Helper Sai takes no new work order at or past 50% of its "
+            "5-hour limit or 60% of its weekly limit (its own Claude plan).",
+            "Its plan has not been read on this login yet.",
+            "Paused: this helper's plan usage cannot be read: no reading of "
+            f"it was made in the last hour. Fix: {usage.FIX}."]
+        reading(now - 180, 12, 61, error="claude did not answer (exit 1)")
+        out = run(fake, cfg_path, "usage")[1].splitlines()
+        assert out[1].startswith("Its plan, read 3 minute(s) ago: 5-hour 12%"
+                                 " (resets ")
+        assert out[2:] == [
+            "The last try failed: claude did not answer (exit 1)",
+            "Paused at its usage line (61% of its weekly limit, its line "
+            "60%), until " + usage._utc(LATER) + "."]
+        code, out = run(fake, cfg_path, "usage", "--weekly", "70")
+        assert code == 0 and out.splitlines() == [
+            f"Written: {cfg_path}. A wait running now keeps its old lines "
+            f"until it is started again.",
+            "Helper Sai takes no new work order at or past 50% of its 5-hour "
+            "limit or 70% of its weekly limit (its own Claude plan)."]
+        assert run(fake, cfg_path, "usage")[1].endswith(
+            "It takes work orders.\n")
+        # The same lines again write nothing; a wrong one, nothing either.
+        assert "Written" not in run(fake, cfg_path, "usage", "--weekly",
+                                    "70")[1]
+        code, out = run(fake, cfg_path, "usage", "--five-hour", "half")
+        assert code == helper.REFUSED and out.startswith("--five-hour: ")
+        reading(now - 3 * 3600, 1, 1)
+        assert "read 3 hour(s) ago" in run(fake, cfg_path, "usage")[1]
+
+    # ------------------------------------ the reader and `helper start`
+
+    def test_the_reader_is_the_teams_own_and_ends_with_its_session(
+            self, cfg, monkeypatch, sandbox_usage):
+        """The same question to Claude Code and the same parser as the
+        team's guard; written where the helper reads it."""
+        monkeypatch.setattr(usage_guard.drive_slots, "_home",
+                            github.real_home)
+        sandbox_usage.out = conftest_usage(five_hour=52, weekly=10)
+        parents = iter([7, 7, 1])
+        slept = []
+        assert usage.follow(7, ppid=lambda: next(parents),
+                            sleep=slept.append) == 0
+        assert slept == [usage.FOLLOW_S] * 2
+        assert len(sandbox_usage.calls) == 1  # fresh for five minutes
+        held = usage.hold(cfg, time.time())
+        assert held and held.why() == "52% of its 5-hour limit, its line 50%"
+
+    def test_start_runs_the_reader_then_becomes_claude(self, monkeypatch,
+                                                       tmp_path):
+        spawned, became = [], []
+        monkeypatch.setattr(usage.billing, "_claude_path",
+                            lambda: "/bin/claude")
+        out = io.StringIO()
+        code = helper.main(
+            ["start", "--permission-mode", "auto", "--continue"],
+            env={"HOME": "/elsewhere", "PATH": "/bin"}, out=out,
+            spawn=lambda argv, **kw: spawned.append((argv, kw)),
+            execv=lambda path, argv: became.append((path, argv)))
+        [(argv, kw)] = spawned
+        assert argv == [helper.program_path(), "helper", "usage", "--follow",
+                        str(os.getpid())]
+        assert kw["start_new_session"] is True
+        assert kw["stdin"] == kw["stdout"] == kw["stderr"] == (
+            subprocess.DEVNULL)
+        assert kw["env"] == {"HOME": str(github.real_home()), "PATH": "/bin"}
+        assert became == [("/bin/claude", ["/bin/claude", "--permission-mode",
+                                           "auto", "--continue"])]
+        # An exec that came back failed.
+        assert code == 1 and out.getvalue() == ""
+
+    def test_start_after_the_config_option_takes_no_options(
+            self, monkeypatch, tmp_path):
+        monkeypatch.setattr(usage.billing, "_claude_path",
+                            lambda: "/bin/claude")
+        became = []
+        out = io.StringIO()
+        assert helper.main(["--config", str(tmp_path / "none.json"),
+                            "start"], env={}, out=out,
+                           spawn=lambda *a, **k: None,
+                           execv=lambda *a: became.append(a)) == 1
+        assert became == [("/bin/claude", ["/bin/claude"])]
+        assert helper.main(["--config", str(tmp_path / "none.json"),
+                            "start", "--continue"], env={}, out=out) == 1
+        assert len(became) == 1
+
+    def test_start_says_what_kept_it_from_starting(self, monkeypatch):
+        out = io.StringIO()
+        monkeypatch.setattr(usage.billing, "_claude_path", lambda: None)
+        assert helper.main(["start"], env={}, out=out) == 1
+        assert "claude is not on PATH" in out.getvalue()
+        monkeypatch.setattr(usage.billing, "_claude_path",
+                            lambda: "/bin/claude")
+
+        def no_reader(argv, **kw):
+            raise FileNotFoundError(2, "No such file or directory")
+        became = []
+        out = io.StringIO()
+        assert helper.main(["start"], env={}, out=out, spawn=no_reader,
+                           execv=lambda *a: became.append(a)) == 1
+        assert became == []
+        assert ("the reader of the plan usage could not start (No such file "
+                "or directory): without it the helper takes no work order. "
+                "Nothing was started.") in out.getvalue()
+
+        def no_claude(path, argv):
+            raise PermissionError(13, "Permission denied")
+        out = io.StringIO()
+        assert helper.main(["start"], env={}, out=out,
+                           spawn=lambda *a, **k: None, execv=no_claude) == 1
+        assert out.getvalue() == ("tigerharness helper: /bin/claude could "
+                                  "not start (Permission denied).\n")
+
+    def test_no_test_starts_a_real_process(self, monkeypatch):
+        monkeypatch.setattr(usage.billing, "_claude_path",
+                            lambda: "/bin/claude")
+        with pytest.raises(AssertionError, match="a real process"):
+            helper.main(["start"], env={}, out=io.StringIO())
+
+    def test_usage_follow_runs_the_reader(self, fake, cfg_path, monkeypatch):
+        followed = []
+        monkeypatch.setattr(usage, "follow", lambda pid: followed.append(pid)
+                            or 0)
+        assert run(fake, cfg_path, "usage", "--follow", "123")[0] == 0
+        assert followed == [123]
+
+    def test_setup_makes_the_readings_folder(self, tmp_path):
+        clone = git_init(tmp_path / "clone")
+        trust = tmp_path / "config" / "helper.json"
+        sandbox.write(clone, trust, {})
+        assert usage.reading_path().parent.is_dir()
+
+
+def conftest_usage(**kw) -> str:
+    from tests.conftest import usage_answer
+    return usage_answer(**kw)

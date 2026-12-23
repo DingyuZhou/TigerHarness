@@ -118,6 +118,14 @@ one computer are kept apart by a lock file there.
 5. Before it opens the pull request it checks that the order still stands.
 6. It waits again.
 
+The helper spends its own Claude plan, so it has **usage lines** (the
+Operator's: 50% of the 5-hour limit, 60% of the week). At or past one, or with
+no reading of the plan in the last hour, it takes no new order, and the order
+in hand stops at a safe point and is continued later. The reading is the
+lead's own way (`journal usage`), made by `tigerharness helper start` beside
+the session, since the sandbox keeps a session's commands from it
+([docs/add-a-computer.md](../add-a-computer.md#usage-lines)).
+
 **Asked directly**, the same session does the work on `helper/<short-name>` and opens
 a draft pull request early. No issue is needed. The lead treats it like any other.
 

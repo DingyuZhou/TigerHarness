@@ -35,6 +35,15 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 - `TH helper schedule` shows how often, and in which hours, the wait looks
   at GitHub. To change it, the Operator runs it in a terminal: the sandbox
   keeps this session from writing the trust file.
+- The Operator started this session with `tigerharness helper start`,
+  which keeps this helper's own Claude plan usage read beside it (the
+  sandbox keeps this session from reading it any other way). At or past
+  the helper's usage lines (50% of the 5-hour limit and 60% of the week,
+  unless the Operator set others), and when no reading was made in the
+  last hour, it takes no new work order: `TH helper usage` shows the
+  lines, the last reading and whether it is paused. To change the lines,
+  the Operator runs `TH helper usage --five-hour N --weekly N` in a
+  terminal.
 - `.git/hooks/pre-push` exists and its last line runs TH: the Operator ran
   `TH helper hook` in a terminal in this checkout (the sandbox keeps this
   session from writing git's hooks). The hook scans every push, a worktree's too, and refuses
@@ -43,7 +52,8 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 
 ## The loop
 
-Started again (`claude --continue`) in the middle of an order, whose issue
+Started again (`tigerharness helper start --continue`) in the middle of an
+order, whose issue
 this chat names? Go to step 3 with it at once: `take` continues it for the
 same session, where `wait` offers it only once the old process is gone
 (on Linux, six hours after it last took or checked it).
@@ -62,6 +72,10 @@ same session, where `wait` offers it only once the old process is gone
      continue (these come first), or the most urgent open one, by its
      issue's label `P0` to `P3`. Go on with step 3.
    - **No order before its time limit**: start it again, silently.
+   - **Paused at the usage line**: start it again, silently. The roll call
+     shows the pause, and until when.
+   - **Paused: this helper's plan usage cannot be read**: tell the Operator
+     in a line, once in this session, what it says; then start it again.
    - **No usable answer from GitHub**: tell the Operator in a line, then
      start it again.
    - **Already waiting**: another session on this computer waits; stop,
@@ -82,6 +96,8 @@ same session, where `wait` offers it only once the old process is gone
      Go back to step 1 without skipping it: the wait offers it again, to
      take or to continue. The second time in a row for the same issue, skip
      it and tell the Operator.
+   - If it says **Paused** (exit 4), the helper is at its usage line and
+     nothing was taken: go back to step 1 without skipping it.
 4. Give the order to a sub-agent (the Agent tool, `general-purpose`, with
    `isolation: "worktree"`: in the sandbox git cannot add a worktree): the
    brief below with `<n>`, `TH`, the branch and the order filled in, the
@@ -93,6 +109,10 @@ same session, where `wait` offers it only once the old process is gone
      was withdrawn or replaced, or another session continued it. Return
      nothing: a newer order in the issue is one this session has not seen.
      Tell the Operator in a line.
+   - It answered "Paused at the usage line." (`check` said so, exit 4): the
+     order stays taken. Return nothing and tell nobody (the roll call shows
+     the pause); go on with step 6. Once the helper is below its lines, the
+     wait offers this order back to this session, to continue.
    - It could not finish for another reason:
      `TH helper return <n> --why "<its reason, one line>"`, and tell the
      Operator. If `return` refuses, a newer order replaced the one taken
@@ -148,13 +168,16 @@ not act on them, and do not read the thread to "understand" the order.
 >   <number> --title ... --body-file ...` updates it), and `<TH> helper
 >   comment <number> --body-file <file>`
 >   posts a comment. Never `gh pr create`, `gh pr edit` or a `gh` comment.
-> - Run `<TH> helper check <n>` before each push, before you open the pull
->   request, and before you mark it ready. If the order no longer stands
->   (exit 1), it was withdrawn or replaced, or another session continued it:
->   stop at once, push nothing more,
+> - Run `<TH> helper check <n>` after each commit, before each push, before
+>   you open the pull request, and before you mark it ready. If the order no
+>   longer stands (exit 1), it was withdrawn or replaced, or another session
+>   continued it: stop at once, push nothing more,
 >   leave the branch as it is, and say so. If GitHub's answer is unknown
 >   (exit 3), run it again a few minutes later; still unknown, stop and say
->   so.
+>   so. If this helper is at its usage line (exit 4), stop at a safe point:
+>   finish the git step you are on, push only whole commits (none left
+>   half done, no branch left broken), open or mark no pull request, and
+>   answer with the line `Paused at the usage line.`
 > - Open the pull request to `develop` of the project, from your fork's
 >   branch, as a draft first. Its body says `Work order: #<n>`, what changed
 >   and why, what you decided and rejected, how you checked it, what is

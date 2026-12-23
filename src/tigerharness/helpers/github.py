@@ -406,6 +406,11 @@ def config_path() -> Path:
 #: trust file says otherwise, and how far apart it may be told to.
 EVERY_MINUTES = 10
 EVERY_MAX = 24 * 60
+#: The usage lines a helper takes no new work order at or past, in
+#: percent of its own Claude plan's limits, by the names
+#: :mod:`tigerharness.usage_guard` gives them, unless the trust file says
+#: otherwise: the Operator's (2026-12-23).
+USAGE_LINES = {"5-hour": 50, "weekly": 60}
 
 
 @dataclass(frozen=True)
@@ -431,6 +436,9 @@ class Config:
     #: "own" when the person at this computer told setup that its login is
     #: the helper's alone (ADR 0015, rule 9); "" when shared, or not asked.
     login: str = ""
+    #: The usage lines (:data:`USAGE_LINES`), as ``(name, percent)`` in
+    #: its order. A trust file from before has none: the defaults count.
+    usage_lines: tuple[tuple[str, int], ...] = tuple(USAGE_LINES.items())
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
@@ -439,7 +447,22 @@ class Config:
                 "account": self.account,
                 "every_minutes": self.every_minutes,
                 "hours": list(self.hours), "fork": self.fork,
-                "login": self.login}
+                "login": self.login, "usage_lines": dict(self.usage_lines)}
+
+
+def usage_lines(given: Any, before: dict[str, int] | None = None
+                ) -> tuple[tuple[str, int], ...]:
+    """The usage lines *given* (a dict by limit name: only those of
+    :data:`USAGE_LINES`, each a whole number from 1 to 100), the others
+    as *before*, else the defaults. ValueError says what is wrong."""
+    if not isinstance(given, dict) or not set(given) <= set(USAGE_LINES):
+        raise ValueError(f"not a dict of {' and '.join(USAGE_LINES)}")
+    lines = {**USAGE_LINES, **(before or {})}
+    for name, percent in given.items():
+        if type(percent) is not int or not 1 <= percent <= 100:
+            raise ValueError(f"{name}: not a whole number from 1 to 100")
+        lines[name] = percent
+    return tuple(lines.items())
 
 
 def load_config(path: Path) -> Config:
@@ -460,6 +483,10 @@ def load_config(path: Path) -> Config:
     own = data.get("account", 0)
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
     fork, login = data.get("fork", ""), data.get("login", "")
+    try:
+        lines = usage_lines(data.get("usage_lines", {}))
+    except ValueError as exc:
+        raise SetupError(f"{path}: \"usage_lines\": {exc}") from None
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -490,7 +517,7 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"hours\": {exc}") from None
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  fork, login)
+                  fork, login, lines)
 
 
 def write_config(path: Path, config: Config) -> None:

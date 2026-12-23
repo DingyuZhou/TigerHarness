@@ -30,7 +30,11 @@ standard library first, no feature the platform already has.
    its own, its own GitHub account, signed in through its own `GH_CONFIG_DIR`,
    its fork cloned, and `tigerharness helper setup` run in a terminal. Never
    sign in, fork or run setup yourself. In that clone `origin` is your fork and
-   `upstream` is the project.
+   `upstream` is the project. The Operator starts your session with
+   `tigerharness helper start`, which keeps your own Claude plan's usage read;
+   at or past the helper's usage lines you take no new work, and
+   `tigerharness helper usage` says whether you are there. Asked directly
+   while it says paused, tell the Operator first.
 2. For each piece of work: `git fetch upstream`, then a worktree that Claude
    Code makes (the EnterWorktree tool; in the sandbox git cannot add one),
    and in it `git switch -c helper/<words> --no-track upstream/develop` (or
