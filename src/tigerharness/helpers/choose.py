@@ -112,16 +112,19 @@ def _order_of(data: dict[str, Any], task_id: str) -> str | None:
 
 
 def end(ck: Check, data: dict[str, Any], task_id: str, why: str, *,
-        paused: bool = True, tell: bool = True) -> None:
+        paused: bool | None = None, tell: bool = True) -> None:
     """Task *task_id* is no longer for any helper: it ended, or it goes to
     the Operator. The Operator hears *why*, and, while it stays paused on
-    the board (*paused*), how to put it back; with *tell* False (its pull
-    request was ready, and its review task says the rest), nothing."""
+    the board (*paused*; when not given, as the board says), how to put
+    it back; with *tell* False (its pull request was ready, and its review
+    task says the rest), nothing."""
     data["any"].pop(task_id, None)
     number = _order_of(data, task_id)
     if number is not None:
         del data["sent"][number]
     if tell:
+        if paused is None:
+            paused = not taken_back(ck, task_id)
         _say(data, f"Task {task_id} {why}." + (
             f" It stays paused: `tigerharness journal resume {task_id}` "
             f"puts it back on the board, or finish it." if paused else ""))
@@ -143,6 +146,33 @@ def off_board(ck: Check, task_id: str) -> str:
     if status.state is State.PAUSED:
         return ""
     return f"is {status.state.value} on the board"
+
+
+def taken_back(ck: Check, task_id: str) -> bool:
+    """Has the board taken task *task_id* back (:func:`off_board`)? A
+    status that cannot be read changes nothing: the order is followed as
+    before, its pings too."""
+    try:
+        return bool(off_board(ck, task_id))
+    except (OSError, ValueError) as exc:
+        log.info("helpers check: task %s: its status: %r", task_id, exc)
+        return False
+
+
+#: Why an order is withdrawn when the board took its task back: it goes
+#: to no other helper, and its withdrawal does not say it may.
+TAKEN_BACK = "the lead took its task back"
+
+
+def _ended_off_board(ck: Check, data: dict[str, Any], task_id: str) -> bool:
+    """End task *task_id* for the helpers when the board took it back;
+    True if so. Raises when its status cannot be read: nothing is posted
+    for it, and the next check looks again."""
+    where = off_board(ck, task_id)
+    if where:
+        end(ck, data, task_id, f"no longer goes to a helper: it {where}",
+            paused=False)
+    return bool(where)
 
 
 # ---------------------------------------------------------------- place
@@ -217,10 +247,8 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
                                            f"may still stand")
     if pending.get("kind") == "order":
         return _find_order(ck, data, task_id)
-    where = off_board(ck, task_id)
-    if where:  # after the posts in doubt: an order may stand there
-        return end(ck, data, task_id, f"no longer goes to a helper: it "
-                                       f"{where}", paused=False)
+    if _ended_off_board(ck, data, task_id):  # after the posts in doubt
+        return None
     if not roll:
         roll.append(read_roll(ck, data))
     helper = pick(ck, data, task, roll[0])
@@ -477,6 +505,8 @@ def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
                   account=helper.account)
     if standing(posts, view, helper.account).state != "none":
         return _sent(ck, data, task_id, helper)
+    if _ended_off_board(ck, data, task_id):  # not made, and now not sent
+        return None
     _send(ck, data, task_id, helper)
 
 
@@ -517,15 +547,14 @@ def follow(ck: Check, data: dict[str, Any], number: int,
         _did(ck, data, f"issue #{number}: {helper.name} {how}")
         task["note"] = f"helper {helper.name} {how} in issue #{number}; "
         return None
-    if not rec.get("ready") and off_board(ck, task_id):
-        # The board took the task back: its order goes, and the next
-        # place ends the task (a ready pull request is the review's).
-        return _withdraw(ck, data, number, rec, helper,
-                         st.takes + (st.state == "open"),
-                         "the lead took its task back")
     if st.state == "open":
-        if ck.now - _seconds(rec["sent_at"]) >= min(waiting_s(ck, task),
-                                                     NOT_TAKEN_S):
+        # The board took the task back: its order goes, and the next
+        # place ends the task.
+        if taken_back(ck, task_id):
+            _withdraw(ck, data, number, rec, helper, st.takes + 1,
+                      TAKEN_BACK)
+        elif ck.now - _seconds(rec["sent_at"]) >= min(waiting_s(ck, task),
+                                                       NOT_TAKEN_S):
             _withdraw(ck, data, number, rec, helper, st.takes + 1,
                       "it was not taken in time")
         return None
@@ -569,6 +598,12 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
                  and for_order(p, helper, number) and p.get("draft") is False
                  and type(p.get("number")) is int]
         if not ready:
+            # Taken back by the board: once a pull request has been ready
+            # it is the review's (looked for first, so a resume never
+            # races it); before, the order goes.
+            if taken_back(ck, rec["any"]):
+                return _withdraw(ck, data, number, rec, helper, takes,
+                                 TAKEN_BACK)
             return _ping_or_wait(ck, data, number, rec, helper, task, takes,
                                  raw)
         rec["ready"], rec["pull"] = True, ready[0]["number"]
@@ -727,8 +762,10 @@ def _post_withdrawal(ck: Check, data: dict[str, Any], number: int,
                             body={"body": f"{mark(ORDER_HEAD, helper.name)}\n"
                                           f"The lead withdrew this work "
                                           f"order from helper {helper.name}: "
-                                          f"{why}. It may go to another "
-                                          f"helper."})
+                                          f"{why}." + (
+                                              "" if why == TAKEN_BACK else
+                                              " It may go to another "
+                                              "helper.")})
     except Unknown as exc:
         log.info("helpers check: issue #%d: %s", number, exc)
         return None

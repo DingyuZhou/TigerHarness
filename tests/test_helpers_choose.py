@@ -446,7 +446,7 @@ class TestTakenBack:
             f"board"]
         assert lead_says(fake)[-1].endswith(
             "withdrew this work order from helper Sai: the lead took its "
-            "task back. It may go to another helper.")
+            "task back.")
         assert check(fake, path, root, 2) == []
         assert state(root)["any"] == {} and state(root)["sent"] == {}
         assert not any("Rukawa" in s for s in lead_says(fake))
@@ -499,6 +499,72 @@ class TestTakenBack:
             f"task {task}: ended: its issue #{ISSUE} was closed"]
         assert slack.said == []
         assert not any("withdrew" in s for s in lead_says(fake))
+
+    def test_an_order_not_taken_yet_is_withdrawn_too(self, fake, path, root,
+                                                     task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        self.resume(root, task)
+        assert check(fake, path, root, 1) == [
+            f"issue #{ISSUE}: withdrawn from Sai: the lead took its task "
+            f"back",
+            f"task {task}: no longer goes to a helper: it is pending on the "
+            f"board"]
+        assert state(root)["any"] == {} and state(root)["sent"] == {}
+
+    def test_an_order_in_doubt_is_not_posted_once_taken_back(
+            self, fake, path, root, task, tmp_path):
+        """Review finding: an order not shown was posted again."""
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["500"]
+        check(fake, path, root)
+        assert state(root)["any"][task]["pending"]["kind"] == "order"
+        self.resume(root, task)
+        assert check(fake, path, root, 1) == [
+            f"task {task}: no longer goes to a helper: it is pending on the "
+            f"board"]
+        assert lead_says(fake) == [] and state(root)["any"] == {}
+
+    def test_its_issue_closed_says_no_resume(self, fake, path, root, task,
+                                             tmp_path):
+        """Review finding: "It stays paused" for a task resumed already."""
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        self.resume(root, task)
+        fake.issues[ISSUE].state = "closed"
+        slack = Slack()
+        assert check(fake, path, root, 1, slack=slack) == [
+            f"task {task}: ended: its issue #{ISSUE} was closed"]
+        assert slack.said == [f"Task {task} ended: its issue #{ISSUE} was "
+                              f"closed."]
+
+    def test_a_status_it_cannot_read_keeps_the_pings(self, fake, path, root,
+                                                      task, tmp_path):
+        """Review finding: an unreadable status froze a taken order."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        (root / "active" / task / "status.json").write_text("{")
+        assert check(fake, path, root, 15) == [f"task {task}: asked Sai (n=1)"]
+
+    @pytest.mark.parametrize("seen", ["meanwhile", "before"])
+    def test_a_ready_ones_task_resumed_stays_the_reviews(
+            self, fake, path, root, task, tmp_path, seen):
+        """A pull request made ready as the task was resumed is reviewed,
+        never withdrawn (review finding: a resume raced it)."""
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "open")]
+        if seen == "before":
+            [line] = check(fake, path, root, 5)
+            assert line.startswith("pull request #1: review task ")
+        self.resume(root, task)
+        lines = check(fake, path, root, 10)
+        if seen == "meanwhile":
+            [line] = lines
+            assert line.startswith("pull request #1: review task ")
+        assert not any("withdr" in x for x in lines)
+        assert not any("withdrew" in s for s in lead_says(fake))
+        assert task in state(root)["any"]
 
 
 class TestBusy:

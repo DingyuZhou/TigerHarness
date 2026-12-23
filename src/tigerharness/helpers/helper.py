@@ -40,7 +40,6 @@ tell.
 from __future__ import annotations
 
 import argparse
-import errno
 import fcntl
 import functools
 import importlib.metadata
@@ -1360,17 +1359,17 @@ def stop_watch(working: Path, number: int) -> None:
     :data:`NAP_S`, or once a look it is in has ended."""
     working.mkdir(parents=True, exist_ok=True)
     path = watch_file(working, number, "stop")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
-        os.close(os.open(path, flags, 0o600))
-    except OSError as exc:
-        if exc.errno != errno.ELOOP:
-            raise
+        if not stat.S_ISLNK(os.lstat(path).st_mode):
+            return  # a stop is there already: the watcher asks exists()
         path.unlink()  # a link a session made: never through it
-        try:
-            os.close(os.open(path, flags | os.O_EXCL, 0o600))
-        except FileExistsError:
-            pass  # made again meanwhile: a stop is there
+    except FileNotFoundError:
+        pass
+    try:  # O_EXCL: never opens what is there (a pipe would hold it)
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+    except FileExistsError:
+        pass  # made again meanwhile: a stop is there
 
 
 def stop_own_watchers(working: Path | None, session: str) -> None:

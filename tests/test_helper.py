@@ -20,6 +20,7 @@ import shutil
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from unittest import mock
 from pathlib import Path
@@ -4181,6 +4182,30 @@ class TestStopWatch:
         monkeypatch.setattr(helper.os, "open", raced)
         helper.stop_watch(working, 4)
         assert stop.is_file() and not (tmp_path / "elsewhere").exists()
+
+    @pytest.mark.parametrize("what", ["pipe", "folder"])
+    def test_a_stop_there_already_never_holds_it(self, tmp_path, what):
+        """Review finding: a pipe a session left there held the wait for
+        good, its lock too, and a folder crashed it."""
+        working = tmp_path / "working"
+        working.mkdir()
+        stop = helper.watch_file(working, 4, "stop")
+        if what == "pipe":
+            os.mkfifo(stop)
+        else:
+            stop.mkdir()
+        done = threading.Event()
+
+        def stop_it():
+            helper.stop_watch(working, 4)
+            done.set()
+        thread = threading.Thread(target=stop_it, daemon=True)
+        thread.start()
+        finished = done.wait(5)
+        if not finished and what == "pipe":  # free it, so the run ends
+            os.close(os.open(stop, os.O_RDONLY | os.O_NONBLOCK))
+        thread.join(5)
+        assert finished and stop.exists()
 
     def test_another_failure_to_stop_is_said(self, tmp_path, monkeypatch):
         working = tmp_path / "working"
