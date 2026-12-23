@@ -93,9 +93,14 @@ TLS_ENV_VARS = (
 #:
 #: ``XDG_STATE_HOME`` is the second rung of the same journal resolver.
 #: (``TIGER_MEMORY_CONFIG`` went with ``tiger_memory``: ADR 0014, phase 6.)
+#:
+#: ``GH_CONFIG_DIR`` is the GitHub CLI folder ``helper setup`` lets the
+#: helper's sandbox read (``helpers/sandbox.py:gh_folder``): ambient, a
+#: test of the settings it writes would name this computer's folder.
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
     "XDG_STATE_HOME",
+    "GH_CONFIG_DIR",
 )
 
 #: Numeric/level knobs whose ambient value changes observable behaviour
@@ -249,6 +254,14 @@ EXEMPT_ENV_VARS = {
         "leftover .env key name init --refresh reports, never read",
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
+    # helper setup writes it into a helper clone's Claude Code settings
+    # (helpers/sandbox.py:block), for the session's commands; never read.
+    "UV_CACHE_DIR":
+        "written into a clone's Claude Code settings by setup, never read",
+    # The push scan (helpers/helper.py _git, asking_env) sets these for the
+    # git it runs; it never reads their values.
+    **{name: "set for the push scan's git, never read"
+       for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE")},
     # The hard-limits guard looks for these in a Bash command line's text
     # (set for a push, they change where it goes: hard_limits.py
     # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.
@@ -306,11 +319,54 @@ def scrub_env(
         monkeypatch.delenv(var)
 
 
+@pytest.fixture
+def registry(tmp_path_factory: pytest.TempPathFactory,
+             monkeypatch: pytest.MonkeyPatch):
+    """A registry of shipped versions of the test's own, in place of the
+    package's (:mod:`tigerharness.shipped`): ``registry(area, *hashes)``
+    registers each hash; no other version of anything is registered."""
+    from tigerharness import shipped
+
+    root = tmp_path_factory.mktemp("shipped")
+    monkeypatch.setattr(shipped, "ROOT", root)
+
+    def register(area: str, *hashes: str) -> None:
+        folder = root / area
+        folder.mkdir(parents=True, exist_ok=True)
+        for sha in hashes:
+            (folder / sha).write_text(sha + "\n", encoding="utf-8")
+
+    return register
+
+
 @pytest.fixture(autouse=True)
 def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: scrub every ``*_ENV_VARS`` family before every test (a
     no-op in a clean env)."""
     scrub_env(monkeypatch)
+
+
+#: How argparse lays out help and usage depends on the shell that runs the
+#: suite: it wraps at ``COLUMNS``, and from Python 3.14 it colors them when
+#: ``FORCE_COLOR`` or ``PYTHON_COLORS=1`` asks. A test that reads help text
+#: then fails with nothing broken: measured 2026-12-22, ``COLUMNS=116`` or
+#: ``173`` split ``--five-hour`` in the drive-timer help, and ``FORCE_COLOR=1``
+#: on 3.15 colored notify's usage line. So every test sees what CI sees:
+#: 80 columns and no color. ``PYTHON_COLORS=0`` beats every other color
+#: setting in Python, but Python started with ``-I`` or ``-E`` (the hooks)
+#: skips it, so ``NO_COLOR`` too, which such a child still reads. A test
+#: about width or color sets its own. (Named so ``test_env_hygiene`` does
+#: not take it for a scrub family.)
+PLAIN_HELP_ENV = {"COLUMNS": "80", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+
+
+@pytest.fixture(autouse=True)
+def plain_help_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: help text is 80 columns wide and has no color, whatever the
+    caller's terminal settings (:data:`PLAIN_HELP_ENV`)."""
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    for name, value in PLAIN_HELP_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 #: Scrubbed, then set again by :func:`sandbox_state_home` to a temp folder.
@@ -337,6 +393,19 @@ def sandbox_state_home(
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     return state
 
+
+
+@pytest.fixture(autouse=True)
+def sandbox_helpers_list(monkeypatch: pytest.MonkeyPatch,
+                         tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Autouse: the lead's list of helpers (ADR 0015) is a per-test path
+    that does not exist. The drive feed follows the helpers after every
+    check, and on a lead's computer the real list would make the suite
+    talk to GitHub."""
+    from tigerharness.helpers import lead
+
+    missing = tmp_path_factory.mktemp("helpers") / "helpers.json"
+    monkeypatch.setattr(lead, "lead_path", lambda: missing)
 
 
 @pytest.fixture(autouse=True)
@@ -381,10 +450,15 @@ def sandbox_systemd_user(
     ``drive_timer``'s report reads its control group's memory counters
     after a unit runs out of memory: here there is none to read; its tests
     point it at files of their own.
+
+    ``drive_timer`` and ``units`` load only on Linux (``signal.sigwaitinfo``).
+    On a Mac, where only the helper's tests run (ADR 0015, rule 7), no test
+    can reach them, so they are left alone there.
     """
     import subprocess
+    import sys
 
-    from tigerharness import drive_timer, remote_control, units
+    from tigerharness import remote_control
 
     calls: list[list[str]] = []
     sandbox = tmp_path_factory.mktemp("systemd-user")
@@ -408,6 +482,11 @@ def sandbox_systemd_user(
     monkeypatch.setattr(remote_control, "_systemctl", _record)
     monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
     monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
+    if not sys.platform.startswith("linux"):
+        return calls
+
+    from tigerharness import drive_timer, units
+
     monkeypatch.setattr(
         drive_timer, "_probe",
         lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
@@ -455,6 +534,40 @@ def sandbox_claude_home(
     home = tmp_path_factory.mktemp("claude-home")
     monkeypatch.setattr(billing, "_default_home", lambda: home)
     return home
+
+
+@pytest.fixture(autouse=True)
+def sandbox_helper_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: a helper command finds its trust file in a per-test home
+    folder, never the login's real one (``github.real_home`` reads the
+    password entry, not ``$HOME``)."""
+    from tigerharness.helpers import github
+
+    home = tmp_path_factory.mktemp("helper-home")
+    monkeypatch.setattr(github, "real_home", lambda: home)
+    return home
+
+
+@pytest.fixture(autouse=True)
+def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: the tests run from a checkout's editable install, which
+    setup refuses; they stand in for an installed one."""
+    from tigerharness.helpers import helper
+
+    monkeypatch.setattr(helper, "editable", lambda: False)
+    monkeypatch.setattr(helper, "other_source", lambda: "")
+
+
+@pytest.fixture(autouse=True)
+def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: setup reads no real login's home folder; a test that
+    wants some patches ``sandbox.open_homes`` itself."""
+    from tigerharness.helpers import sandbox
+
+    monkeypatch.setattr(sandbox, "open_homes",
+                        lambda own, top, programs=(): [])
 
 
 #: What the sandboxed ``claude auth status`` prints by default: a

@@ -1,0 +1,4 @@
+d336c010f76710472b8bdebdbe2c275b199591c52a38483a7643ca02905e48bc
+# 2026-08-02 (audit hardening): ayako: pre token/lease/LRU ship --
+# no --token on the closers, no lease-renewal note, no
+# ingested==0 anomaly check, no locked report keys.

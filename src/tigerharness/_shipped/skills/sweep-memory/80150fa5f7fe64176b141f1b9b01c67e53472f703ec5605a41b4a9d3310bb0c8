@@ -1,0 +1,4 @@
+80150fa5f7fe64176b141f1b9b01c67e53472f703ec5605a41b4a9d3310bb0c8
+# 2026-08-01 (team event log, ADR 0008): ayako: pre contract-v3
+# ship -- three-marker bundle, no @@TEAM_EVENTS@@ section, no
+# close-step team-events fold.

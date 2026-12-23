@@ -1,0 +1,5 @@
+de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034
+# 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
+# ship -- described a daemon that fires forever and told the reader
+# to prefer `stop`, which is now wrong advice for a self-stopping
+# daemon (a drained-queue exit would read as a crash).

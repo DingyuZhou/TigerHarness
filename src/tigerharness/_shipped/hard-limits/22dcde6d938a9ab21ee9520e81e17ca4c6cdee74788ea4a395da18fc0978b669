@@ -1,0 +1,3 @@
+22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669
+# 2026-12-21 (7c22438): before planted files: a FIFO, /dev/zero, a link loop or a regex line in
+# configs/repos.yaml hung or silenced it.

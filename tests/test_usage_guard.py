@@ -1201,7 +1201,9 @@ class TestADrive:
         for argv in (("claim", "t1"), step):
             self._run(paths, *argv)
             out = capsys.readouterr().out
-            assert "STOP: the plan is used up. Finish the step" in out
+            assert ("STOP: the Claude plan is nearly used up, and drives "
+                    "pause until it has room again. Finish the step") in out
+            assert "the plan is used up" not in out  # fixed words: b8120312
             assert "journal release t1 " in out
         drive(for_s=-1)
         self._run(paths, "claim", "t1")

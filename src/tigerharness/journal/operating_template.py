@@ -6,14 +6,13 @@ The scaffolder installs this to ``<journal>/OPERATING.md`` through
 - no file on disk -> write the current template;
 - on-disk content byte-identical to the current template -> no-op;
 - on-disk content byte-identical to a *previously shipped* template
-  (its sha256 is in ``scaffold._PRIOR_OPERATING_HASHES``) -> **refresh**
+  (its sha256 is in ``shipped.known(shipped.OPERATING_MD)``) -> **refresh**
   it to the current template, so an upgrade reaches an existing journal
   on its next ``journal new`` or ``init --refresh``;
 - otherwise (a hand-edited file) -> leave it untouched.
 
-When you change this string, move ``scaffold._CURRENT_OPERATING_HASH``
-into ``_PRIOR_OPERATING_HASHES`` and set it to the new hash;
-``tests/journal/test_operating_template.py`` fails until you do.
+A change to this string registers nothing by hand: the landing registers
+each version it puts live (:mod:`tigerharness.shipped`).
 
 It is the contract a drive reads, written for a strong model: what the
 states mean, which command changes which, and why. History (removed

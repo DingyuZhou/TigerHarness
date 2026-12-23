@@ -1,0 +1,2 @@
+302f4c2ffea07fe911512e361b7faa9578234ac30bdc117a758671f191b9bb8b
+# 2026-12-21 (1e69c21): fix: refresh gives a guard-only entry to add; only blocking ones count

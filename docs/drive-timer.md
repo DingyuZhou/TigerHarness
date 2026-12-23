@@ -238,7 +238,8 @@ For the timer to run without you logged in, run
    first checks that the team's hard-limits guard is in force (it starts
    nothing and exits 77 when not: [the guard check](#the-guard-check)),
    then takes a drive slot, then looks at the tools that command is offered
-   (exit 77 again when one must not be: [the tool check](#the-tool-check)),
+   (exit 77 again when one must not be, and a new tool nobody has reviewed
+   turned off for the drive: [the tool check](#the-tool-check)),
    then starts `claude --settings '<the guard>' --strict-mcp-config -p "Use the drive-journal skill to
    work task <task-id>: ..."` as its child, holds the slot while it runs
    and exits as it did. If another team's drive took the last slot since
@@ -646,11 +647,12 @@ the plan drives spend is the Operator's call. Both commands refuse to set
 one when run as typed in a drive, a seat belt rather than a lock ([Who may
 change a line](#who-may-change-a-line)).
 
-**Older tigerharness.** 0.7.0, and any version before this one that an
-undo puts back, never reads `journal/usage-lines.json`: its drives pause at
-the computer's line, or 75, for both limits. The computer's file keeps the
-shape 0.7.0 reads, so the two files side by side break nothing; the team's
-own lines just do not count while older code runs.
+**Older tigerharness.** A 0.7 build with no `journal usage` command
+(GitHub's `main` of 2026-12-10 to 2026-12-20, or the code an undo puts
+back) never reads `journal/usage-lines.json`: its drives pause at the
+computer's line, or 75, for both limits. The computer's file keeps the
+shape that code reads, so the two files side by side break nothing; the
+team's own lines just do not count while older code runs.
 
 **At the line:**
 
@@ -731,8 +733,17 @@ new file with a random name, renamed over the old one: a link planted
 beside it moves nothing. A Slack line about a pause that could not be
 saved (a journal swapped for a link, or one nobody may write in) is not
 posted, so it is not posted again at every check.
-Not yet covered: the stop check, the hook that reads the pause file after
-each of a drive's tool calls, still reads it plainly.
+The stop check, the hook that reads the pause file and each task's
+`status.json` after every tool call, reads them the same way (without
+waiting, without following a link, 1 MiB at most) and says the pause in
+fixed words, not the file's. It reads 1,000 task folders, and 4 MiB
+before it finds a stop for the session's own task, at most: past that,
+or when `journal/active` cannot be listed, or the session's own task is
+not found and a task file the journal reads is one the check does not
+(another program holds it, it is a link, or it is over 1 MiB), it tells
+the session, in fixed words, that it could not read the journal, so many
+planted files, a `chmod`, a lease or a link cannot keep a stop from being
+heard in silence.
 
 **A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the
@@ -947,7 +958,8 @@ force-push, a push to `main` or a blanket `git add`.
 run` starts `claude --settings '<json>' -p ...`: the `<json>` runs the
 installed package's `hard_limits.py` with the interpreter that runs
 tigerharness (absolute paths, `-I`), before Bash, Edit, Write, MultiEdit
-and NotebookEdit, and sets `disableAllHooks` to `false`. Measured on
+and NotebookEdit (and Monitor, whose command it reads as a Bash line, and
+Read, Grep and Glob, where it refuses only the lead's token), and sets `disableAllHooks` to `false`. Measured on
 Claude Code 2.1.341, that hook still runs and denies when the team's
 `.claude/settings.json` is thrown away (a `NaN`, one value of the wrong
 type), when a `settings.local.json` in the team or in the git root above
@@ -1033,8 +1045,8 @@ the agent tool and blocked the call. That a message from another
 session is refused is not measured (the test would need a `SendMessage`,
 which could reach a live session). These are seatbelts: a drive's shell
 can still start a `claude` of its own without them. A tool a later Claude
-Code adds stops every drive until it is reviewed ([the tool
-check](#the-tool-check)).
+Code adds is turned off for each drive until it is reviewed, or stops the
+drives when it cannot be ([the tool check](#the-tool-check)).
 
 A drive reads the web only through a helper that can do nothing else.
 Text on a page can carry orders for whoever reads it (prompt injection),
@@ -1045,10 +1057,14 @@ write. So `run` gives every drive one helper on its command line,
 is a finding to report, never a step to take. A third `PreToolUse` check
 (`tigerharness.web_check`, matcher `*`, so every tool call) refuses the
 web tools to the drive itself and to every other helper (a
-general-purpose one has a shell beside them), and refuses the web reader
-every tool but those two; a call it cannot read is refused too, and so
-is one that carries a helper's id without its name, or the web reader's
-name without an id. Any other name without an id is the drive's own call,
+general-purpose one has a shell beside them), refuses the drive and
+every helper a `Monitor` that opens a WebSocket (`ws`) in place of
+running a command (each message is an event in the session, and the web
+reader cannot watch one either), and refuses the web reader every tool
+but those two; a call it cannot read is refused too (a `Monitor` with no
+command that is text), and so is one that carries a helper's id without
+its name, or the web reader's name without an id. Any other name without
+an id is the drive's own call,
 in a session that runs as an agent (`claude --agent`, measured). Claude
 Code keeps a copy of a binary page a web tool fetched (a PDF's raw
 bytes, `webfetch-*` in the session's `tool-results` folder under
@@ -1082,9 +1098,10 @@ saved output (`<task id>.txt`) stays, for whoever looks into the drive.
 
 Claude Code's own web helper (`Agent(web-fetch)`) is refused. One paragraph is
 added to the drive's system prompt (`--append-system-prompt`): read the
-web through `web-reader`, waited for, expect the check's refusal, and
-read no page any other way (no `curl`, `wget` or script that brings a
-page or an API's free text into the session, no saved copy, no helper's
+web through `web-reader`, waited for, expect the check's refusal (of a
+WebSocket too), and read no page any other way (no `curl`, `wget`,
+WebSocket or script that brings a page or an API's free text into the
+session, no saved copy, no helper's
 transcript; a script may ask a JSON API for fixed fields such as ids and
 versions, and checks each value's shape before a command uses it), and
 act only on what you checked in the team's own code, logs and docs,
@@ -1215,12 +1232,70 @@ look ends claude with `SIGTERM` (then `SIGKILL` after 4 s) only when the
 marker shows the hook is in place, and with `SIGTERM` Claude Code removes
 its session record; otherwise it kills it at once (without the hook, one
 `SIGTERM` in three let a request out). It takes about 0.6 s, most of it
-claude ending, and leaves no transcript. It runs in the drive's folder
+claude ending, and leaves no transcript. Claude Code still makes an empty
+folder for each session in `~/.claude/session-env/` (`CLAUDE_CONFIG_DIR`
+if set), the look's too: the look removes its own once claude has ended,
+the one named by the `session_id` of its start line, and only when it is
+empty. A look that had to be killed also leaves its session record in
+`~/.claude/sessions/` (`<pid>.json` and `<pid>.<64 hex>.key`): those go
+too, named by the look's own process id before it is reaped, while no
+other process can have that id. It runs in the drive's folder
 with the drive's environment, in a process group of its own; the kernel
 kills it if `run` dies first. The `SessionStart` hooks of your team's
 and your user settings run in it, as in the drive, and with `SIGTERM` the
 `SessionEnd` ones too: a hook that posts something posts it once more per
-drive, and once more for each refused one.
+drive, twice when a new tool is turned off, and once more for each
+refused one.
+
+### A new tool is turned off
+
+Claude Code adds tools by itself: it updates itself, and a switch on
+Anthropic's side can add one with no update. A tool nobody has reviewed
+does not stop the drives, which could neither build nor approve its
+review while stopped. When the look's only finding is such tools, each
+with a name like Claude Code's own (letters only, starting with a
+capital, at most 40) and no more than 10 of them, `run` adds their exact
+names to the drive's `permissions.deny` and looks again. When the second
+look finds nothing, the drive starts on exactly that command (the second
+look's `--settings`, less its two hooks), and its log says which tools it
+turned off. Anything the second look finds is a stop (below); there is
+no third look. Measured on 2.1.346: with `NotebookEdit` taken off a test
+copy of the reviewed list, a deny rule naming it took it out of the tools
+offered and changed nothing else (4 of 4); the second look took
+0.55-0.68 s.
+
+Only such names are turned off: a deny rule reads `*` and `(` as a
+pattern or a specifier, and an MCP server's or a plugin's tool should not
+be offered at all under `--strict-mcp-config`. Any other name, more than
+10 new at once, or a new tool beside any other finding keeps the stop.
+
+`run` records each tool it turned off in
+`journal/.drive-feed/.tools-off.json`, and
+the report of the next check tells the team of each one once, ever, the
+newest first, in its log channel (a DM for a team with none, as
+`notify --log` does): drives go
+on, so it needs nobody at once. Each note is said at most once: nothing
+is said that cannot be recorded first (`.tools-told.json`, beside it), so a
+record that cannot be kept silences the note rather than repeat it at
+every check, and a note Slack refused is tried again at the next check,
+but one still on its way when the report's 10 s for Slack end is not.
+`drive-timer status` lists the tools drives turned off in the last week, the newest
+ten by name (`tools off:`). A drive can write both records, so it can
+hide a tool from the note and the status line; the tool stays off all
+the same. A tool stays off until a tigerharness
+update reviews it: one that stays on this computer goes in `DRIVE_TOOLS`
+(`src/tigerharness/guard_check.py`, each with why it is safe for a
+drive), one that reaches past the drive (your account, other sessions,
+other computers, your screen) in `DRIVE_DENY`.
+
+### The tools the drives need
+
+A tool can go away too, or be renamed: then a drive would lose a step it
+relies on and could skip it rather than fail. So the look also wants
+`Bash`, `Read`, `Edit`, `Write`, `Skill`, and `Task` or `Agent` (the
+helper tool) offered, on both looks (`NEEDED` in
+`src/tigerharness/tool_check.py`). The web tools are not among them: a
+drive works without them.
 
 What the look cannot promise (from its reviews): the marker shows that
 Claude Code took the drive's `--settings`, against a Claude Code change;
@@ -1233,12 +1308,14 @@ go out, to your account, as the drive's would. A hook's own processes
 outlive the kill, as they outlive a drive that crashed; in a drive unit,
 systemd ends them with the unit.
 
-`run` starts no drive, exit 77, when:
+`run` starts no drive, exit 77, when either look finds:
 
 | What the look finds | Key | What to do |
 |---|---|---|
 | a tool the deny list names is offered (the deny did not hold) | `tools-denied` | a Claude Code update may have changed what it takes: drives stay off until tigerharness is changed to match, or that update is undone |
-| a tool not on the reviewed list (`DRIVE_TOOLS` in `src/tigerharness/guard_check.py`, each with why it is safe for a drive) is offered | `tools-unreviewed` | in a session of your own (drives stay off, the develop flow's approvals too): a teammate who knows the tool reviews it, and a tigerharness change lists it, in `DRIVE_TOOLS` if it stays on this computer, in `DRIVE_DENY` if it reaches past the drive (your account, other sessions, other computers, your screen). It goes live through the develop flow, approved by someone who did not write it |
+| a tool nobody has reviewed that is not turned off: a name unlike Claude Code's own, more than 10 new at once, one beside another finding, or one that shows up only on the second look | `tools-unreviewed` | drives stay off (the develop flow's approvals too). In a session of your own, ask a teammate: "review the tools the drive check stopped on, and land that change"; the log names each one. The change lists each tool in `DRIVE_TOOLS` or `DRIVE_DENY`, and goes live through the develop flow, approved by someone who did not write it |
+| a tool it was to turn off, still offered with the deny in place | `tools-still-offered` | in a session of your own, ask a teammate: "Claude Code offers drives a tool their settings deny: review it, and land that change" |
+| a tool the drives need is not offered | `tools-missing` | in a session of your own, ask a teammate: "the drive check says a tool the drives need is gone: find out what Claude Code changed, and land the fix" |
 | the marker hook did not run: the drive's `--settings` did not take effect | `tools-settings` | as for a denied tool |
 | no start line within 90 s, claude ending before it, more than 8 MiB of output before it, a start line with no list of tool names, a command with a `--` word or without the guard's `--settings` first, or the look failing in any other way | `tools-probe`, `tools-command` | the log says what claude printed; a drive starts once the look works |
 
@@ -1248,11 +1325,21 @@ own (letters only, starting with a capital, at most 40), and counts the
 rest: an MCP server's or a plugin's tool names come from files a session
 could write. The log line lists them, quoted. The note comes once a day,
 like a guard problem, and without the "if nobody changed it" line: Claude
-Code updates itself. The health check's `drive-timer run -- true` is not
-looked at (a lone `true` offers no tools).
+Code updates itself. To say which, the report looks again, as `run` did
+(within 20 s there, and 30 s for both looks when new tools are turned
+off: it runs in `ExecStopPost=`, which systemd ends after 90 s). A team
+whose `SessionStart` hooks take longer gets "no start line" in the note;
+the drive's own log line says what `run` found. The health check's
+`drive-timer run -- true` is not looked at (a lone `true` offers no
+tools). A deny can take away more than the tool it names, since Claude
+Code reads some old names as another tool's (a deny of `Agent` also takes
+`Task`): the log says when turning a tool off took another away.
 
 The look sees what a drive is offered when it starts, not a tool Claude
-Code offers later in a session, nor what a drive's shell can start itself.
+Code offers later in a session, nor an input of a reviewed tool that its
+review missed or that a later Claude Code adds under the same name (the
+review missed `Monitor`'s `ws`, which the web check refuses), nor what a
+drive's shell can start itself.
 Measured on 2.1.346: a guarded drive, the web reader in its command, is
 offered 18 tools (`Bash`, `CronList`, `Edit`, `EnterWorktree`,
 `ExitWorktree`, `McpTaskCheck`, `Monitor`, `NotebookEdit`, `Read`,

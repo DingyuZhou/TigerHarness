@@ -1,0 +1,2 @@
+29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253
+# 2026-12-21 (a15b4ba): fix: the guard reads a line both ways; widening needs no extra keys

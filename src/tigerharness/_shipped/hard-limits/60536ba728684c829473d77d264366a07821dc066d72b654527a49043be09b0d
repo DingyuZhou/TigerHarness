@@ -1,0 +1,2 @@
+60536ba728684c829473d77d264366a07821dc066d72b654527a49043be09b0d
+# 2026-12-21 (9b6241b): fix: the guard reads a doubled backslash in backticks as one

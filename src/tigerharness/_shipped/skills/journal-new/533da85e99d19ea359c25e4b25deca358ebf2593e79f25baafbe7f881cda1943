@@ -1,0 +1,4 @@
+533da85e99d19ea359c25e4b25deca358ebf2593e79f25baafbe7f881cda1943
+# 2026-08-03 (slack-bootstrap sweep): miyagi: pre split-gate ship --
+# Slack-lean section still framed by billing rails and forbade
+# "journal sweeps" (now governed by sweep-memory's bootstrap flow).

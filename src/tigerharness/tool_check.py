@@ -15,11 +15,33 @@ So before ``drive-timer run`` starts a drive, :func:`check` starts the
 drive's own command once more, reads the tools it is offered from the
 first ``system``/``init`` line of ``--output-format stream-json``, and
 ends it. The drive starts only when that worked, a start hook proved
-the ``--settings`` took effect, no tool of the deny list is offered, and
-every tool offered is on the reviewed list
-(:data:`~tigerharness.guard_check.DRIVE_TOOLS`); otherwise ``drive-timer
-run`` exits 77 as for any guard problem, and the Operator is told what
-is wrong, once a day.
+the ``--settings`` took effect, no tool of the deny list is offered,
+every tool the drives need is (:data:`NEEDED`), and every tool offered
+is on the reviewed list (:data:`~tigerharness.guard_check.DRIVE_TOOLS`);
+otherwise ``drive-timer run`` exits 77 as for any guard problem, and the
+Operator is told what is wrong, once a day.
+
+**A new tool is turned off, not a stop.** Claude Code adds tools by
+itself (it updates itself, and a switch on Anthropic's side can add one
+with no update), and a stop for every drive would last until a reviewed
+list lands, which no drive could build or approve. So when a look's only
+finding is tools nobody has reviewed, each with a name of the shape of
+Claude Code's own (:func:`_plain`) and no more than :data:`OFF_MAX`,
+their exact names go into the drive's ``permissions.deny`` and the
+command is looked at again: the drive starts on exactly that command
+(:attr:`Verdict.argv`, the second look's ``--settings`` minus its two
+hooks) when the second look finds nothing at all. Anything it finds is
+a stop: a name it was to turn off still offered
+(``tools-still-offered``), or any other tool nobody reviewed; there is
+no third look. A deny rule reads ``*`` and ``(`` as a pattern or a
+specifier, so only plain names are turned off; any other (an MCP
+server's, a plugin's) should not be offered at all under
+``--strict-mcp-config``, and stops. Measured on 2.1.346: with
+``NotebookEdit`` taken off a test copy of the reviewed list, the first
+look found it, and a deny rule naming it took it out of the tools
+offered, nothing else (4 of 4); the second look took 0.55-0.68 s.
+``drive-timer run`` records what it turned off, and the team hears of
+each tool once (:func:`tigerharness.drive_feed.tools_turned_off`).
 
 The look makes no model call. Measured on 2.1.346 (a local listener as
 the API address, recording method, path and time only): the init line
@@ -71,14 +93,25 @@ not looked at: it offers no tools, and the team's health check runs
 ``drive-timer run -- true`` to see the wrapper work. The command is the
 drive unit's, and whoever can write that file chooses the program anyway.
 
-A tool not yet reviewed stops every drive, the approvals of the develop
-flow among them, so the review happens in a session the Operator opens:
-the note says so.
+Each look's own session leaves an empty folder in Claude Code's
+``session-env`` (measured: one per ``claude -p``, persistence off too).
+The look removes it once claude has ended: the one named by the
+``session_id`` of its own init line, and only when empty. A look that
+had to be killed also leaves its session record in ``sessions``
+(``<pid>.json`` and ``<pid>.<64 hex>.key``, measured): those go too,
+named by the look's own process id while it is not yet reaped, so no
+other process can have that id (Sakuragi, attack 1 on this change, L3).
+
+A stop holds every drive, the approvals of the develop flow among them,
+so the fix happens in a session the Operator opens: the note says what
+to ask for there.
 
 What it does not see: a tool Claude Code offers later in a session than
-its start, and what a drive's shell can start itself (a ``claude`` of its
-own, without any of this). It reads what the drive would be offered; the
-drive box is what keeps a drive in.
+its start, an input of a reviewed tool that its review missed or that a
+later Claude Code adds under the same name (the review missed Monitor's
+``ws``, which the web check refuses), and what a drive's shell can start
+itself (a ``claude`` of its own, without any of this). It reads what the
+drive would be offered; the drive box is what keeps a drive in.
 """
 
 from __future__ import annotations
@@ -94,6 +127,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Callable, Mapping
 
@@ -118,26 +152,60 @@ READ_MAX = 8 * 1024 * 1024
 STOP_GRACE_S = 4.0
 #: How long a killed probe is waited for.
 STOP_WAIT_S = 5.0
+#: The most entries of Claude Code's ``sessions`` folder looked at for a
+#: killed look's record.
+SESSIONS_SCAN_MAX = 10_000
 #: The program of the health check's command (module docstring).
 NO_TOOLS = "true"
 #: The longest tool name said in a note to the Operator.
 NAME_MAX = 40
 #: Keys of what this check finds (:attr:`Problem.key`).
 KEYS = frozenset({"tools-command", "tools-probe", "tools-settings",
-                  "tools-denied", "tools-unreviewed"})
-#: How a reviewed list changes (:data:`~tigerharness.guard_check.DRIVE_TOOLS`).
-REVIEW = ("in a session of your own (drives stay off, reviews and "
-          "approvals too), have a teammate who knows what the tool does "
-          "review it and list it in tigerharness (guard_check.py: "
-          "DRIVE_TOOLS if it stays on this computer, DRIVE_DENY if it "
-          "reaches past the drive), then land that change through the "
-          "develop flow")
+                  "tools-denied", "tools-unreviewed", "tools-missing",
+                  "tools-still-offered"})
+#: The tools the drives need, each as the names it may have (one of them
+#: must be offered): the shell (the journal's commands), the file tools
+#: (notes, ``progress.md``), ``Skill`` (the journal's own steps are a
+#: skill) and the helper tool (reviews, the web reader; ``Task`` in the
+#: tool list, ``Agent`` to the model). Without this, a rename would take
+#: one away and a drive could skip a step rather than fail. The web tools
+#: are not here: a drive works without them, and 2.1.346 offers
+#: ``WebFetch`` to some commands only.
+NEEDED = (("Bash",), ("Read",), ("Edit",), ("Write",), ("Skill",),
+          ("Task", "Agent"))
+#: The most new tools one drive turns off; more at once is a stop.
+OFF_MAX = 10
+#: What to do about a tool nobody reviewed that was not turned off.
+REVIEW = ("drives stay off until it is reviewed. In a session of your own, "
+          "ask a teammate: \"review the tools the drive check stopped on, "
+          "and land that change\" (the log names each one)")
+#: What to do about a tool a drive's deny did not turn off.
+STILL = ("drives stay off until it is reviewed, since the deny that turns a "
+         "new tool off did not. In a session of your own, ask a teammate: "
+         "\"Claude Code offers drives a tool their settings deny: review it, "
+         "and land that change\"")
+#: What to do about a tool the drives need that is gone.
+GONE = ("drives stay off until tigerharness is changed to match. In a "
+        "session of your own, ask a teammate: \"the drive check says a tool "
+        "the drives need is gone: find out what Claude Code changed, and "
+        "land the fix\"")
 #: When this Claude Code does not do what the drive's settings ask.
 REPAIR = ("a Claude Code update may have changed what it takes; drives "
           "stay off until tigerharness is changed to match, or that update "
           "is undone")
 
 Setup = Callable[[], None]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What :func:`check` decided. No *problems*: start *argv*, the
+    drive's command with the tools in *off* denied (none: as it was
+    given). Otherwise the drive does not start."""
+
+    argv: list[str]
+    problems: list[Problem] = field(default_factory=list)
+    off: tuple[str, ...] = ()
 
 
 class CannotStart(Exception):
@@ -157,29 +225,90 @@ def offers_no_tools(argv: list[str]) -> bool:
 
 
 def check(argv: list[str], env: Mapping[str, str], *,
-          setup: Setup | None = None,
-          deadline: float = DEADLINE_S) -> list[Problem]:
-    """What keeps the drive's guarded command *argv*
-    (:func:`~tigerharness.guard_check.guarded_argv`) from starting, as
-    looked at by starting it once as a probe (module docstring), with the
+          setup: Setup | None = None, deadline: float = DEADLINE_S,
+          total: float | None = None) -> Verdict:
+    """Whether, and on what command, the drive's guarded command *argv*
+    (:func:`~tigerharness.guard_check.guarded_argv`) may start, as looked
+    at by starting it as a probe (module docstring), once, or twice when
+    new tools are turned off, each look within *deadline* seconds and,
+    with *total*, the second within what is left of that many, with the
     environment *env* the drive gets and *setup* as its ``preexec_fn``.
-    Empty: it may start. Raises :class:`CannotStart` when the program
-    cannot be started at all; any other failure is a problem itself."""
+    Raises :class:`CannotStart` when the program cannot be started at
+    all; any other failure is a problem itself."""
     refused = _refused(argv)
     if refused:
-        return [refused]
+        return Verdict(argv, [refused])
+    begun = time.monotonic()
+    found, new, offered = _look_once(argv, env, setup, deadline)
+    off = () if found else turn_off(new)
+    if not off:
+        if new:
+            found.append(_unreviewed(new, "" if found else (
+                f"; more than {OFF_MAX} new at once are not turned off"
+                if len(new) > OFF_MAX else
+                "; only a tool named as Claude Code names its own is "
+                "turned off")))
+        return Verdict(argv, found)
+    try:
+        drive = denying(argv, off)
+    except ValueError as exc:
+        log.warning("tool check: %s", exc)
+        return Verdict(argv, [failed("the drive's --settings could not be "
+                                     "read")])
+    if total is not None:
+        deadline = min(deadline, max(total - (time.monotonic() - begun), 0.0))
+    found, new, again = _look_once(drive, env, setup, deadline, off)
+    if new:
+        found.append(_unreviewed(new, "; it was offered once the others "
+                                      "were turned off"))
+    lost = [t for t in offered if again and t not in again and t not in off]
+    if lost:  # an old name a deny rule also reads as this one (attack 1, N2)
+        log.warning("tool check: the second look, with %s turned off, was "
+                    "not offered %s", _logged(list(off)), _logged(lost))
+    return Verdict(drive, found, off)
+
+
+def turn_off(new: list[str]) -> tuple[str, ...]:
+    """The tools of *new*, offered but not reviewed, that a drive turns off
+    rather than stop: all of them when each has a built-in name
+    (:func:`_plain`) and there are no more than :data:`OFF_MAX`; else
+    none."""
+    if len(new) > OFF_MAX or not all(_plain(name) for name in new):
+        return ()
+    return tuple(new)
+
+
+def denying(argv: list[str], names: tuple[str, ...]) -> list[str]:
+    """*argv* with *names* added to its ``--settings``'s
+    ``permissions.deny``, nothing else changed. Raises ValueError when
+    that is not a JSON object with such a list."""
+    settings = json.loads(argv[2])
+    permissions = settings.get("permissions") if isinstance(settings, dict) else None
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    if not isinstance(deny, list):
+        raise ValueError("the drive's --settings has no permissions.deny list")
+    deny.extend(names)
+    return [argv[0], argv[1], json.dumps(settings), *argv[3:]]
+
+
+def _look_once(argv: list[str], env: Mapping[str, str], setup: Setup | None,
+               deadline: float, off: tuple[str, ...] = ()
+               ) -> tuple[list[Problem], list[str], list[str]]:
+    """One look at *argv* (:func:`_look`): what stops the drive, the
+    tools offered that nobody reviewed, apart, and every tool offered
+    (none when the look failed)."""
     try:
         folder = Path(tempfile.mkdtemp(prefix="tigerharness-tools-"))
     except OSError as exc:
         return [failed(f"no folder could be made for its marker "
-                        f"({type(exc).__name__})")]
+                       f"({type(exc).__name__})")], [], []
     try:
-        return _look(argv, env, folder / "started", setup, deadline)
+        return _look(argv, env, folder / "started", setup, deadline, off)
     except CannotStart:
         raise
     except Exception as exc:  # proves nothing, so no drive on its word
         log.warning("tool check failed: %s: %s", type(exc).__name__, exc)
-        return [failed(f"it raised {type(exc).__name__}")]
+        return [failed(f"it raised {type(exc).__name__}")], [], []
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -216,12 +345,13 @@ def probe_argv(argv: list[str], marker: Path) -> list[str]:
 
 
 def _look(argv: list[str], env: Mapping[str, str], marker: Path,
-          setup: Setup | None, deadline: float) -> list[Problem]:
+          setup: Setup | None, deadline: float, off: tuple[str, ...]
+          ) -> tuple[list[Problem], list[str], list[str]]:
     try:
         words = probe_argv(argv, marker)
     except ValueError as exc:
         log.warning("tool check: %s", exc)
-        return [failed("the drive's --settings could not be read")]
+        return [failed("the drive's --settings could not be read")], [], []
     # SIGCHLD ignored by whoever started this process would have the
     # kernel reap the probe unseen, and free its id while it is killed.
     chld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -239,14 +369,96 @@ def _look(argv: list[str], env: Mapping[str, str], marker: Path,
                 init, why = _read_init(proc, deadline)
             finally:
                 started = init is not None and _is_file(marker)
-                _stop(proc, gently=started)
+                _stop(proc, gently=started,
+                      killed=lambda pid: _forget_record(pid, env))
+                if init is not None:
+                    _forget(init.get("session_id"), env)
             if why:
                 log.warning("tool check: %s; claude exited %s; it said: %s",
                             why, proc.returncode, json.dumps(_tail(err)))
-                return [failed(why)]
+                return [failed(why)], [], []
     finally:
         signal.signal(signal.SIGCHLD, chld)
-    return judge(init, started)
+    found, new = judge(init, started, off)
+    tools = init.get("tools") if isinstance(init, dict) else None
+    offered = tools if isinstance(tools, list) else []
+    return found, new, [t for t in offered if isinstance(t, str)]
+
+
+def _forget(session: object, env: Mapping[str, str]) -> None:
+    """Remove the empty folder Claude Code made in its ``session-env``
+    for the look's own *session* (the ``session_id`` of its init line),
+    in the config folder of the look's environment *env*. Only a name of
+    a session id's shape, and only an empty folder: anything else is
+    left, and logged."""
+    if not _is_session_id(session):
+        log.info("tool check: no session id to clean up after")
+        return
+    try:
+        os.rmdir(os.path.join(_config(env), "session-env", str(session)))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        log.info("tool check: left the look's session-env folder %s: %s",
+                 session, exc.strerror)
+
+
+def _config(env: Mapping[str, str]) -> str:
+    """Claude Code's config folder in the environment *env*."""
+    return env.get("CLAUDE_CONFIG_DIR") or os.path.join(
+        env.get("HOME") or os.path.expanduser("~"), ".claude")
+
+
+def _forget_record(pid: int, env: Mapping[str, str]) -> None:
+    """Remove the session record a killed look left in Claude Code's
+    ``sessions`` folder: ``<pid>.json`` and ``<pid>.<64 hex>.key``,
+    regular files only. *pid* is the look's own, ended but not reaped,
+    so no other process has it; whatever else is there stays. Looks at
+    no more than :data:`SESSIONS_SCAN_MAX` entries. That holds only while
+    every Claude Code that writes this folder runs in the check's own pid
+    namespace: a drive boxed with pids of its own (``PrivatePIDs=``) that
+    shares the folder could have the same number."""
+    record = f"{pid}.json"
+    try:
+        folder = os.open(os.path.join(_config(env), "sessions"),
+                         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                         | os.O_CLOEXEC)
+    except OSError:
+        return  # no folder, nothing left in it
+    try:
+        with os.scandir(folder) as entries:
+            for seen, entry in enumerate(entries):
+                if seen >= SESSIONS_SCAN_MAX:
+                    log.info("tool check: stopped looking for the killed "
+                             "look's session record after %d entries", seen)
+                    break
+                if ((entry.name == record or _is_key(entry.name, pid))
+                        and entry.is_file(follow_symlinks=False)):
+                    os.unlink(entry.name, dir_fd=folder)
+    except OSError as exc:
+        log.info("tool check: left the killed look's session record: %s",
+                 exc.strerror)
+    finally:
+        os.close(folder)
+
+
+def _is_key(name: str, pid: int) -> bool:
+    """Whether *name* is ``<pid>.<64 lower-case hex>.key``."""
+    lead, dot, rest = name.partition(".")
+    digest, dot2, tail = rest.partition(".")
+    return (lead == str(pid) and dot == dot2 == "." and tail == "key"
+            and len(digest) == 64
+            and all(c in "0123456789abcdef" for c in digest))
+
+
+def _is_session_id(text: object) -> bool:
+    """Whether *text* has the shape of a session id: a UUID, lower-case
+    hex in groups of 8, 4, 4, 4 and 12."""
+    if not isinstance(text, str):
+        return False
+    groups = text.split("-")
+    return ([len(g) for g in groups] == [8, 4, 4, 4, 12]
+            and all(c in "0123456789abcdef" for c in "".join(groups)))
 
 
 def _read_init(proc: "subprocess.Popen[bytes]",
@@ -295,20 +507,30 @@ def _event(line: bytes) -> dict | None:
     return None
 
 
-def _stop(proc: "subprocess.Popen[bytes]", *, gently: bool) -> None:
+def _stop(proc: "subprocess.Popen[bytes]", *, gently: bool,
+          killed: Callable[[int], None] | None = None) -> None:
     """End *proc*'s process group and reap it: *gently*, ``SIGTERM`` and
     up to :data:`STOP_GRACE_S` to end, then ``SIGKILL``; otherwise
     ``SIGKILL`` at once (module docstring). *proc* is never reaped before
     the last signal, so its id still names its group, not somebody
-    else's."""
+    else's. When ``SIGKILL`` ended it, *killed* gets its id once it has
+    ended, before it is reaped."""
+    by_itself = False
     try:
         if gently:
             _signal_group(proc.pid, signal.SIGTERM)
             end = time.monotonic() + STOP_GRACE_S
             while not _ended(proc.pid) and time.monotonic() < end:
                 time.sleep(0.02)
+            by_itself = _ended(proc.pid)
     finally:  # whatever cut the wait short
         _signal_group(proc.pid, signal.SIGKILL)
+    if killed is not None and not by_itself:
+        end = time.monotonic() + STOP_WAIT_S
+        while not _ended(proc.pid) and time.monotonic() < end:
+            time.sleep(0.02)
+        if _ended(proc.pid):
+            killed(proc.pid)
     try:
         proc.wait(timeout=STOP_WAIT_S)
     except subprocess.TimeoutExpired:
@@ -348,12 +570,15 @@ def _is_file(path: Path) -> bool:
         return False
 
 
-def judge(init: dict | None, started: bool) -> list[Problem]:
+def judge(init: dict | None, started: bool, off: tuple[str, ...] = ()
+          ) -> tuple[list[Problem], list[str]]:
     """What the start line *init* says is wrong, *started* telling whether
-    the probe's start hook ran (module docstring)."""
+    the probe's start hook ran, *off* the tools the command was to turn
+    off (module docstring); and apart, the tools offered that nobody has
+    reviewed (:func:`check` decides what they mean)."""
     tools = init.get("tools") if isinstance(init, dict) else None
     if not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
-        return [failed("claude's start line has no list of tool names")]
+        return [failed("claude's start line has no list of tool names")], []
     found = []
     if not started:
         found.append(Problem(
@@ -366,16 +591,35 @@ def judge(init: dict | None, started: bool) -> list[Problem]:
         found.append(Problem(
             "tools-denied", f"a drive would be offered {_said(denied)}, which "
             f"its --settings denies", REPAIR))
-    unreviewed = [t for t in tools if t not in DRIVE_TOOLS and not denies(t)]
-    if unreviewed:
+    still = [t for t in tools if t in off]
+    if still:
         found.append(Problem(
-            "tools-unreviewed", f"a drive would be offered "
-            f"{_said(unreviewed)}, which nobody has reviewed (a Claude Code "
-            f"update may have added it)", REVIEW))
-    if denied or unreviewed:
-        log.warning("tool check: offered %s, denied %s, not reviewed %s",
-                    len(tools), _logged(denied), _logged(unreviewed))
-    return found
+            "tools-still-offered", f"a drive would still be offered "
+            f"{_said(still)} with its --settings denying it, so a new tool "
+            f"cannot be turned off", STILL))
+    missing = [names[0] for names in NEEDED if not set(names) & set(tools)]
+    if missing:
+        found.append(Problem(
+            "tools-missing", f"a drive would not be offered "
+            f"{', '.join(missing)}, which the drives need (Claude Code may "
+            f"have renamed it or dropped it)", GONE))
+    unreviewed = [t for t in tools if t not in DRIVE_TOOLS and not denies(t)
+                  and t not in off]
+    if found or unreviewed:
+        log.warning("tool check: offered %s, denied %s, not reviewed %s, "
+                    "still offered %s, missing %s", len(tools),
+                    _logged(denied), _logged(unreviewed), _logged(still),
+                    _logged(missing))
+    return found, unreviewed
+
+
+def _unreviewed(names: list[str], why: str) -> Problem:
+    """The stop for tools *names* nobody has reviewed, not turned off
+    (*why*: a fixed clause, or empty)."""
+    return Problem(
+        "tools-unreviewed", f"a drive would be offered {_said(names)}, which "
+        f"nobody has reviewed (Claude Code may have added it, in an update "
+        f"or by a switch on Anthropic's side){why}", REVIEW)
 
 
 def denies(tool: str) -> bool:

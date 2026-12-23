@@ -1,0 +1,3 @@
+57eb6503992f08e6e07812c2f337b83020f68abb89f7486ddc185bc9a6ead80b
+# 2026-12-12 (32e5c49): before the watch bounded what it reads in the
+# journal and refused a FIFO or a link there (drive-box A1, L6).

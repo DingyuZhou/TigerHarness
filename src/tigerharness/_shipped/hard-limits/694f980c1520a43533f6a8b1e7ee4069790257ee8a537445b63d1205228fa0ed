@@ -1,0 +1,2 @@
+694f980c1520a43533f6a8b1e7ee4069790257ee8a537445b63d1205228fa0ed
+# 2026-12-21 (54f086b): fix: the token check judges a path trimmed, and ~user as the tools do

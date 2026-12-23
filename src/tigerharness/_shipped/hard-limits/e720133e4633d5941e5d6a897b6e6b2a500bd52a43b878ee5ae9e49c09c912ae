@@ -1,0 +1,2 @@
+e720133e4633d5941e5d6a897b6e6b2a500bd52a43b878ee5ae9e49c09c912ae
+# 2026-12-13 (2c535b6): mitsui: guard reads crafted lines as bash does: worked-out names, names set, quotes in arithmetic

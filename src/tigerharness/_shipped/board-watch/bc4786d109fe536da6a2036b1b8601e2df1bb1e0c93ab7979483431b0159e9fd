@@ -1,0 +1,3 @@
+bc4786d109fe536da6a2036b1b8601e2df1bb1e0c93ab7979483431b0159e9fd
+# 2026-12-11 (f964e32): before the watch recorded its session's own
+# finishes as the session closes.

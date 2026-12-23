@@ -1,0 +1,5 @@
+2899bdc6e43f2d371d66730d7ce140a5addde65ad8bcf17e1c574d84d1e62747
+# 2026-08-14 (gitignore refresh): anzai: pre --refresh ship -- the
+# flag was `--refresh-skills`, covered skills only, and still
+# claimed it tidied a retired settings.json key (removed in
+# 5a27262).

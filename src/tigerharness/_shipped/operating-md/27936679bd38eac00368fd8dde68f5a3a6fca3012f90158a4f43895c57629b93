@@ -1,0 +1,4 @@
+27936679bd38eac00368fd8dde68f5a3a6fca3012f90158a4f43895c57629b93
+# 2026-12-08 (d0fba88, phase 4 C9): the first 8 KB contract, before the
+# review fixes named unknown owners as busy, the claim's new exits, the
+# stale-busy report, `tigerharness notify` and the billing marker.

@@ -1,0 +1,3 @@
+ef7ddfa1281dc2e24a40b36bddfb00fb0ba21dd48f396f4b61fc5913f5e4338d
+# 2026-09-13 (ADR 0011 ship, pre drive-lanes): before the lane rules
+# (sweep --driver lane view, claim/step-done lane gate, handoff cue).
