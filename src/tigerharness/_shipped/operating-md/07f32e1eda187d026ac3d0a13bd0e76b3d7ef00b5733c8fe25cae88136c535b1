@@ -1,0 +1,4 @@
+07f32e1eda187d026ac3d0a13bd0e76b3d7ef00b5733c8fe25cae88136c535b1
+# 2026-08-11 (wrong-thread notify fix): pre origin-thread-routing
+# render -- before step 5's "route task notifies to the task's origin
+# thread" rule (notify --task) and the park-notify --task pointer.

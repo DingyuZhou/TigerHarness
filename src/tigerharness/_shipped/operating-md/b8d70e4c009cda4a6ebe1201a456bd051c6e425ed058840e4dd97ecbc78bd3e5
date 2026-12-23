@@ -1,0 +1,3 @@
+b8d70e4c009cda4a6ebe1201a456bd051c6e425ed058840e4dd97ecbc78bd3e5
+# ... and the compaction-redesign render covers any journal
+# refreshed from that branch before the merge.

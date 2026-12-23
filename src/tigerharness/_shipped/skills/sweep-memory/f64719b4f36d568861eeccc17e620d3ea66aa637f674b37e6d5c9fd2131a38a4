@@ -1,0 +1,5 @@
+f64719b4f36d568861eeccc17e620d3ea66aa637f674b37e6d5c9fd2131a38a4
+# 2026-07-25 (critique round): pre operator-directive truth-fix ship
+# -- still claimed compaction "can never drop" an operator_explicit
+# (stale ones may be downgraded or, as a logged last resort,
+# forgotten) and mis-stated the stale-topic pre-pass trigger.

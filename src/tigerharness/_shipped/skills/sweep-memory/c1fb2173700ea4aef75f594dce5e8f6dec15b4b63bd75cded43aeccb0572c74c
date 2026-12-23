@@ -1,0 +1,5 @@
+c1fb2173700ea4aef75f594dce5e8f6dec15b4b63bd75cded43aeccb0572c74c
+# 2026-08-03 (gate lockstep + deferred compaction): anzai: pre ship
+# -- own-pending was completed-transcripts-only (no active-slice
+# lockstep) and split-mode ran own compaction blocking before the
+# requested work instead of backgrounding it under the claim.

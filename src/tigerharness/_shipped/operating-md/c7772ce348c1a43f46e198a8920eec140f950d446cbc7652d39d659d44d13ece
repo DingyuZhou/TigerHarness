@@ -1,0 +1,5 @@
+c7772ce348c1a43f46e198a8920eec140f950d446cbc7652d39d659d44d13ece
+# 2026-08-02 (memory read-path wiring): pre persona-memory-read render
+# -- before step 3's adopt-with-memory instruction and the
+# persona-switch briefing read (practicality audit: drives never
+# loaded any persona's memory). Shohoku's live journal carries this.

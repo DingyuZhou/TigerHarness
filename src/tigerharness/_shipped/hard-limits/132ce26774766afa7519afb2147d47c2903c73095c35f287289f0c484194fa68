@@ -1,0 +1,2 @@
+132ce26774766afa7519afb2147d47c2903c73095c35f287289f0c484194fa68
+# 2026-12-21 (cbb71b0): fix: the guard reads any shell-removable run in the name as nothing

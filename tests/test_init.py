@@ -6,11 +6,13 @@ import logging
 import os
 import json
 import runpy
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from tigerharness import shipped
 from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK_ENTRY,
@@ -1669,7 +1671,7 @@ class TestRefreshSkills:
 
     def test_refresh_updates_unmodified_prior_and_keeps_handedited(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
         """A skill byte-identical to a *prior shipped* version is refreshed
         to the current bundled version (the team never customized it);
@@ -1691,10 +1693,8 @@ class TestRefreshSkills:
         dj.write_text(prior)
         # journal-new: a genuine hand-edit (matches no shipped version).
         jn.write_text("# hand-edited journal-new\nkeep me\n")
-        monkeypatch.setattr(
-            "tigerharness.init._PRIOR_SKILL_HASHES",
-            {"drive-journal": {hashlib.sha256(prior.encode()).hexdigest()}},
-        )
+        registry(shipped.skill("drive-journal"),
+                 hashlib.sha256(prior.encode()).hexdigest())
         capsys.readouterr()
         rc = main(["--dir", str(tmp_path), "--refresh-skills"])
         assert rc == 0
@@ -1710,31 +1710,29 @@ class TestRefreshSkills:
         assert "Refreshed" in out
         assert "Left" in out and "hand-edited" in out
 
-    def _retired_team(self, tmp_path, monkeypatch, body):
+    def _retired_team(self, tmp_path, registry, body):
         """A scaffolded team holding a copy of a retired skill, whose only
-        shipped version (for this test) is ``shipped``."""
+        shipped version (for this test) is ``version``."""
         import hashlib
 
         assert main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers", "--yes",
         ]) == 0
-        shipped = "# journal-autodrive -- a shipped version\n"
-        monkeypatch.setattr(
-            "tigerharness.init._RETIRED_SKILLS",
-            {"journal-autodrive": {hashlib.sha256(shipped.encode()).hexdigest()}},
-        )
+        version = "# journal-autodrive -- a shipped version\n"
+        registry(shipped.skill("journal-autodrive"),
+                 hashlib.sha256(version.encode()).hexdigest())
         target = (tmp_path / "tigers" / ".claude" / "skills"
                   / "journal-autodrive" / "SKILL.md")
         target.parent.mkdir(parents=True)
-        target.write_text(shipped if body is None else body, encoding="utf-8")
+        target.write_text(version if body is None else body, encoding="utf-8")
         return target
 
     def test_refresh_removes_an_unedited_retired_skill(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         capsys.readouterr()
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert not target.exists() and not target.parent.exists()
@@ -1747,9 +1745,9 @@ class TestRefreshSkills:
 
     def test_refresh_keeps_an_edited_retired_skill_and_says_so(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, "# mine\nkeep\n")
+        target = self._retired_team(tmp_path, registry, "# mine\nkeep\n")
         capsys.readouterr()
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert target.read_text(encoding="utf-8") == "# mine\nkeep\n"
@@ -1759,22 +1757,22 @@ class TestRefreshSkills:
         assert "Nothing to do" in out  # nothing else changed
 
     def test_retiring_keeps_a_folder_that_holds_other_files(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         (target.parent / "notes.md").write_text("team notes\n")
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert not target.exists()
         assert (target.parent / "notes.md").is_file()
 
     def test_plain_init_never_retires(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, registry,
     ):
         """Without ``--refresh`` existing files are never touched, and a
         retired skill's copy is one of them."""
         import tigerharness.init as _init
 
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         sync = _init.install_bundled_skills(tmp_path / "tigers")
         assert target.is_file() and not sync.retired_removed
 
@@ -1800,32 +1798,12 @@ class TestRefreshSkills:
         as current/prior."""
         import tigerharness.init as _init
 
-        assert last_ship in _init._RETIRED_SKILLS[name]
-        bundled = set(_init.bundled_skill_hashes())
+        assert name in _init._RETIRED_SKILLS
+        assert last_ship in shipped.known(shipped.skill(name))
+        bundled = {p.parent.name
+                   for p in _init._bundled_skills_dir().glob("*/SKILL.md")}
         for name in _init._RETIRED_SKILLS:
             assert name not in bundled
-            assert name not in _init._CURRENT_SKILL_HASHES
-            assert name not in _init._PRIOR_SKILL_HASHES
-
-    def test_current_bundled_hash_not_in_prior_manifest(self):
-        """Maintenance footgun guard: the CURRENTLY shipped SKILL.md must
-        never appear in _PRIOR_SKILL_HASHES. The manifest records *prior*
-        versions (so an existing team's unmodified copy refreshes); the
-        documented rule is "append the OLD content's hash" on every edit.
-        Appending the NEW hash instead is the classic slip -- it both stops
-        propagation (old copies look hand-edited) and makes the set
-        self-referential. This catches that at CI time."""
-        import tigerharness.init as _init
-        skills_root = Path(_init.__file__).parent / "_bundled_skills"
-        for name, hashes in _init._PRIOR_SKILL_HASHES.items():
-            skill_md = skills_root / name / "SKILL.md"
-            assert skill_md.is_file(), f"manifest names missing skill {name!r}"
-            current = _init._sha256_text(skill_md.read_text(encoding="utf-8"))
-            assert current not in hashes, (
-                f"{name}: the current bundled SKILL.md hash is listed in "
-                f"_PRIOR_SKILL_HASHES -- you likely appended the NEW hash "
-                f"instead of the OLD one."
-            )
 
     def test_refresh_with_no_settings_file_is_fine(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
@@ -2061,6 +2039,135 @@ class TestSyncGitignore:
         assert "configs/.env\n" in text
         assert text.endswith("\n")
         assert "configs/.env#" not in text  # never glued to the next line
+
+    # A team that keeps journal/OPERATING.md in git writes `/journal/*` and
+    # `!/journal/OPERATING.md` in place of `/journal/` (the docs say how).
+    # Git never looks inside a folder ignored whole, so a `/journal/`
+    # appended after them would ignore OPERATING.md again.
+    _TRACKS_OPERATING = "configs/.env\n/journal/*\n!/journal/OPERATING.md\n"
+
+    def _ignored(self, team: Path, rel: str) -> bool:
+        """Whether git itself ignores *rel* in *team* (a scratch repo)."""
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GIT_")}
+        # The user's own git settings stay out, with the ignore file git
+        # reads by default (~/.config/git/ignore) when no config names one.
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   XDG_CONFIG_HOME=str(team / ".git" / "no-config"))
+        if not (team / ".git").exists():
+            subprocess.run(["git", "init", "-q", str(team)], check=True,
+                           env=env)
+        done = subprocess.run(
+            ["git", "-C", str(team), "check-ignore", "-q", "--no-index",
+             rel], env=env)
+        assert done.returncode in (0, 1), done
+        return done.returncode == 0
+
+    def test_refresh_keeps_a_tracked_journal_file_tracked(
+            self, tmp_path: Path):
+        gi = tmp_path / ".gitignore"
+        gi.write_text(self._TRACKS_OPERATING)
+        result = sync_gitignore(tmp_path, refresh=True)
+        assert "/journal/" not in result.appended
+        assert "/journal/" not in self._rules(gi)
+        # What git does with the result: the one file stays tracked, the
+        # rest of the journal, and its machine-local state, stay out.
+        assert not self._ignored(tmp_path, "journal/OPERATING.md")
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+        assert self._ignored(tmp_path, "journal/.locks/t.lock")
+        # The other shipped rules still came in, and a second refresh
+        # adds nothing.
+        assert "/journal/.locks/" in result.appended
+        after_first = gi.read_text()
+        assert sync_gitignore(tmp_path, refresh=True).appended == []
+        assert gi.read_text() == after_first
+
+    @pytest.mark.parametrize("line", [
+        "/journal/*", "/journal/**", "journal/*", "journal/**",
+    ])
+    def test_refresh_reads_folder_star_as_covering_the_folder(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n")
+        assert "/journal/" not in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+
+    def test_a_nested_shipped_folder_is_covered_the_same_way(
+            self, tmp_path: Path):
+        (tmp_path / ".gitignore").write_text(
+            "/journal/.locks/*\n/.claude/agent-memory-local/**\n")
+        appended = sync_gitignore(tmp_path, refresh=True).appended
+        assert "/journal/.locks/" not in appended
+        assert ".claude/agent-memory-local/" not in appended
+        assert "/journal/.board-watch/" in appended
+
+    @pytest.mark.parametrize("line", [
+        "!/journal/*",          # a negation ignores nothing
+        "/journal/*.json",      # only some of it
+        "/journal/active/*",    # only a folder inside it
+        "/journal",             # covers it, but stays verbatim-only
+        "/journal/*/",          # only the folders in it
+        "# /journal/*",         # a comment
+    ])
+    def test_refresh_still_appends_the_folder_for_other_lines(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n")
+        assert "/journal/" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/OPERATING.md")
+
+    def test_a_shipped_file_line_is_not_covered_by_a_star_under_it(
+            self, tmp_path: Path):
+        # `X/*` ignores what is inside a folder X, not a file named X.
+        (tmp_path / ".gitignore").write_text(
+            "/journal/.usage-pause.json/*\n")
+        assert "/journal/.usage-pause.json" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/.usage-pause.json")
+
+    # Lines git reads differently from Python's strip()/splitlines(): git
+    # keeps leading spaces and tabs, and ends a line at a newline only.
+    @pytest.mark.parametrize("line", [
+        "  /journal/*",
+        "/journal/*\t",
+        "/journal/*" + chr(0xA0),
+        "x" + chr(0x1C) + "/journal/*",
+        "x" + chr(0x2028) + "/journal/*",
+    ])
+    def test_a_line_git_reads_otherwise_does_not_count(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n", encoding="utf-8")
+        assert "/journal/" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/OPERATING.md")
+
+    def test_a_secret_line_git_does_not_read_is_added_back(
+            self, tmp_path: Path):
+        (tmp_path / ".gitignore").write_text("  configs/.env\n")
+        assert not self._ignored(tmp_path, "configs/.env")
+        assert "configs/.env" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "configs/.env")
+
+    @pytest.mark.parametrize("text", [
+        "/journal/*   \n!/journal/OPERATING.md\n",     # trailing spaces
+        "/journal/*\r\n!/journal/OPERATING.md\r\n",    # CRLF
+    ])
+    def test_a_line_git_reads_the_same_still_counts(
+            self, tmp_path: Path, text: str):
+        (tmp_path / ".gitignore").write_bytes(text.encode())
+        assert "/journal/" not in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert not self._ignored(tmp_path, "journal/OPERATING.md")
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+
+    def test_an_unanchored_folder_is_not_covered_by_a_top_level_star(
+            self, tmp_path: Path, monkeypatch):
+        # `build/` ignores a build folder at any depth; `build/*` only the
+        # top one, so the shipped line still goes in.
+        monkeypatch.setattr("tigerharness.init._GITIGNORE", "# x\nbuild/\n")
+        (tmp_path / ".gitignore").write_text("build/*\n")
+        assert sync_gitignore(tmp_path, refresh=True).appended == ["build/"]
 
 
 def _write_template(tmp_path: Path) -> Path:
@@ -3090,7 +3197,7 @@ class TestRefreshJournalContract:
         return capsys.readouterr().out
 
     def test_unedited_prior_operating_md_is_refreshed(
-        self, tmp_path: Path, capsys, monkeypatch,
+        self, tmp_path: Path, capsys, registry,
     ):
         import hashlib
         from tigerharness.journal.operating_template import OPERATING_MD
@@ -3099,10 +3206,7 @@ class TestRefreshJournalContract:
         op.parent.mkdir()
         prior = "# OPERATING.md -- an earlier ship\n"
         op.write_text(prior, encoding="utf-8")
-        monkeypatch.setattr(
-            "tigerharness.journal.scaffold._PRIOR_OPERATING_HASHES",
-            {hashlib.sha256(prior.encode()).hexdigest()},
-        )
+        registry(shipped.OPERATING_MD, hashlib.sha256(prior.encode()).hexdigest())
         out = self._refresh(tmp_path, capsys)
         assert op.read_text(encoding="utf-8") == OPERATING_MD
         assert "Refreshed the unmodified tigers/journal/OPERATING.md" in out

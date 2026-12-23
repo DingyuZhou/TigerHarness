@@ -118,6 +118,7 @@ there. To queue and look:
     tigerharness journal resume <task-id>
     tigerharness journal abort <task-id> --reason "..." [--now]
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
+    tigerharness journal usage [--five-hour N] [--weekly N]   # this team's usage lines
     tigerharness journal after <task-id> [<other-id>...] [--clear]
 
 **When the Operator says "stop task X"** (or pause, resume, cancel), find
@@ -162,7 +163,11 @@ while every slot is in use, the check skips quietly and the drive starts
 at a later one. `usage [N]` shows how far the Claude plan is used, or sets
 the percentage (default 75) of its 5-hour or weekly limit at which drives
 pause: no new one starts, running ones stop after their step, and work
-goes on by itself after the reset.
+goes on by itself after the reset. That line counts for every team that
+sets none of its own: `tigerharness journal usage --five-hour N --weekly
+N` sets one team's line for each limit (either alone works), `none` drops
+one, and with no option it shows both lines and where each comes from.
+Only a person sets a line: a drive is refused.
 
 A drive refuses while the session would not run on the subscription:
 `claude auth status` must show the claude.ai login, and no API key,
@@ -182,9 +187,12 @@ claude.ai login.
     tigerharness ask codex review-prompt.md
     git diff main | tigerharness ask codex -
 
-Sends one prompt to `codex exec` or `claude -p` in `--cwd` (default: here)
+Sends one prompt to `codex exec` or `claude -p` in `--cwd` (default: here;
+name the folder under review, since a team's own holds `configs/.env`)
 and prints the answer on stdout and the cost on stderr. Read-only unless
-`--write`. Exit 3 means it refused because that CLI would bill the API
+`--write`; claude gets file tools only, inside `--cwd` (no shell, web or
+account tools), so put the diff in its prompt. Exit 3 means it refused
+because that CLI would bill the API
 (`OPENAI_API_KEY` or `CODEX_API_KEY` for codex). The journal's
 `OPERATING.md` says when a task needs an independent reviewer.
 

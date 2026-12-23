@@ -312,6 +312,10 @@ tigerharness journal step-done --task <id> --step review \
 tigerharness journal stop <task-id>
 tigerharness journal stop <task-id> --now
 tigerharness journal resume <task-id>
+# A caller with a time limit of its own (the lead's helpers check) waits
+# at most --wait seconds for another command to finish with the task, and
+# --by names who resumed it in progress.md (default: the Operator).
+tigerharness journal resume <task-id> --by "the helpers check" --wait 10
 
 # Close a task without finishing it, any kind, from active/ or
 # needs_input/: state done, session_ref and owner cleared, a postmortem
@@ -352,7 +356,13 @@ that worked (a `PostToolUse` hook); once the task its session claimed has
 been asked to stop, the check tells the session so, and its helper
 sessions too. A command already running, such as a test suite, is heard
 out first. `claim` and `step-done` say the same, for a Codex session,
-which runs no hooks.
+which runs no hooks. A journal the check cannot read after every call
+tells the session that it could not read the journal, and to tell the
+Operator: one whose `active/` cannot be listed, holds more than 1,000
+entries, or more than 4 MiB of task files to read before a stop for the
+session's own task is found, or, when that task is not found, a task
+file the journal reads but the check does not (another program holds it,
+it is a link, or it is over 1 MiB).
 
 The session then releases the task as it does with any work left, and the
 journal makes that `paused`. A task it finished instead is done, and the
@@ -475,6 +485,16 @@ parked is in its `questions.md`, for you to read.
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
   empty tray.
+- Drives can write the journal, so the watch reads each file in it
+  without following a symlink in its last name or waiting on a FIFO, and
+  at most 1 MiB of it (4 MiB of its own `reported.json`); anything else
+  counts as unreadable. `journal/` and `journal/.board-watch/` must be
+  folders, not symlinks (a bind mount works; a tray such as `active/` may
+  be a link): the watch opens its folder once per read and writes,
+  renames and deletes only through that open folder, so a link swapped
+  in meanwhile moves nothing elsewhere. A read waits at most 10 seconds
+  for another watch's lock on the record, so a lock held for good counts
+  as a failed read too.
 - In a phone session Claude Code stops a background command at a time
   limit: ten minutes unless the command asks for more, two hours at
   most. When it stops one that had the longest, its notice says not to

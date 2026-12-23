@@ -1,0 +1,3 @@
+0d51fea8693b926923190dba0ef7280a22c538a13889ed1c7db6c8812d3193f0
+# 2026-12-10 (e4db66b): before a phone session was asked for the longest
+# time limit, and a restart when it ends the watch.

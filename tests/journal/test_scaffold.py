@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tigerharness import shipped
 from tigerharness.journal.models import JournalModelError, State, Status
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.scaffold import (
@@ -192,7 +193,7 @@ class TestNewTask:
         assert paths.operating_md.read_text() == OPERATING_MD  # unchanged
 
     def test_operating_md_refreshed_when_unmodified_prior_ship(
-        self, paths, monkeypatch,
+        self, paths, registry,
     ):
         """An on-disk OPERATING.md byte-identical to a *prior shipped*
         version (the team never customized it) is refreshed to the current
@@ -202,16 +203,13 @@ class TestNewTask:
         paths.ensure()
         prior = "# OPERATING.md -- an earlier shipped version\nold body\n"
         paths.operating_md.write_text(prior)
-        monkeypatch.setattr(
-            "tigerharness.journal.scaffold._PRIOR_OPERATING_HASHES",
-            {hashlib.sha256(prior.encode()).hexdigest()},
-        )
+        registry(shipped.OPERATING_MD, hashlib.sha256(prior.encode()).hexdigest())
         new_task(prd_text="# T\nbody\n", persona="P", paths=paths)
         # Refreshed to current (the unmodified prior ship was replaced).
         assert paths.operating_md.read_text() == OPERATING_MD
 
     def test_refresh_operating_md_reports_what_it_did(
-        self, tmp_path, monkeypatch,
+        self, tmp_path, registry,
     ):
         """The four outcomes ``init --refresh`` prints from, plus the
         refresh's no-create mode."""
@@ -225,10 +223,7 @@ class TestNewTask:
         assert refresh_operating_md(op) == "current"
         prior = b"# an earlier ship\n"
         op.write_bytes(prior)
-        monkeypatch.setattr(
-            "tigerharness.journal.scaffold._PRIOR_OPERATING_HASHES",
-            {hashlib.sha256(prior).hexdigest()},
-        )
+        registry(shipped.OPERATING_MD, hashlib.sha256(prior).hexdigest())
         assert refresh_operating_md(op, create=False) == "updated"
         assert op.read_text(encoding="utf-8") == OPERATING_MD
         op.write_text("# ours\n", encoding="utf-8")
