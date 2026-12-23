@@ -4375,27 +4375,32 @@ class TestUsageLines:
         assert usage.hold(cfg, now).unread
         assert usage.reading_path().is_relative_to(github.real_home())
 
-    def test_lines_of_100_need_no_reading(self, cfg, fake, cfg_path):
-        """The way out for a plan that shows no limits: Claude Code itself
-        stops at 100%."""
-        off = dataclasses.replace(cfg, usage_lines=(("5-hour", 100),
+    def test_lines_of_100_still_need_a_reading(self, cfg, fake, cfg_path):
+        """No way around the reading: with extra usage on, Claude Code goes
+        on past the plan's limit, so lines of 100 hold at 100% and when
+        nothing was read."""
+        top = dataclasses.replace(cfg, usage_lines=(("5-hour", 100),
                                                     ("weekly", 100)))
-        assert usage.hold(off, time.time()) is None
-        one = dataclasses.replace(cfg, usage_lines=(("5-hour", 100),
-                                                    ("weekly", 60)))
-        assert usage.hold(one, time.time()).unread
-        reading(time.time(), 99, 20)
-        assert usage.hold(one, time.time()) is None
+        assert usage.hold(top, time.time()).unread
+        reading(time.time(), 99, 99)
+        assert usage.hold(top, time.time()) is None
         reading(time.time(), 100, 20)
-        assert usage.hold(off, time.time()) is None
-        assert usage.hold(one, time.time()).over[0].name == "5-hour"
+        assert [w.name for w in usage.hold(top, time.time()).over] == [
+            "5-hour"]
+        near = dataclasses.replace(cfg, usage_lines=(("5-hour", 99),
+                                                     ("weekly", 99)))
+        reading(time.time(), 98, 99)
+        assert [w.name for w in usage.hold(near, time.time()).over] == [
+            "weekly"]
         assert run(fake, cfg_path, "usage", "--five-hour", "100",
                    "--weekly", "100")[1].endswith(
-            "Helper Sai has no usage lines (both are at 100%): it takes work "
-            "orders without reading its plan's usage.\n")
+            "Helper Sai takes no new work order at or past 100% of its "
+            "5-hour limit or 100% of its weekly limit (its own Claude "
+            "plan).\n")
         usage.reading_path().unlink()
-        assert run(fake, cfg_path, "usage")[1].endswith(
-            "It takes work orders.\n")
+        said = run(fake, cfg_path, "usage")[1]
+        assert "It takes work orders." not in said
+        assert "Paused: this helper's plan usage cannot be read" in said
 
     def test_a_time_no_calendar_holds_is_not_shown(self):
         assert usage._utc(1e300) == ""
@@ -4463,7 +4468,8 @@ class TestUsageLines:
     def test_a_pause_forgets_an_old_github_failure(self, fake, cfg,
                                                    tmp_path):
         """One failed look, then three hours at the line with GitHub well:
-        as its hours end, the wait does not say GitHub is away."""
+        as its hours end, the wait says it paused, neither that GitHub is
+        away nor that it found no order."""
         fake.fail = ["500"]
         clock = Clock()
         start = clock.wall().timestamp()
@@ -4475,7 +4481,9 @@ class TestUsageLines:
         cfg = dataclasses.replace(cfg, hours=("wed 12:00-15:00",))
         code, out = wait(fake, cfg, tmp_path, clock, minutes=200)
         assert code == helper.WAKE
-        assert "GitHub" not in out and "unknown" not in out
+        assert "unknown" not in out and "found no order" not in out
+        assert ("has not looked at GitHub since it paused at its usage "
+                "lines, and ended at its time limit.") in out
         assert clock.now == 200 * 60
 
     def test_wait_with_no_reading_asks_for_the_operator(self, fake, cfg,
@@ -4501,6 +4509,8 @@ class TestUsageLines:
         cfg = dataclasses.replace(cfg, hours=("03:00-05:00",))
         code, out = wait(fake, cfg, tmp_path, Clock(), minutes=10)
         assert code == helper.WAKE and calls == []
+        assert "did not look at GitHub in 10 minutes, all outside its " \
+               "hours" in out
         assert "Paused" not in out
 
     def test_take_at_its_line_takes_nothing(self, fake, cfg_path):
@@ -4518,6 +4528,52 @@ class TestUsageLines:
         assert code == helper.PAUSED and "cannot be read" in out
         reading(time.time(), 10, 59)
         assert run(fake, cfg_path, "take", "4")[0] == 0
+
+    def test_take_at_its_line_marks_its_lease_under_the_take_lock(
+            self, fake, cfg_path):
+        """Another take or wait changes leases under the lock: the mark
+        waits for it, and keeps what was written meanwhile."""
+        import threading
+        new = {"CLAUDE_PID": str(dead_pid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        fake.issue(4, OPERATOR[0], order())
+        reading(time.time(), 10, 20)
+        assert run(fake, cfg_path, "take", "4", env=new)[0] == 0
+        lease = cfg_path.parent / "working" / "issue-4.json"
+        data = {**json.loads(lease.read_text()), "seen": False}
+        lease.write_text(json.dumps(data))
+        reading(time.time(), 50, 20)
+        box: dict[str, object] = {}
+        with open(cfg_path.parent / helper.TAKE_LOCK, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            t = threading.Thread(target=lambda: box.update(
+                r=run(fake, cfg_path, "take", "4", env=new)))
+            t.start()
+            t.join(1.0)
+            assert t.is_alive() and "paused" not in json.loads(
+                lease.read_text())
+            lease.write_text(json.dumps({**data, "at": 1}))
+        t.join(10)
+        assert box["r"][0] == helper.PAUSED
+        assert json.loads(lease.read_text()) == {**data, "at": 1,
+                                                 "paused": True}
+
+    def test_a_lease_naming_no_possible_process_is_left_alone(
+            self, fake, cfg_path):
+        """A process number too big for the system (the lease is a file a
+        session can write) cannot be told dead: never a crash."""
+        mine = {"CLAUDE_PID": str(os.getpid()),
+                "CLAUDE_CODE_SESSION_ID": "s1"}
+        fake.issue(4, OPERATOR[0], order())
+        lease = cfg_path.parent / "working" / "issue-4.json"
+        reading(time.time(), 10, 20)
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == 0
+        planted = {**json.loads(lease.read_text()), "pid": 10 ** 20,
+                   "seen": True}
+        lease.write_text(json.dumps(planted))
+        reading(time.time(), 50, 20)
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == helper.PAUSED
+        assert json.loads(lease.read_text()) == planted
+        assert helper.pid_alive(10 ** 20) and helper.pid_alive(2 ** 63)
 
     def test_check_stops_the_work_at_a_safe_point_and_the_wait_gives_it_back(
             self, fake, cfg_path):
@@ -4685,7 +4741,7 @@ class TestUsageLines:
             "5-hour limit or 60% of its weekly limit (its own Claude plan).",
             "Its plan has not been read on this login yet.",
             "Paused: this helper's plan usage cannot be read: no reading of "
-            f"it was made in the last hour. Fix: {usage.FIX}."]
+            f"it was made in the last hour. Fix: {usage.REMEDY}."]
         reading(now - 180, 12, 61, error="claude did not answer (exit 1)")
         out = run(fake, cfg_path, "usage")[1].splitlines()
         assert out[1].startswith("Its plan, read 3 minute(s) ago: 5-hour 12%"

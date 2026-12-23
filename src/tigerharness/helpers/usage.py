@@ -119,11 +119,9 @@ class Hold:
 
 def hold(cfg: Config, now: float) -> Hold | None:
     """Why this helper takes no work order now (*now* in epoch seconds),
-    or None when it may take one. Lines of 100 for both limits turn the
-    hold off, so that a plan whose usage cannot be read (one that shows no
-    limits) has a way to work: Claude Code itself stops at 100%."""
-    if all(percent >= 100 for _, percent in cfg.usage_lines):
-        return None
+    or None when it may take one. No reading in the last hour holds it
+    too, whatever its lines: with extra usage on, Claude Code goes on past
+    the plan's limit, so nothing else would stop the helper there."""
     reading = usage_guard.last(reading_path())
     if not 0 <= now - reading.read_at < usage_guard.TRUST_S:
         return Hold()
@@ -140,12 +138,14 @@ def hold(cfg: Config, now: float) -> Hold | None:
 
 UNREAD = ("this helper's plan usage cannot be read: no reading of it was "
           "made in the last hour")
-#: What puts the reading back, for the Operator.
+#: What puts the reading back: the first part for whoever is at the
+#: computer (``helper usage`` says it), all of it for the Operator.
+REMEDY = ("the loop must be started with `tigerharness helper start` (in "
+          "place of `claude`) in the clone, and a helper set up before that "
+          "needs `tigerharness helper setup` run again there first "
+          "(docs/add-a-computer.md)")
 FIX = ("`tigerharness helper usage`, in a terminal in the clone, says "
-       "why; the loop must be started with `tigerharness helper start` (in "
-       "place of `claude`) there, and a helper set up before that needs "
-       "`tigerharness helper setup` run again there first "
-       "(docs/add-a-computer.md)")
+       f"why; {REMEDY}")
 
 
 def wait_message(held: Hold) -> str:
@@ -251,9 +251,6 @@ def start(claude_args: list[str], out: TextIO, *, program: str,
 
 def describe(cfg: Config) -> str:
     line = dict(cfg.usage_lines)
-    if all(percent >= 100 for percent in line.values()):
-        return (f"Helper {cfg.helper} has no usage lines (both are at 100%): "
-                f"it takes work orders without reading its plan's usage.")
     return (f"Helper {cfg.helper} takes no new work order at or past "
             f"{line['5-hour']}% of its 5-hour limit or {line['weekly']}% of "
             f"its weekly limit (its own Claude plan).")
@@ -282,7 +279,7 @@ def show(cfg: Config, now: float) -> list[str]:
     if held is None:
         said.append("It takes work orders.")
     elif held.unread:
-        said.append(f"Paused: {UNREAD}. Fix: {FIX}.")
+        said.append(f"Paused: {UNREAD}. Fix: {REMEDY}.")
     else:
         said.append(f"Paused at its usage line ({held.why()}), "
                     f"{held.until_text()}.")

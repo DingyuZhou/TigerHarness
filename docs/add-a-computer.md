@@ -322,13 +322,15 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   helper is paused. The second sets the lines (from 1 to 100); a session cannot,
   since the sandbox keeps it from the trust file. A wait running then keeps its
   old lines until it starts again.
-- **Lines of 100 for both** turn the pause off: the helper then takes orders
-  without any reading, until Claude Code itself stops at the plan's limit. Use
-  it only for a plan whose usage cannot be read at all (`tigerharness helper
-  usage` says `claude shows no plan limits for this login`).
-- **The lead** does not read the roll call yet: an order paused for more than
-  four hours sets off its one message that the helper went silent on it. The
-  roll call says why.
+- **A plan whose usage Claude Code cannot report** (`tigerharness helper
+  usage` says `claude shows no plan limits for this login`) keeps the helper
+  paused, whatever its lines: with extra usage on, Claude Code goes on past
+  the plan's limit, so nothing else would stop it. Tell the Operator: whether
+  such a helper may work without a reading is their call.
+- **The lead** does not read the roll call yet. A helper paused at its lines
+  sets off its messages as one that is away would: an order not taken after an
+  hour ("Is that computer on?"), and an order taken, then paused for more than
+  four hours (the helper "has been silent"). The roll call says why.
 
 ## When something goes wrong
 

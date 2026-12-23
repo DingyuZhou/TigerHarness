@@ -109,10 +109,13 @@ same session, where `wait` offers it only once the old process is gone
      was withdrawn or replaced, or another session continued it. Return
      nothing: a newer order in the issue is one this session has not seen.
      Tell the Operator in a line.
-   - It answered "Paused at the usage line." (`check` said so, exit 4): the
-     order stays taken. Return nothing and tell nobody (the roll call shows
-     the pause); go on with step 6. Once the helper is below its lines, the
-     wait offers this order back to this session, to continue.
+   - It answered "Paused at the usage line.": do not take its word, run
+     `TH helper check <n>` yourself. Exit 4 (it says **Paused**): the order
+     stays taken. Return nothing and tell nobody (the roll call shows the
+     pause); go on with step 6. Once the helper is below its lines, the wait
+     offers this order back to this session, to continue. Exit 1: as the
+     case above, the order no longer stands. Any other answer: as the next
+     case, it could not finish.
    - It could not finish for another reason:
      `TH helper return <n> --why "<its reason, one line>"`, and tell the
      Operator. If `return` refuses, a newer order replaced the one taken

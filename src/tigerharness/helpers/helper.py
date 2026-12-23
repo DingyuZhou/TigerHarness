@@ -546,8 +546,13 @@ def unknown_message(cfg: Config, why: str, minutes: int) -> str:
             f"line, then start the wait again as before.")
 
 
-def still_waiting(cfg: Config, minutes: float, looked: bool) -> str:
+def still_waiting(cfg: Config, minutes: float, looked: bool,
+                  paused: bool = False) -> str:
+    """The end at the time limit: it *looked* at GitHub since its last
+    pause at the usage lines, or it was *paused* since its last look."""
     what = (f"found no order in {minutes:g} minutes" if looked else
+            "has not looked at GitHub since it paused at its usage lines"
+            if paused else
             f"did not look at GitHub in {minutes:g} minutes, all outside its "
             f"hours")
     return (f"{NOT_AN_ERROR} `tigerharness helper wait` for {cfg.repo} "
@@ -652,7 +657,9 @@ def session_id(env: dict[str, str]) -> str:
 
 
 def pid_alive(pid: int) -> bool:
-    """Is process *pid* running? True when that cannot be told (no pid)."""
+    """Is process *pid* running? True when that cannot be told (no pid,
+    or one too big for the system to take: a session can write a lease
+    file)."""
     if pid <= 0:
         return True
     try:
@@ -661,6 +668,8 @@ def pid_alive(pid: int) -> bool:
         return False
     except OSError:
         return True  # it runs, but may not be signalled from here
+    except (OverflowError, ValueError):
+        return True
     return True
 
 
@@ -853,7 +862,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         seen: dict[int, tuple[Any, Standing]] = {}
         named: set[int] = set()  # the too long issues said once
         failed_since: float | None = None
-        why, looked, delay = "", False, every
+        why, looked, paused, delay = "", False, False, every
         said = ""  # the pause last logged
         end = None if minutes is None else start + minutes * 60
 
@@ -865,16 +874,17 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             inside = hours.is_open(windows, now())
             at_line = usage.hold(ctx.cfg, epoch()) if inside else None
             if at_line:
-                # Nothing is asked of GitHub meanwhile: an earlier failure
-                # says nothing of it now.
+                # Nothing is asked of GitHub meanwhile: an earlier look,
+                # failed or not, says nothing of it now.
                 failed_since, delay = None, every
+                looked, paused = False, True
                 if at_line.roll_line() != said:
                     said = at_line.roll_line()
                     log.info("helper wait: %s", said)
                 roll_call(ctx, said, (ctx.gh.token,), today, once_a_day=True)
                 pause = NAP_S
             elif inside:
-                looked = True
+                looked, paused = True, False
                 try:
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
@@ -917,7 +927,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 pause = min(NAP_S, max(opens.total_seconds(), 1.0))
             if end is not None and clock() >= end:
                 print(usage.wait_message(at_line) if at_line
-                      else still_waiting(ctx.cfg, minutes, looked)
+                      else still_waiting(ctx.cfg, minutes, looked, paused)
                       if failed_since is None else unknown(), file=ctx.out)
                 return WAKE
             wake_at = clock() + pause
