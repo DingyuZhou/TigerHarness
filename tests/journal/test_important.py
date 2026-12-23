@@ -329,6 +329,24 @@ class TestVerb:
             os.close(reader)
         assert imp.marked(paths.task_dir(A)) and imp.marked(paths.task_dir(B))
 
+    def test_a_hard_linked_progress_is_left_alone(self, jdir, tmp_path):
+        """A progress.md that is a second name of a file outside the team
+        gets no line, marking or clearing: the Operator runs this outside
+        a drive, so the append must not write through a planted link."""
+        paths = JournalPaths(root=jdir)
+        _task(paths, A)
+        victim = tmp_path / "victim"
+        victim.write_text("keep\n")
+        progress = paths.progress_md(A)
+        progress.unlink()
+        os.link(victim, progress)
+        assert _j(jdir, "important", A) == 0
+        assert imp.marked(paths.task_dir(A))
+        assert _j(jdir, "important", A, "--clear") == 0
+        assert not imp.marked(paths.task_dir(A))
+        assert victim.read_text() == "keep\n"
+        assert os.stat(victim).st_nlink == 2  # still linked, not replaced
+
     def test_no_progress_file_is_no_error(self, jdir):
         paths = JournalPaths(root=jdir)
         _task(paths, A)

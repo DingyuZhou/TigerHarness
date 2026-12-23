@@ -181,13 +181,15 @@ def _is_reg(folder: int) -> bool:
 
 def _append(folder: int, line: str) -> None:
     """Add *line* to ``progress.md`` in *folder*, best effort: only to a
-    regular file of that name (never through a link, never blocking on a
+    regular file of that name with no other name (never through a link,
+    never into a file hard-linked from elsewhere, never blocking on a
     FIFO)."""
     with contextlib.suppress(OSError):
         fd = os.open("progress.md", os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
                      | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
         try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
                 os.write(fd, line.encode("utf-8"))
         finally:
             os.close(fd)
