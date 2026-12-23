@@ -12,6 +12,8 @@ notes in its own place, named after the clone's path.
 
 from __future__ import annotations
 
+import base64
+import errno
 import fcntl
 import hashlib
 import json
@@ -74,12 +76,14 @@ def _within(inner: Path, outer: Path) -> bool:
 
 
 def chosen_folder(raw: str, clone: Path, config_dir: Path,
-                  claude: Path) -> Path:
+                  claude: Path, kept: tuple[Path, ...] = ()) -> Path:
     """*raw* as the notebook: a full path, or one that starts with ``~/``,
     its links resolved. :class:`SetupError` for one inside, or holding,
     the clone (git treats an ignored file as disposable), the trust file's
-    folder (the notes stay apart from who may give orders) or Claude
-    Code's own folder *claude* (``after`` would put its files back)."""
+    folder (the notes stay apart from who may give orders), Claude Code's
+    own folder *claude* (``after`` would put its files back) or one of
+    *kept*, the folders the sandbox keeps from a session's writes (it may
+    write the notebook)."""
     path = Path(raw).expanduser()
     if not path.is_absolute():
         raise SetupError(f"the notebook {raw}: give a full path, or one "
@@ -87,7 +91,9 @@ def chosen_folder(raw: str, clone: Path, config_dir: Path,
     real = path.resolve()
     for other, what in ((clone.resolve(), "the clone"),
                         (config_dir.resolve(), "the trust file's folder"),
-                        (claude.resolve(), "Claude Code's own folder")):
+                        (claude.resolve(), "Claude Code's own folder"),
+                        *((k.resolve(), "a folder the sandbox keeps from "
+                           "a session's writes") for k in kept)):
         if _within(real, other) or _within(other, real):
             raise SetupError(f"the notebook {real} is inside, or holds, "
                              f"{what}, {other}: choose another with "
@@ -194,23 +200,44 @@ def setup_hint(problem: str) -> str:
 
 # ------------------------------------------------------------ the saved copy
 #
-# ``before`` saves a copy of the notebook in ``working/notebook/`` right
-# before an order's sub-agent runs, and ``after`` puts it back once the
-# sub-agent returned, keeping each change aside for the Operator. The
+# ``before`` saves a copy of the notebook in ``working/notebook-copy.json``
+# right before an order's sub-agent runs, and ``after`` puts it back once
+# the sub-agent returned, keeping each change aside for the Operator. The
 # copy names its holder, the session and the process that saved it, so
 # that no other session puts it back under a sub-agent still at work.
+#
+# A command in Claude Code's sandbox may write the notebook and
+# ``working/``, and the Operator may run these commands outside it. So
+# nothing here follows a link or trusts a name found there: the folder put
+# back is the trust file's, which the sandbox cannot write; each folder is
+# opened from its parent's descriptor, never through a link; each file is
+# read only when it is a plain file, and only so far; and what the copy
+# says is checked before it is used.
 
-COPY = "notebook"
-#: A copy renamed aside once put back, while it is deleted.
-DONE = "notebook.done"
+#: The saved copy, one file in ``working/``.
+COPY = "notebook-copy.json"
 #: Copies that could not be read, set aside whole for the Operator.
 UNREAD = "notebook-unread"
-META = "copy.json"
-FILES = "files"
 #: ``after``'s exit when the notebook had changed (as ``wait``'s WAKE).
 CHANGED = 2
 #: The longest kept name, in bytes; disks take 255, and ``.n`` may follow.
 LONG = 200
+#: What the check reads of a notebook, at most: no notebook of notes grows
+#: so, and past any of them it refuses rather than read on.
+MAX_ENTRIES = 2000
+MAX_DEPTH = 16
+MAX_FILE = 1 << 20
+MAX_TOTAL = 16 << 20
+#: The saved copy's own length, at most: base64 makes a file a third
+#: longer.
+MAX_COPY = 2 * MAX_TOTAL + (1 << 20)
+#: A session id as :func:`.helper.session_id` keeps it.
+SESSION_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz"
+                          "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 Entry = tuple[str, Any]
 
@@ -220,178 +247,367 @@ class Refusal(SetupError):
     what to do."""
 
 
+class _TooBig(Exception):
+    """The notebook holds more than the check reads."""
+
+
+class _NotAFile(Exception):
+    """What was opened as a file is none (a folder, a pipe)."""
+
+
+def _too_big(top: Path) -> Refusal:
+    return Refusal(
+        f"the notebook {top} holds more than its check reads (at most "
+        f"{MAX_ENTRIES} entries, {MAX_DEPTH} folders deep, "
+        f"{MAX_FILE >> 20} MiB a file and {MAX_TOTAL >> 20} MiB in all): "
+        f"the Operator moves out what is not notes, by hand")
+
+
 def changed_folder(working: Path, issue: int) -> Path:
     """Where ``after`` keeps what an order's run changed: never emptied."""
-    return working / f"notebook-{issue}.changed"
+    return working / _changed_name(issue)
 
 
-def _entry(path: Path) -> Entry | None:
-    """What is at *path*, never following a link: ``("file", bytes)``,
-    ``("link", target)``, ``("dir", None)`` or ``("other", None)`` (a
-    FIFO, say: never opened); None when nothing is."""
+def _changed_name(issue: int) -> str:
+    return f"notebook-{issue}.changed"
+
+
+def _read_file(name: str, at: int | None, limit: int) -> bytes:
+    """The bytes of the plain file *name* (in the folder *at*), never
+    through a link, a pipe or a device (:class:`_NotAFile`);
+    :class:`_TooBig` past *limit* bytes."""
+    fd = os.open(name, _FILE, dir_fd=at)
     try:
-        st = path.lstat()
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _NotAFile
+        chunks, size = [], 0
+        while True:
+            chunk = os.read(fd, min(1 << 16, limit + 1 - size))
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > limit:
+                raise _TooBig
+    finally:
+        os.close(fd)
+
+
+def _entry_at(at: int, name: str) -> Entry | None:
+    """What is at *name* in the folder *at*, never following a link:
+    ``("file", bytes)``, ``("link", target)``, ``("dir", None)`` or
+    ``("other", None)`` (a pipe, say: never opened); None when nothing
+    is."""
+    try:
+        st = os.stat(name, dir_fd=at, follow_symlinks=False)
+        if stat.S_ISLNK(st.st_mode):
+            return ("link", os.readlink(name, dir_fd=at))
+        if stat.S_ISDIR(st.st_mode):
+            return ("dir", None)
+        if stat.S_ISREG(st.st_mode):
+            return ("file", _read_file(name, at, MAX_FILE))
     except FileNotFoundError:
-        return None
-    if stat.S_ISLNK(st.st_mode):
-        return ("link", os.readlink(path))
-    if stat.S_ISDIR(st.st_mode):
-        return ("dir", None)
-    if stat.S_ISREG(st.st_mode):
-        return ("file", path.read_bytes())
+        return None  # gone meanwhile
+    except _NotAFile:
+        pass  # it became a pipe meanwhile, say
     return ("other", None)
+
+
+def _walk(at: int, rel: str, depth: int, found: dict[str, Entry],
+          size: list[int]) -> None:
+    """Add every entry in the folder *at* to *found*, by its path from
+    the top; :class:`_TooBig` past the bounds."""
+    with os.scandir(at) as listing:
+        for item in listing:
+            got = _entry_at(at, item.name)
+            if got is None:
+                continue
+            found[rel + item.name] = got
+            if got[0] == "file":
+                size[0] += len(got[1])
+            if len(found) > MAX_ENTRIES or size[0] > MAX_TOTAL:
+                raise _TooBig
+            if got[0] == "dir":
+                if depth >= MAX_DEPTH:
+                    raise _TooBig
+                try:
+                    sub = os.open(item.name, _DIR, dir_fd=at)
+                except FileNotFoundError:
+                    del found[rel + item.name]  # gone meanwhile
+                    continue
+                try:
+                    _walk(sub, f"{rel}{item.name}/", depth + 1, found, size)
+                finally:
+                    os.close(sub)
+
+
+def _entries_at(fd: int) -> dict[str, Entry]:
+    found: dict[str, Entry] = {}
+    _walk(fd, "", 1, found, [0])
+    return found
 
 
 def entries(top: Path) -> dict[str, Entry]:
     """Every entry under the folder *top*, by its path from there, never
-    following a link. A missing *top* holds none."""
-    found: dict[str, Entry] = {}
-
-    def walk(folder: Path, rel: str) -> None:
-        try:
-            names = sorted(os.listdir(folder))
-        except FileNotFoundError:
-            return  # missing, or gone meanwhile: it holds none
-        for name in names:
-            got = _entry(folder / name)
-            if got is None:
-                continue  # gone meanwhile
-            found[rel + name] = got
-            if got[0] == "dir":
-                walk(folder / name, f"{rel}{name}/")
-
-    walk(top, "")
-    return found
+    following a link. A missing *top* holds none. :class:`_TooBig` past
+    the bounds; OSError for a *top* that is a link or no folder."""
+    try:
+        fd = os.open(top, _DIR)
+    except FileNotFoundError:
+        return {}
+    try:
+        return _entries_at(fd)
+    finally:
+        os.close(fd)
 
 
 def _depth(rel: str) -> int:
     return rel.count("/")
 
 
-def _put(path: Path, entry: Entry) -> None:
-    """Put *entry* at *path*, beside it first, then in place."""
+def _parent(top: int, rel: str) -> tuple[int, str] | None:
+    """A descriptor of the folder that holds *rel* under the folder
+    *top*, opened part by part, never through a link, and *rel*'s own
+    name; None when a part is gone or is no folder now. Close it when it
+    is not *top*."""
+    *parts, name = rel.split("/")
+    fd = top
+    for part in parts:
+        try:
+            nxt = os.open(part, _DIR, dir_fd=fd)
+        except OSError:
+            nxt = -1  # gone, or a link or a file now: its own turn comes
+        if fd != top:
+            os.close(fd)
+        if nxt < 0:
+            return None
+        fd = nxt
+    return fd, name
+
+
+def _put(at: int, name: str, entry: Entry) -> None:
+    """Put *entry* at *name* in the folder *at*: beside it first, then
+    in place."""
     kind, data = entry
     if kind == "dir":
-        path.mkdir(exist_ok=True)
+        try:
+            os.mkdir(name, dir_fd=at)
+        except FileExistsError:
+            if not stat.S_ISDIR(os.stat(name, dir_fd=at,
+                                        follow_symlinks=False).st_mode):
+                raise
         return
-    # Not named after *path*: a long name would grow past the disk's limit.
-    tmp = path.with_name(f".tigerharness-{os.getpid()}.tmp")
-    tmp.unlink(missing_ok=True)  # never written through, if a link
+    # Not named after *name*: a long name would grow past the disk's limit.
+    tmp = f".tigerharness-{os.getpid()}.tmp"
+    try:
+        os.unlink(tmp, dir_fd=at)  # never written through, if a link
+    except FileNotFoundError:
+        pass
     try:
         if kind == "link":
-            os.symlink(data, tmp)
+            os.symlink(data, tmp, dir_fd=at)
         else:
-            tmp.write_bytes(data)
-        os.replace(tmp, path)
+            fd = os.open(tmp, _NEW, 0o600, dir_fd=at)
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+        os.replace(tmp, name, src_dir_fd=at, dst_dir_fd=at)
     except BaseException:
-        tmp.unlink(missing_ok=True)  # a link too: unlink never follows
+        try:
+            os.unlink(tmp, dir_fd=at)  # a link too: unlink never follows
+        except OSError:
+            pass
         raise
 
 
-def _aside(entry: Entry, into: Path, rel: str) -> None:
-    """Keep *entry*, found at *rel* in the notebook, in *into*, under its
-    path with each ``/`` as ``__`` (one longer than :data:`LONG`: a hash
-    of the path and the head of the entry's own name); a name taken there
-    gets ``.1``, ``.2``. A flat name never goes through what an earlier
-    run kept there, a link or a file. A folder, or an entry that is
-    neither a file nor a link, keeps nothing but its name."""
-    into.mkdir(parents=True, exist_ok=True)
+def _exists(at: int, name: str) -> bool:
+    try:
+        os.stat(name, dir_fd=at, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _aside(at: int, entry: Entry, rel: str) -> None:
+    """Keep *entry*, found at *rel* in the notebook, in the folder *at*,
+    under its path with each ``/`` as ``__`` (one longer than
+    :data:`LONG`: a hash of the path and the head of the entry's own
+    name); a name taken there gets ``.1``, ``.2``. A flat name never goes
+    through what an earlier run kept there, a link or a file. A folder,
+    or an entry that is neither a file nor a link, keeps nothing but its
+    name."""
     name = rel.replace("/", "__")
     if len(os.fsencode(name)) > LONG:
         head = os.fsencode(rel.rsplit("/", 1)[-1])[:LONG // 2]
         name = (hashlib.sha256(os.fsencode(rel)).hexdigest()[:16] + "-"
                 + head.decode(errors="ignore"))
-    dest, n = into / name, 1
-    while os.path.lexists(dest):
-        dest = into / f"{name}.{n}"
+    dest, n = name, 1
+    while _exists(at, dest):
+        dest = f"{name}.{n}"
         n += 1
     if entry[0] in ("file", "link"):
-        _put(dest, entry)
+        _put(at, dest, entry)
     else:
-        dest.mkdir()
+        os.mkdir(dest, dir_fd=at)
 
 
-def _remove(path: Path, entry: Entry) -> None:
+def _remove(at: int, name: str, entry: Entry) -> None:
     if entry[0] == "dir":
-        os.rmdir(path)  # its entries went first
+        os.rmdir(name, dir_fd=at)  # its entries went first
     else:
-        path.unlink()
+        os.unlink(name, dir_fd=at)
 
 
-def put_back(top: Path, saved: dict[str, Entry], aside: Path) -> bool:
-    """Make the notebook *top* hold *saved* again; what differs is kept
-    under *aside* first. Each entry is read once more right before it is
-    changed, so one that changed again meanwhile is kept too. Returns
-    whether anything differed."""
-    differed = False
-    now = _entry(top)  # a link, a file: what is there, not followed
-    if now is not None and now[0] != "dir":
-        _aside(now, aside, top.name)
-        top.unlink()
-        differed = True
-    top.mkdir(mode=0o700, parents=True, exist_ok=True)  # as setup made it
-    for rel in sorted(entries(top), key=_depth, reverse=True):
-        now, want = _entry(top / rel), saved.get(rel)
-        if now is None or (want is not None and want[0] == now[0]):
-            continue  # gone, or put back below
-        _aside(now, aside, rel)
-        _remove(top / rel, now)
-        differed = True
-    for rel in sorted(saved, key=_depth):
-        now, want = _entry(top / rel), saved[rel]
-        if now == want:
-            continue
-        if now is not None and now[0] != "dir":
-            _aside(now, aside, rel)
-        _put(top / rel, want)
-        differed = True
-    return differed
-
-
-def _save(top: Path, into: Path) -> None:
-    """Copy the notebook *top* into the new folder *into*."""
-    into.mkdir(parents=True)
-    for rel, entry in entries(top).items():
-        if entry[0] == "other":
-            raise Refusal(f"the notebook {top} holds {rel}, neither a file, "
-                          f"a folder nor a link: move it out. Nothing was "
-                          f"saved.")
-        _put(into / rel, entry)
-
-
-def read_copy(path: Path) -> dict[str, Any] | None:
-    """The note of the copy at *path*; None when there is none. Raises
-    :class:`ValueError` for one that cannot be read, or that is not as
-    ``before`` writes it."""
+def _open_top(top: Path, aside: int) -> int:
+    """A descriptor of the notebook *top*, the trust file's folder: what
+    is there instead, a link or a file, is kept aside and removed, and a
+    missing one is made, private, as setup makes it."""
+    top.parent.mkdir(parents=True, exist_ok=True)
+    up = os.open(top.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        data = json.loads((path / META).read_text(encoding="utf-8"))
+        now = _entry_at(up, top.name)
+        if now is not None and now[0] != "dir":
+            _aside(aside, now, top.name)
+            os.unlink(top.name, dir_fd=up)
+        try:
+            os.mkdir(top.name, 0o700, dir_fd=up)
+        except FileExistsError:
+            pass
+        return os.open(top.name, _DIR, dir_fd=up)
+    finally:
+        os.close(up)
+
+
+def put_back(top: Path, saved: dict[str, Entry], aside: int) -> None:
+    """Make the notebook *top* hold *saved* again; what differs is kept
+    in the folder *aside* first. Each entry is read once more right
+    before it is changed, so one that changed again meanwhile is kept
+    too."""
+    fd = _open_top(top, aside)
+    try:
+        for rel in sorted(_entries_at(fd), key=_depth, reverse=True):
+            got = _parent(fd, rel)
+            if got is None:
+                continue
+            at, name = got
+            try:
+                now, want = _entry_at(at, name), saved.get(rel)
+                if now is None or (want is not None and want[0] == now[0]):
+                    continue  # gone, or put back below
+                _aside(aside, now, rel)
+                _remove(at, name, now)
+            finally:
+                if at != fd:
+                    os.close(at)
+        for rel in sorted(saved, key=_depth):
+            got = _parent(fd, rel)
+            if got is None:  # a folder above changed meanwhile
+                raise OSError(errno.ESTALE, "a folder of the notebook "
+                              "changed while it was put back")
+            at, name = got
+            try:
+                now, want = _entry_at(at, name), saved[rel]
+                if now == want:
+                    continue
+                if now is not None and now[0] != "dir":
+                    _aside(aside, now, rel)
+                _put(at, name, want)
+            finally:
+                if at != fd:
+                    os.close(at)
+    finally:
+        os.close(fd)
+
+
+def _encode(found: dict[str, Entry]) -> dict[str, list[Any]]:
+    return {rel: [kind, base64.b64encode(data).decode("ascii")
+                  if kind == "file" else data]
+            for rel, (kind, data) in found.items()}
+
+
+def _decode(raw: Any) -> dict[str, Entry]:
+    """The entries of a copy as ``before`` wrote them. ValueError for
+    any that is not: a path with an empty, ``.`` or ``..`` part, whose
+    folder is not in the copy, or past the bounds."""
+    if not isinstance(raw, dict) or len(raw) > MAX_ENTRIES:
+        raise ValueError("its entries are not as `before` writes them")
+    found: dict[str, Entry] = {}
+    size = 0
+    for rel in sorted(raw, key=_depth):
+        value = raw[rel]
+        parts = rel.split("/")
+        if (not isinstance(value, list) or len(value) != 2
+                or any(p in ("", ".", "..") or "\0" in p for p in parts)
+                or len(parts) > MAX_DEPTH
+                or (len(parts) > 1
+                    and found.get(rel.rsplit("/", 1)[0]) != ("dir", None))):
+            raise ValueError("its entries are not as `before` writes them")
+        kind, data = value
+        if kind == "dir" and data is None:
+            found[rel] = ("dir", None)
+        elif kind == "link" and isinstance(data, str) and data \
+                and "\0" not in data:
+            found[rel] = ("link", data)
+        elif kind == "file" and isinstance(data, str):
+            try:
+                body = base64.b64decode(data, validate=True)
+            except ValueError:
+                raise ValueError("a file in it is not base64") from None
+            size += len(body)
+            if len(body) > MAX_FILE or size > MAX_TOTAL:
+                raise ValueError("it is longer than a copy can be")
+            found[rel] = ("file", body)
+        else:
+            raise ValueError("its entries are not as `before` writes them")
+    return found
+
+
+def _read_copy(working: int, folder: str) -> dict[str, Any] | None:
+    """The copy in the folder *working*; None when there is none.
+    ValueError for one that cannot be read, that is not as ``before``
+    writes it, or that names another notebook than *folder*, the trust
+    file's."""
+    try:
+        text = _read_file(COPY, working, MAX_COPY)
     except FileNotFoundError:
-        if not os.path.lexists(path):
-            return None
-        raise ValueError("it has no note") from None
-    except (OSError, ValueError, RecursionError) as exc:
+        return None
+    except _NotAFile:
+        raise ValueError("it is no file") from None
+    except _TooBig:
+        raise ValueError("it is longer than a copy can be") from None
+    except OSError as exc:  # a link, say
+        raise ValueError(type(exc).__name__) from None
+    try:
+        data = json.loads(text.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise ValueError(type(exc).__name__) from None
     ok = (isinstance(data, dict)
           and all(type(data.get(k)) is int and data[k] > 0
                   for k in ("issue", "pid"))
-          and type(data.get("take")) is int and data["take"] >= 0
-          and isinstance(data.get("session"), str) and data["session"]
+          and isinstance(data.get("session"), str)
+          and 0 < len(data["session"]) <= 80
+          and set(data["session"]) <= SESSION_CHARS
           and isinstance(data.get("folder"), str)
-          and Path(data["folder"]).is_absolute()
           and type(data.get("changed")) is bool)
     if not ok:
         raise ValueError("it is not as `before` writes it")
+    if data["folder"] != folder:
+        raise ValueError("it names another folder than the trust file's "
+                         "notebook")
+    data["entries"] = _decode(data.get("entries"))
     return data
 
 
-def _write_meta(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}")
-    try:
-        tmp.write_text(json.dumps(data) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+def _write_copy(working: int, data: dict[str, Any],
+                saved: dict[str, Entry]) -> None:
+    """Write the copy into the folder *working*: beside it first, then
+    in place."""
+    text = json.dumps({**{k: v for k, v in data.items() if k != "entries"},
+                       "entries": _encode(saved)}) + "\n"
+    _put(working, COPY, ("file", text.encode("utf-8")))
 
 
 def changed_message(top: str, aside: Path) -> str:
@@ -404,58 +620,43 @@ def changed_message(top: str, aside: Path) -> str:
             f"(ADR 0017).")
 
 
-def _result(working: Path, data: dict[str, Any]) -> str:
-    """What putting back the copy *data* came to, in a sentence."""
-    if data["changed"]:
-        return changed_message(data["folder"],
-                               changed_folder(working, data["issue"]))
-    return (f"The notebook is as it was before the order of issue "
-            f"#{data['issue']}.")
-
-
-def _finish(working: Path, path: Path, data: dict[str, Any]
-            ) -> tuple[str, bool]:
-    """Put the copy at *path* back, then delete it: (the result in a
-    sentence, whether the notebook had changed). Stopped anywhere, it
-    runs again with the same result."""
-    top, aside = Path(data["folder"]), changed_folder(working, data["issue"])
-    if not data["changed"] and (_entry(top) not in (None, ("dir", None))
-                                or entries(top) != entries(path / FILES)):
-        data["changed"] = True
-        _write_meta(path / META, data)  # noted before anything is put back
-    if data["changed"]:
-        aside.mkdir(parents=True, exist_ok=True)  # named in the message
-        put_back(top, entries(path / FILES), aside)
-    os.replace(path, working / DONE)
-    _drop(working / DONE)
-    log.info("helper notebook: the copy of issue #%s is put back (%s)",
-             data["issue"], "changed" if data["changed"] else "unchanged")
-    return _result(working, data), data["changed"]
-
-
-def _drop(done: Path) -> None:
-    """Delete a copy renamed aside: its files first, its note last, so
-    that one stopped meanwhile still says what it came to."""
-    shutil.rmtree(done / FILES, ignore_errors=True)
-    shutil.rmtree(done)
-
-
-def _finish_done(working: Path) -> tuple[str, bool, int | None]:
-    """Delete a copy renamed aside by an ``after`` that stopped there:
-    (what that ``after`` came to, in a sentence; whether the notebook had
-    changed; its issue). ("", False, None) when there is none, or it
-    cannot be read."""
-    done = working / DONE
-    if not os.path.lexists(done):
-        return "", False, None
+def _open_folder(at: int, name: str) -> int:
+    """A descriptor of the folder *name* in *at*, made when missing,
+    never through a link (OSError for a link or a file there)."""
     try:
-        data = read_copy(done)
-    except ValueError:
-        data = None
-    _drop(done)
-    if data is None:
-        return "", False, None
-    return _result(working, data), data["changed"], data["issue"]
+        os.mkdir(name, 0o700, dir_fd=at)
+    except FileExistsError:
+        pass
+    return os.open(name, _DIR, dir_fd=at)
+
+
+def _finish(working: Path, wfd: int, top: Path, data: dict[str, Any]
+            ) -> tuple[str, bool]:
+    """Put the copy *data* back into the notebook *top*, then delete it:
+    (the result in a sentence, whether the notebook had changed). Stopped
+    anywhere, it runs again with the same result."""
+    saved, issue = data["entries"], data["issue"]
+    if not data["changed"]:
+        try:
+            same = entries(top) == saved
+        except (OSError, _TooBig):  # a link or a file where the folder
+            same = False            # should be, or more than was saved
+        if not same:
+            data["changed"] = True
+            _write_copy(wfd, data, saved)  # noted before anything is back
+    if data["changed"]:
+        aside = _open_folder(wfd, _changed_name(issue))
+        try:
+            put_back(top, saved, aside)
+        finally:
+            os.close(aside)
+    os.unlink(COPY, dir_fd=wfd)
+    log.info("helper notebook: the copy of issue #%s is put back (%s)",
+             issue, "changed" if data["changed"] else "unchanged")
+    if data["changed"]:
+        return changed_message(str(top), changed_folder(working, issue)), True
+    return (f"The notebook is as it was before the order of issue "
+            f"#{issue}."), False
 
 
 def holder(data: dict[str, Any], mine: tuple[int, str],
@@ -483,25 +684,22 @@ def _unread(why: str) -> str:
             f"it by hand")
 
 
-def _sweep(working: Path, mine: tuple[int, str]
-           ) -> tuple[list[str], bool, str]:
-    """Finish what an earlier run left: a copy renamed aside, and a copy
-    no other live session holds. Returns (what to tell, whether a change
-    was found, why a copy still stays or ""). A copy held by another live
-    session, or one that cannot be read, stays."""
-    told, changed, _ = _finish_done(working)
-    lines = [told] if changed else []
-    path = working / COPY
+def _sweep(working: Path, wfd: int, top: Path, mine: tuple[int, str]
+           ) -> tuple[str, bool, str]:
+    """Put back a copy no other live session holds. Returns (what to
+    tell, whether a change was found, why a copy still stays or ""). A
+    copy held by another live session, or one that cannot be read,
+    stays."""
     try:
-        data = read_copy(path)
+        data = _read_copy(wfd, str(top))
     except ValueError as exc:
-        return lines, changed, _unread(str(exc))
+        return "", False, _unread(str(exc))
     if data is None:
-        return lines, changed, ""
+        return "", False, ""
     if holder(data, mine) == "alive":
-        return lines, changed, _held(data)
-    said, more = _finish(working, path, data)
-    return lines + [said], changed or more, ""
+        return "", False, _held(data)
+    said, changed = _finish(working, wfd, top, data)
+    return said, changed, ""
 
 
 def root_problem(folder: str) -> str:
@@ -518,11 +716,59 @@ def root_problem(folder: str) -> str:
     return ""
 
 
+def _top(folder: str) -> Path:
+    """The trust file's notebook, which must be a full path: "" (no
+    notebook) or a relative one would put back the current folder."""
+    if not (folder and Path(folder).is_absolute()):
+        raise Refusal("the trust file names no notebook: run `tigerharness "
+                      "helper setup` again. Nothing was done.")
+    return Path(folder)
+
+
+class _Held:
+    """The take lock, held, and a descriptor of ``working/``, never
+    through a link; what goes wrong inside is a :class:`Refusal` that
+    names no entry of the notebook (a sub-agent names those)."""
+
+    def __init__(self, working: Path, lock: Path, top: Path) -> None:
+        self.working, self.lock, self.top = working, lock, top
+
+    def __enter__(self) -> int:
+        try:
+            self.working.mkdir(parents=True, exist_ok=True)
+            self.held = open(self.lock, "a", encoding="utf-8")
+        except OSError as exc:
+            raise self.refusal(exc) from None
+        try:
+            fcntl.flock(self.held, fcntl.LOCK_EX)
+            self.fd = os.open(self.working, _DIR)
+        except OSError as exc:
+            self.held.close()
+            raise self.refusal(exc) from None
+        return self.fd
+
+    def __exit__(self, kind: Any, exc: Any, tb: Any) -> None:
+        os.close(self.fd)
+        self.held.close()
+        if isinstance(exc, _TooBig):
+            raise _too_big(self.top) from None
+        if isinstance(exc, OSError):
+            raise self.refusal(exc) from None
+
+    def refusal(self, exc: OSError) -> Refusal:
+        why = type(exc).__name__ + (f": {exc.strerror}" if exc.strerror
+                                    else "")
+        return Refusal(f"the notebook's check could not finish ({why}). "
+                       f"Nothing more was done: the Operator looks at the "
+                       f"notebook {self.top} and at {self.working}")
+
+
 def before(working: Path, lock: Path, folder: str, issue: int,
            mine: tuple[int, str], out: Any) -> int:
-    """Save a copy of the notebook *folder* for the order in *issue*, held
-    by *mine* (its process and session id). First it puts back a copy no
-    other live session holds; it refuses while any copy stays."""
+    """Save a copy of the notebook *folder*, the trust file's, for the
+    order in *issue*, held by *mine* (its process and session id). First
+    it puts back a copy no other live session holds; it refuses while any
+    copy stays."""
     pid, session = mine
     if pid <= 0 or not session:
         missing = "process (CLAUDE_PID)" if pid <= 0 else \
@@ -530,85 +776,78 @@ def before(working: Path, lock: Path, folder: str, issue: int,
         raise Refusal(f"Claude Code gave no {missing}: a copy that names no "
                       f"holder could not be told from one another session "
                       f"holds. Nothing was saved.")
-    working.mkdir(parents=True, exist_ok=True)
-    with open(lock, "a", encoding="utf-8") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        told, _, stays = _sweep(working, mine)
-        for line in told:
-            print(line, file=out)
+    if issue < 1:
+        raise Refusal(f"#{issue} is no issue. Nothing was saved.")
+    top = _top(folder)
+    with _Held(working, lock, top) as wfd:
+        told, _, stays = _sweep(working, wfd, top, mine)
+        if told:
+            print(told, file=out)
         if stays:
             raise Refusal(stays + ". Nothing was saved.")
-        top = Path(folder)
         problem = root_problem(folder)
         if problem:
             raise Refusal(problem + ". Nothing was saved.")
-        for left in working.glob(f".{COPY}.*"):  # a killed before's: the
-            shutil.rmtree(left)                   # lock is held to build
-        build = working / f".{COPY}.{os.getpid()}"
-        try:
-            _save(top, build / FILES)
-            take = 0
+        with os.scandir(wfd) as listing:  # a killed before's: the lock
+            left = [i.name for i in listing  # is held to write the copy
+                    if i.name.startswith(".tigerharness-")]
+        for name in left:
             try:
-                lease = json.loads((working / f"issue-{issue}.json")
-                                   .read_text(encoding="utf-8"))
-                if isinstance(lease, dict) and type(lease.get("take")) is int:
-                    take = lease["take"]
-            except (OSError, ValueError, RecursionError):
-                pass
-            _write_meta(build / META, {
-                "issue": issue, "take": take, "session": session, "pid": pid,
-                "folder": str(top), "changed": False})
-            os.replace(build, working / COPY)
-        except BaseException:
-            shutil.rmtree(build, ignore_errors=True)
-            raise
+                os.unlink(name, dir_fd=wfd)
+            except OSError:
+                pass  # not a file: `_put` says so, if it is its own
+        saved = entries(top)
+        if any(kind == "other" for kind, _ in saved.values()):
+            raise Refusal(f"the notebook {top} holds an entry that is "
+                          f"neither a file, a folder nor a link (a pipe, "
+                          f"say): move it out. Nothing was saved.")
+        _write_copy(wfd, {"issue": issue, "session": session, "pid": pid,
+                          "folder": folder, "changed": False}, saved)
     print(f"Saved a copy of the notebook {top} for issue #{issue}. As soon as "
           f"the sub-agent returns: `tigerharness helper notebook after "
           f"{issue}`.", file=out)
     return 0
 
 
-def after(working: Path, lock: Path, issue: int | None,
+def after(working: Path, lock: Path, folder: str, issue: int | None,
           mine: tuple[int, str], out: Any, *, holder_gone: str = "",
           set_aside: bool = False) -> int:
-    """Put the notebook back as its copy holds it: 0 unchanged (or no
-    copy, given no *issue*), :data:`CHANGED` when it had changed, each
-    change kept aside. It refuses (:class:`Refusal`) with no copy for
-    *issue*, a copy of another issue, or one another live session holds,
-    but the session *holder_gone*, which only the Operator names.
-    *set_aside* moves a copy that cannot be read aside, whole."""
-    working.mkdir(parents=True, exist_ok=True)
-    with open(lock, "a", encoding="utf-8") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        done, told, done_issue = _finish_done(working)
-        if told:
-            print(done, file=out)
-        path = working / COPY
+    """Put the notebook *folder*, the trust file's, back as its copy
+    holds it: 0 unchanged (or no copy, given no *issue*), :data:`CHANGED`
+    when it had changed, each change kept aside. It refuses
+    (:class:`Refusal`) with no copy for *issue*, a copy of another issue,
+    or one another live session holds, but the session *holder_gone*,
+    which only the Operator names. *set_aside* moves a copy that cannot
+    be read aside, whole."""
+    top = _top(folder)
+    with _Held(working, lock, top) as wfd:
         try:
-            data = read_copy(path)
+            data = _read_copy(wfd, folder)
         except ValueError as exc:
             if not set_aside:
                 raise Refusal(_unread(str(exc)) + ".") from None
-            (working / UNREAD).mkdir(exist_ok=True)
-            n, dest = 0, working / UNREAD / COPY
-            while os.path.lexists(dest):
-                n += 1
-                dest = working / UNREAD / f"{COPY}.{n}"
-            os.replace(path, dest)
+            unread = _open_folder(wfd, UNREAD)
+            try:
+                n, dest = 0, COPY
+                while _exists(unread, dest):
+                    n += 1
+                    dest = f"{COPY}.{n}"
+                os.replace(COPY, dest, src_dir_fd=wfd, dst_dir_fd=unread)
+            finally:
+                os.close(unread)
             print(f"The copy that could not be read is set aside whole: "
-                  f"{dest}. Compare it with the notebook by hand.", file=out)
-            return CHANGED if told else 0
+                  f"{working / UNREAD / dest}. Compare it with the notebook "
+                  f"by hand.", file=out)
+            return 0
         if set_aside:
             raise Refusal("the saved copy can be read: put it back with "
                           "`tigerharness helper notebook after`."
                           if data else "no copy of the notebook is saved: "
                           "there is nothing to set aside.")
         if data is None:
-            if issue is None or issue == done_issue:  # that one stopped
-                if not told:
-                    print(done or "No copy of the notebook is saved.",
-                          file=out)
-                return CHANGED if told else 0
+            if issue is None:
+                print("No copy of the notebook is saved.", file=out)
+                return 0
             raise Refusal(f"no copy of the notebook is saved for issue "
                           f"#{issue}: nothing is put back.")
         if issue is not None and data["issue"] != issue:
@@ -620,20 +859,20 @@ def after(working: Path, lock: Path, issue: int | None,
                           f"{holder_gone}: nothing is put back.")
         if not holder_gone and holder(data, mine) == "alive":
             raise Refusal(_held(data) + ".")
-        said, changed = _finish(working, path, data)
+        said, changed = _finish(working, wfd, top, data)
     print(said, file=out)
-    return CHANGED if changed or told else 0
+    return CHANGED if changed else 0
 
 
-def sweep(working: Path, lock: Path, mine: tuple[int, str]
+def sweep(working: Path, lock: Path, folder: str, mine: tuple[int, str]
           ) -> tuple[str, str]:
-    """``wait``'s check: put back a copy that no other live session holds,
-    as ``after`` would. Returns (what changed, to tell the Operator; why a
-    copy stays), each "" when there is nothing to say. While a copy
-    stays, ``before`` would refuse any order taken."""
+    """``wait``'s check: put back a copy that no other live session
+    holds, as ``after`` would. Returns (what changed, to tell the
+    Operator; why a copy stays), each "" when there is nothing to say.
+    While a copy stays, ``before`` would refuse any order taken."""
     if not working.is_dir():
         return "", ""
-    with open(lock, "a", encoding="utf-8") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        told, changed, stays = _sweep(working, mine)
-    return ("\n".join(told) if changed else ""), stays
+    top = _top(folder)
+    with _Held(working, lock, top) as wfd:
+        told, changed, stays = _sweep(working, wfd, top, mine)
+    return (told if changed else ""), stays

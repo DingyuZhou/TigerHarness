@@ -429,7 +429,9 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   <session id>`, with the id it printed. For a copy that cannot be read:
   `tigerharness helper notebook after --set-aside`, then compare the
   folder in `~/.config/tigerharness/working/notebook-unread/` with the notebook
-  by hand. Then start the loop again.
+  by hand. If it says the notebook holds more than its check reads, move out
+  of the notebook by hand what is not notes, then run `tigerharness helper
+  notebook after`. Then start the loop again.
 - **To stop.** End the Claude Code session; the reader `helper start` started
   ends with it. An order it took stays taken. Start the loop again to continue
   it, or ask the Operator to withdraw it. Its watcher, which answers the lead

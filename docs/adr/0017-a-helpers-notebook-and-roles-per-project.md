@@ -112,10 +112,21 @@ The rest sets a direction, and names the questions each later step must answer f
      a check brackets each run of the sub-agent, with one saved copy per computer:
      - at step 4, right before the sub-agent starts (a continued order too),
        `tigerharness helper notebook before <n>` saves a copy of the trust file's
-       notebook folder in `working/notebook/`, with the issue, the take, this session's id,
-       the pid of its Claude Code process and the folder's path. It builds the copy under a temporary name and renames it into
-       place. A folder that is not there yet (Claude Code makes it at its first
-       note) is read as empty;
+       notebook folder in one file, `working/notebook-copy.json`, with the issue,
+       this session's id, the pid of its Claude Code process and the folder's
+       path. It writes the copy under a temporary name and renames it into place.
+       A folder that is not there yet (Claude Code makes it at its first note) is
+       read as empty;
+     - a command in the sandbox can write the notebook and `working/`, and the
+       Operator runs some of these commands in a terminal, so nothing there is
+       trusted: the folder put back is the trust file's, which the sandbox cannot
+       write, and a copy that names another counts as one that cannot be read;
+       each folder is opened from the one above it, never through a link; a file
+       is read only when it is a plain file (never a pipe), and only so far; and
+       the check reads at most 2,000 entries, 16 folders deep, 1 MiB a file and
+       16 MiB in all. Past that, `before`, `after` and `wait` refuse, and the
+       Operator moves out by hand what is not notes. Their messages name no entry
+       of the notebook: a sub-agent names those;
      - it refuses when the clone's local settings do not name that folder, as
        `wait` does: then the session's notes go elsewhere, and the copy would guard
        the wrong folder;
@@ -127,8 +138,7 @@ The rest sets a direction, and names the questions each later step must answer f
        session id or no process to note, `before` saves no copy, and refuses with
        the one that is missing: a copy that names no holder could not be told from
        one another session holds. It
-       refuses while any copy remains, so two orders never share one. A copy
-       already renamed aside is only finished, never held;
+       refuses while any copy remains, so two orders never share one;
      - if it refuses, it prints why, the copy's issue, and its holder's session id
        and process: while another live session holds that copy, the answer is to
        wait for that order, or, once the Operator knows that session is gone,
@@ -140,7 +150,7 @@ The rest sets a direction, and names the questions each later step must answer f
        a settings line that is missing or names another folder), so going on would
        take and give back every later order;
      - `helper notebook after <n>` compares the notebook with the copy, entry by
-       entry, never following a link. It reads only the folder noted at `before`.
+       entry, never following a link. It reads only the trust file's folder.
        It refuses (exit 1) when no copy is saved, when the copy is for another
        issue, or when another live session holds it (as above). So it never puts
        back what it does not have, nor under a sub-agent still at work. Given no
@@ -161,10 +171,8 @@ The rest sets a direction, and names the questions each later step must answer f
        more and puts the saved file back (a temporary file, then `os.replace`, inside
        the notebook's own folder), or removes a new entry. A file that changed again
        meanwhile is copied aside first. It notes "changed" in the copy before it puts
-       anything back; last, it renames the copy aside, deletes it, and ends with
-       exit 2. Stopped at any point, it runs again and finishes, with the same
-       result. A copy renamed aside but not yet deleted is finished by the next
-       `after`, `before` or `wait`, which reports the result noted in it;
+       anything back; last, it deletes the copy, and ends with exit 2. Stopped at
+       any point, it runs again and finishes, with the same result;
      - `before`, `after` and `wait`'s check take the take lock once each; the check
        inside `before` runs under that same hold;
      - the session then tells the Operator, who looks at the `.changed` folder,

@@ -2284,14 +2284,19 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     before = load_config(path) if path.exists() else None
     kept_book = (before.notebook if before and before.repo.lower()
                  == repo.lower() else "")  # another project gets its own
-    folder = nb.chosen_folder(
-        notebook or kept_book or str(nb.default_folder(repo)),
-        clone, path.parent, claude)
-    new = not os.path.lexists(folder)
     settings = sandbox.settings_path(clone)
     # One that cannot be read, or holds settings of a wrong shape, stops
     # here.
     named = sandbox.read(settings).get(nb.SETTING)
+    # The password entry's, not $HOME: `sudo -u` may keep another's.
+    home = github.real_home()
+    gh_dir = sandbox.gh_folder(env, sandbox.read(settings), clone, home)
+    folder = nb.chosen_folder(
+        notebook or kept_book or str(nb.default_folder(repo)),
+        clone, path.parent, claude,
+        (gh_dir, usage.reading_folder(home),
+         *(home / k.split("/**")[0] for k in sandbox.HOME_KEPT)))
+    new = not os.path.lexists(folder)
     old = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old, *(w.strip() for w in words
                                         if w.strip())]))
@@ -2309,16 +2314,12 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           f"plan).", file=out)
     print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
           f"memory for this clone.", file=out)
-    # The password entry's, not $HOME: `sudo -u` may keep another's.
-    home = github.real_home()
     programs = sandbox.program_folders(
         home, shutil.which, Path(sys.base_prefix), Path(sys.prefix), PACKAGE,
         top=sandbox.homes(mac))
     claude = claude_dir(env)  # where Claude Code keeps its settings
     walls = sandbox.block(
-        clone, path, home,
-        sandbox.gh_folder(env, sandbox.read(settings), clone, home),
-        mac, programs, claude, folder,
+        clone, path, home, gh_dir, mac, programs, claude, folder,
         installs=[Path(sys.prefix), PACKAGE, Path(sys.base_prefix)])
     for other in sandbox.open_homes(home, sandbox.homes(mac),
                                     tuple(programs)):
@@ -2713,11 +2714,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             mine = (session_pid(env), session_id(env))
             working, held = path.with_name("working"), path.with_name(
                 TAKE_LOCK)
-            if args.step == "after":
-                return nb.after(working, held, args.issue, mine, out,
-                                holder_gone=args.holder_gone,
-                                set_aside=args.set_aside)
+            # The trust file's: the sandbox cannot write it, as it can
+            # the copy that names a folder too.
             folder = load_config(path).notebook
+            if args.step == "after":
+                return nb.after(working, held, folder, args.issue, mine,
+                                out, holder_gone=args.holder_gone,
+                                set_aside=args.set_aside)
             problem = nb.setting_problem(folder, nb.clone_root())
             if problem:
                 print(nb.setup_hint(problem), file=out)
@@ -2795,14 +2798,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 print(nb.setup_hint(problem), file=out)
                 return REFUSED
             changed, stays = nb.sweep(ctx.working, path.with_name(TAKE_LOCK),
+                                      ctx.cfg.notebook,
                                       (session_pid(env), session_id(env)))
-            if changed and not stays:
+            if changed:  # a copy put back: none stays then
                 print(changed + " Then run `tigerharness helper wait` "
                       "again.", file=out)
                 return WAKE
             if stays:  # `notebook before` would refuse any order taken
-                if changed:
-                    print(changed, file=out)
                 print(f"tigerharness helper: no order is taken while a copy "
                       f"of the notebook stays: {stays}. Nothing else was "
                       f"done.", file=out)
@@ -2835,6 +2837,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         print(f"tigerharness helper: {exc}", file=out)
         return REFUSED
     except PermissionError as exc:
+        if args.cmd == "notebook":
+            # Never a terminal for these: the files they read are written
+            # in the sandbox, where they belong (ADR 0017).
+            print(f"tigerharness helper: {exc.strerror}. Nothing more was "
+                  f"done: tell the Operator.", file=out)
+            return REFUSED
         # Claude Code's sandbox: the person runs it in a terminal.
         print(f"tigerharness helper: {exc.filename} may not be written "
               f"from here ({exc.strerror}): run this in a terminal.",
