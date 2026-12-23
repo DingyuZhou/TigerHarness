@@ -7,14 +7,14 @@ computer's folders. From the next session started in the clone:
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
   not be run outside it. Of the logins' home folders (all of ``/Users``
   on a Mac, ``/home`` elsewhere) it reads only the clone, TigerHarness's
-  folder, the helper's own GitHub CLI folder, Claude Code's records of
-  sessions (``helper watch`` reads when the work moved), git's settings
-  and the programs it runs (and Claude Code opens some of its own
-  files). It writes the clone, uv's cache (in the clone, also from a
-  worktree), the helper's two lock files, its notes in ``working/`` and
-  its temporary folder. It reads, and never writes, the plan usage that
-  ``helper start`` keeps read beside the session (:mod:`.usage`). Its
-  hosts are GitHub's and PyPI's;
+  folder, the helper's notebook, the helper's own GitHub CLI folder,
+  Claude Code's records of sessions (``helper watch`` reads when the work
+  moved), git's settings and the programs it runs (and Claude Code opens
+  some of its own files). It writes the clone, uv's cache (in the clone,
+  also from a worktree), the notebook, the helper's two lock files, its
+  notes in ``working/`` and its temporary folder. It reads, and never
+  writes, the plan usage that ``helper start`` keeps read beside the
+  session (:mod:`.usage`). Its hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone;
 - deny rules keep Bash commands, and the Edit and Write tools, which the
   sandbox does not bind, off the trust file, the program the hook runs
@@ -79,8 +79,9 @@ KEPT = (".claude/settings.json", ".claude/settings.local.json",
 #: settings, the shells' startup files and the common folders they load
 #: from, what starts at login, ssh's settings and keys, uv's settings
 #: (what an install fetches), the folder uv puts programs in, and
-#: Python's own packages for this login (a ``.pth`` file there runs). Not all of ``~/.claude``: a session writes
-#: its memory there (the files right in it are kept too, :func:`block`).
+#: Python's own packages for this login (a ``.pth`` file there runs). Not
+#: all of ``~/.claude``: Claude Code writes its records of each session
+#: there (the files right in it are kept too, :func:`block`).
 HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
              ".claude/CLAUDE.md", ".claude/skills/**", ".claude/agents/**",
              ".claude/commands/**", ".claude/hooks/**", ".claude/rules/**",
@@ -241,14 +242,14 @@ def open_homes(own: Path, top: Path, programs: tuple[Path, ...] = (),
 
 
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path], claude: Path, *,
+          programs: list[Path], claude: Path, notebook: Path, *,
           installs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
     Edit and Write in the clone: it takes away the EnterWorktree tool.)"""
     reads = list(dict.fromkeys([
-        clone, trust.parent, gh, usage.reading_folder(home),
+        clone, trust.parent, notebook, gh, usage.reading_folder(home),
         claude / "projects", home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
@@ -267,7 +268,9 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
             # write only there, and the cache is the clone's.
             "allowWrite": [*(str(trust.parent / name) for name in LOCKS),
                            str(trust.parent / WORKING),
-                           str(clone / UV_CACHE)],
+                           str(clone / UV_CACHE),
+                           # `notebook before` and `after` (ADR 0017)
+                           str(notebook)],
         },
     }
     if mac:
