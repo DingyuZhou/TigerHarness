@@ -35,7 +35,7 @@ everything around the sitting:
 | The AI that wrote the code also says the code is fine. | A second teammate, who did not write it, tries to break it first. Codex can give an outside opinion too. |
 | You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
 | It needs you there to say yes or no. | You set the rules once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
-| A long job can use up the Claude plan you need for yourself. | You pick a number, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits. It goes on by itself when the limit resets. If Claude Code cannot say how much is used, the work does not wait; you hear why in Slack, or see it when you check the status. |
+| A long job can use up the Claude plan you need for yourself. | You pick a number, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits. It goes on by itself when the limit resets. If Claude Code cannot say how much of the plan is used, the work does not wait; Slack, or `tigerharness drive-timer status`, tells you why. |
 | You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
 It is deliberately thin: files in a folder and one small command, with no
@@ -84,8 +84,9 @@ December 2026.
   never a chat you opened. And the pause needs Claude Code to say how much
   of the plan is used, which it does not promise to keep doing: if it
   cannot (after a Claude Code update, say), work goes on past your numbers.
-  You then get a Slack message saying so (in the team's Slack channel, if it
-  has one); with no Slack, `tigerharness drive-timer status` shows why.
+  You then get a Slack message saying so (in the team's Slack channel, or
+  as a direct message if it has none); with no Slack,
+  `tigerharness drive-timer status` shows why.
 
 ## Is it for you?
 
@@ -95,9 +96,9 @@ questions: plain Claude Code does that well.
 
 TigerHarness is free (MIT license). The work runs on your Claude
 subscription. Before an unattended session starts, TigerHarness checks that
-it will not bill you per use. While Claude Code says how much of your plan
-is used, unattended work pauses at 75% of either limit (5-hour or weekly),
-or at the numbers you choose.
+it will not bill you per use. As long as Claude Code can say how much of
+your plan is used, unattended work pauses at 75% of either limit (5-hour
+or weekly), or at the numbers you choose.
 
 ---
 
@@ -482,7 +483,7 @@ what is running, and how much of your plan is used.
 | You want to | Do this |
 |---|---|
 | Work on two tasks at once | `tigerharness journal parallel 2` |
-| Pause unattended work at 70% of either limit (5-hour or weekly), for every team on this computer without numbers of its own | `tigerharness drive-timer usage 70` |
+| Pause unattended work at 70% of either limit (5-hour or weekly), for every team on this computer | `tigerharness drive-timer usage 70` (a team's own numbers, set as below, win) |
 | Pause one team's work at 40% of the 5-hour limit and 75% of the weekly one | `tigerharness journal usage --five-hour 40 --weekly 75`, in the team's folder |
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
