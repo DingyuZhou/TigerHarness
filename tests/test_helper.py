@@ -3226,7 +3226,7 @@ def answer(n: int, name: str = "Sai") -> str:
 
 TAKEN = f"{mark(TAKEN_HEAD, 'Sai')}\nTaken."
 #: A time after any file's on this computer: the watcher's clock in tests.
-LATER = 1.9e9
+WATCH_AT = 1.9e9
 
 
 class TestNumberedMarks:
@@ -3279,16 +3279,16 @@ class TestAnswer:
             self, fake, cfg, tmp_path):
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         pings, known = {}, set()
-        assert self.look(c, pings, known, LATER - 10, LATER)
-        assert pings == {1: LATER} and self.answers(fake) == []
-        assert self.look(c, pings, known, LATER, LATER + 300)
+        assert self.look(c, pings, known, WATCH_AT - 10, WATCH_AT)
+        assert pings == {1: WATCH_AT} and self.answers(fake) == []
+        assert self.look(c, pings, known, WATCH_AT, WATCH_AT + 300)
         assert self.answers(fake) == []
-        assert self.look(c, pings, known, LATER + 1, LATER + 600)
+        assert self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
         assert self.answers(fake) == [
             f"{numbered_mark(ANSWER_HEAD, 'Sai', 1)}\nHelper Sai is still on "
             f"it: its work moved after this question."]
         calls = len(fake.calls)
-        assert self.look(c, pings, known, LATER + 900, LATER + 900)
+        assert self.look(c, pings, known, WATCH_AT + 900, WATCH_AT + 900)
         assert len(self.answers(fake)) == 1
         assert not any(x.startswith(("POST", "PATCH"))
                        for x in fake.calls[calls:])
@@ -3296,12 +3296,12 @@ class TestAnswer:
     def test_each_new_ping_edits_the_one_answer(self, fake, cfg, tmp_path):
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         pings, known = {}, set()
-        self.look(c, pings, known, 0, LATER)
-        self.look(c, pings, known, LATER + 1, LATER + 300)
+        self.look(c, pings, known, 0, WATCH_AT)
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
         fake.issues[4].comments[1] = (OPERATOR[0], ping(2))
-        self.look(c, pings, known, LATER + 1, LATER + 600)
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
         assert self.answers(fake) == [self.answers(fake)[0]]
-        self.look(c, pings, known, LATER + 601, LATER + 900)
+        self.look(c, pings, known, WATCH_AT + 601, WATCH_AT + 900)
         assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 2
         assert len(self.answers(fake)) == 1
         assert "PATCH /repos/owner/project/issues/comments/4003" in fake.calls
@@ -3311,12 +3311,12 @@ class TestAnswer:
         answer was lost, and that did not land, is made at the next look."""
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(2)),
                        (HELPER[0], answer(1)))
-        pings, known = {2: LATER}, set()
+        pings, known = {2: WATCH_AT}, set()
         fake.fail = ["", "", "", "500"]
         with pytest.raises(Unknown):
-            self.look(c, pings, known, LATER + 1, LATER + 300)
+            self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
         assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 1
-        self.look(c, pings, known, LATER + 1, LATER + 600)
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
         assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 2
 
     def test_its_own_new_answer_must_show_in_later_lists(self, fake, cfg,
@@ -3324,13 +3324,13 @@ class TestAnswer:
         """Rule 12: an answer just made, that a later list lacks, fails
         that look, so that no second answer comment is made."""
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
-        pings, known = {1: LATER}, set()
-        self.look(c, pings, known, LATER + 1, LATER + 300)
+        pings, known = {1: WATCH_AT}, set()
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
         assert 4003 in known
         fake.issues[4].comments[1] = (OPERATOR[0], ping(2))
         fake.issues[4].hidden = {3}
         with pytest.raises(Unknown, match="seen before"):
-            self.look(c, {2: LATER}, known, LATER + 9, LATER + 600)
+            self.look(c, {2: WATCH_AT}, known, WATCH_AT + 9, WATCH_AT + 600)
         assert len(self.answers(fake)) == 1
 
     def test_a_lead_that_numbers_afresh_is_answered(self, fake, cfg,
@@ -3339,7 +3339,7 @@ class TestAnswer:
         larger one."""
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)),
                        (HELPER[0], answer(5)))
-        self.look(c, {1: LATER}, set(), LATER + 1, LATER + 300)
+        self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300)
         assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 1
 
     def test_a_ping_it_answered_is_not_answered_again(self, fake, cfg,
@@ -3347,7 +3347,7 @@ class TestAnswer:
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(3)),
                        (HELPER[0], answer(3)))
         pings = {}
-        assert self.look(c, pings, set(), LATER + 1, LATER)
+        assert self.look(c, pings, set(), WATCH_AT + 1, WATCH_AT)
         assert pings == {} and len(fake.posted(4)) == 2
 
     @pytest.mark.parametrize("author,text", [
@@ -3361,8 +3361,8 @@ class TestAnswer:
                                                author, text):
         c = self.setup(fake, cfg, tmp_path, (author, text))
         pings = {}
-        assert self.look(c, pings, set(), LATER + 1, LATER)
-        assert self.look(c, pings, set(), LATER + 9, LATER + 300)
+        assert self.look(c, pings, set(), WATCH_AT + 1, WATCH_AT)
+        assert self.look(c, pings, set(), WATCH_AT + 9, WATCH_AT + 300)
         assert pings == {} and self.answers(fake) == []
 
     @pytest.mark.parametrize("change", [
@@ -3382,7 +3382,7 @@ class TestAnswer:
             fake.issues[4].pull_request = True
         else:
             fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
-        assert not self.look(c, {}, set(), LATER + 1, LATER)
+        assert not self.look(c, {}, set(), WATCH_AT + 1, WATCH_AT)
         assert self.answers(fake) == []
 
     @pytest.mark.parametrize("draft,state", [
@@ -3393,7 +3393,7 @@ class TestAnswer:
         closed to open another, or one closed, ends no watcher."""
         c = self.setup(fake, cfg, tmp_path)
         fake.pulls = [("helper-bot:helper/issue-4", draft, state)]
-        assert self.look(c, {}, set(), LATER, LATER)
+        assert self.look(c, {}, set(), WATCH_AT, WATCH_AT)
 
     def test_a_strangers_pull_request_from_its_branch_does_not_end_it(
             self, fake, cfg, tmp_path):
@@ -3404,7 +3404,7 @@ class TestAnswer:
         fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
         fake.pull_extra[1] = {"user": {"id": STRANGER[0],
                                        "login": STRANGER[1]}}
-        assert self.look(c, {}, set(), LATER + 1, LATER)
+        assert self.look(c, {}, set(), WATCH_AT + 1, WATCH_AT)
         assert len(self.answers(fake)) == 1
 
     def test_a_comment_of_a_strange_shape_fails_the_look(self, fake, cfg,
@@ -3414,7 +3414,7 @@ class TestAnswer:
         c = self.setup(fake, cfg, tmp_path)
         fake.fail = ["", "raw:[1]"]
         with pytest.raises(Unknown, match="unknown shape"):
-            self.look(c, {}, set(), LATER, LATER)
+            self.look(c, {}, set(), WATCH_AT, WATCH_AT)
 
     def test_a_comment_whose_account_was_deleted_stays_known(
             self, fake, cfg, tmp_path):
@@ -3422,9 +3422,9 @@ class TestAnswer:
         fails for it (review finding: every look failed)."""
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         known = set()
-        self.look(c, {}, known, 0, LATER)
+        self.look(c, {}, known, 0, WATCH_AT)
         fake.issues[4].comments[1] = (12345, ping(1))
-        assert self.look(c, {}, known, 0, LATER + 300)
+        assert self.look(c, {}, known, 0, WATCH_AT + 300)
 
     def test_a_missing_comment_still_there_fails_the_look(self, fake, cfg,
                                                           tmp_path):
@@ -3432,11 +3432,11 @@ class TestAnswer:
         comment of the lead's seen before must not drop out unseen."""
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         known = set()
-        self.look(c, {}, known, 0, LATER)
+        self.look(c, {}, known, 0, WATCH_AT)
         assert known == {4001, 4002}
         fake.issues[4].hidden = {2}
         with pytest.raises(Unknown, match="seen before"):
-            self.look(c, {}, known, LATER + 1, LATER + 300)
+            self.look(c, {}, known, WATCH_AT + 1, WATCH_AT + 300)
         assert known == {4001, 4002}
         assert "GET /repos/owner/project/issues/comments/4002" in fake.calls
 
@@ -3445,23 +3445,23 @@ class TestAnswer:
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], "Hello."),
                        (OPERATOR[0], ping(1)))
         pings, known = {}, set()
-        self.look(c, pings, known, 0, LATER)
+        self.look(c, pings, known, 0, WATCH_AT)
         fake.issues[4].deleted = {2}
         with pytest.raises(Unknown):
-            self.look(c, pings, known, LATER + 1, LATER + 300)
+            self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
         assert known == {4001, 4003}
-        self.look(c, pings, known, LATER + 1, LATER + 600)
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 600)
         assert len(self.answers(fake)) == 1
 
     def test_a_failed_read_by_id_keeps_the_comment(self, fake, cfg,
                                                    tmp_path):
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         known = set()
-        self.look(c, {}, known, 0, LATER)
+        self.look(c, {}, known, 0, WATCH_AT)
         fake.issues[4].deleted = {2}
         fake.fail = ["", "", "500"]
         with pytest.raises(Unknown):
-            self.look(c, {}, known, LATER + 1, LATER + 300)
+            self.look(c, {}, known, WATCH_AT + 1, WATCH_AT + 300)
         assert known == {4001, 4002}
 
     def test_a_strangers_deleted_comment_counts_for_nothing(self, fake, cfg,
@@ -3469,9 +3469,9 @@ class TestAnswer:
         c = self.setup(fake, cfg, tmp_path, (STRANGER[0], "Spam."),
                        (OPERATOR[0], ping(1)))
         pings, known = {}, set()
-        self.look(c, pings, known, 0, LATER)
+        self.look(c, pings, known, 0, WATCH_AT)
         fake.issues[4].deleted = {2}
-        self.look(c, pings, known, LATER + 1, LATER + 300)
+        self.look(c, pings, known, WATCH_AT + 1, WATCH_AT + 300)
         assert len(self.answers(fake)) == 1
 
     def test_an_answer_that_would_leak_is_not_posted(self, fake, cfg,
@@ -3479,9 +3479,9 @@ class TestAnswer:
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         c.cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids, ("moved",))
         with pytest.raises(SetupError, match="leak"):
-            self.look(c, {1: LATER}, set(), LATER + 1, LATER + 300)
+            self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300)
         with pytest.raises(SetupError, match="leak"):
-            self.look(c, {1: LATER}, set(), LATER + 1, LATER + 300,
+            self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300,
                       (FAKE_GH_TOKEN,))
         assert self.answers(fake) == []
 
@@ -3492,7 +3492,7 @@ class TestAnswer:
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         fake.fail = fail
         with pytest.raises(Unknown):
-            self.look(c, {1: LATER}, set(), LATER + 1, LATER + 300)
+            self.look(c, {1: WATCH_AT}, set(), WATCH_AT + 1, WATCH_AT + 300)
 
 
 class WatchClock:
@@ -3500,7 +3500,7 @@ class WatchClock:
     sleeps, and *then* runs after each sleep."""
 
     def __init__(self, then=None):
-        self.now = LATER
+        self.now = WATCH_AT
         self.then = then
         self.slept: list[float] = []
 
@@ -3510,7 +3510,7 @@ class WatchClock:
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
         self.now += seconds
-        assert self.now < LATER + 3 * 86400, "the watcher never ended"
+        assert self.now < WATCH_AT + 3 * 86400, "the watcher never ended"
         if self.then:
             self.then(self)
 
@@ -3594,18 +3594,18 @@ class TestWatch:
         monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
         clock = WatchClock()
         assert self.run(c, clock) == 0
-        assert clock.now - LATER == 900.0
+        assert clock.now - WATCH_AT == 900.0
         assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
 
     def test_a_file_dated_later_is_no_work(self, fake, cfg, tmp_path,
                                            monkeypatch):
         c, tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
         (tree / "f").write_text("x")
-        os.utime(tree / "f", (LATER + 10**6, LATER + 10**6))
+        os.utime(tree / "f", (WATCH_AT + 10**6, WATCH_AT + 10**6))
         monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
         clock = WatchClock()
         assert self.run(c, clock) == 0
-        assert clock.now - LATER == 900.0
+        assert clock.now - WATCH_AT == 900.0
         assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
 
     def test_a_clock_that_steps_forward_never_sleeps_below_zero(
@@ -3672,12 +3672,12 @@ class TestWatch:
         monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
 
         def then(clock):
-            if clock.now - LATER < 1500:
+            if clock.now - WATCH_AT < 1500:
                 (tree / "work.py").write_text("x")
                 os.utime(tree / "work.py", (clock.now, clock.now))
         clock = WatchClock(then)
         assert self.run(c, clock) == 0
-        assert clock.now - LATER >= 1500 + 900 - helper.NAP_S
+        assert clock.now - WATCH_AT >= 1500 + 900 - helper.NAP_S
 
     def test_it_follows_the_session_a_new_take_names(self, fake, cfg,
                                                      tmp_path):
@@ -3753,17 +3753,17 @@ class TestWorkMoved:
         tree = worktree(checkout, "agent-a1", "helper/issue-4-2")
         (tree / "src").mkdir(parents=True)
         (tree / "src" / "a.py").write_text("x")
-        os.utime(tree / "src" / "a.py", (LATER + 5, LATER + 5))
+        os.utime(tree / "src" / "a.py", (WATCH_AT + 5, WATCH_AT + 5))
         helper.write_lease(helper.lease_path(working, 4), {
             "issue": 4, "take": 2, "session": "s-1",
             "checkout": str(checkout)})
         claude = tmp_path / "claude"
-        assert helper.moved_at(working, 4, claude) == (LATER + 5, False)
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 5, False)
         (claude / "projects" / "p").mkdir(parents=True)
         (claude / "projects" / "p" / "s-1.jsonl").write_text("{}")
         os.utime(claude / "projects" / "p" / "s-1.jsonl",
-                 (LATER + 9, LATER + 9))
-        assert helper.moved_at(working, 4, claude) == (LATER + 9, True)
+                 (WATCH_AT + 9, WATCH_AT + 9))
+        assert helper.moved_at(working, 4, claude) == (WATCH_AT + 9, True)
 
     def test_the_newest_of_the_worktrees_on_its_branch(self, tmp_path):
         """A session that continues an order may make a worktree of its
@@ -3772,11 +3772,11 @@ class TestWorkMoved:
         for name, t in (("agent-a1", 30), ("agent-b2", 20)):
             tree = worktree(checkout, name, "helper/issue-4")
             (tree / "f").write_text("x")
-            os.utime(tree / "f", (LATER + t, LATER + t))
+            os.utime(tree / "f", (WATCH_AT + t, WATCH_AT + t))
         helper.write_lease(helper.lease_path(working, 4), {
             "issue": 4, "take": 1, "checkout": str(checkout)})
         assert helper.moved_at(working, 4, tmp_path / "claude") == (
-            LATER + 30, False)
+            WATCH_AT + 30, False)
 
     def test_only_worktrees_on_the_orders_branch(self, tmp_path):
         checkout = tmp_path / "co"
@@ -3821,17 +3821,17 @@ class TestWorkMoved:
         (top / "a" / "b" / "f").write_text("x")
         for path, t in ((top, 10), (top / "a", 20), (top / "a" / "b", 30),
                         (top / "a" / "b" / "f", 40)):
-            os.utime(path, (LATER + t, LATER + t))
-        assert helper._newest(top) == LATER + 40
-        assert helper._newest(top, limit=1) == LATER + 20
-        assert helper._newest(top / "a" / "b" / "f") == LATER + 40
+            os.utime(path, (WATCH_AT + t, WATCH_AT + t))
+        assert helper._newest(top) == WATCH_AT + 40
+        assert helper._newest(top, limit=1) == WATCH_AT + 20
+        assert helper._newest(top / "a" / "b" / "f") == WATCH_AT + 40
         assert helper._newest(tmp_path / "none") == 0.0
 
     def test_newest_skips_what_it_cannot_read(self, tmp_path, monkeypatch):
         top = tmp_path / "top"
         (top / "shut").mkdir(parents=True)
         (top / "f").write_text("x")
-        os.utime(top, (LATER, LATER))
+        os.utime(top, (WATCH_AT, WATCH_AT))
         real = os.scandir
 
         class Entry:
@@ -3853,7 +3853,7 @@ class TestWorkMoved:
             def __exit__(self, *exc):
                 return False
         monkeypatch.setattr(helper.os, "scandir", Listing)
-        assert helper._newest(top) >= LATER
+        assert helper._newest(top) >= WATCH_AT
 
 
 class TestStartWatch:
