@@ -16,7 +16,7 @@ import json
 import threading
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -40,6 +40,10 @@ class Issue:
     title: str = "An issue"
     created: str = "2026-12-17T12:00:00Z"
     state_reason: str | None = None
+    #: Comments, by their place from 1, that lists leave out: *hidden*
+    #: ones are still there (the pages shifted), *deleted* ones are gone.
+    hidden: set[int] = field(default_factory=set)
+    deleted: set[int] = field(default_factory=set)
     #: When it last changed, if after it was opened.
     changed: str = ""
 
@@ -68,8 +72,14 @@ class FakeGitHub:
         HELPER[1]: HELPER[0]})
     issues: dict[int, Issue] = field(default_factory=dict)
     fail: list[str] = field(default_factory=list)
+    #: The same, for the calls of one method and path only, such as
+    #: ``"POST /repos/owner/project/issues"``: they come first.
+    fail_on: dict[str, list[str]] = field(default_factory=dict)
     #: Pull requests: each a :class:`Pull`, or a tuple of its fields.
     pulls: list = field(default_factory=list)
+    #: More of each pull request, by its number (its place from 1): its
+    #: ``body``, ``merged_at``, or a ``user`` other than its author.
+    pull_extra: dict[int, dict] = field(default_factory=dict)
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
     times: dict[tuple[int, int], str] = field(default_factory=dict)
@@ -131,6 +141,24 @@ class FakeGitHub:
             item["pull_request"] = {}
         return item
 
+    def _pull_at(self, n: int) -> Pull:
+        """Pull request *n* (its place from 1) as a :class:`Pull`."""
+        pull = self.pulls[n - 1]
+        return pull if isinstance(pull, Pull) else Pull(*pull)
+
+    def _pull(self, n: int) -> dict:
+        pull = self._pull_at(n)
+        login, _, ref = pull.head.partition(":")
+        own = self.users.get(login, 0)
+        owner = own if pull.owner is None else pull.owner
+        return {"number": n, "draft": pull.draft, "state": pull.state,
+                "user": self._user(own if pull.author is None
+                                   else pull.author),
+                "head": {"ref": ref, "repo": {"owner": {
+                    "id": owner, "login": login}}},
+                "updated_at": pull.updated, "body": None, "merged_at": None,
+                **self.pull_extra.get(n, {})}
+
     def answer(self, method: str, path: str, query: dict, body: dict | None,
                ) -> tuple[int, object]:
         page = int(query.get("page", ["1"])[0])
@@ -156,25 +184,24 @@ class FakeGitHub:
             head = query.get("head", [None])[0]
             wanted = query.get("state", ["open"])[0]
             found = []
-            for n, pull in enumerate(self.pulls):
-                pull = pull if isinstance(pull, Pull) else Pull(*pull)
+            for n in range(1, len(self.pulls) + 1):
+                pull = self._pull_at(n)
                 if (head is None or pull.head == head) and wanted in (
                         "all", pull.state):
-                    login, _, ref = pull.head.partition(":")
-                    own = self.users.get(login, 0)
-                    owner = own if pull.owner is None else pull.owner
-                    found.append({
-                        "number": n + 1, "draft": pull.draft,
-                        "state": pull.state,
-                        "user": self._user(own if pull.author is None
-                                           else pull.author),
-                        "head": {"ref": ref, "repo": {"owner": {
-                            "id": owner, "login": login}}},
-                        "updated_at": pull.updated})
+                    found.append(self._pull(n))
             return 200, paged(found)
+        if (parts[:1] == ["pulls"] and len(parts) == 2 and parts[1].isdigit()
+                and 0 < int(parts[1]) <= len(self.pulls)):
+            n = int(parts[1])
+            if method == "PATCH":
+                self.pulls[n - 1] = replace(self._pull_at(n),
+                                            state=body["state"])
+            return 200, self._pull(n)
         if method == "POST" and parts == ["issues"]:
             number = max(self.issues, default=0) + 1
-            self.issue(number, self.me[0], body["body"])
+            self.issue(number, self.me[0], body["body"],
+                       title=body.get("title", "An issue"),
+                       labels=list(body.get("labels", [])))
             return 201, {"number": number}
         fork = f"/repos/{self.me[1]}/{self.repo.split('/')[1]}"
         if method == "GET" and path == fork and self.forked:
@@ -190,11 +217,22 @@ class FakeGitHub:
             elif query.get("sort") == ["created"]:
                 found.sort(key=lambda i: i.created)
             return 200, paged([self._issue(i) for i in found])
+        if (method == "GET" and parts[:2] == ["issues", "comments"]
+                and len(parts) == 3 and parts[2].isdigit()):
+            number, index = divmod(int(parts[2]), 1000)
+            issue = self.issues.get(number)
+            if (issue is None or not 0 < index <= len(issue.comments)
+                    or index in issue.deleted):
+                return 404, {"message": "Not Found"}
+            author, text = issue.comments[index - 1]
+            return 200, {"id": int(parts[2]), "user": self._user(author),
+                         "body": text}
         if (method == "PATCH" and parts[:2] == ["issues", "comments"]
                 and len(parts) == 3 and parts[2].isdigit()):
             number, index = divmod(int(parts[2]), 1000)
             issue = self.issues.get(number)
-            if issue is None or not 0 < index <= len(issue.comments):
+            if (issue is None or not 0 < index <= len(issue.comments)
+                    or index in issue.deleted):
                 return 404, {"message": "Not Found"}
             author, _old = issue.comments[index - 1]
             if author != self.me[0]:
@@ -222,6 +260,11 @@ class FakeGitHub:
             if method == "PATCH" and len(parts) == 2:
                 issue.state = body.get("state", issue.state)
                 issue.state_reason = body.get("state_reason")
+                n = issue.number
+                if issue.pull_request and 0 < n <= len(self.pulls):
+                    # A pull request is an issue too: closed as one.
+                    self.pulls[n - 1] = replace(self._pull_at(n),
+                                                state=issue.state)
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
                 shown = issue.comments
@@ -233,7 +276,8 @@ class FakeGitHub:
                      "user": self._user(a), "body": b,
                      "created_at": self.times.get((issue.number, n + 1),
                                                   "2026-12-17T12:00:00Z")}
-                    for n, (a, b) in enumerate(shown)])
+                    for n, (a, b) in enumerate(shown)
+                    if n + 1 not in issue.hidden | issue.deleted])
             if method == "POST" and parts[2:] == ["comments"]:
                 before, self.before_post = self.before_post, None
                 if before:
@@ -260,11 +304,50 @@ class FakeGitHub:
                 fake.queries.append(urllib.parse.parse_qs(url.query))
                 size = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(size)) if size else None
-                trouble = fake.fail.pop(0) if fake.fail else ""
+                aimed = fake.fail_on.get(f"{self.command} {url.path}")
+                trouble = (aimed.pop(0) if aimed else
+                           fake.fail.pop(0) if fake.fail else "")
+                # GitHub sends what is left of the rate limit every time.
+                extra = {"x-ratelimit-remaining": "4999"}
                 if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                     status, data = 401, b'{"message": "Bad credentials"}'
                 elif trouble.isdigit():  # "500", "410": that status
                     status, data = int(trouble), b"{}"
+                elif trouble[:3].isdigit() and trouble[4:] == "cut":
+                    # "403 cut": that status, its answer cut short
+                    self.send_response(int(trouble[:3]))
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b'{"m')
+                    self.close_connection = True
+                    return
+                elif trouble[:3].isdigit() and trouble[4:] in (
+                        "chunked", "chunked cut", "unsized"):
+                    # That status, its answer chunked (with a length that
+                    # does not count there, as a proxy may add), chunked
+                    # and cut short, or of no length: ended by the close.
+                    whole = b'{"message": "Resource not accessible"}'
+                    self.send_response(int(trouble[:3]))
+                    if trouble[4:] != "unsized":
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(
+                        whole if trouble[4:] == "unsized" else
+                        b"40\r\n" + whole[:3] if trouble.endswith("cut")
+                        else b"%x\r\n%s\r\n0\r\n\r\n" % (len(whole), whole))
+                    self.close_connection = True
+                    return
+                elif trouble[:3].isdigit() and trouble[3:4] == " ":
+                    # "403 retry-after: 60": that status, with that header;
+                    # '403 {"message": ...}', "403 [": with that answer.
+                    status, rest = int(trouble[:3]), trouble[4:]
+                    if rest[:1] in ("{", "["):
+                        data = rest.encode()
+                    else:
+                        data = b"{}"
+                        name, _, value = rest.partition(": ")
+                        extra[name] = value
                 elif trouble.startswith("raw:"):
                     status, data = 200, trouble[4:].encode()
                 elif trouble == "late":
@@ -282,6 +365,8 @@ class FakeGitHub:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
+                for name, value in extra.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(data)
 

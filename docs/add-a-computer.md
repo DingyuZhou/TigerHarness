@@ -247,7 +247,15 @@ tigerharness helpers add Kim --account kim-helper
 
 The first time, it also needs `--repo DingyuZhou/TigerHarness`.
 
-**Check:** `tigerharness helpers list` on the lead's computer shows `Kim`.
+If you gave the helper hours in step 6, send them too, with this computer's time
+zone, so that the lead gives it orders for any helper only then:
+
+```sh
+tigerharness helpers hours Kim --zone America/Los_Angeles --hours "22:00-24:00"
+```
+
+**Check:** `tigerharness helpers list` on the lead's computer shows `Kim`, and
+when it looks for work.
 
 ## 8. Start the loop
 
@@ -371,4 +379,7 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   session continues the order from its branch.
 - **To stop.** End the Claude Code session; the reader `helper start` started
   ends with it. An order it took stays taken. Start the loop again to continue
-  it, or ask the Operator to withdraw it.
+  it, or ask the Operator to withdraw it. Its watcher, which answers the lead
+  while the work moves, ends by itself after a day with nothing moved;
+  `tigerharness helper watch <issue> --stop` ends it within a minute, once a
+  look in progress is done.

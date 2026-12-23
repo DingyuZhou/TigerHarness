@@ -69,9 +69,18 @@ class Gone(Unknown):
     does not ask for more."""
 
 
+class Refused(Unknown):
+    """GitHub answered 403 or 422, not marked as a rate limit, and not
+    cut short within its Content-Length or its chunks
+    (:func:`_throttled`): it will not do this, as asked or with this
+    sign-in. Still :class:`Unknown` to every caller that does not ask for
+    more."""
+
+
 class TooLong(Unknown):
     """A list longer than a helper reads (:data:`MAX_PAGES` pages of
-    :data:`PER_PAGE`): known to be too long, not an answer that failed."""
+    :data:`PER_PAGE`): known to be too long, not an answer that failed. It
+    will not get shorter by itself, as a failed read may get better."""
 
 
 class SetupError(Exception):
@@ -110,8 +119,10 @@ def _fetch(req: urllib.request.Request) -> bytes:
     except urllib.error.HTTPError as exc:
         log.info("helper: %s %s: GitHub answered %s", req.get_method(),
                  urllib.parse.urlsplit(req.full_url).path, exc.code)
-        raise (Gone if exc.code in (404, 410) else Unknown)(
-            f"GitHub answered {exc.code}") from None
+        kind = (Gone if exc.code in (404, 410) else
+                Refused if exc.code in (403, 422) and not _throttled(exc)
+                else Unknown)
+        raise kind(f"GitHub answered {exc.code}") from None
     except (OSError, http.client.HTTPException, ValueError) as exc:
         log.info("helper: no answer from GitHub: %r", exc)
         raise Unknown(f"no answer from GitHub ({type(exc).__name__})") from None
@@ -119,6 +130,43 @@ def _fetch(req: urllib.request.Request) -> bytes:
         log.info("helper: an answer from GitHub over %d bytes", MAX_BYTES)
         raise Unknown("GitHub's answer is too long")
     return raw
+
+
+#: How much of an error's answer is read for its message.
+ERROR_MAX = 4096
+
+
+def _throttled(exc: urllib.error.HTTPError) -> bool:
+    """Does GitHub's error answer *exc* mark a rate limit, or is it not
+    known whether it does? Its "Rate limits for the REST API" gives 403
+    or 429 with ``x-ratelimit-remaining: 0`` or a ``retry-after`` header,
+    or with a message saying so; "Update an issue" gives 422 "Validation
+    failed, or the endpoint has been spammed", so a message that holds
+    "spammed" counts as one. An answer whose reading fails, or that is
+    shorter than its Content-Length, is not known; one that arrives and
+    is no JSON object, or has no such message, is no rate limit."""
+    if (exc.headers.get("retry-after") is not None
+            or exc.headers.get("x-ratelimit-remaining") == "0"):
+        return True
+    try:
+        raw = exc.read(ERROR_MAX)
+    except (OSError, http.client.HTTPException, ValueError):
+        return True
+    # A chunked answer, as http.client reads it, has no length to hold it
+    # to: one cut short fails to read. Digits past nine are far past
+    # ERROR_MAX.
+    size = (exc.headers.get("content-length") or "").strip(" \t").lstrip("0")
+    chunked = (exc.headers.get("transfer-encoding") or "").lower() == "chunked"
+    if (not chunked and size.isascii() and size.isdigit()
+            and len(raw) < (ERROR_MAX if len(size) > 9
+                            else min(int(size), ERROR_MAX))):
+        return True
+    try:
+        message = json.loads(raw).get("message")
+    except (ValueError, AttributeError, RecursionError):
+        return False
+    return isinstance(message, str) and any(
+        word in message.lower() for word in ("rate limit", "spammed"))
 
 
 @dataclass(frozen=True)
@@ -366,9 +414,52 @@ def names_helper(text: str, helper: str) -> bool:
 
 
 #: The line that makes an issue the roll call (ADR 0016), and the head
-#: of the line that makes a comment a helper's own in it.
+#: of the line that makes a comment a helper's own in it: ``v2`` from a
+#: helper that answers pings (:data:`ANSWER_HEAD`), ``v1`` from one built
+#: before, which the lead never picks.
 ROLL_CALL = "<!-- tigerharness:roll-call v1 -->"
-HERE_HEAD = "<!-- tigerharness:here v1 helper="
+HERE_HEAD = "<!-- tigerharness:here v2 helper="
+HERE_V1_HEAD = "<!-- tigerharness:here v1 helper="
+#: The lead's question in an order's issue, whether its helper is still
+#: there, and the helper's answer (ADR 0016): one comment each, edited
+#: with the next number, ``<head><helper> n=<k> -->``.
+PING_HEAD = "<!-- tigerharness:ping v1 helper="
+ANSWER_HEAD = "<!-- tigerharness:answer v1 helper="
+NUMBER_MAX = 999_999
+
+
+def numbered_mark(head: str, helper: str, n: int) -> str:
+    """The marker line *head* names, for *helper*, with the number *n*."""
+    return f"{head}{helper} n={n}{_MARK_TAIL}"
+
+
+def numbered(text: str, head: str, helper: str) -> int | None:
+    """The largest number of the marker lines *head* for *helper* in
+    *text*, outside a fenced code block; None when it holds none."""
+    found = None
+    for line, outside in _lines(text):
+        if not (outside and line.startswith(head)
+                and line.endswith(_MARK_TAIL)):
+            continue
+        name, sep, n = line[len(head):-len(_MARK_TAIL)].partition(" n=")
+        if (sep and is_name(name) and same_name(name, helper)
+                and n.isascii() and n.isdigit()
+                and 0 < int(n) <= NUMBER_MAX):
+            found = max(found or 0, int(n))
+    return found
+
+
+def marked_names(text: str, head: str) -> list[tuple[str, str]]:
+    """Each marker line *head* in *text*, outside a fenced code block: the
+    helper it names, whichever it is, and the line after it, cleaned."""
+    lines = list(_lines(text))
+    found = []
+    for i, (line, outside) in enumerate(lines):
+        name = _named(line, head) if outside else None
+        if name is not None:
+            after = lines[i + 1][0] if i + 1 < len(lines) else ""
+            found.append((name, clean(after).strip()))
+    return found
 
 
 def has_line(text: str, wanted: str) -> bool:

@@ -1207,11 +1207,9 @@ class TestTheList:
             "Sorting issues from outside the team in owner/project waits")
 
     def test_an_issue_to_sort_at_the_end_of_the_list_keeps_the_gone_watch(
-            self, fake, cfg_path, root, monkeypatch):
+            self, fake, cfg_path, root):
         """A list read to its end is read whole, also when its last part
         holds the issue sorted next: an issue gone still holds it."""
-        from tigerharness.helpers import github
-        monkeypatch.setattr(github, "PER_PAGE", 3)
         lead.check(ck(fake, cfg_path, root))
         data = lead.read_state(root)
         data["sorts"] = {"1": {

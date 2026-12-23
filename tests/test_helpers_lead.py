@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness import drive_feed
-from tigerharness.helpers import lead
+from tigerharness.helpers import github, lead
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, GitHub, SetupError,
     Unknown, find_order, mark,
@@ -169,8 +169,12 @@ class TestList:
         code, out = run(fake, path, "list")
         assert code == 0 and out.splitlines() == [
             f"owner/project, with the team whose journal is {root}:",
-            f"  Sai: {HELPER[1]} (account {HELPER[0]})",
-            f"  Rukawa: {STRANGER[1]} (account {STRANGER[0]})"]
+            f"  Sai: {HELPER[1]} (account {HELPER[0]}), looks for work at "
+            f"any time, this computer's time",
+            f"  Rukawa: {STRANGER[1]} (account {STRANGER[0]}), looks for "
+            f"work at any time, this computer's time",
+            "Waiting times, in minutes (half to be quiet before the lead "
+            "asks, half to answer): P0 30, P1 120, P2 480, P3 1440"]
 
     @pytest.mark.parametrize("argv,words", [
         (["add", "any", "--account", HELPER[1]], "kept for ADR 0016"),
@@ -327,9 +331,178 @@ class TestSend:
                         "--order", str(order_file(tmp_path)), "--issue", "7")
         assert code == 0 and "Sent: issue #7" in out
         assert find_order(fake.posted(7)[0], "Sai")
-        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+        other = scaffold.new_task(prd_text="# Tidy\n\nAnother brief.",
+                                  persona="Ayako",
+                                  paths=JournalPaths(root=root)).task_id
+        code, out = run(fake, cfg_path, "send", other, "--to", "Sai",
                         "--order", str(order_file(tmp_path)), "--issue", "7")
         assert code == REFUSED and "holds an order of the lead's" in out
+
+    @pytest.mark.parametrize("first", ["Sai", "any"])
+    def test_a_task_with_the_helpers_is_not_sent_again(
+            self, fake, cfg_path, root, task, tmp_path, first):
+        """One order per task: a second would have two helpers work it
+        (review finding)."""
+        code, out = run(fake, cfg_path, "send", task, "--to", first,
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and ("has an order in issue #1 already"
+                                    if first == "Sai" else
+                                    "is for any helper already") in out
+        assert len(fake.issues) == (first == "Sai")
+
+    @pytest.mark.parametrize("how", ["returned", "closed"])
+    def test_an_order_that_only_waits_for_its_message_holds_nothing(
+            self, fake, cfg_path, root, task, tmp_path, how):
+        """Review finding: refused for as long as Slack is down."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        if how == "returned":
+            fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        else:
+            fake.issues[1].state = "closed"
+        assert lead.check(ck(fake, cfg_path, root, slack=Slack(False))) in (
+            [], ["issue #1: returned, task " + task + " resumed"])
+        assert "1" in lead.read_state(root)["sent"]
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+
+    def test_an_ended_orders_late_message_names_the_newer_order(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Not "resume it": the lead would work it while a helper does
+        (review finding)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.issues[1].state = "closed"
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+        number = out.split("Sent: issue #")[1].split(",")[0]
+        slack = Slack()
+        lead.check(ck(fake, cfg_path, root, slack=slack))
+        assert slack.said == [f"Issue #1 was closed. Task {task} has an "
+                              f"order in issue #{number} now."]
+
+    def test_a_failed_read_keeps_an_ended_order_ended(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Review finding: its helper counted as busy again."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, OPERATOR[0], mark(ORDER_HEAD, "Sai"))  # withdrawn
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert lead.read_state(root)["sent"]["1"]["ended"] is True
+        fake.fail_on["GET /repos/owner/project/issues/1/comments"] = ["500"]
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert lead.read_state(root)["sent"]["1"]["ended"] is True
+
+    def test_an_issue_gone_for_a_day_ends_its_order(self, fake, cfg_path,
+                                                    root, task, tmp_path):
+        """Not held for good (review finding)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.fail_on["GET /repos/owner/project/issues/1"] = ["404"] * 3
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == []
+        fake.fail_on["GET /repos/owner/project"] = ["404"]  # lost access
+        assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
+                             now=NOON + 24 * 3600)) == []
+        assert "1" in lead.read_state(root)["sent"]
+        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             now=NOON + 24 * 3600 + 60)) == [
+            "issue #1: has been gone for a day, deleted or moved"]
+        assert slack.said == [f"Issue #1 has been gone for a day, deleted "
+                              f"or moved. Task {task} is still paused: "
+                              f"`tigerharness journal resume {task}` puts it "
+                              f"back on the board, or finish it."]
+        assert lead.read_state(root)["sent"] == {}
+
+    def test_the_project_is_asked_once_a_check(self, fake, cfg_path, root,
+                                               task, tmp_path):
+        """A sign-in that lost access: no order ends, though the project's
+        second read would have worked."""
+        second = scaffold.new_task(prd_text=BRIEF, persona="Ayako",
+                                   paths=JournalPaths(root=root)).task_id
+        for each in (task, second):
+            sent(fake, cfg_path, each, tmp_path)
+        numbers = sorted(int(n) for n in lead.read_state(root)["sent"])
+        for number in numbers:
+            fake.fail_on[f"GET /repos/owner/project/issues/{number}"] = [
+                "404"] * 2
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        fake.fail_on["GET /repos/owner/project"] = ["404"]
+        assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
+                             now=NOON + 24 * 3600)) == []
+        assert not any("ended" in rec
+                       for rec in lead.read_state(root)["sent"].values())
+
+    @pytest.mark.parametrize("resumed", [False, True])
+    def test_a_flooded_issue_is_known_by_its_count(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch, resumed):
+        """No page is read (review finding: a flood of slow pages took
+        each check's time)."""
+        sent(fake, cfg_path, task, tmp_path)
+        if resumed:  # only its message is left
+            data = lead.read_state(root)
+            data["sent"]["1"]["resumed"] = True
+            lead.write_state(root, data)
+        monkeypatch.setattr(github, "MAX_PAGES", 1)
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        for _ in range(2):
+            fake.comment(1, STRANGER[0], "Spam.")
+        start = len(fake.calls)
+        slack = Slack()
+        lead.check(ck(fake, cfg_path, root, slack=slack))
+        assert ("GET /repos/owner/project/issues/1/comments"
+                not in fake.calls[start:])
+        if resumed:  # its message goes out, its reason unread, and it ends
+            assert slack.said[0].endswith(
+                "Its reason cannot be read: the issue's comment list is too "
+                "long to read.")
+            assert lead.read_state(root)["sent"] == {}
+        else:
+            assert "failing_since" in lead.read_state(root)["sent"]["1"]
+
+    def test_floods_leave_half_a_check_for_the_rest(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        """Review finding: three slow floods took every check, so no task
+        for any helper was placed. The order not looked at comes first at
+        the next check."""
+        tasks = [task] + [scaffold.new_task(
+            prd_text=BRIEF, persona="Ayako",
+            paths=JournalPaths(root=root)).task_id for _ in range(2)]
+        for each in tasks:
+            sent(fake, cfg_path, each, tmp_path)
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        for number in (1, 2, 3):
+            for _ in range(4):
+                fake.comment(number, STRANGER[0], "Spam.")
+        pages = {f"GET /repos/owner/project/issues/{n}/comments"
+                 for n in (1, 2, 3)}
+        c = ck(fake, cfg_path, root, slack=Slack(False), deadline=50.0,
+               ticks=lambda: 5.0 * sum(call in pages for call in fake.calls))
+        lead.check(c)
+        assert not c.late
+        recs = lead.read_state(root)["sent"]
+        assert ["looked" in recs[n] for n in "123"] == [True, True, False]
+        before = len(fake.calls)
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        firsts = [call for call in fake.calls[before:] if call in pages]
+        assert firsts[0] == "GET /repos/owner/project/issues/3/comments"
+
+    def test_an_ended_order_that_comes_back_holds_its_task_again(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.issues[1].state = "closed"
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert lead.read_state(root)["sent"]["1"]["ended"] is True
+        fake.issues[1].state = "open"
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert "ended" not in lead.read_state(root)["sent"]["1"]
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "has an order in issue #1" in out
 
     @pytest.mark.parametrize("kw", [{"state": "closed"},
                                     {"pull_request": True}])
@@ -660,6 +833,45 @@ class TestCheck:
         assert lead.check(ck(fake, cfg_path, root,
                              now=NOON + HOUR)) == ["issue #1: told, not taken"]
 
+    def test_a_check_that_cannot_tell_who_the_lead_is_changes_no_order(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        before = lead.read_state(root)
+        fake.fail_on["GET /user"] = ["500"]
+        with pytest.raises(Unknown):
+            lead.check(ck(fake, cfg_path, root))
+        assert lead.read_state(root) == before
+
+    def test_a_strangers_pull_request_from_the_helpers_branch_is_not_its(
+            self, fake, cfg_path, root, task, tmp_path):
+        """GitHub's head filter matches the fork's owner, not who opened
+        it (review finding: reviewed as the helper's answer)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "open",
+                       "2026-12-18T12:00:00Z")]
+        fake.pull_extra[1] = {"user": {"id": STRANGER[0],
+                                       "login": STRANGER[1]}}
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root)["reviewed"] == []
+        assert "silent" in lead.check(ck(fake, cfg_path, root,
+                                         now=NOON + 4 * 3600))[0]
+
+    def test_a_ready_one_that_names_the_order_on_another_branch_is_reviewed(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Linked to its order by its body's work-order line, so reviewed
+        as the order's (review finding: never reviewed at all)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:fix-parser", False, "open")]
+        fake.pull_extra[1] = {"body": "Fixes it.\n\nWork order: #1"}
+        [line] = lead.check(ck(fake, cfg_path, root))
+        assert line.startswith("pull request #1: review task ")
+        [review] = [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+        assert "answers the work order in issue #1" in (
+            review / "task.md").read_text()
+
     def test_a_ready_pull_request_becomes_one_review_task(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -921,8 +1133,9 @@ class TestCheck:
             lead.check(ck(fake, cfg_path, root, board=board))
         assert board.calls == []
 
+    @pytest.mark.parametrize("to", ["Sai", "any"])
     def test_send_names_only_a_task_id_as_the_journal_makes_them(
-            self, fake, cfg_path, root, tmp_path):
+            self, fake, cfg_path, root, tmp_path, to):
         task = scaffold.new_task(prd_text="# X\n\nY.", persona="A",
                                  paths=JournalPaths(root=root),
                                  slug="x").task_id
@@ -933,11 +1146,12 @@ class TestCheck:
         (root / "active" / odd / "status.json").write_text(
             json.dumps({**status, "id": odd}))
         board = Board()
-        code, out = run(fake, cfg_path, "send", odd, "--to", "Sai",
+        code, out = run(fake, cfg_path, "send", odd, "--to", to,
                         "--order", str(order_file(tmp_path)), "--title", "T",
                         board=board)
         assert code == REFUSED and "not named as the journal names" in out
         assert board.calls == [] and fake.issues == {}
+        assert lead.read_state(root).get("any", {}) == {}
 
     def test_an_unknown_answer_about_one_order_changes_nothing(
             self, fake, cfg_path, root, task, tmp_path):
@@ -1007,6 +1221,23 @@ class TestCheck:
                            and not c.endswith("comments")])
         assert looked == [["GET /repos/owner/project/issues/1"],
                           ["GET /repos/owner/project/issues/2"]]
+
+    def test_a_returned_orders_comments_that_fail_once_are_read_again(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Only too many comments send its message without the reason."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
+                     + "\nReturned by helper Sai: no time")
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        fake.fail_on["GET /repos/owner/project/issues/1/comments"] = ["500"]
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == []
+        assert slack.said == [] and "1" in lead.read_state(root)["sent"]
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            "issue #1: told, returned"]
+        assert slack.said[0].endswith(
+            'in the helper\'s words: "Returned by helper Sai: no time"')
 
     def test_a_returned_order_with_too_many_comments_is_told_and_ends(
             self, fake, cfg_path, root, task, tmp_path, monkeypatch):
@@ -1185,13 +1416,22 @@ class TestCheck:
             assert len(slack.said) == said
         assert "has not been readable for a day" in slack.said[0]
         assert "not in the repository of the lead's token" in slack.said[0]
+        assert slack.said[0].endswith(f"Task {task} is still paused: "
+                                      f"`tigerharness journal resume "
+                                      f"{task}` puts it back on the board, "
+                                      f"or finish it.")
         fake.fail = []
         lead.check(ck(fake, cfg_path, root, slack=slack, now=NOON + 31 * HOUR))
         assert "failing_since" not in lead.read_state(root)["sent"]["1"]
 
+    @pytest.mark.parametrize("by", ["count", "pages"])
     def test_an_issue_with_more_comments_than_it_reads_says_so(
-            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch, by):
+        """Known by the issue's count, or, when that was read before the
+        comments came, by their pages."""
         sent(fake, cfg_path, task, tmp_path)
+        if by == "pages":
+            monkeypatch.setattr(lead, "past_limit", lambda issue: False)
         monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
         monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
         for _ in range(2):
@@ -2273,8 +2513,8 @@ def test_the_boards_own_commands_run_here(root, task):
     assert status_of(root, task) == "paused"
     check = types.SimpleNamespace(root=root, deadline=100.0,
                                   ticks=lambda: 50.0)
-    assert lead._board(lead._resume_argv(
-        check, task, lead.Known("Sai", HELPER[0], HELPER[1]), 7)) == 0
+    assert lead._board(lead.resume_argv(
+        check, task, "helper Sai gave back the work order in issue #7")) == 0
     assert status_of(root, task) == "pending"
     assert (root / "active" / task / "progress.md").read_text().endswith(
         "the helpers check (helper Sai gave back the work order in issue "
