@@ -47,7 +47,9 @@ A task is **held** while an order for it names a helper and is not finished, onc
 pull request for its order has been ready until that pull request is closed, while it
 is with the Operator, or while the lead works it. A pull request landed for it, or
 its issue closed by a trusted account, ends the task for any helper: the lead sends it
-no more. The lead's check runs without a
+no more. So does the task leaving its pause on the lead's board (resumed, finished or
+gone): the lead withdraws its order, unless the order's pull request has been ready,
+and tells the Operator once that the task no longer goes to a helper. The lead's check runs without a
 model, under a lock (one check at a time). For each task for any helper that is not
 held, the most urgent first and the older first among equals:
 
@@ -59,7 +61,8 @@ held, the most urgent first and the older first among equals:
    - not paused at its usage lines (ADR 0015), as its line in the roll call says:
      it takes no order then;
    - seen in the roll call today or yesterday, with a line of `here v2` (a helper
-     that runs the watcher below).
+     that runs the watcher below). A helper on Linux writes `here v1` for now
+     (below), so it gets only the orders the Operator names for it.
 
    An order is **unfinished** until it is returned, its pull request is ready or
    closed, its issue is closed, or it is withdrawn. The lead counts the posts it noted
@@ -252,7 +255,7 @@ held, the most urgent first and the older first among equals:
     call: a line stands until its day is past, since helpers write once a day.
   - **When it cannot be read** (a flood past the read limit, or answers that stay
     unknown), the lead picks by hours alone, among the helpers its last good read
-    showed with a `here v2` line, as if each had been seen,
+    showed with a `here v2` line and not paused, as if each had been seen,
     and tells the Operator in one Slack message. After a flood it closes that roll call
     and opens a new one, which the helpers then find as the newest. So a flood never
     steers the choice: at worst the lead tries a helper that is away and waits its
@@ -296,7 +299,7 @@ These come in addition to ADR 0015's rules.
    withdrawn for going quiet in the last day, is not paused at its usage lines by its
    line in the roll call, and was seen in the roll call today or yesterday with a
    `here v2` line; while the roll call cannot be read, by its hours
-   alone, among the helpers last seen with a `here v2` line. Within one check it names a helper at most once, counting the posts it noted.
+   alone, among the helpers last seen with a `here v2` line and not paused. Within one check it names a helper at most once, counting the posts it noted.
 5. The lead notes each post before it posts. A post in doubt is posted again only
    after a read that worked does not show it, and nothing else is posted in that issue
    meanwhile.
@@ -355,6 +358,12 @@ These come in addition to ADR 0015's rules.
   order. It reads the same orders, and the step-1 code already reads the withdrawal.
   Step 2 writes the roll call as `here v1`; the build that adds the watcher writes
   `here v2`, so a helper without one is never picked.
+- **A helper on Linux still writes `here v1`:** Claude Code's sandbox there runs the
+  session's commands in a process namespace of their own, which ends every process in
+  it, the watcher that `check` starts too, when the command that made it ends
+  (measured 2026-12-23 with `unshare --pid`). So a Linux helper takes only the orders
+  the Operator names for it, until the watcher runs outside the sandbox. A Mac's
+  sandbox has no such namespace; the watcher there is not yet measured.
 - **The lead's side:** tasks for any helper, the choice, the helper list, the waiting
   times and the pings join step 3.
 - **The roll call and the watcher:** they join step 2.

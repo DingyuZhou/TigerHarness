@@ -80,6 +80,17 @@ def no_settings_of_this_computer(monkeypatch, tmp_path):
 REAL_HOLD = usage.hold
 
 
+#: The real one: :func:`a_mac` stands in for it.
+REAL_HERE_HEAD = helper.here_head
+
+
+@pytest.fixture(autouse=True)
+def a_mac(monkeypatch):
+    """The roll call's marker of a helper whose watcher lives: a Mac's.
+    :class:`TestHereOnLinux` puts the real one back."""
+    monkeypatch.setattr(helper, "here_head", lambda: HERE_HEAD)
+
+
 @pytest.fixture(autouse=True)
 def below_its_lines(monkeypatch):
     """The helper's plan is used below its lines, as read a minute ago.
@@ -3229,6 +3240,28 @@ TAKEN = f"{mark(TAKEN_HEAD, 'Sai')}\nTaken."
 WATCH_AT = 1.9e9
 
 
+class TestHereOnLinux:
+    """Review finding: on Linux the sandbox's own process space ends the
+    watcher with the command that started it, so a Linux helper never
+    answered a ping. It writes ``here v1`` there: the lead gives it only
+    the orders named for it."""
+
+    @pytest.mark.parametrize("platform,head", [
+        ("darwin", HERE_HEAD), ("linux", HERE_V1_HEAD)])
+    def test_the_marker_follows_the_computer(self, fake, cfg, tmp_path,
+                                             monkeypatch, platform, head):
+        monkeypatch.setattr(helper, "here_head", REAL_HERE_HEAD)
+        monkeypatch.setattr(helper.sys, "platform", platform)
+        fake.issue(50, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-23")
+        assert fake.posted(50) == [
+            f"{mark(head, 'Sai')}\nwaiting · 2026-12-23"]
+        assert json.loads((tmp_path / "working" / "roll-call.json")
+                          .read_text())["here"] == head
+
+
 class TestNumberedMarks:
     """ADR 0016: a ping and an answer carry a number, in a marker line of
     their own, outside code; the largest counts."""
@@ -3862,6 +3895,42 @@ class TestWorkMoved:
         assert helper.worktrees_on(checkout, "helper/issue-4") == [mine]
         assert helper.worktrees_on(tmp_path / "none", "helper/issue-4") == []
 
+    def test_what_a_session_wrote_never_holds_it(self, tmp_path):
+        """Review finding: a pipe for HEAD held the look for good, a link
+        to /dev/zero read without end, and a NUL in a path raised out of
+        the watcher. Each is skipped now, under a time limit."""
+        working, checkout = tmp_path / "working", tmp_path / "co"
+        good = worktree(checkout, "agent-a1", "helper/issue-4")
+        (good / "f").write_text("x")
+        os.utime(good / "f", (WATCH_AT + 5, WATCH_AT + 5))
+        git = checkout / ".git" / "worktrees"
+        (git / "fifo").mkdir()
+        os.mkfifo(git / "fifo" / "HEAD")
+        (git / "fifo" / "gitdir").write_text(str(tmp_path / "x" / ".git"))
+        (git / "zero").mkdir()
+        (git / "zero" / "HEAD").symlink_to("/dev/zero")
+        (git / "zero" / "gitdir").write_text(str(tmp_path / "x" / ".git"))
+        (git / "nul").mkdir()
+        (git / "nul" / "HEAD").write_text("ref: refs/heads/helper/issue-4\n")
+        (git / "nul" / "gitdir").write_text("/tmp/a\0b/.git\n")
+        (git / "big").mkdir()
+        (git / "big" / "HEAD").write_text("ref: refs/heads/helper/issue-4"
+                                          + " " * helper.GIT_FILE_MAX)
+        (git / "big" / "gitdir").write_text(str(tmp_path / "x" / ".git"))
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 1, "checkout": str(checkout)})
+        with mock.patch.object(helper.os, "read", wraps=os.read) as read:
+            assert helper.worktrees_on(checkout, "helper/issue-4") == [good]
+        assert all(size <= helper.GIT_FILE_MAX + 1
+                   for _fd, size in (c.args for c in read.call_args_list))
+        assert helper.moved_at(working, 4, tmp_path / "claude") == (
+            WATCH_AT + 5, False)
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 1, "checkout": "/tmp/a\0b"})
+        assert helper.moved_at(working, 4, tmp_path / "claude") == (
+            0.0, False)
+        assert helper._newest(Path("/tmp/a\0b")) == 0.0
+
     @pytest.mark.parametrize("lease", [
         "{", "[]", '{"take": "1", "checkout": "/x", "session": "s-1"}',
         '{"session": "s-1"}'])
@@ -4075,6 +4144,45 @@ class TestStopWatch:
         assert helper.watch_file(cfg_path.parent / "working", 4,
                                  "stop").exists()
         assert fake.calls == []
+
+    def test_stop_never_writes_through_a_link(self, tmp_path):
+        """Run in a terminal, outside the sandbox: a link a session left
+        in its place is taken away, not followed (review finding)."""
+        working, target = tmp_path / "working", tmp_path / "elsewhere"
+        working.mkdir()
+        stop = helper.watch_file(working, 4, "stop")
+        stop.symlink_to(target)
+        helper.stop_watch(working, 4)
+        assert not target.exists() and not stop.is_symlink()
+        assert stop.is_file()
+        helper.stop_watch(working, 4)  # one there already: still one
+        assert stop.is_file()
+
+    def test_a_stop_made_again_meanwhile_stands(self, tmp_path,
+                                                monkeypatch):
+        working = tmp_path / "working"
+        working.mkdir()
+        stop = helper.watch_file(working, 4, "stop")
+        stop.symlink_to(tmp_path / "elsewhere")
+        real = os.open
+
+        def raced(path, flags, *mode):
+            if flags & os.O_EXCL:
+                Path(path).touch()  # another stop, made just then
+            return real(path, flags, *mode)
+        monkeypatch.setattr(helper.os, "open", raced)
+        helper.stop_watch(working, 4)
+        assert stop.is_file() and not (tmp_path / "elsewhere").exists()
+
+    def test_another_failure_to_stop_is_said(self, tmp_path, monkeypatch):
+        working = tmp_path / "working"
+        working.mkdir()
+
+        def refused(*_a, **_k):
+            raise PermissionError(13, "Permission denied")
+        monkeypatch.setattr(helper.os, "open", refused)
+        with pytest.raises(PermissionError):
+            helper.stop_watch(working, 4)
 
     def test_stop_needs_the_trust_file(self, fake, tmp_path):
         code, out = run(fake, tmp_path / "none.json", "watch", "4", "--stop")

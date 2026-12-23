@@ -111,17 +111,38 @@ def _order_of(data: dict[str, Any], task_id: str) -> str | None:
                  if rec.get("any") == task_id), None)
 
 
-def end(ck: Check, data: dict[str, Any], task_id: str, why: str) -> None:
+def end(ck: Check, data: dict[str, Any], task_id: str, why: str, *,
+        paused: bool = True, tell: bool = True) -> None:
     """Task *task_id* is no longer for any helper: it ended, or it goes to
-    the Operator. It stays paused on the board; the Operator hears so."""
+    the Operator. The Operator hears *why*, and, while it stays paused on
+    the board (*paused*), how to put it back; with *tell* False (its pull
+    request was ready, and its review task says the rest), nothing."""
     data["any"].pop(task_id, None)
     number = _order_of(data, task_id)
     if number is not None:
         del data["sent"][number]
-    _say(data, f"Task {task_id} {why}. It stays paused: `tigerharness "
-               f"journal resume {task_id}` puts it back on the board, or "
-               f"finish it.")
+    if tell:
+        _say(data, f"Task {task_id} {why}." + (
+            f" It stays paused: `tigerharness journal resume {task_id}` "
+            f"puts it back on the board, or finish it." if paused else ""))
     _did(ck, data, f"task {task_id}: {why}")
+
+
+def off_board(ck: Check, task_id: str) -> str:
+    """"" while task *task_id* is paused on the lead's board, as a task for
+    any helper stays; else where it went, in fixed words: resumed or
+    finished there, it is no longer the helpers' (one worker per task).
+    Raises when its status cannot be read: the next check looks again."""
+    from ..journal import deps
+    from ..journal.models import State
+    from ..journal.paths import JournalPaths
+
+    status = deps.load(JournalPaths(root=ck.root), task_id)
+    if status is None:
+        return "is gone from the board"
+    if status.state is State.PAUSED:
+        return ""
+    return f"is {status.state.value} on the board"
 
 
 # ---------------------------------------------------------------- place
@@ -196,6 +217,10 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
                                            f"may still stand")
     if pending.get("kind") == "order":
         return _find_order(ck, data, task_id)
+    where = off_board(ck, task_id)
+    if where:  # after the posts in doubt: an order may stand there
+        return end(ck, data, task_id, f"no longer goes to a helper: it "
+                                       f"{where}", paused=False)
     if not roll:
         roll.append(read_roll(ck, data))
     helper = pick(ck, data, task, roll[0])
@@ -221,7 +246,8 @@ def pick(ck: Check, data: dict[str, Any], task: dict[str, Any],
                 or ck.now - _seconds(quiet.get(h.name, "1970-01-01T00:00:"
                                                        "00Z")) < QUIET_S
                 or not h.inside(ck.now) or _busy(data, h, roll)
-                or _paused(h, roll) or not _seen(data, h, roll, ck.now)):
+                or _paused(data, h, roll)
+                or not _seen(data, h, roll, ck.now)):
             continue
         return h
     return None
@@ -246,10 +272,12 @@ def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
     return False
 
 
-def _paused(h: Known, roll: dict | None) -> bool:
+def _paused(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
     """Does *h*'s line in the roll call say it is held at its usage lines
-    (:data:`.github.PAUSED_LINE`)? Not known with no roll call to read."""
-    line = ((roll or {}).get(h.name) or {}).get("line", "")
+    (:data:`.github.PAUSED_LINE`)? With no roll call to read, as the last
+    good read showed it."""
+    lines = roll if roll is not None else data.get("roll", {}).get("seen", {})
+    line = (lines.get(h.name) or {}).get("line", "")
     return line.startswith(PAUSED_LINE)
 
 
@@ -464,8 +492,10 @@ def follow(ck: Check, data: dict[str, Any], number: int,
         del data["sent"][str(number)]
         return _did(ck, data, f"issue #{number}: its task is gone")
     if issue["state"] == "closed":
+        # Once its pull request was ready, a closed issue is the landing's
+        # (or the review's) to tell: no "resume it" after a landing.
         return end(ck, data, task_id, f"ended: its issue #{number} was "
-                                       f"closed")
+                                       f"closed", tell=not rec.get("ready"))
     if helper is None:
         return end(ck, data, task_id, f"goes to the Operator: the helper "
                                        f"of its order in issue #{number} is "
@@ -487,6 +517,12 @@ def follow(ck: Check, data: dict[str, Any], number: int,
         _did(ck, data, f"issue #{number}: {helper.name} {how}")
         task["note"] = f"helper {helper.name} {how} in issue #{number}; "
         return None
+    if not rec.get("ready") and off_board(ck, task_id):
+        # The board took the task back: its order goes, and the next
+        # place ends the task (a ready pull request is the review's).
+        return _withdraw(ck, data, number, rec, helper,
+                         st.takes + (st.state == "open"),
+                         "the lead took its task back")
     if st.state == "open":
         if ck.now - _seconds(rec["sent_at"]) >= min(waiting_s(ck, task),
                                                      NOT_TAKEN_S):

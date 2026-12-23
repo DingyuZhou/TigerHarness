@@ -9,6 +9,7 @@ import email.message
 import http.client
 import io
 import json
+import shutil
 import urllib.error
 from datetime import datetime, timezone
 
@@ -239,6 +240,22 @@ class TestPick:
             change(root, lambda d: d["any"][task]["asked"].append("SAI"))
         assert check(fake, path, root)[-1] == sent_to(task, "Rukawa")
 
+    def test_last_seen_paused_is_passed_over_while_unreadable(
+            self, fake, path, root, task, tmp_path):
+        """By its hours alone, but not one the last good read showed
+        paused at its usage line (review finding)."""
+        seen = {"day": "2026-12-17", "v2": True}
+        lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
+            "issue": ROLL, "seen": {
+                "Sai": {**seen, "line": usage.Hold().roll_line(),
+                        "account": SAI[0]},
+                "Rukawa": {**seen, "line": "waiting",
+                           "account": RUKAWA[0]}}}})
+        roll(fake)
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"GET {REPO}/issues/{ROLL}/comments"] = ["500", "500"]
+        assert check(fake, path, root)[-1] == sent_to(task, "Rukawa")
+
     def test_seen_yesterday_and_quiet_a_day_ago_count(self, fake, path, root,
                                                       task, tmp_path):
         roll(fake, "Sai", day="2026-12-16")
@@ -395,6 +412,94 @@ class TestPick:
 
 
 # ------------------------------------------------- posts in doubt (rule 5)
+
+class TestTakenBack:
+    """One worker per task: a task the board resumed, finished or lost
+    goes to no helper, and its order is withdrawn (review finding)."""
+
+    @staticmethod
+    def resume(root, task):
+        lead_board = Board()
+        lead_board(["--journal-dir", str(root), "resume", task])
+
+    def test_before_it_is_placed(self, fake, path, root, task, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        self.resume(root, task)
+        slack = Slack()
+        assert check(fake, path, root, slack=slack) == [
+            f"task {task}: no longer goes to a helper: it is pending on the "
+            f"board"]
+        assert ISSUE not in fake.issues and state(root)["any"] == {}
+        assert slack.said == [f"Task {task} no longer goes to a helper: it "
+                              f"is pending on the board."]
+
+    def test_its_order_is_withdrawn_and_goes_to_no_other(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path, "P2", "Rukawa")
+        take(fake)
+        self.resume(root, task)
+        assert check(fake, path, root, 1) == [
+            f"issue #{ISSUE}: withdrawn from Sai: the lead took its task "
+            f"back",
+            f"task {task}: no longer goes to a helper: it is pending on the "
+            f"board"]
+        assert lead_says(fake)[-1].endswith(
+            "withdrew this work order from helper Sai: the lead took its "
+            "task back. It may go to another helper.")
+        assert check(fake, path, root, 2) == []
+        assert state(root)["any"] == {} and state(root)["sent"] == {}
+        assert not any("Rukawa" in s for s in lead_says(fake))
+
+    @pytest.mark.parametrize("how", ["done", "gone"])
+    def test_one_finished_or_gone_is_ended(self, fake, path, root, task,
+                                           tmp_path, how):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        folder = root / "active" / task
+        if how == "done":
+            status = json.loads((folder / "status.json").read_text())
+            status["state"] = "done"
+            (folder / "status.json").write_text(json.dumps(status))
+            folder.rename(root / "done" / task)
+        else:
+            shutil.rmtree(folder)
+        assert check(fake, path, root) == [
+            f"task {task}: no longer goes to a helper: it "
+            + ("is done on the board" if how == "done"
+               else "is gone from the board")]
+        assert ISSUE not in fake.issues
+
+    def test_a_status_it_cannot_read_waits(self, fake, path, root, task,
+                                           tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        (root / "active" / task / "status.json").write_text("{")
+        assert check(fake, path, root) == []
+        assert task in state(root)["any"] and ISSUE not in fake.issues
+
+    def test_a_ready_ones_task_finished_is_no_withdrawal(
+            self, fake, path, root, task, tmp_path):
+        """Landed, its review finishes the task: the order is the review's,
+        and once its issue closes the task ends with no message (review
+        finding: "It stays paused" after every landing)."""
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "open")]
+        [line] = check(fake, path, root, 5)
+        assert line.startswith("pull request #1: review task ")
+        status = json.loads(
+            (root / "active" / task / "status.json").read_text())
+        status["state"] = "done"
+        (root / "active" / task / "status.json").write_text(
+            json.dumps(status))
+        fake.issues[ISSUE].state = "closed"
+        slack = Slack()
+        assert check(fake, path, root, 10, slack=slack) == [
+            f"task {task}: ended: its issue #{ISSUE} was closed"]
+        assert slack.said == []
+        assert not any("withdrew" in s for s in lead_says(fake))
+
 
 class TestBusy:
     def test_an_ended_order_waiting_for_its_message_keeps_nobody_busy(
@@ -637,6 +742,7 @@ class TestPostsInDoubt:
         change(root, lambda d: d.setdefault("any", {}).update({task: {
             "priority": "P2", "title": "T", "order": ORDER, "since": stamp(0),
             "asked": ["Sai"], "issue": ISSUE}}))
+        Board()(["--journal-dir", str(root), "stop", task])  # for any again
         del fake.issues[ISSUE]
         assert check(fake, path, root, 61) == []  # not for one 404
         fake.fail_on[f"GET {REPO}"] = ["404"]  # this sign-in lost access
@@ -655,6 +761,7 @@ class TestPostsInDoubt:
         change(root, lambda d: d.setdefault("any", {}).update({task: {
             "priority": "P0", "title": "T", "order": ORDER, "since": stamp(0),
             "asked": ["Sai"], "issue": ISSUE}}))
+        Board()(["--journal-dir", str(root), "stop", task])  # for any again
         read = f"GET {REPO}/issues/{ISSUE}"
         fake.fail_on[read] = ["404", "", "404"]
         check(fake, path, root, 61)
@@ -677,6 +784,7 @@ class TestPostsInDoubt:
         change(root, lambda d: d.setdefault("any", {}).update({task: {
             "priority": "P2", "title": "T", "order": ORDER, "since": stamp(0),
             "asked": ["Sai"], "issue": ISSUE}}))
+        Board()(["--journal-dir", str(root), "stop", task])  # for any again
         issue = fake.issues.pop(ISSUE)
         check(fake, path, root, 61)
         assert state(root)["any"][task]["gone_since"] == stamp(61)

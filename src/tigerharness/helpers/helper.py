@@ -40,6 +40,7 @@ tell.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import functools
 import importlib.metadata
@@ -49,6 +50,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -327,6 +329,16 @@ def find_roll_call(gh: GitHub, cfg: Config) -> int | None:
     return found
 
 
+def here_head() -> str:
+    """The roll call's marker this helper writes. ``here v2`` says that
+    its watcher answers the lead's pings (ADR 0016): so on a Mac. On Linux
+    each command of the session runs in Claude Code's sandbox in a process
+    space of its own (bubblewrap's), which ends the watcher with the
+    command that started it: ``here v1`` there, so the lead gives it no
+    order for any helper, only the orders named for it."""
+    return HERE_HEAD if sys.platform == "darwin" else HERE_V1_HEAD
+
+
 def write_roll_call(ctx: Context, line: str, today: str,
                     secrets: tuple[str, ...]) -> bool:
     """Put this helper's *line* and the UTC day *today* in its one comment
@@ -336,7 +348,7 @@ def write_roll_call(ctx: Context, line: str, today: str,
     number = find_roll_call(ctx.gh, ctx.cfg)
     if number is None:
         return False
-    body = f"{mark(HERE_HEAD, ctx.cfg.helper)}\n{line} · {today}"
+    body = f"{mark(here_head(), ctx.cfg.helper)}\n{line} · {today}"
     hits = leaks(body, ctx.cfg.private_words, secrets)
     if hits:
         raise SetupError("not written, it would leak: " + "; ".join(hits))
@@ -373,7 +385,7 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
         return
     memory = ctx.working / "roll-call.json"  # where a session may write
     # The marker's version too: a helper updated today writes v2 at once.
-    record = {"line": line, "day": today(), "here": HERE_HEAD}
+    record = {"line": line, "day": today(), "here": here_head()}
     try:
         before = json.loads(memory.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -1347,7 +1359,18 @@ def stop_watch(working: Path, number: int) -> None:
     """Ask the watcher of issue *number* to end: it does within
     :data:`NAP_S`, or once a look it is in has ended."""
     working.mkdir(parents=True, exist_ok=True)
-    watch_file(working, number, "stop").touch()
+    path = watch_file(working, number, "stop")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        os.close(os.open(path, flags, 0o600))
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        path.unlink()  # a link a session made: never through it
+        try:
+            os.close(os.open(path, flags | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass  # made again meanwhile: a stop is there
 
 
 def stop_own_watchers(working: Path | None, session: str) -> None:
@@ -1379,7 +1402,7 @@ def _newest(top: Path, limit: int = WALK_MAX,
         return st.st_mtime if st.st_mtime <= now else 0.0
     try:
         newest = stamp(top.stat())
-    except OSError:
+    except (OSError, ValueError):
         return 0.0
     count, folders = 0, [str(top)]
     while folders:
@@ -1415,23 +1438,50 @@ def session_record(claude: Path, session: str) -> list[Path]:
             if p.exists()]
 
 
+#: The longest of git's small files a worktree's look reads.
+GIT_FILE_MAX = 4096
+
+
+def _small_text(path: Path) -> str | None:
+    """The text of *path*, a plain file of at most :data:`GIT_FILE_MAX`
+    bytes, never through a link; None otherwise: a session may have
+    written it, so a pipe or a device never holds the watcher."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, GIT_FILE_MAX + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text if len(data) <= GIT_FILE_MAX and "\0" not in text else None
+
+
 def worktrees_on(checkout: Path, name: str) -> list[Path]:
     """The worktrees of the clone *checkout* that are on branch *name*, as
     git's own files there name them: wherever they are, Claude Code's
     included (in its sandbox git cannot add one)."""
     try:
         entries = sorted((checkout / ".git" / "worktrees").iterdir())
-    except OSError:
+    except (OSError, ValueError):
         return []
     found = []
     for entry in entries:
-        try:
-            head = (entry / "HEAD").read_text(encoding="utf-8").strip()
-            gitdir = (entry / "gitdir").read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
+        head, gitdir = (_small_text(entry / "HEAD"),
+                        _small_text(entry / "gitdir"))
+        if head is None or gitdir is None:
             continue  # not a worktree's, or one being made or removed
-        if head == f"ref: refs/heads/{name}" and gitdir:
-            found.append(Path(gitdir).parent)
+        if head.strip() == f"ref: refs/heads/{name}" and gitdir.strip():
+            found.append(Path(gitdir.strip()).parent)
     return found
 
 

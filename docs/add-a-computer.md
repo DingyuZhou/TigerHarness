@@ -254,6 +254,10 @@ zone, so that the lead gives it orders for any helper only then:
 tigerharness helpers hours Kim --zone America/Los_Angeles --hours "22:00-24:00"
 ```
 
+A helper on Linux gets no order for any helper for now, only the orders the
+Operator names for it: Claude Code's sandbox there ends the watcher that
+answers the lead together with the command that started it (ADR 0016).
+
 **Check:** `tigerharness helpers list` on the lead's computer shows `Kim`, and
 when it looks for work.
 
