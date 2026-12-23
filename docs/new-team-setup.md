@@ -145,7 +145,8 @@ when the vendor's CLI is not on `PATH`.
   folders). With nobody there to answer, as in a timer drive, asking means
   no. It denies a command line that names `lead-gh`, and a Read, Grep,
   Glob or edit of a path in `~/.config/tigerharness/lead-gh`, where the
-  lead keeps its GitHub token
+  lead keeps its GitHub token, or of one whose links it cannot follow,
+  which may lead there
   ([ADR 0015](adr/0015-several-computers-through-github.md), rule 4); for
   that it also runs before Monitor (whose command it reads as a Bash
   line), Read, Grep and Glob. A command on a folder above the token
