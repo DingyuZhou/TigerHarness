@@ -3,7 +3,11 @@ definition silently stands for both: develop's bounded ``_resolved`` in
 the hard-limits guard and the token check's own once did, which undid
 develop's bounds, and a test defined twice drops the first one unseen.
 Each module and test file defines each of its names once: a top-level
-function, class or assigned name, and a method of a class."""
+function, class or assigned name, and a method of a class. A definition
+under ``if`` or ``try`` is not looked at: there two ways of defining one
+name are the point. Nothing here uses a property's setter or an
+``@overload`` stub, which share a name by design; one that does needs a
+narrow exception here."""
 from __future__ import annotations
 
 import ast
@@ -49,6 +53,10 @@ def test_the_check_finds_each_kind() -> None:
     assert _twice(source) == ["C.t: lines 4 and 5", "f: lines 1 and 6",
                               "x: lines 2 and 7"]
     assert _twice("y: int\ny = 1\nz = 1\nz += 1\n") == []
+    alternatives = (
+        "try:\n    import a\nexcept ImportError:\n    a = None\n"
+        "if a:\n    def g(): pass\nelse:\n    def g(): pass\n")
+    assert _twice(alternatives) == []
 
 
 def test_no_name_is_defined_twice() -> None:

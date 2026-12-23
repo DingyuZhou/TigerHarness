@@ -1655,9 +1655,13 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35",
     # 2026-12-22 (47d4974): Merge helper/step-2 into helper/step-3
     "e1fbeed55c0cce9937f58f5207fc513206e2bf02be6c6ac48d2c5f1db4b52027",
+    # 2026-12-22 (91f59cf): fix: the token check follows links within the guard's bounds
+    "bf479dd90c1dce7dd3b68022a3089f56997c2fe44dcded585895f05f8661a582",
+    # 2026-12-22 (92cfa59): fix: the token check follows a Mac's /.resolve front, and says why
+    "9aee720d7dcc047d1b76f45725cb92c33f48f0bc88baca3adabbe5392f13ce56",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "bf479dd90c1dce7dd3b68022a3089f56997c2fe44dcded585895f05f8661a582"
+_CURRENT_HARD_LIMITS_HASH = "a80e60395fdcdc6c319325725d9b0b1bb60b1e7868d993901209fae0eed693c1"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
