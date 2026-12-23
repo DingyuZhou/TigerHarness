@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness.helpers import helper, notebook
+from tigerharness.helpers import github, helper, notebook, sandbox
 from tigerharness.helpers.github import SetupError, load_config, write_config
 from tests.fake_github import OPERATOR
 from tests.test_helper import (  # noqa: F401 (fixtures)
@@ -161,6 +161,26 @@ class TestSetup:
         for name in ("MEMORY.md", ".DS_Store", "sub/x.md"):
             (folder / name).write_text("")
         assert run(fake, trust, *args("--notebook", str(folder)))[0] == 0
+
+    @pytest.mark.parametrize("where", [
+        lambda: Path(sys.prefix), lambda: Path(sys.base_prefix),
+        lambda: helper.PACKAGE,
+        lambda: github.real_home() / ".local" / "share" / "applications",
+        lambda: github.real_home() / ".local" / "share" / "uv"])
+    def test_a_new_folder_in_an_install_is_refused(self, fake, trust,
+                                                   monkeypatch, where):
+        """Not only a folder that holds more than notes: one to be made
+        where programs are kept too, outside the home folder as well
+        (Kogure's review of ADR 0017, round 3). The home is the tests'
+        own, so it is read here, not when the tests are collected."""
+        monkeypatch.setattr(sandbox, "program_folders",
+                            lambda *a, **k: [])
+        where = where()
+        code, out = run(fake, trust, *args(
+            "--notebook", str(where / "zz-new")))
+        assert code == helper.REFUSED
+        assert "a folder the sandbox keeps from a session's writes" in out
+        assert not (where / "zz-new").exists()
 
     def test_a_kept_folder_is_refused(self, tmp_path):
         kept = tmp_path / "home" / ".ssh"
@@ -812,6 +832,25 @@ class TestWhoHoldsTheCopy:
         book.edit_copy(at=0)
         assert book.after(mine=unseen)[0] == 0
 
+    def test_its_session_started_again_takes_it_up(self, book):
+        """``--continue`` keeps the session id, with a new process: its
+        own copy, unless its old process is known to run (Kogure's review
+        of ADR 0017, round 3)."""
+        again = (os.getpid(), OTHER[1])
+        book.before(mine=OTHER)
+        book.edit_copy(pid=1, seen=True)  # pid 1: known to run
+        with pytest.raises(notebook.Refusal, match="still holds"):
+            book.after(mine=again)
+        book.edit_copy(pid=dead_pid())  # gone, as a Mac's sandbox sees
+        assert book.after(mine=again)[0] == 0
+        book.before(mine=OTHER)
+        book.edit_copy(pid=1, seen=False)  # unseen, as on Linux
+        assert book.after(mine=again)[0] == 0
+        book.before(mine=OTHER)
+        book.edit_copy(seen=False)
+        with pytest.raises(notebook.Refusal, match="still holds"):
+            book.after(mine=(0, OTHER[1]))  # no process known: not its own
+
     def test_its_own_session_counts_as_ended(self, book):
         book.before()
         assert book.before(8)[0] == 0 and book.copy()["issue"] == 8
@@ -888,6 +927,8 @@ class TestACopyThatCannotBeRead:
         {"a": ["dir", "x"]},
         {"/".join("d" * (notebook.MAX_DEPTH + 1)): ["dir", None]},
         {str(n): ["dir", None] for n in range(notebook.MAX_ENTRIES + 1)},
+        {"/".join("d" * n): ["dir", None]
+         for n in range(1, notebook.MAX_DEPTH + 1)},
     ])
     def test_entries_not_as_before_writes_them(self, book, entries,
                                                outside):
@@ -1221,6 +1262,21 @@ class TestStoppedHalfway:
                 finishes(lambda: book.after(None))
         finally:
             os.close(reader)
+
+    def test_a_lock_held_for_good_is_waited_for_a_while(self, book,
+                                                          monkeypatch):
+        """A process left running may hold it: never a silent hang."""
+        monkeypatch.setattr(notebook, "LOCK_S", 0.5)
+        book.lock.write_text("")
+        other = os.open(book.lock, os.O_RDONLY)
+        try:
+            notebook.fcntl.flock(other, notebook.fcntl.LOCK_EX)
+            with pytest.raises(notebook.Refusal,
+                               match="another process holds the take lock"):
+                finishes(lambda: book.after(None))
+        finally:
+            os.close(other)
+        assert book.after(None)[0] == 0
 
     def test_the_lock_or_working_folder_it_cannot_open(self, book,
                                                        monkeypatch):

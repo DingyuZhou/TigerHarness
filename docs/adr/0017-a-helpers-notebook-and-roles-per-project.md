@@ -143,8 +143,10 @@ The rest sets a direction, and names the questions each later step must answer f
        saw that process and this one sees its own session; else by its age,
        alive for six hours: on Linux the sandbox runs each command in a process
        space of its own), not by the issue's lease (a newer order in the same
-       issue writes over that). A copy whose session and process are those running
-       the command counts as ended, as `lease_state` matches them. With no
+       issue writes over that). A copy whose session is the one running the
+       command counts as ended, as `lease_state` matches a lease's session: the
+       same process, or the same session id started again (`--continue`) while
+       its old process is not known to run. With no
        session id or no process to note, `before` saves no copy, and refuses with
        the one that is missing: a copy that names no holder could not be told from
        one another session holds. It
@@ -183,8 +185,9 @@ The rest sets a direction, and names the questions each later step must answer f
        meanwhile is copied aside first. It notes "changed" in the copy before it puts
        anything back; last, it deletes the copy, and ends with exit 2. Stopped at
        any point, it runs again and finishes, with the same result;
-     - `before`, `after` and `wait`'s check take the take lock once each; the check
-       inside `before` runs under that same hold;
+     - `before`, `after` and `wait`'s check take the take lock once each, waiting
+       for it two minutes at most (then they refuse: a process left running may
+       hold it); the check inside `before` runs under that same hold;
      - the session then tells the Operator, who looks at the `.changed` folder,
        keeps any note worth keeping, and deletes it. The notebook is clean already,
        so the loop goes on meanwhile;

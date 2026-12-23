@@ -114,8 +114,9 @@ def chosen_folder(raw: str, clone: Path, config_dir: Path,
         # settings or anything else that runs or is read as orders.
         raise SetupError(f"the notebook {real} holds more than notes (files "
                          f"named .md, and folders of them; a Mac's .DS_Store "
-                         f"too): choose a new or empty folder with "
-                         f"--notebook. Nothing was written.")
+                         f"too): move out by hand what is not a note, or "
+                         f"choose a new or empty folder with --notebook. "
+                         f"Nothing was written.")
     return real
 
 
@@ -254,6 +255,9 @@ MAX_COPY = 2 * MAX_TOTAL + (1 << 20)
 SESSION_CHARS = frozenset("0123456789abcdefABCDEF-")
 #: The highest issue number a copy may name.
 MAX_ISSUE = 10 ** 9
+#: How long these wait for the take lock, in seconds: a process left
+#: running may hold it for good.
+LOCK_S = 120.0
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -574,6 +578,7 @@ def _decode(raw: Any) -> dict[str, Entry]:
                 or any(p in ("", ".", "..") or "\0" in p or _long(p)
                        for p in parts)
                 or len(parts) > MAX_DEPTH
+                or (len(parts) == MAX_DEPTH and value[:1] == ["dir"])
                 or (len(parts) > 1
                     and found.get(rel.rsplit("/", 1)[0]) != ("dir", None))):
             raise ValueError("its entries are not as `before` writes them")
@@ -699,10 +704,14 @@ def holder(data: dict[str, Any], mine: tuple[int, str],
     its process where the command that saved it could see that process
     and this one sees its own session too; else by its age, alive for
     :data:`.helper.LEASE_S` (Claude Code's sandbox runs each command in a
-    process space of its own on Linux). The session running this command,
-    its process and its id, counts as ended: its sub-agent has
-    returned."""
-    if (data["pid"], data["session"]) == mine:
+    process space of its own on Linux). The session running this command
+    counts as ended, its sub-agent having returned: the same process, or
+    the same session id started again (``--continue``) while its old
+    process is not known to run, as :func:`.helper.lease_state` matches
+    a lease's session."""
+    if mine[0] > 0 and data["session"] == mine[1] and (
+            data["pid"] == mine[0]
+            or not (data["seen"] and alive(data["pid"]))):
         return "ended"
     if data["seen"] and alive(mine[0]):
         return "alive" if alive(data["pid"]) else "ended"
@@ -764,6 +773,20 @@ def _top(folder: str) -> Path:
     return Path(folder)
 
 
+def _lock(fd: int, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Take the take lock on *fd*, waiting at most :data:`LOCK_S`."""
+    end = time.monotonic() + LOCK_S
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                raise OSError(errno.EWOULDBLOCK, "another process holds the "
+                              "take lock") from None
+            sleep(0.2)
+
+
 class _Held:
     """The take lock, held, and a descriptor of ``working/``, never
     through a link; what goes wrong inside is a :class:`Refusal` that
@@ -782,7 +805,7 @@ class _Held:
         try:
             if not stat.S_ISREG(os.fstat(self.held).st_mode):
                 raise OSError(errno.EINVAL, "the take lock is no plain file")
-            fcntl.flock(self.held, fcntl.LOCK_EX)
+            _lock(self.held)
             self.fd = os.open(self.working, _DIR)
         except OSError as exc:
             os.close(self.held)

@@ -169,7 +169,8 @@ to choose another, a folder for the notebook alone: the helper puts back
 anything else that changes in it while an order runs. It can neither be inside
 nor hold this clone, `~/.config/tigerharness/`, Claude Code's own folder
 (`~/.claude/`, or `$CLAUDE_CONFIG_DIR`) or a folder the sandbox keeps from the
-helper's sessions (`~/.ssh`, the shells' startup files and the like); it is no
+helper's sessions (`~/.ssh`, the shells' startup files, the folders programs
+and the helper are installed in, and the like); it is no
 link, and it is new, empty or holds only notes (files named `.md`, and folders
 of them). The first time, notes Claude
 Code kept for this clone before are copied in. Any other time setup copies none,

@@ -2291,10 +2291,18 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     # The password entry's, not $HOME: `sudo -u` may keep another's.
     home = github.real_home()
     gh_dir = sandbox.gh_folder(env, sandbox.read(settings), clone, home)
+    installs = [Path(sys.prefix), PACKAGE, Path(sys.base_prefix)]
+    programs = sandbox.program_folders(
+        home, shutil.which, Path(sys.base_prefix), Path(sys.prefix), PACKAGE,
+        top=sandbox.homes(mac))
+    # The sandbox may write the notebook: never where programs, or what
+    # starts or runs them, are kept.
     folder = nb.chosen_folder(
         notebook or kept_book or str(nb.default_folder(repo)),
         clone, path.parent, claude,
-        (gh_dir, usage.reading_folder(home),
+        (gh_dir, usage.reading_folder(home), *installs, *programs,
+         *(home / ".local" / "share" / name
+           for name in ("uv", "applications", "claude")),
          *(home / k.split("/**")[0] for k in sandbox.HOME_KEPT)))
     new = not os.path.lexists(folder)
     old = before.private_words if before else ()
@@ -2314,13 +2322,10 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           f"plan).", file=out)
     print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
           f"memory for this clone.", file=out)
-    programs = sandbox.program_folders(
-        home, shutil.which, Path(sys.base_prefix), Path(sys.prefix), PACKAGE,
-        top=sandbox.homes(mac))
     claude = claude_dir(env)  # where Claude Code keeps its settings
     walls = sandbox.block(
         clone, path, home, gh_dir, mac, programs, claude, folder,
-        installs=[Path(sys.prefix), PACKAGE, Path(sys.base_prefix)])
+        installs=installs)
     for other in sandbox.open_homes(home, sandbox.homes(mac),
                                     tuple(programs)):
         print(f"Note: {other} is another login's home folder, open to this "
