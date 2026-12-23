@@ -10,8 +10,8 @@ found:
    ``journal/usage-lines.json``: ``{"5-hour": 40, "weekly": 75}``, either
    alone), written by ``tigerharness journal usage --five-hour N --weekly
    N``. Only code with that command reads it: an older 0.7 build (GitHub's
-   ``main`` before 2026-12-21, or an undo) uses the next two, so the file
-   never breaks it;
+   ``main`` of 2026-12-10 to 2026-12-20, or an undo) uses the next two, so
+   the file never breaks it;
 2. **the computer's**, one line for both limits of every team that sets
    none (:func:`line_file`, ``{"pause_at_percent": N}``), written by
    ``tigerharness drive-timer usage N``; its shape is the one that older

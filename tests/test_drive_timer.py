@@ -112,7 +112,7 @@ def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
     return template
 
 #: The timer as tigerharness rendered it before the watcher (a 0.7 checkout
-#: of 2026-12-09, never released): the live Shohoku unit's bytes, team path
+#: of 2026-12-09, never on PyPI): the live Shohoku unit's bytes, team path
 #: aside.
 TIMER_BEFORE_WATCHER = dt._stamped("""\
 [Unit]
