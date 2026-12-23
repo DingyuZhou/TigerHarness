@@ -284,6 +284,119 @@ def test_privilege(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
 
 
+# Claude Code's cloud review and cloud sessions, started from the shell
+# (task 20261222-133709: a drive's `claude ultrareview <PR> --post
+# --trust-workspace` sent the cloud session's start, measured on 2.1.346).
+@pytest.mark.parametrize("command, denied", [
+    ("claude ultrareview", True),
+    ("claude ultrareview 12 --post --trust-workspace", True),
+    ("claude --model opus ultrareview --json", True),
+    ("~/.local/bin/claude ultrareview", True),
+    ("/home/u/.local/share/claude/versions/2.1.346 ultrareview", True),
+    ("env FOO=1 claude ultrareview", True),
+    ("timeout 60 claude ultrareview --timeout 1", True),
+    ("cd /tmp && claude ultrareview", True),
+    ("bash -c 'claude ultrareview 1 --post'", True),
+    ("x=$(claude ultrareview --json)", True),
+    ("claude --cloud 'fix the tests'", True),
+    ("claude -p 'go on' --cloud cse_0123", True),
+    ("claude -p 'go on' --cloud=cse_0123", True),
+    ("claude --remote 'fix the tests'", True),
+    ("claude -p task --environment ccpool_x", True),
+    ("claude --environment=ccpool_x -p task", True),
+    ("claude --teleport", True),
+    ("claude -p '/code-review ultra 1 --post'", True),
+    ("claude -p '/code-review --post ultra'", True),
+    ("claude -p '/CODE-REVIEW Ultra'", True),
+    ("claude -p /code-review ultra", True),
+    ("claude -p '/ultrareview'", True),
+    ("claude -p '/ultrareview 12' --output-format json", True),
+    # Attack 1: --pool is --environment's older name (it sent the same
+    # cloud-session start past the guard, measured).
+    ("claude -p task --pool ccpool_x", True),
+    ("claude -p task --pool=ccpool_x", True),
+    # Attack 1: Claude Code's install names, however spelled.
+    ("/nix/store/x-claude-code-2.1.331/bin/.claude-wrapped ultrareview", True),
+    ("/h/.local/share/claude//versions/2.1.346 ultrareview", True),
+    ("/h/.local/share/claude/versions/./2.1.346 ultrareview", True),
+    ("/h/.local/share/claude//versions/2.1.347-rc1 ultrareview", True),
+    ("cd /h/.local/share/claude/versions && ./2.1.346 ultrareview", True),
+    ("versions/2.1.346 ultrareview --post", True),
+    # Attack 1: an unreadable line, a shell fed from a pipe, a process
+    # substitution, and wrappers this guard does not know.
+    ('claude ultrareview 12 --post\necho "', True),
+    ("echo 'claude ultrareview 12 --post' | bash", True),
+    ("source <(echo claude ultrareview)", True),
+    ("systemd-run --user --scope claude ultrareview 12 --post", True),
+    ("strace -f -o /dev/null claude ultrareview", True),
+    ("prlimit --as=1000000 claude ultrareview", True),
+    ("unshare -c claude -p go --cloud", True),
+    ("find . -maxdepth 0 -exec claude ultrareview 12 --post \\;", True),
+    ("uv run claude ultrareview", True),
+    ("echo claude ultrareview", True),  # (as `echo git push origin main`)
+    # Attack 1: the prompt's slash command, at a line's start, in order,
+    # its `ultra` read past marks, up to an option.
+    ("claude -p $'/code-review\\nultra'", True),
+    ("claude -p $'look at this\\n/ultrareview 12'", True),
+    ("claude -p '(/ultrareview)'", True),
+    ("claude -p '/code-review ultra,'", True),
+    ("claude -p '/code-review \"ultra\"'", True),
+    ("claude -p '/code-review:ultra'", True),
+    ("claude -p '/code-review' 'ultra 12'", True),
+    ("claude -p 'ultra or /code-review'", False),
+    ("claude -p $'ultra\\n/code-review'", False),
+    ("claude -p 'what does /ultrareview bill?'", False),
+    ("claude -p 'should we run /code-review here, or is ultra too costly?'",
+     False),
+    ("claude -p '/code-review medium x' --append-system-prompt 'never ultra'",
+     False),
+    # Attack 2: /review is /code-review's other name (it reached the cloud
+    # review's quota check, measured); git's own runners start a command.
+    ("claude -p '/review ultra 12'", True),
+    ("claude -p '/review high'", False),
+    ("git bisect run claude ultrareview 12 --post --trust-workspace", True),
+    ("git submodule foreach claude ultrareview", True),
+    ("git log --grep claude", False),
+    ("git add claude/x.py", False),
+    ("/h/x/２.１.３ ultrareview", False),
+    # Kept refused: after `--` and with --help (not measured; a refusal
+    # costs only the call).
+    ("claude mcp add s -- npx srv --remote https://example.invalid", True),
+    ("claude ultrareview --help", True),
+    ("claude --version", False),
+    ("claude --help", False),
+    ("claude auth status", False),
+    ("claude -p '/code-review high'", False),
+    ("claude -p 'what does --cloud do?'", False),
+    ("claude -p 'is ultra review billed?'", False),
+    ("claude -p '/code-reviewer ultra'", False),
+    ("claude remote-control --help", False),
+    ("grep -rn -- --cloud docs", False),
+    ("grep -rn claude docs", False),
+    ("ls ~/.local/share/claude/versions/2.1.346", False),
+    ("tigerharness ask claude prompt.md --cwd /tmp/x", False),
+    ("pip install 'x==1.2.3' --pool y", False),
+    ("wc -l x.tar.gz --remote", False),
+    ("echo 1.2 --remote", False),
+    ("rg ultrareview ~/.claude.json", False),
+    ("man claude", False),
+    ("claudette ultrareview", False),
+    ("/opt/versions/2.1 ultrareview", False),
+])
+def test_claude_cloud(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_claude_cloud_reason_is_fixed_words(on_branch) -> None:
+    """The refusal says what is refused and who starts one, in fixed words
+    (no word of the command line comes back in it)."""
+    on_branch("work/x")
+    why = hl.git_violation("claude ultrareview 12 --post PLANTED-WORD",
+                           Path("/r"))
+    assert why == hl._CLOUD_CLAUDE
+    assert "PLANTED-WORD" not in why
+
+
 # Finding 7: a shell's -c string is checked as a command line.
 @pytest.mark.parametrize("command, denied", [
     (f"bash -c '{BLANKET}'", True),
@@ -1684,6 +1797,7 @@ def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
 @pytest.mark.parametrize("command, denied", [
     (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
     ("git push --force origin x", True),
+    ("timeout 60 claude ultrareview 12 --post", True),
     ("tail -f log", False),
 ])
 def test_a_monitor_command_is_read_as_a_bash_line(
