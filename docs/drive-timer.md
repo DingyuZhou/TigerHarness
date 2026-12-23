@@ -564,7 +564,9 @@ background commands, and whatever those start, even a process that
 detaches itself (it stays in the drive's control group). **What they do
 not cover:** a process started with `systemd-run --user` or `systemctl
 --user start` runs in a unit of its own, outside the drive's limits; so do
-the Operator's own sessions, Remote Control and other teams' drives. A
+the Operator's own sessions and other teams' drives. Phone sessions run in
+their team's Remote Control unit, which has limits of its own ([Remote
+Control](remote-control.md#memory-and-process-limits)). A
 unit the check's `OnFailure=` starts (a team's watchdog, and a `claude`
 session it may start) runs outside these limits too: no memory limit, only
 systemd's default process limit, unless its own unit sets some. And the
@@ -573,9 +575,9 @@ past them: a drive runs as you, so it can raise its own limits (its
 control group's files, `systemctl --user set-property`).
 
 **Two drives at once.** The limits are per drive. Two drives that both run
-away can still use more than the computer has; then the kernel stops a
-drive's process first (`OOMScoreAdjust`), unless another program alone
-holds a large part of the memory.
+away (or a drive and a phone session) can still use more than the computer
+has; then the kernel stops a drive's process first (`OOMScoreAdjust`),
+unless another program alone holds a large part of the memory.
 
 **Changing them.** Use a drop-in: `install` and `init --refresh` rewrite
 only a unit's own file, never a drop-in, so the change stays. On systemd

@@ -57,7 +57,7 @@ from .vendors import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
-    from . import drive_timer
+    from . import drive_timer, remote_control
 
 log = logging.getLogger("tigerharness.init")
 
@@ -2991,6 +2991,16 @@ def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
     return drive_timer.install(team_dir, start=False, refresh=True)
 
 
+def _refresh_remote_control(team_dir: Path) -> remote_control.Result | None:
+    """``--refresh``: bring the Remote Control unit this team already owns
+    to the current render (its limits), with ``daemon-reload`` only: a
+    restart would end every phone session of the team. Never installs one.
+    None when the team has none (:func:`remote_control.refresh`)."""
+    from . import remote_control
+
+    return remote_control.refresh(team_dir)
+
+
 #: ``configs/.env`` keys nothing reads since ADR 0014: the autodrive
 #: family (by prefix) and the Slack-drives switch.
 _RETIRED_ENV_PREFIX = "TIGERHARNESS_AUTODRIVE_"
@@ -3479,6 +3489,17 @@ def main(argv: list[str] | None = None) -> int:
             print("Drive timer:" if timer.ok else "Drive timer (failed):")
             for line in timer.messages:
                 print(f"  {line}")
+        # After the drive timer's: its reload must not be what applies a
+        # Remote Control unit, which is checked just before it is written.
+        # Never a failed refresh: a unit left as it was is still safe, and
+        # a landing whose refresh fails is undone.
+        server = _refresh_remote_control(team_dir)
+        server_quiet = server is None or not server.messages
+        if not server_quiet:
+            print("Remote Control:" if server.ok
+                  else "Remote Control (a step failed):")
+            for line in server.messages:
+                print(f"  {line}")
         for note in leftover_notes(team_dir):
             print(note)
         if (not sync.changed and not gi.changed and link is None
@@ -3490,6 +3511,7 @@ def main(argv: list[str] | None = None) -> int:
                 and check in ("current", "hand-edited")
                 and watch_settings != "added"
                 and check_settings != "added" and timer_quiet
+                and server_quiet
                 and guard_settings != "added" and not migration.migrated
                 and widened != "widened"
                 and env_mode.status != "tightened"):

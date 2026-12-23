@@ -114,7 +114,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
-import hashlib
 import json
 import logging
 import math
@@ -294,8 +293,8 @@ _PROBE_TIMEOUT_S = 60.0
 #: The first line of every unit the generator writes, followed by the
 #: sha256 of the rest of the file. A unit whose stamp matches is exactly as
 #: rendered; anything else (an edit, or a unit from before stamps) is
-#: treated as edited by hand.
-STAMP_PREFIX = "# tigerharness-render: "
+#: treated as edited by hand. The Remote Control unit carries it too.
+STAMP_PREFIX = rc.STAMP_PREFIX
 
 _NEXT_RE = re.compile(r"^\s*(\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+)\s")
 
@@ -597,21 +596,8 @@ def gate_command(tigerharness_bin: Path, journal_dir: Path) -> str:
 # ---------------------------------------------------------------- render
 
 
-def _digest(body: str) -> str:
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
-def _stamped(body: str) -> str:
-    """*body* under its render stamp (:data:`STAMP_PREFIX`)."""
-    return f"{STAMP_PREFIX}{_digest(body)}\n{body}"
-
-
-def stamp_matches(text: str) -> bool:
-    """Whether *text* is a unit exactly as the generator wrote it: its
-    first line is a render stamp, and the stamp is the sha256 of the rest."""
-    first, newline, body = text.partition("\n")
-    return (bool(newline) and first.startswith(STAMP_PREFIX)
-            and first.removeprefix(STAMP_PREFIX) == _digest(body))
+_stamped = rc._stamped
+stamp_matches = rc.stamp_matches
 
 
 def _edited_by_hand(path: Path) -> bool:
