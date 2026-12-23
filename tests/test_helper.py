@@ -148,8 +148,8 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     kw.setdefault("clone", lambda: git_init(notebook.clone_root()))
     kw.setdefault("mac", False)
     out = io.StringIO()
-    if argv[:1] == ("wait",):
-        # wait takes no --config: its trust file is the login's own.
+    if argv[:1] in (("wait",), ("notebook",)):
+        # These take no --config: their trust file is the login's own.
         with mock.patch.object(helper, "config_path", lambda: cfg_path):
             code = helper.main(list(argv), env=env or {}, out=out,
                                api=fake.url, token=token, **kw)

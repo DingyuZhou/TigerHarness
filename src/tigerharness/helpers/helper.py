@@ -2676,12 +2676,14 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         # A wrong argument is a refusal: exit 2 would read as an order.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    if args.cmd == "wait" and args.config is not None:
-        # Its trust file says whether this login is the helper's alone:
-        # never one a session could have written.
-        print("tigerharness helper: `wait` reads the trust file in this "
-              "login's own home folder only, as its password entry names "
-              "it: run it without --config. Nothing was done.", file=out)
+    if args.cmd in ("wait", "notebook") and args.config is not None:
+        # Its trust file says whether this login is the helper's alone,
+        # and names the notebook `notebook after` puts back: never one a
+        # session could have written.
+        print(f"tigerharness helper: `{args.cmd}` reads the trust file in "
+              f"this login's own home folder only, as its password entry "
+              f"names it: run it without --config. Nothing was done.",
+              file=out)
         return REFUSED
     mac = sys.platform == "darwin" if mac is None else mac
     try:

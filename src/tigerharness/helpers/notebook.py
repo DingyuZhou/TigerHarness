@@ -23,12 +23,13 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable
 
 from . import github
 from .github import SetupError
-from .helper import pid_alive
+from .helper import LEASE_S, pid_alive
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +89,10 @@ def chosen_folder(raw: str, clone: Path, config_dir: Path,
     if not path.is_absolute():
         raise SetupError(f"the notebook {raw}: give a full path, or one "
                          f"that starts with ~/. Nothing was written.")
+    if path.is_symlink():  # a session may have made it one: never taken
+        raise SetupError(f"the notebook {path} is a link: make it a folder "
+                         f"again by hand, or choose another with "
+                         f"--notebook. Nothing was written.")
     real = path.resolve()
     for other, what in ((clone.resolve(), "the clone"),
                         (config_dir.resolve(), "the trust file's folder"),
@@ -98,6 +103,19 @@ def chosen_folder(raw: str, clone: Path, config_dir: Path,
             raise SetupError(f"the notebook {real} is inside, or holds, "
                              f"{what}, {other}: choose another with "
                              f"--notebook. Nothing was written.")
+    try:
+        found = entries(real)
+    except (OSError, _TooBig):
+        found = {"": ("other", None)}
+    if any(kind != "dir" and not (kind == "file" and (
+            rel.endswith(".md") or rel.rsplit("/", 1)[-1] == ".DS_Store"))
+           for rel, (kind, _) in found.items()):
+        # The sandbox may write the notebook: never a folder of programs,
+        # settings or anything else that runs or is read as orders.
+        raise SetupError(f"the notebook {real} holds more than notes (files "
+                         f"named .md, and folders of them; a Mac's .DS_Store "
+                         f"too): choose a new or empty folder with "
+                         f"--notebook. Nothing was written.")
     return real
 
 
@@ -231,13 +249,17 @@ MAX_TOTAL = 16 << 20
 #: The saved copy's own length, at most: base64 makes a file a third
 #: longer.
 MAX_COPY = 2 * MAX_TOTAL + (1 << 20)
-#: A session id as :func:`.helper.session_id` keeps it.
-SESSION_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz"
-                          "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+#: A session id as Claude Code makes one, a UUID: hex digits and ``-``
+#: only, so that one printed to the session carries no words.
+SESSION_CHARS = frozenset("0123456789abcdefABCDEF-")
+#: The highest issue number a copy may name.
+MAX_ISSUE = 10 ** 9
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+_LOCK = (os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+         | os.O_NONBLOCK | os.O_CLOEXEC)
 
 Entry = tuple[str, Any]
 
@@ -528,10 +550,19 @@ def _encode(found: dict[str, Entry]) -> dict[str, list[Any]]:
             for rel, (kind, data) in found.items()}
 
 
+def _long(part: str) -> bool:
+    """Whether *part* is longer than a disk takes, or no name at all."""
+    try:
+        return len(os.fsencode(part)) > 255
+    except UnicodeError:  # a lone surrogate: no name on a disk
+        return True
+
+
 def _decode(raw: Any) -> dict[str, Entry]:
     """The entries of a copy as ``before`` wrote them. ValueError for
-    any that is not: a path with an empty, ``.`` or ``..`` part, whose
-    folder is not in the copy, or past the bounds."""
+    any that is not: a path with an empty, ``.``, ``..`` or too long a
+    part, whose folder is not in the copy, a link (``before`` saves
+    none), or past the bounds."""
     if not isinstance(raw, dict) or len(raw) > MAX_ENTRIES:
         raise ValueError("its entries are not as `before` writes them")
     found: dict[str, Entry] = {}
@@ -540,7 +571,8 @@ def _decode(raw: Any) -> dict[str, Entry]:
         value = raw[rel]
         parts = rel.split("/")
         if (not isinstance(value, list) or len(value) != 2
-                or any(p in ("", ".", "..") or "\0" in p for p in parts)
+                or any(p in ("", ".", "..") or "\0" in p or _long(p)
+                       for p in parts)
                 or len(parts) > MAX_DEPTH
                 or (len(parts) > 1
                     and found.get(rel.rsplit("/", 1)[0]) != ("dir", None))):
@@ -548,9 +580,6 @@ def _decode(raw: Any) -> dict[str, Entry]:
         kind, data = value
         if kind == "dir" and data is None:
             found[rel] = ("dir", None)
-        elif kind == "link" and isinstance(data, str) and data \
-                and "\0" not in data:
-            found[rel] = ("link", data)
         elif kind == "file" and isinstance(data, str):
             try:
                 body = base64.b64decode(data, validate=True)
@@ -585,13 +614,16 @@ def _read_copy(working: int, folder: str) -> dict[str, Any] | None:
     except (ValueError, RecursionError) as exc:
         raise ValueError(type(exc).__name__) from None
     ok = (isinstance(data, dict)
-          and all(type(data.get(k)) is int and data[k] > 0
-                  for k in ("issue", "pid"))
+          and type(data.get("issue")) is int
+          and 0 < data["issue"] <= MAX_ISSUE
+          and type(data.get("pid")) is int and data["pid"] > 0
+          and type(data.get("at")) is int and data["at"] >= 0
           and isinstance(data.get("session"), str)
-          and 0 < len(data["session"]) <= 80
+          and 0 < len(data["session"]) <= 64
           and set(data["session"]) <= SESSION_CHARS
           and isinstance(data.get("folder"), str)
-          and type(data.get("changed")) is bool)
+          and type(data.get("changed")) is bool
+          and type(data.get("seen")) is bool)
     if not ok:
         raise ValueError("it is not as `before` writes it")
     if data["folder"] != folder:
@@ -660,13 +692,21 @@ def _finish(working: Path, wfd: int, top: Path, data: dict[str, Any]
 
 
 def holder(data: dict[str, Any], mine: tuple[int, str],
-           alive: Callable[[int], bool] = pid_alive) -> str:
+           alive: Callable[[int], bool] = pid_alive,
+           now: Callable[[], float] = time.time) -> str:
     """``alive`` while the session that saved the copy still runs, or
-    ``ended``. The session running this command, its process and its id,
-    counts as ended: its sub-agent has returned."""
+    ``ended``, judged as :func:`.helper.lease_state` judges a lease: by
+    its process where the command that saved it could see that process
+    and this one sees its own session too; else by its age, alive for
+    :data:`.helper.LEASE_S` (Claude Code's sandbox runs each command in a
+    process space of its own on Linux). The session running this command,
+    its process and its id, counts as ended: its sub-agent has
+    returned."""
     if (data["pid"], data["session"]) == mine:
         return "ended"
-    return "alive" if alive(data["pid"]) else "ended"
+    if data["seen"] and alive(mine[0]):
+        return "alive" if alive(data["pid"]) else "ended"
+    return "alive" if data["at"] > now() - LEASE_S else "ended"
 
 
 def _held(data: dict[str, Any]) -> str:
@@ -707,9 +747,8 @@ def root_problem(folder: str) -> str:
     sentence; "" when it can. One that is not there yet holds no notes."""
     top = Path(folder)
     if top.is_symlink():
-        return (f"the notebook {top} is a link: run `tigerharness helper "
-                f"setup` again with the same options, which names the folder "
-                f"it points to, or make it a folder again")
+        return (f"the notebook {top} is a link: the Operator makes it a "
+                f"folder again, by hand")
     if os.path.lexists(top) and not top.is_dir():
         return (f"the notebook {top} is not a folder: move it aside, and "
                 f"run `tigerharness helper setup` again")
@@ -736,20 +775,23 @@ class _Held:
     def __enter__(self) -> int:
         try:
             self.working.mkdir(parents=True, exist_ok=True)
-            self.held = open(self.lock, "a", encoding="utf-8")
+            # Never through a link, nor a pipe (which would hang it).
+            self.held = os.open(self.lock, _LOCK, 0o600)
         except OSError as exc:
             raise self.refusal(exc) from None
         try:
+            if not stat.S_ISREG(os.fstat(self.held).st_mode):
+                raise OSError(errno.EINVAL, "the take lock is no plain file")
             fcntl.flock(self.held, fcntl.LOCK_EX)
             self.fd = os.open(self.working, _DIR)
         except OSError as exc:
-            self.held.close()
+            os.close(self.held)
             raise self.refusal(exc) from None
         return self.fd
 
     def __exit__(self, kind: Any, exc: Any, tb: Any) -> None:
         os.close(self.fd)
-        self.held.close()
+        os.close(self.held)
         if isinstance(exc, _TooBig):
             raise _too_big(self.top) from None
         if isinstance(exc, OSError):
@@ -776,7 +818,10 @@ def before(working: Path, lock: Path, folder: str, issue: int,
         raise Refusal(f"Claude Code gave no {missing}: a copy that names no "
                       f"holder could not be told from one another session "
                       f"holds. Nothing was saved.")
-    if issue < 1:
+    if not set(session) <= SESSION_CHARS or len(session) > 64:
+        raise Refusal("Claude Code gave a session id of an unknown shape: "
+                      "its copy could not be read back. Nothing was saved.")
+    if not 0 < issue <= MAX_ISSUE:
         raise Refusal(f"#{issue} is no issue. Nothing was saved.")
     top = _top(folder)
     with _Held(working, lock, top) as wfd:
@@ -797,12 +842,17 @@ def before(working: Path, lock: Path, folder: str, issue: int,
             except OSError:
                 pass  # not a file: `_put` says so, if it is its own
         saved = entries(top)
-        if any(kind == "other" for kind, _ in saved.values()):
-            raise Refusal(f"the notebook {top} holds an entry that is "
-                          f"neither a file, a folder nor a link (a pipe, "
-                          f"say): move it out. Nothing was saved.")
+        if any(kind in ("link", "other") for kind, _ in saved.values()):
+            # Claude Code reads the notes outside the sandbox: a link
+            # could bring it what the sandbox keeps from a session.
+            raise Refusal(f"the notebook {top} holds a link, or an entry "
+                          f"that is neither a file nor a folder (a pipe, "
+                          f"say): the Operator moves it out. Nothing was "
+                          f"saved.")
         _write_copy(wfd, {"issue": issue, "session": session, "pid": pid,
-                          "folder": folder, "changed": False}, saved)
+                          "folder": folder, "changed": False,
+                          "seen": pid_alive(pid), "at": int(time.time())},
+                    saved)
     print(f"Saved a copy of the notebook {top} for issue #{issue}. As soon as "
           f"the sub-agent returns: `tigerharness helper notebook after "
           f"{issue}`.", file=out)

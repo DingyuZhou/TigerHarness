@@ -70,8 +70,11 @@ The rest sets a direction, and names the questions each later step must answer f
      (`notebook`) and, as `autoMemoryDirectory`, into the clone's
      `.claude/settings.local.json`, keeping what else is there. `--notebook <folder>`
      chooses another. It refuses a folder inside the clone,
-     `~/.config/tigerharness/` or Claude Code's own folder, or one that holds any of
-     them. The first time, notes already in Claude Code's own place for this clone
+     `~/.config/tigerharness/`, Claude Code's own folder or one the sandbox keeps
+     from a session's writes, or one that holds any of them; a link (a session
+     may have made one, in place of the notebook); and a folder that holds more
+     than notes (files named `.md`, folders of them, a Mac's `.DS_Store`), such as
+     a program's: the sandbox may write the notebook. The first time, notes already in Claude Code's own place for this clone
      are copied over: into the project's first notebook, made by setup, in a clone
      that named none. That folder is left as it was, and setup says it is no longer
      read. Any other time setup copies none: they are older than the notebook, and
@@ -113,8 +116,9 @@ The rest sets a direction, and names the questions each later step must answer f
      - at step 4, right before the sub-agent starts (a continued order too),
        `tigerharness helper notebook before <n>` saves a copy of the trust file's
        notebook folder in one file, `working/notebook-copy.json`, with the issue,
-       this session's id, the pid of its Claude Code process and the folder's
-       path. It writes the copy under a temporary name and renames it into place.
+       this session's id (a UUID), the pid of its Claude Code process, whether
+       the command could see that process, when, and the folder's path. It
+       writes the copy under a temporary name and renames it into place.
        A folder that is not there yet (Claude Code makes it at its first note) is
        read as empty;
      - a command in the sandbox can write the notebook and `working/`, and the
@@ -126,13 +130,19 @@ The rest sets a direction, and names the questions each later step must answer f
        the check reads at most 2,000 entries, 16 folders deep, 1 MiB a file and
        16 MiB in all. Past that, `before`, `after` and `wait` refuse, and the
        Operator moves out by hand what is not notes. Their messages name no entry
-       of the notebook: a sub-agent names those;
+       of the notebook: a sub-agent names those. The notebook holds no link:
+       Claude Code reads the notes outside the sandbox, so `before` refuses one,
+       and `after` never puts one back. `notebook` takes no `--config`, as
+       `wait` takes none: it reads the login's own trust file;
      - it refuses when the clone's local settings do not name that folder, as
        `wait` does: then the session's notes go elsewhere, and the copy would guard
        the wrong folder;
      - first it runs `after` for a copy that no other live session holds. The copy
        names its holder itself: the session and the process noted in it, judged as
-       ADR 0016 judges a lease, not by the issue's lease (a newer order in the same
+       ADR 0016 judges a lease (by its process where the command that saved it
+       saw that process and this one sees its own session; else by its age,
+       alive for six hours: on Linux the sandbox runs each command in a process
+       space of its own), not by the issue's lease (a newer order in the same
        issue writes over that). A copy whose session and process are those running
        the command counts as ended, as `lease_state` matches them. With no
        session id or no process to note, `before` saves no copy, and refuses with

@@ -167,8 +167,11 @@ in lower case, and setup writes it as `autoMemoryDirectory` into
 `.claude/settings.local.json`, keeping `GH_CONFIG_DIR`. Add `--notebook FOLDER`
 to choose another, a folder for the notebook alone: the helper puts back
 anything else that changes in it while an order runs. It can neither be inside
-nor hold this clone, `~/.config/tigerharness/` or Claude Code's own folder
-(`~/.claude/`, or `$CLAUDE_CONFIG_DIR`). The first time, notes Claude
+nor hold this clone, `~/.config/tigerharness/`, Claude Code's own folder
+(`~/.claude/`, or `$CLAUDE_CONFIG_DIR`) or a folder the sandbox keeps from the
+helper's sessions (`~/.ssh`, the shells' startup files and the like); it is no
+link, and it is new, empty or holds only notes (files named `.md`, and folders
+of them). The first time, notes Claude
 Code kept for this clone before are copied in. Any other time setup copies none,
 since a note deleted from the notebook would come back; while this clone does
 not name the notebook yet, it lists them, to add by hand. Restart
