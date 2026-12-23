@@ -1787,6 +1787,7 @@ def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
 @pytest.mark.parametrize("command, denied", [
     (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
     ("git push --force origin x", True),
+    ("timeout 60 claude ultrareview 12 --post", True),
     ("tail -f log", False),
 ])
 def test_a_monitor_command_is_read_as_a_bash_line(
