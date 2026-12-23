@@ -1610,7 +1610,8 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "902697c0b8bfaf94e5e48f4314707414e397cd683d4bf78db1ef34b08a134910",
     # 2026-12-15 (7b2a620): mitsui: guard fix round 8: waiting readings count, an array is no part of itself
     "9f1240ddbfbfd9b16746af9050c3cc22b838653cfad1e58b58e982e3a7a65758",
-    # 2026-12-15 (4c4a27e): mitsui: guard fix round 9: the readings still waiting count for the whole line
+    # 2026-12-21 (7c22438): before planted files: a FIFO, /dev/zero, a link loop or a regex line in
+    # configs/repos.yaml hung or silenced it.
     "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
     # 2026-12-21 (ff00d46): fix: the guard keeps sessions away from the lead's token folder
     "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c",
