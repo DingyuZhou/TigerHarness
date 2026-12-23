@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
+from . import shipped
 from ._create_once import create_once
 from .vendors import (
     DEFAULT_VENDOR,
@@ -60,438 +61,17 @@ if TYPE_CHECKING:  # pragma: no cover
 
 log = logging.getLogger("tigerharness.init")
 
-# Hashes of *prior shipped* versions of a bundled skill, keyed by skill
-# dir name. On ``tigerharness init --refresh-skills``, an on-disk skill
-# whose content matches one of these (an unmodified earlier ship) is
-# overwritten with the current bundled version; a hand-edited skill (no
-# match) is left alone. **When you change a bundled SKILL.md, append the
-# OLD content's sha256 here** (and roll its entry in
-# ``_CURRENT_SKILL_HASHES`` below) so existing teams pick the update up on
-# refresh without losing a customized copy. Both steps are CI-enforced by
-# the hash guard (``tests/test_skill_hash_guard.py``): change a skill
-# without doing them and the guard fails, naming the fix.
-#
-# The set is the full distinct git history of each bundled SKILL.md (every
-# version whose hash differs from the current bundle), so a team holding
-# ANY earlier ship -- not only the most recent -- auto-refreshes. Comments
-# are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
-_PRIOR_SKILL_HASHES: dict[str, set[str]] = {
-    "drive-journal": {
-        # 2026-12-15 (9e0f1b2): before a yes to landing a commit was `--ok`, with no words
-        "caec02c4c38b333ab1e39e1109b141e0b49e12e4fd38abfa1423f20c47171357",
-        # 2026-12-12 (4187a53, unreleased A5 draft)
-        "06c5144520a784c1b20b5ffd589582c7dc97a4b7b7f31d64be368cae8a1c5bb1",
-        # 2026-12-12 (40180ca): before the Operator's words lived in journal/operator/ (A5)
-        "2e06c23b99130637e760273d523db3d16f233a0261a4ebcf6b091e2f6dd6b736",
-        # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
-        "b9e35f40a15bc8259b093a04f318a68dd9a130b87011b9b1170cdcc0c547b8fe",
-        # 2026-12-10 (d401fcc): before it said what a task out of tries is
-        "dba8fac7da1f9c14ede42202562ca3790202bd5e91b694632350d2d8bcf3018d",
-        # 2026-12-10 (d7bc810): before it said to run helpers in the foreground
-        "1dc740bd0b617c85dda98b962f01e8ab68cda4ef71b4ce64542a9ffb329ece05",
-        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
-        "a98668b8e7d758d6f53016b1edd6ff658f763d8fc5dcafee838e08262d87b190",
-        # 2026-12-10 (49e688d): before the advice on lean reviewer briefs and fewer steps
-        "a568e3cdbe8c79300898e30e8b84569bed15d2a219c445f58988d923c50b3b9d",
-        # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
-        "39521767a55684f4922504e6b2cb71fe33dc9329f4d02d39bf70d6c176ce09c2",
-        # 2026-12-09 (d05690d): before `journal stop` and `resume`
-        "f17d46090ba6524c287c2d73aeb55449d660aabd5ceb9922bb3a7bb6557a38fc",
-        # 2026-12-08 (27fdb43, phase 6 C6.3): one task at a time -- any busy task stopped every pick, no drive named its task
-        "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
-        # 2026-12-08 (34a1609, phase 5 C5.1): still read prompt.md and the tiger-memory briefing, and ran the sweep-memory idle tail
-        "4fef2e91e5834f67ae57951e2a5858c1332a163960c2d00d982e3480f84b450a",
-        # 2026-12-08 (0684ee8, phase 4 review fixes): the idle tail still ran `slack-bridge compact-idle`
-        "147a2ce0fa91162440fb392c80f4cdf6206483e0d853bf12243b35848191998d",
-        # 2026-12-08 (d0fba88, phase 4 C9): before the review fixes (python -m notify, unknown-owner busy, claim exits, timer-run memory tail)
-        "b15794bfa53896f799d3d1b67ecc85323b4aafd37925cd36a750126ec6cb6015",
-        # 2026-12-08 (bb2fec8, phase 4 C7): one task per drive, before the C9 diet (no review or notify rule yet)
-        "fd168e9f0a73fa8904fc1df0e6f86fc2748c5a09193c44e5cb53233582b08476",
-        # 2026-12-08 (4620122, phase 4 C6): still taught the heartbeat, early_exit and the session cascade
-        "8091e224a0a141202104b2096eff2edfbb387c0458fe2d46b013328595061ea3",
-        # 2026-12-08 (cb92c92, phase 4 C5): still taught kind=workflow (compile, graph walk)
-        "b82fbffb6d0357ca96429cfe0aaae5fece11cd27b957919c9cf5a9438cbd9af7",
-        # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
-        "6ab413107a821b4f02398a0b5f7da2ac034798d71c49e5f2fdb177d43e622eb3",
-        # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
-        "9d42fa716c6978dd870f4eda9189f73bec7b406fe2116c18a6cf0778f9dc8b98",
-        # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
-        "db48c8b7acbc486b0dae0f6bbf0d86ac51d96a0ce7503510f0a94bc855c0e8cd",
-        # 2026-09-13 (e8c4aae): anzai: review pass -- pre ADR 0013 (Slack drives as a team setting)
-        "2e7dcae6003d420141bb15622c5a26184454e6679853fe03627b3cd201a06d76",
-        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
-        "077f54e2df66e3971cc83deb28d33f146522852fdef9f889a7762e71103d6c42",
-        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
-        "ae61ba4c6d95524d0920346d3420ad2e51faff2722f180e41ce279d1d54b6b3a",
-        # 2026-08-13 (prior ship): drive-journal before the vendor-neutral wording
-        "20d8521342086b2c6702097396da6b1beda5258f8aa5451580799e3cdc9ac627",
-        # 2026-08-11 (wrong-thread notify fix): miyagi: pre origin-thread
-        #   ship -- park notify text had no route-via---task pointer to the
-        #   task's deferred_origin.json / release's origin-thread line.
-        "e8d5e86e62eb47e5663619d7c9c1f141bfbb431c1ad2d611dcec31172b16be52",
-        # 2026-08-03 (gate lockstep): anzai: pre active-slice-gate ship --
-        #   idle tail said only completed transcripts open the own-persona
-        #   bypass (no active-over-threshold path).
-        "536432c99474b57a29597989c9b3908ee970921bbe1fae9b7ca0bcff72380764",
-        # 2026-08-03 (slack-bootstrap sweep): miyagi: pre split-gate ship --
-        #   idle tail described the sweep gate as staleness floor + watermark
-        #   only (no own-persona/--driver split-gate pointer).
-        "b2bcfff96c9e16996260c171349fddf116c23bc66de974d2fc77283e15abbaf3",
-        # 2026-08-02 (practicality pass): ayako: pre memory-adoption ship --
-        #   step 3 read-context had no persona-briefing load (drives worked
-        #   with a persona's voice but none of its memory).
-        "b2f4a99050eb144c6d9945418ba82c0d55ab7630ca30ec22b17faa0f622f4a64",
-        # 2026-07-22 (critique round): ayako: first idle-maintenance-tail ship
-        #   (ba03eef) -- called compact-idle "model-free"; superseded by the
-        #   accurate one-bounded-/compact-turn wording.
-        "ee417d20079fe3ce3e7616fdc8b79df71a1f91a3e5a3b50014c442e1e3a388a1",
-        # 2026-07-22 (idle-maintenance): ayako: pre idle-maintenance-tail ship
-        #   -- before the step-6 callout + tail section (compact-idle + memory
-        #   sweep when the queue drains).
-        "d88cb0860201785fc3aedc9daec7d01c935d3cbabf975968de88e35255d965bb",
-        # 2026-06-26: anzai: pre-needs_input ship -- before the parking-on-an-
-        #   Operator-question step-5 callout (park instead of stalling).
-        "d0b1f3704b12a3642211408fd2d2f9ed9dc1b555c856ca1acd2ceb02b5201666",
-        # 2026-06-13 (7543935): rukawa: deferred-task inbox -- the ship before
-        #   the cascade-after-materialize clarification.
-        "072b5d76b8c71c4119367b3881f5dbcb30ce9758f5f52e026e7bed946d27bab8",
-        # 2026-06-11 (1c370b4): miyagi: Slack rail cost discipline -- lean scheduling...
-        "a1217e8c9c09e532d6593e73d0b4f0d9bab09e4a3bc4b8b53cf44a79a8cad56b",
-        # 2026-06-11 (5a27262): ayako: remove mid-task Layer A compaction entirely
-        "fe5d54603c5f68a9f9d7eba929bbba1bb0678ba2bec204a9362fce1716417727",
-        # 2026-06-08 (422835a): Critique R5: build the kind=task done-note from the d...
-        "3ea99c3d99de7f6cecd7185d8b1769bf907b02f4967466a445998eeee19e1f17",
-        # 2026-06-08 (1c76f62): Critique R4: scope step-done in the skill + guard the...
-        "c1bc40e33de36b759483bbacfe7e3aa54621aa3fd93647ce7e36c1bcbde41f60",
-        # 2026-06-08 (b5dc026): anzai: make drive-transcript suppression harness-enfo...
-        "25d2c223c976e14ed4441660d6fb064fbaedb65a898f65250a4fc0bc1447cb6c",
-        # 2026-06-08 (6a4350c): anzai: teach drive protocol the per-persona memory ga...
-        "841a52a8d6bba5b8089de611bba98a7647b0479a9dabf53b3f6defade0476f63",
-        # 2026-06-08 (ff62ced): Critique R2: restore the busy-blocks-pending guard in...
-        "de412e0d1afc032e5612bb1967f7b96e82a0831ab8ddf349a22ed56f8b68e0d6",
-        # 2026-06-08 (6a200eb): drive-journal: compact threshold 50% + hash-gated upd...
-        "9480feffbaf01259fe000087e31cb6e9fcf5cc1abff12164b6b26a326a5bc6de",
-        # 2026-06-08 (b556052): drive-journal: cascade-first redesign -- tight ToDo e...
-        "5833f30db3608ac71e9e6b127a4d0f4a81bd9b392cef06d707971d969b318d6c",
-        # 2026-06-06 (0183ffb): anzai: review-round fixes for the journal iteration work
-        "e9fabddd6be40ceffe739a22c71480da25d073b8feb35da091f9e66aed2a82f1",
-        # 2026-06-06 (249b0ec): anzai: add early_exit toggle (run-exactly-N vs stop-w...
-        "b3f4f7ea67ee00c60ef1c8edad589e2813356b6ba573a4c860cf4e8dd0a1308d",
-        # 2026-06-06 (9468c6a): anzai: task max_sessions default 3 + drive sessions b...
-        "606db494a12958dcfa2d8060d2c3c7838d3e16b620f9b0691485e829d1773caa",
-        # 2026-06-06 (bb0cfe7): anzai: instant session hand-off -- protocol + docs
-        "8612c9f6e35897c0d22af58862e0b43fac1a13328becb0b9ec567c019b4268f6",
-        # 2026-06-05 (7d9b48f): anzai: journal pick rule = finish-before-start (seria...
-        "fa087aafa1a34ed6052fcf9253da2ffcc86366b80a154278e271034c0b950af2",
-        # 2026-06-04 (106860d): anzai: bundle journal skills + `tigerharness init --r...
-        "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
-    },
-    "journal-new": {
-        # 2026-12-12 (f87a242, unreleased A5 draft)
-        "a8f7bd3a26a8224f2f61738e3060dc90686fa0842c8a1c7912275f3904004189",
-        # 2026-12-12 (40180ca): before `journal new --operator-words` (A5)
-        "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
-        # 2026-12-10 (9cec6bd): said a task out of claims moves to blocked
-        "4e6987e95d4fa9e266cbe445bbb65ed4d689da7c09a65cf90c493bbd66e5992c",
-        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
-        "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
-        # 2026-12-09 (8f806a9, drive-timer watcher): no --after, and the timer started the next drive only after a running one ended
-        "6b15ba51151ebaace3842bbc48973089c8d1708765cb633fb73bc1cdbcff21db",
-        # 2026-12-08 (27fdb43, phase 6 C6.3): said the next timer check, within minutes, starts a drive (before the watcher)
-        "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
-        # 2026-12-08 (d0fba88, phase 4 C9): said step-done reaches another persona's (tiger-)memory
-        "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
-        # 2026-12-08 (bb2fec8, phase 4 C7): kind=task only, before the C9 diet (MANDATORY / forbidden-list wording)
-        "ac9b3fd891adeb986c502e63aeb37d77ccffcdb4a2e7beae0ae9fb167adc1b95",
-        # 2026-12-08 (4620122, phase 4 C6): still taught --early-exit and max_sessions as a session budget
-        "2da5e8df1251e5a162c761d913d6f0382113fa649f745be98e4c5f3c1e816a64",
-        # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and playbooks
-        "f711f1ceb4050cb4c3ffe1bc50f6ca1b8d3f7fb3ee6baadfc6ceb79737959f7c",
-        # 2026-12-08 (c043ace, phase 4 C2): still taught `journal defer` and the deferred inbox
-        "e0e759aca96e3b9f8539ffa2bfce86763d3bf803b14cbe8d8b48619e6b2e99c6",
-        # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
-        "426d575dbce6cfb1bce5c66946a2f20bc580123f8a46a2bbe2ed3562da5f72b2",
-        # 2026-09-13 (e8c4aae): anzai: review pass -- pre ADR 0013 (Slack drives as a team setting)
-        "0cc31c57a5fc20a3637c43c0d3b222b078c686f54b4ed4c2a7a74feb38705a27",
-        # 2026-08 (prior ship): journal-new before the vendor-neutral wording
-        "c0f2384f0d3313ba4821d15ca82714a48a1704268b4c546fd25e5986dc9d6466",
-        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre defer-test
-        #   ship -- the skill only triggered on explicit "scaffold this"
-        #   phrasing, so an ask that was simply too big never reached it.
-        "958276c5bd03a13b106b06790cd57186440c11df99898a71fbe600734f99832a",
-        # 2026-08-11 (wrong-thread notify fix): miyagi: pre link-fix ship --
-        #   intro still carried relative markdown links to ../../docs/*.md,
-        #   dead in every scaffolded team copy.
-        "f3a4d521209476b1b6255ee49ff212db611e01134055b13c0344fbc16b0f2fa4",
-        # 2026-08-03 (slack-bootstrap sweep): miyagi: pre split-gate ship --
-        #   Slack-lean section still framed by billing rails and forbade
-        #   "journal sweeps" (now governed by sweep-memory's bootstrap flow).
-        "533da85e99d19ea359c25e4b25deca358ebf2593e79f25baafbe7f881cda1943",
-        # 2026-06-11 (1c370b4): miyagi: Slack rail cost discipline -- lean scheduling...
-        "df0105db8bbfa6adfdf1ad27494712ae480e1c23fa1abc10b6d6e44404c52816",
-        # 2026-06-10 (00443fb): miyagi: purge live runner references from docs, READM...
-        "f31c4503e33616fe6d24f5495192dca912eb5ac3648af67dec923650ed5770e5",
-        # 2026-06-06 (0183ffb): anzai: review-round fixes for the journal iteration work
-        "fa8559f5e275ad1f1797586434eab173c3eb4addb613165b164e73b6c2fe6a11",
-        # 2026-06-06 (249b0ec): anzai: add early_exit toggle (run-exactly-N vs stop-w...
-        "53314324920e1746aec281478588f534af3be1cd88e6143cdccc868b2a44d607",
-        # 2026-06-06 (9468c6a): anzai: task max_sessions default 3 + drive sessions b...
-        "ac43e9d3e0caf1ea2d964c0a1c3338598ce372a92a63b6717f398b2eb03f6c0b",
-        # 2026-06-04 (106860d): anzai: bundle journal skills + `tigerharness init --r...
-        "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
-    },
-    "slack-notify": {
-        # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
-        "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
-        # 2026-12-10 (9cec6bd): before --task was said to be always safe to add
-        "b7103d9602f63780d30c87fb90ea7646139a7ba2c0e9c186b766edd3c2f13387",
-        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
-        "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-        # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the bridge's [bridge-context] block
-        "70ba231943899b9b1f69df833fb915c5ba0c5afaee3126bf5bed78ae700ca7fb",
-        # 2026-12-08 (ce7c31b): still taught python -m tigerharness.slack_bridge.notify and the Slack-inbox deferred_origin.json sidecar
-        "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
-        # 2026-06 (prior ship): slack-notify before the vendor-neutral wording
-        "bc182b0f0dc5e07f3e7fa3506b3b1658d63fbedfb4e5d69c2cb7e6ad97767a99",
-        # 2026-08-11 (wrong-thread notify fix): miyagi: pre --task ship --
-        #   no journal-task routing section (notify text/file could not
-        #   resolve a task's origin thread from deferred_origin.json).
-        "72bc9c96b520b2b02a8853a0dca6525aa9816f989206ec409814bef4cd5a084c",
-        # 2026-05-27 (ba4fa65): anzai: scaffold .claude/settings.json + skills on tig...
-        "0bc91d13201769b6327e762bc9763db3c8b97c7923d3830171effedad9e56691",
-        # 2026-08-10 (00443fb was last touch): pre canonical-env-name doc
-        # (SLACK_ALLOWED_USER_IDS accepted by notify alongside legacy).
-        "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
-    },
-    "tigerharness-basics": {
-        # 2026-12-14 (132c4a2): before `ask` said claude gets file tools only, inside --cwd,
-        # and to name the folder under review
-        "8b1e1d00ffa5817e267a61c3c1d4eb755a97cfdd031cf687894702737bd8a732",
-        # 2026-12-12 (75c2661): before a team's own usage lines (`journal usage`)
-        "b139a510cb4e61f841253a658781971a6a7ed8cb642cc0e1ada7ee377362b5a9",
-        # 2026-12-12 (40180ca): before the board watch queued the final check as a task
-        "35eb3f5108b16f85a3ea838750662d27b0942a9ebe77480fabfd0c60b6b86120",
-        # 2026-12-11 (9dd1113): before the board watch told of Slack notices that keep failing
-        "147a095c85e83292fe2cfaae001bf683af80a91db9ac87251d10771aa9ce3306",
-        # 2026-12-11 (806a162): before refresh added the guard's entry and `python3 -I`
-        "8dfbfd7c1393646d9dbdc06a46e8acfcf043803eadeac1b35bb06318fb2807d4",
-        # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
-        "9a513676a63e1b61f243be4ea9a339a0e453eb5857a8313697c1a17468b6d71d",
-        # 2026-12-10 (cb1f460): the usage line's default was 85
-        "bde90a7d2d3d4c4b5254681d419dc491793b1b7eb0ada1f9e991307236418ded",
-        # 2026-12-10 (2c10354): before `tigerharness units`
-        "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",
-        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
-        "72682a887fc688450ebd089111b146746e1fe5046cfa53fd37bf04d46d109c33",
-        # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
-        "303fb509fb9d4634907797526004a68e809f98ddc71dca7add7309d6af7c6eed",
-        # 2026-12-09 (d05690d): before `journal stop` and `resume`
-        "8a9792f08cf16d733de76023641ff1a5a5b27a93c8b70c9a7fcf217d6442160f",
-        # 2026-12-09 (3f7d879): one drive per check, before parallel drives (`journal parallel`, `after`)
-        "660939fd1589f99ad46277882401dfc7e69b39a8711931afdf7db9f09a685ce8",
-        # 2026-12-09 (8f806a9): the drive timer with its watcher, before the machine-wide drive limit and the board watch
-        "657753891b15e75b1bc243d5a21b7208b2af428577dbfd0e0bccc4a3dc5d8fd1",
-        # 2026-12-09 (7414e92): the drive timer as a service and timer only, before the watcher
-        "38652e3f709a71cc8183de4469a00f9ebdb3f5aa44e24786191dd8f47689fabe",
-        # 2026-12-08 (aeffc80, phase 6 review fixes 3/3): still taught `init --model` and a model on the roster row
-        "61c93c7808d54bc0e149131a416ca92a03767af9f07b7e1f60b1c41eea4b5bdf",
-        # 2026-12-08 (27fdb43, phase 6 C6.3): recruiting said to edit the roster's description, which no agent file reads after init
-        "bcc41de5c0d0b04be3e9f0c806e084704d2846dfba2a874eb5eea75ac40f304d",
-        # 2026-12-08 (34a1609, phase 5 C5.1): still taught prompt.md personas and the tiger-memory CLI
-        "b52d75cda169c480c076060c4f8457ba68231fc3baef901a7390903955c815c4",
-        # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the `sb` alias, --multi-team and `prompt_file`
-        "56afbf521c572ae119eceede52147ad5ce524165e734e1181c02cd064f16f2f8",
-        # 2026-12-08 (d0fba88, phase 4 C9): OPERATING.md "never created here", sb text, the old billing list
-        "f1796028510d8995fc1476801956b3a0212544726aa332ded5f9b7e9811fc588",
-        # 2026-12-08 (4620122, phase 4 C6): before the C9 rewrite (no ask; --refresh did not cover OPERATING.md or AGENTS.md)
-        "73807e9e0f88d59dce2ef48482abfe0562abc784310100f897d978ff991468f9",
-        # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and the compile verbs
-        "487c1ac5eb35ff51d227b75cde6505e322b3a5b9392a76f101e434328b515cab",
-        # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
-        "e3ebd0e8b0d0b45925399a44040b99cb94f62836baf9d7309e3c28e809b1daec",
-        # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
-        "6d6bdc56048b0a09eaedde96c4894fd47d31023f3e798cfbfcbf41d396864ed7",
-        # 2026-09-14 (20fb73f, shipped v0.6.1-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
-        "0de43d39363f534913196a124bb7c676936ba526be8194ea387706137c12c65c",
-        # 2026-09-14 (99f6eda): docs-currency wording, before the review pass
-        # (lane-view sentence, autodrive in the frontmatter).
-        "28be0a53999ee47a4e04ae04df850d3944d195505221502a18a1295824a7e8c8",
-        # 2026-09-13 (91240ae): the v0.6.0 wording, before the 2026-09-14
-        # docs-currency pass (vendor/goal/traits flags, defer, drive lanes,
-        # codex memory source, team knobs in configs/.env).
-        "17da8cf5b2f38ea12e3f996e7811f71df2a5b7157133929fc7249d5a3df0b423",
-        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
-        "9fa94549edb6894b2f2582b14d0ac92624233c3df721bb79fb2a4d161e0df59f",
-        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
-        "98dac516cb00454b164a0ee5f7593eb0433354cc3126f8fd920347b6aca700d3",
-        # 2026-08-14 (74cb243): anzai: sync .gitignore on init --refresh, not just skills
-        "40d8265fe325e07362713a8ffe09b64b3fc8e4641cdc2a6aa0f138f7f0b56ce8",
-        # 2026-08-14 (gitignore refresh): anzai: pre --refresh ship -- the
-        #   flag was `--refresh-skills`, covered skills only, and still
-        #   claimed it tidied a retired settings.json key (removed in
-        #   5a27262).
-        "2899bdc6e43f2d371d66730d7ce140a5addde65ad8bcf17e1c574d84d1e62747",
-        # 2026-08-01 (team event log, ADR 0008): ayako: pre team-events
-        #   ship -- tiger-memory verb list without the
-        #   team-events-compact-plan/apply pair.
-        "18edd37b7e38be4a75a1a55d057fd9e92d18b5be08ab09e81c356ad541d29560",
-        # 2026-07-25 (critique round): pre autodrive-mention ship -- said
-        #   "Five sub-commands" (autodrive/ad missing) and omitted
-        #   journal-autodrive from the bundled-skills list.
-        "6ff9e36ae47785865c6b39fc7528fd5dd8209370b3871b781f987d508118bbd5",
-        # 2026-07-23 (topic-store revamp, ADR 0007): anzai: pre topic-store
-        #   ship -- store roster still said emotional/meditation.
-        "d32ae9739696c3f199088396143922b663edbd0a75fc07a6163b85e378d6f604",
-        # 2026-06-17 (b5-doc-draft): anzai: tiger-memory CLI verb list -> live set
-        #   (init/rebuild/pin/state/plan/ingest-extraction/ingest-staged/sweep-*);
-        #   dropped search/drill/tree/raw/bootstrap/resummarize/ingest-summary.
-        "13e4192d65d15c6ba9bc475a01cb5a96870e53141a2baf0b1d30a395f5501b87",
-        # 2026-06-12 (083f83f): anzai: add the scaffolded .gitignore to the basics sk...
-        "203ba77acfbc23ba3608b856a65a6c06d2731b8cd01da5f3169b4fcc90252ea9",
-        # 2026-06-12 (ceceef1): miyagi: fix walkthrough breakages in tigerharness-bas...
-        "173d88d68a4b7dd92a1bf9c451d80f5faa0602b37393ee1d3475390b46a96450",
-        # 2026-06-12 (b453ad5): miyagi: fix playbook semantics in tigerharness-basics...
-        "887d2ce987e0fd41aa7928624c48e42a5d42d9ca2bae7cf9a8e20b1acdf77c16",
-        # 2026-06-12 (4033e04): miyagi: add tigerharness-basics bundled skill + init ...
-        "0e4a149557ccb0453f47e9cc4e4020d2a834e0a72084aab12faed82ee77ef63d",
-    },
-}
-
-# Bundled skills that no longer ship, keyed by skill dir name, with every
-# version of their SKILL.md that did ship (current and prior). On
-# ``tigerharness init --refresh`` a team's copy is deleted only when it
-# hashes to one of these, i.e. the team never edited it; an edited copy
-# stays where it is, and the refresh names it ("retired, left in place").
-# When you retire a skill, move its ``_CURRENT_SKILL_HASHES`` value and its
-# whole ``_PRIOR_SKILL_HASHES`` set here, then delete its folder.
-_RETIRED_SKILLS: dict[str, set[str]] = {
-    "journal-autodrive": {
-        # 2026-09-13 (e8c4aae): the last ship, retired with the autodrive
-        #   daemon in ADR 0014 (the drive timer replaces it).
-        "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6",
-        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
-        "7289adb0b91b38706c1f9a1ce637c5be9dda2eb136709f33a025b71c859aab17",
-        # 2026-09-13 (6627029): anzai: drive lanes -- journal work runs on its owner persona's vendor
-        "e1858cd442c9c871326765603f82361578f909f0039bc75f0394011c47600711",
-        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
-        "03de44b374f59f2d827a20dd8e7bfa2678199aeb79d2b93c7fab0b954f93d7bb",
-        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
-        "8f5bc76583b076615b517ffccffdd4a53e766e98256a80f1247c68a92d977a74",
-        # 2026-08-12 (a9fef88): anzai: inherit SLACK_NOTIFY_CHANNEL for autodrive notifications
-        "94d59329ee4456cc7f8bfb1fe6c63be23fb1a5a88f2664d4c2fa19c1bedb13f2",
-        # 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
-        #   pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
-        #   that stopped at the autodrive-only key, so a reader following it
-        #   would still conclude a team-wide ops channel is not inherited.
-        "02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc",
-        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
-        #   ship -- described a daemon that fires forever and told the reader
-        #   to prefer `stop`, which is now wrong advice for a self-stopping
-        #   daemon (a drained-queue exit would read as a crash).
-        "de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034",
-        # 2026-06-25 (initial ship): anzai: autodrive daemon skill, pre the
-        #   notifications + one-per-team rewrite.
-        "5271f7d54ad66c2c9c1d4449305d01dff682531def965b3260ddaa4221fac0c3",
-        # 2026-06-25 (a05c154): anzai: add `tigerharness autodrive` -- the
-        #   first commit of the skill, before v0.4.0.
-        "554299f3638407803f291ae892f840c77b51a9cd1099df2a6d274a0e4fd0de8f",
-    },
-    "workflow-append-steps": {
-        # 2026-09-13 (ce7c31b, shipped v0.6.0-v0.6.2): the last ship,
-        #   retired with the workflow compiler in ADR 0014.
-        "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
-        # 2026-08-14 (bce4d22): mitsui: let a step body carry a literal
-        #   '## step:' line -- before the vendor-neutral wording.
-        "cd95580475094b10cf5cd8fcd3d080a2e97221c83d22384d9049d29b6e9a8ea5",
-        # 2026-06-04 (106860d): anzai: bundle journal skills -- the first
-        #   bundled ship, before the '## step:' escape.
-        "865e597d2624b68c1440e101bf7fe77ad0e11e07f7f45561cab9f199be4c596e",
-    },
-    "sweep-memory": {
-        # 2026-12-08 (34a1609, phase 5 C5.1): the last ship, retired with
-        #   tiger-memory in ADR 0014 (agent files and notebooks replace it).
-        "4476204178cc5946e670b4bf6262b986af2d8ee67cd187fd80f402bf225fe91e",
-        # 2026-12-08 (0684ee8, phase 4 review fixes): still had the Slack-bootstrap trigger and `slack-bridge compact-idle`
-        "e9e763d84eb2981848158bca02c7d85df7d3faece5dafe290fbb43c6931b97d6",
-        # 2026-12-08 (c043ace, phase 4 C2): still said a drive-timer run reaches the idle-maintenance tail
-        "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
-        # 2026-09-13 (e8c4aae, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
-        "fed46d260479de281cc1c324ad98cb594943176064683f5a00de62481b2212cd",
-        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
-        "4731afd819b0a3fa3441da2d8e1faea595e2788870ff28f2b65ca7a7a80f7fe6",
-        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
-        "410d86b9dc732f54cc3354f97f3f4eba7fc5bc0c3c81071fe7294386589140f1",
-        # 2026-08 (prior ship): sweep-memory before the vendor-neutral wording
-        "88a20ec085fa75d1b17363e346092cc359e58caad861a6585935d486e98c9aae",
-        # 2026-08-03 (gate lockstep + deferred compaction): anzai: pre ship
-        #   -- own-pending was completed-transcripts-only (no active-slice
-        #   lockstep) and split-mode ran own compaction blocking before the
-        #   requested work instead of backgrounding it under the claim.
-        "c1fb2173700ea4aef75f594dce5e8f6dec15b4b63bd75cded43aeccb0572c74c",
-        # 2026-08-03 (card-check ruler): anzai: pre card-check ship -- the
-        #   compaction + team-events fold sub-agents still hand-counted
-        #   characters ("run no tiger-memory command"); now they run the
-        #   read-only card-check ruler on their drafts.
-        "28ab4eeafa3cf4545f0e893477a40208984fccc0b1e354d8bd1d62b659e08539",
-        # 2026-08-03 (slack-bootstrap sweep): miyagi: pre split-gate ship --
-        #   plain team-floor gate (no --own-persona/--exclude-session, no
-        #   scope/own JSON keys, no Slack-bootstrap notify-first flow) and
-        #   billing-framed executor rationale.
-        "9ea39fcc6dce4d3255033f4e928dc2123257eaae7a28b616a32646573cbe1b78",
-        # 2026-08-02 (practicality pass): ayako: pre answer-first ship --
-        #   before the answer-the-user-first rule, the map-reduce lore trim
-        #   (protocol-doc pointer), and the ingest anomaly wording tweaks.
-        "d7adf9aa9a3e5aa17959ffff0f2ac2d686a54298770b66ecf7b549a95ad17cf2",
-        # 2026-08-02 (audit hardening): ayako: pre token/lease/LRU ship --
-        #   no --token on the closers, no lease-renewal note, no
-        #   ingested==0 anomaly check, no locked report keys.
-        "d336c010f76710472b8bdebdbe2c275b199591c52a38483a7643ca02905e48bc",
-        # 2026-08-01 (team event log, ADR 0008): ayako: pre contract-v3
-        #   ship -- three-marker bundle, no @@TEAM_EVENTS@@ section, no
-        #   close-step team-events fold.
-        "80150fa5f7fe64176b141f1b9b01c67e53472f703ec5605a41b4a9d3310bb0c8",
-        # 2026-07-25 (critique round): pre operator-directive truth-fix ship
-        #   -- still claimed compaction "can never drop" an operator_explicit
-        #   (stale ones may be downgraded or, as a logged last resort,
-        #   forgotten) and mis-stated the stale-topic pre-pass trigger.
-        "f64719b4f36d568861eeccc17e620d3ea66aa637f674b37e6d5c9fd2131a38a4",
-        # 2026-07-23 (TOUCH amendment): anzai: pre must_remember-freshness
-        #   ship -- before TOUCH blocks joined the card contract.
-        "8e073a798fe4e9c57085b9c4223de0b45889d51cc529a683e8e69b3eec69b52c",
-        # 2026-07-23 (topic-store revamp, ADR 0007): anzai: pre topic-store
-        #   ship -- the last 4-store-era bundle (@@DIARY@@ contract, in-sweep
-        #   meditation) before topics + staged compaction replaced them.
-        "6818e4e7c349bf4b2ce32bb1041df4c10b6170512a76387a566eaca912aaf3da",
-        # 2026-07-22 (idle-maintenance): ayako: pre drive-tail ship -- before
-        #   the executor-context relax (agent drives may run the sweep; plain
-        #   daemons still cannot).
-        "ef558bbf027b819287d5dbd6342594a567b2b2c5908f75e5de00d5d54ff8c438",
-        # 2026-06-17 (b5-doc-draft): anzai: rewrite to the 3-store contract
-        #   (@@SKILLS@@/@@MUST_REMEMBER@@/@@EMOTIONAL@@, .extract.md cards,
-        #   meditation) -- the prior bundle described the retired collapsed-
-        #   summary flow (@@SHORT@@/@@DETAILED@@/@@MUST_MEMORIZE@@, .summary.md).
-        "fe6455719d5c9bf688b9d9de5f1b9653e9a67d59f2438a920f6e27c2237d3323",
-        # 2026-06-29 (b5-doc-draft, ADR 0006): anzai: add the map->reduce
-        #   two-phase for oversized transcripts (build-reduce-prompts) and
-        #   correct the retired @@EMOTIONAL@@ marker + `emotional` store name
-        #   to the live @@DIARY@@ / `diary`. The pre-ADR-0006 bundle (this
-        #   hash) is auto-refreshed forward for existing teams.
-        "f00bcf6f6420935269dce6006f475c98312fe72e6826abc86823c9edf3a7af33",
-    },
-}
-
-# Last-shipped manifest: skill dir name -> sha256 of the CURRENT bundled
-# SKILL.md, recomputed and checked by tests/test_skill_hash_guard.py. A
-# mismatch there means a bundled SKILL.md was edited without rolling this
-# manifest; the guard tells you to (i) append the OLD value below into
-# _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
-# entry here to the new hash.
-_CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "81de041f4928dceafc2a1f79e8a00dba0f9d1354fc6491d71cd1a6c6c602f422",
-    "journal-new": "eedc081b6651ce0439b726b0615823019e1b00ab5f84a5055973a00431ff1f27",
-    "slack-notify": "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
-    "tigerharness-basics": "c053475e1d0be029dbf9b0fd64d96bb8b4a9f4e13953bfc8fef817d5bb2664fd",
-}
+# Bundled skills that no longer ship, by skill dir name. On
+# ``tigerharness init --refresh`` a team's copy is deleted only when its
+# hash is a shipped version of that skill (``shipped.known``), i.e. the team
+# never edited it; an edited copy stays where it is, and the refresh names it
+# ("retired, left in place"). When you retire a skill, add its name here and
+# delete its folder; its registered versions stay in ``_shipped/``.
+_RETIRED_SKILLS: frozenset[str] = frozenset({
+    "journal-autodrive",
+    "workflow-append-steps",
+    "sweep-memory",
+})
 
 
 def _sha256_text(text: str) -> str:
@@ -501,28 +81,6 @@ def _sha256_text(text: str) -> str:
 def _bundled_skills_dir() -> Path:
     """The package's ``_bundled_skills/`` directory."""
     return Path(__file__).resolve().parent / "_bundled_skills"
-
-
-def bundled_skill_hashes(skills_dir: Path | None = None) -> dict[str, str]:
-    """Map each bundled skill dir name -> sha256 of its current SKILL.md.
-
-    Computed the same way the refresh path hashes on-disk skills
-    (``_sha256_text`` over the utf-8 text). Defaults to the package's
-    ``_bundled_skills/``; the directory is injectable so the hash guard
-    can exercise it against a simulated tree. Skill dirs without a
-    ``SKILL.md`` are skipped (mirrors ``install_bundled_skills``).
-    """
-    root = skills_dir if skills_dir is not None else _bundled_skills_dir()
-    out: dict[str, str] = {}
-    if not root.is_dir():
-        return out
-    for skill_dir in sorted(root.iterdir()):
-        skill_md = skill_dir / "SKILL.md"
-        if skill_md.is_file():
-            out[skill_dir.name] = _sha256_text(
-                skill_md.read_text(encoding="utf-8")
-            )
-    return out
 
 
 @dataclass
@@ -1475,7 +1033,7 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
       ``env``: tigerharness finds the roster from the team folder, so the
       ``TIGERHARNESS_PERSONAS_CONFIG`` 0.6.x wrote here is read by nothing,
       and ``init --refresh`` names it as a leftover.)
-    - the bundled skills -- all four in ``_CURRENT_SKILL_HASHES``:
+    - the bundled skills -- all four in ``_bundled_skills/``:
       ``drive-journal``, ``journal-new``, ``slack-notify``,
       ``tigerharness-basics`` -- so agents know how to drive the journal,
       send Slack messages, and operate their own team.
@@ -1568,101 +1126,12 @@ HARD_LIMITS_HOOK_ENTRY: dict = {
     }],
 }
 
-# Every previously-shipped hard_limits.py, by sha256 (the same scheme as
-# _PRIOR_SKILL_HASHES): a team guard matching one of these was never
-# edited, so install and --refresh replace it with the current source; a
-# guard matching nothing is hand-edited and left alone. **When you change
-# hard_limits.py, append the OLD hash here and roll
-# _CURRENT_HARD_LIMITS_HASH** -- tests/test_hard_limits.py fails until you
-# do. Comments are ``<date> (<commit>): <subject>``.
-_PRIOR_HARD_LIMITS_HASHES: set[str] = {
-    # 2026-12-08 (caf2505): anzai: enforce team hard limits with a PreToolUse guard (phase 2)
-    "6aba5f2f5497ef3a0960acabeeeadc845d1e68de682e9dccc643de56dfb0a925",
-    # 2026-12-08 (a5f610e): anzai: parse shell like the shell in the hard-limits guard (phase 2)
-    "fe22dac7f78cd0345ded7764380a2b5e7e5bbf2f29f55b932c402ed9dbb30344",
-    # 2026-12-08 (3afcbd7): anzai: close the gaps an independent review found in the hard-limits guard (phase 2)
-    "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73",
-    # 2026-12-11 (982b33a): mitsui: guard reads a branch named on a tag line as a branch, refuses -c mirror
-    "6ab89079d113af958d23453555e9b4127e4ec540d1ba45edb2318293334874d9",
-    # 2026-12-12 (69866be): mitsui: guard keeps passwords out of its messages; printf names a variable only by -v (review)
-    "24da1926dfe7c84eba5f77c45726a5dccff95eccffaff221c34254011804306e",
-    # 2026-12-13 (991c308): mitsui: guard reads a case inside "$(...)", computed branch names and scripts fed to a shell
-    "3685d694830cc91f938cbd5219beadef23fda3401e8115b2e67772ae5ca03d0c",
-    # 2026-12-13 (10afd67): mitsui: guard: a branch query may end in `2> /dev/null` (Codex review)
-    "c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17",
-    # 2026-12-13 (2c535b6): mitsui: guard reads crafted lines as bash does: worked-out names, names set, quotes in arithmetic
-    "e720133e4633d5941e5d6a897b6e6b2a500bd52a43b878ee5ae9e49c09c912ae",
-    # 2026-12-14 (cf45bd4): mitsui: guard fix round 1: bounded look-aheads, git words worked out, values from the whole line
-    "935afd739d43434866c748419332b8fd4067c788eb64bf1f475e29049af5aa7b",
-    # 2026-12-14 (afafd38): mitsui: guard fix round 2: bounded stores, capped names refused
-    "a1c6a15715006108c50a34b210c652d9f062c0374368784ab5b93e5dc3681457",
-    # 2026-12-14 (faf2ecf): mitsui: guard fix round 3: odd bytes fail closed, braces end as in bash
-    "7171e98842ba5434d64ef8e6597c7a7abced17bca9166978acf1a27a57e55e37",
-    # 2026-12-14 (e5420ab): mitsui: guard fix round 4: IFS-split values, eval --, quoted braces as text
-    "9ba0585758eaa32d433cfb64f5f6a518205fea2794375d783d53ea6fb6f6f48a",
-    # 2026-12-14 (0f48d99): mitsui: guard fix round 5: one quoting normaliser, spelled pieces in values, unread names
-    "32a5d545c4a5f11482b45e068bb1071b8d95fac2c438da17166f4ebef5b6b6f9",
-    # 2026-12-15 (17c4547): mitsui: guard fix round 6: what a helper is given to run, split `$` openers
-    "10930a487506b5805d939db200cb53a31eaebaa62945787cba81e4ace1536e39",
-    # 2026-12-15 (aef2cf4): mitsui: guard fix round 6b: the last round's untested rules, and an argument that is no name
-    "713d6de814f0c3a377d09d94f4c1a145fddbbcf649e42fbf5b238a578578781c",
-    # 2026-12-15 (ad00303): mitsui: guard fix round 7: a wrapper in a variable, arrays with words after them
-    "902697c0b8bfaf94e5e48f4314707414e397cd683d4bf78db1ef34b08a134910",
-    # 2026-12-15 (7b2a620): mitsui: guard fix round 8: waiting readings count, an array is no part of itself
-    "9f1240ddbfbfd9b16746af9050c3cc22b838653cfad1e58b58e982e3a7a65758",
-    # 2026-12-21 (7c22438): before planted files: a FIFO, /dev/zero, a link loop or a regex line in
-    # configs/repos.yaml hung or silenced it.
-    "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
-    # 2026-12-21 (ff00d46): fix: the guard keeps sessions away from the lead's token folder
-    "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c",
-    # 2026-12-21 (ddb1732): fix: the guard reads Monitor and quoted names; told files written over
-    "d56fa143e409c61fa623ebe3368b16b17d717fe70a8bf064cbdaf4d6c8a776d5",
-    # 2026-12-21 (7365ff0): fix: the guard reads split and any-case names; refresh notes a hand entry
-    "0739b6e2c792326683c7bb8481b50d00aeb9eaf4dacfd5981592786943089a06",
-    # 2026-12-21 (edf0362): fix: refresh reads the guard's matchers as Claude Code does
-    "ace1d805733ca9a02f03118ff1ee79ab20e19b81264208bf79da392a2a081cd1",
-    # 2026-12-21 (1e69c21): fix: refresh gives a guard-only entry to add; only blocking ones count
-    "302f4c2ffea07fe911512e361b7faa9578234ac30bdc117a758671f191b9bb8b",
-    # 2026-12-21 (a15b4ba): fix: the guard reads a line both ways; widening needs no extra keys
-    "29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253",
-    # 2026-12-21 (72e6cf2): fix: the guard takes a line end after a backslash out once
-    "7131634312b6d288bddc6d658a62511fc5f5c9546276dcb6259e2137764d5447",
-    # 2026-12-21 (9b6241b): fix: the guard reads a doubled backslash in backticks as one
-    "60536ba728684c829473d77d264366a07821dc066d72b654527a49043be09b0d",
-    # 2026-12-21 (7b519bb): fix: the guard keeps every reading an earlier version had
-    "29426b0b59c43ff6eb50911ee5984963f542d7ced56776414fa95854ec39a654",
-    # 2026-12-21 (4eef840): fix: the guard reads escaped backticks as a shell reading twice does
-    "94e122b9f6071e5b30da3ae204c38a561ee5afe8706d3aa6d1c70bbb55962b62",
-    # 2026-12-21 (cbb71b0): fix: the guard reads any shell-removable run in the name as nothing
-    "132ce26774766afa7519afb2147d47c2903c73095c35f287289f0c484194fa68",
-    # 2026-12-21 (cfd793f): fix: the guard reads $'' quoting in the name as nothing too
-    "4b20e0d5c0c74e15bf91ca598cf9035c310ac4248cb525543647b60acd4c63d2",
-    # 2026-12-21 (823b055): Merge upstream/develop into helper/step-3
-    "3d68c738d1a302fe4fc004d11f569b98e1864dc9246acd006b20297708f4f61f",
-    # 2026-12-21 (ad7bcde): fix: the token check reads a path no file can have, as the tools do
-    "03a22d0ab167ab0d46766b141c91f2e7ba70ccf44c89489a499055f06ba98807",
-    # 2026-12-21 (d0b841d): fix: the token check takes .. out before links too, and folds as APFS
-    "c380f87ae27141ad8aaa673180639be681698193b91f81f9e87619f0da7470e1",
-    # 2026-12-21 (54f086b): fix: the token check judges a path trimmed, and ~user as the tools do
-    "694f980c1520a43533f6a8b1e7ee4069790257ee8a537445b63d1205228fa0ed",
-    # 2026-12-21 (69ea7cb): fix: the token check reads a Mac's data volume path as the top one
-    "123b33d6b984771bcd0a580b50d9840f0206665c631f18bd2bb0f86d60793488",
-    # 2026-12-21 (a90cd43): fix: the token check looks for the folder in the data volume too
-    "0659577c40675614c2c828165a8b79adce05d9a79c325c13d574e5c8d8eadbc3",
-    # 2026-12-21 (061788b): mitsui: a path past the system's bounds is not half-resolved, and a
-    # journal that cannot be listed is an alarm
-    "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e",
-    # 2026-12-22 (9d7887f): fix: the token check reads /.vol behind a front and before links
-    "1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35",
-    # 2026-12-22 (47d4974): Merge helper/step-2 into helper/step-3
-    "e1fbeed55c0cce9937f58f5207fc513206e2bf02be6c6ac48d2c5f1db4b52027",
-    # 2026-12-22 (91f59cf): fix: the token check follows links within the guard's bounds
-    "bf479dd90c1dce7dd3b68022a3089f56997c2fe44dcded585895f05f8661a582",
-    # 2026-12-22 (92cfa59): fix: the token check follows a Mac's /.resolve front, and says why
-    "9aee720d7dcc047d1b76f45725cb92c33f48f0bc88baca3adabbe5392f13ce56",
-}
-#: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "a80e60395fdcdc6c319325725d9b0b1bb60b1e7868d993901209fae0eed693c1"
+# A team guard whose hash is a shipped version of hard_limits.py
+# (``shipped.known(shipped.HARD_LIMITS)``) was never edited, so install and
+# --refresh replace it with the current source; a guard matching none is
+# hand-edited and left alone. The landing registers each version it puts
+# live (see :mod:`tigerharness.shipped`): a change to hard_limits.py rolls
+# nothing here.
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1674,14 +1143,14 @@ def install_hard_limits_hook(team_dir: Path) -> str:
 
     return _install_hook_copy(Path(hard_limits.__file__),
                               team_dir / HARD_LIMITS_HOOK,
-                              _PRIOR_HARD_LIMITS_HASHES)
+                              shipped.known(shipped.HARD_LIMITS))
 
 
 def _install_hook_copy(source_file: Path, target: Path,
-                       prior: set[str]) -> str:
+                       prior: frozenset[str]) -> str:
     """Copy a standard-library hook module into a team, the way
     :func:`install_hard_limits_hook` describes: replace a copy that
-    matches an earlier ship (*prior*), leave a hand-edited one alone."""
+    matches a shipped version (*prior*), leave a hand-edited one alone."""
     source = source_file.read_text(encoding="utf-8")
     if target.exists():
         on_disk = target.read_text(encoding="utf-8")
@@ -1716,34 +1185,8 @@ BOARD_WATCH_HOOK_ENTRY: dict = {
     }],
 }
 
-# Every previously-shipped board_watch.py, by sha256, as for the guard.
-# **When you change board_watch.py, append the OLD hash here and roll
-# _CURRENT_BOARD_WATCH_HASH** -- tests/test_board_watch.py fails until you
-# do. Comments are ``<date> (<commit>): <subject>``.
-_PRIOR_BOARD_WATCH_HASHES: set[str] = {
-    # 2026-12-12 (32e5c49): before the watch bounded what it reads in the
-    # journal and refused a FIFO or a link there (drive-box A1, L6).
-    "57eb6503992f08e6e07812c2f337b83020f68abb89f7486ddc185bc9a6ead80b",
-    # 2026-12-12 (40180ca): before the update quoted what drives wrote and
-    # queued the final check as a task (drive-box A3).
-    "efb17968277c9f13879f4d030bbb461a51f926a048a883353c86aec965819627",
-    # 2026-12-11 (2ef8ac9): before the watch told a session that the team's
-    # Slack notices keep failing, and when they get through again.
-    "26463852d7623b3a93d8cfb0574a7c81441d5f6e45939b5df585f496cd9bb47c",
-    # 2026-12-11 (f964e32): before the watch recorded its session's own
-    # finishes as the session closes.
-    "bc4786d109fe536da6a2036b1b8601e2df1bb1e0c93ab7979483431b0159e9fd",
-    # 2026-12-11 (f6c592c): before a session was left alone about a task it
-    # released as done itself.
-    "06806550636463ec7b6d281a51e71f48f3008ab9f97fdbaeaed14fedd8a17ce1",
-    # 2026-12-10 (e4db66b): before a phone session was asked for the longest
-    # time limit, and a restart when it ends the watch.
-    "0d51fea8693b926923190dba0ef7280a22c538a13889ed1c7db6c8812d3193f0",
-    # 2026-12-10 (10f26ea): before a second watch of one session said what to do.
-    "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415",
-}
-#: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "f8cecce2ddd559c5fc3394d0836a4f3758f276ea9c4184b9ccbeedb151da6812"
+# The board watch's shipped versions are ``shipped.known(shipped.BOARD_WATCH)``,
+# as for the guard.
 
 
 def install_board_watch_hook(team_dir: Path) -> str:
@@ -1753,7 +1196,7 @@ def install_board_watch_hook(team_dir: Path) -> str:
 
     return _install_hook_copy(Path(board_watch.__file__),
                               team_dir / BOARD_WATCH_HOOK,
-                              _PRIOR_BOARD_WATCH_HASHES)
+                              shipped.known(shipped.BOARD_WATCH))
 
 
 #: The stop check (:mod:`tigerharness.stop_check`), copied into the team
@@ -1793,23 +1236,8 @@ STOP_CHECK_HOOK_ENTRY: dict = {
     }],
 }
 
-# Every previously-shipped stop_check.py, by sha256, as for the guard.
-# **When you change stop_check.py, append the OLD hash here and roll
-# _CURRENT_STOP_CHECK_HASH** -- tests/test_stop_check.py fails until you
-# do. Comments are ``<date> (<commit>): <subject>``.
-_PRIOR_STOP_CHECK_HASHES: set[str] = {
-    # 2026-12-10 (fe98366): before the log channel (`notify --log`); said to
-    # tell the Operator of a pause as of a task done.
-    "f8eb87870c144e58237353899dfd3e04168de0f437863aeede243d8d65664f5e",
-    # 2026-12-10 (a4da655): before the usage guard (a drive pauses when the
-    # Claude plan is nearly used up).
-    "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb",
-    # 2026-12-21 (7c22438): before planted files: a FIFO or /dev/zero in the journal hung it or
-    # filled memory; a folder's name and the pause file's words reached the session.
-    "4505762e99ed48fe43e24facc5f32723424c7d1cf7c52f61c829013de4cef313",
-}
-#: sha256 of the current ``stop_check.py``.
-_CURRENT_STOP_CHECK_HASH = "1ef260bfbb35e45d7fc2d4d046b60177f83a0ddd3151170f0c2728dada3e9541"
+# The stop check's shipped versions are ``shipped.known(shipped.STOP_CHECK)``,
+# as for the guard.
 
 
 def install_stop_check_hook(team_dir: Path) -> str:
@@ -1819,7 +1247,7 @@ def install_stop_check_hook(team_dir: Path) -> str:
 
     return _install_hook_copy(Path(stop_check.__file__),
                               team_dir / STOP_CHECK_HOOK,
-                              _PRIOR_STOP_CHECK_HASHES)
+                              shipped.known(shipped.STOP_CHECK))
 
 
 def _hard_limits_commands(team_dir: Path) -> list[str]:
@@ -2295,7 +1723,7 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
     was added picks it up). With ``refresh=True``
     (``tigerharness init --refresh-skills``), it also **updates an
     on-disk skill that is byte-identical to a previously-shipped version**
-    (``_PRIOR_SKILL_HASHES``) -- i.e. the team never customized it, so a
+    (``shipped.known``) -- i.e. the team never customized it, so a
     protocol update propagates -- while a **hand-edited** skill (content
     matching neither the current nor any prior ship) is left untouched.
     Without ``refresh``, existing skills are never rewritten.
@@ -2328,7 +1756,7 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
             on_disk = dest.read_text(encoding="utf-8")
             if on_disk == content:
                 continue  # already current
-            if _sha256_text(on_disk) in _PRIOR_SKILL_HASHES.get(skill_dir.name, set()):
+            if _sha256_text(on_disk) in shipped.known(shipped.skill(skill_dir.name)):
                 dest.write_text(content, encoding="utf-8")  # unmodified -> refresh
                 result.updated.append(dest)
             else:
@@ -2339,11 +1767,12 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
 def _retire_skills(team_dir: Path, result: SkillSync) -> None:
     """Delete the team's unedited copies of retired skills (see
     ``_RETIRED_SKILLS``); record edited ones in ``result.retired_kept``."""
-    for name, shipped in sorted(_RETIRED_SKILLS.items()):
+    for name in sorted(_RETIRED_SKILLS):
         dest = team_dir / ".claude" / "skills" / name / "SKILL.md"
         if not dest.is_file():
             continue
-        if _sha256_text(dest.read_text(encoding="utf-8")) not in shipped:
+        versions = shipped.known(shipped.skill(name))
+        if _sha256_text(dest.read_text(encoding="utf-8")) not in versions:
             log.info("retired skill %s was edited; left in place", dest)
             result.retired_kept.append(dest)
             continue

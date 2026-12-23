@@ -1,0 +1,2 @@
+c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17
+# 2026-12-13 (10afd67): mitsui: guard: a branch query may end in `2> /dev/null` (Codex review)

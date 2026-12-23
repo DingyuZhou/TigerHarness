@@ -1,0 +1,6 @@
+f00bcf6f6420935269dce6006f475c98312fe72e6826abc86823c9edf3a7af33
+# 2026-06-29 (b5-doc-draft, ADR 0006): anzai: add the map->reduce
+# two-phase for oversized transcripts (build-reduce-prompts) and
+# correct the retired @@EMOTIONAL@@ marker + `emotional` store name
+# to the live @@DIARY@@ / `diary`. The pre-ADR-0006 bundle (this
+# hash) is auto-refreshed forward for existing teams.

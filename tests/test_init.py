@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tigerharness import shipped
 from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK_ENTRY,
@@ -1670,7 +1671,7 @@ class TestRefreshSkills:
 
     def test_refresh_updates_unmodified_prior_and_keeps_handedited(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
         """A skill byte-identical to a *prior shipped* version is refreshed
         to the current bundled version (the team never customized it);
@@ -1692,10 +1693,8 @@ class TestRefreshSkills:
         dj.write_text(prior)
         # journal-new: a genuine hand-edit (matches no shipped version).
         jn.write_text("# hand-edited journal-new\nkeep me\n")
-        monkeypatch.setattr(
-            "tigerharness.init._PRIOR_SKILL_HASHES",
-            {"drive-journal": {hashlib.sha256(prior.encode()).hexdigest()}},
-        )
+        registry(shipped.skill("drive-journal"),
+                 hashlib.sha256(prior.encode()).hexdigest())
         capsys.readouterr()
         rc = main(["--dir", str(tmp_path), "--refresh-skills"])
         assert rc == 0
@@ -1711,31 +1710,29 @@ class TestRefreshSkills:
         assert "Refreshed" in out
         assert "Left" in out and "hand-edited" in out
 
-    def _retired_team(self, tmp_path, monkeypatch, body):
+    def _retired_team(self, tmp_path, registry, body):
         """A scaffolded team holding a copy of a retired skill, whose only
-        shipped version (for this test) is ``shipped``."""
+        shipped version (for this test) is ``version``."""
         import hashlib
 
         assert main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers", "--yes",
         ]) == 0
-        shipped = "# journal-autodrive -- a shipped version\n"
-        monkeypatch.setattr(
-            "tigerharness.init._RETIRED_SKILLS",
-            {"journal-autodrive": {hashlib.sha256(shipped.encode()).hexdigest()}},
-        )
+        version = "# journal-autodrive -- a shipped version\n"
+        registry(shipped.skill("journal-autodrive"),
+                 hashlib.sha256(version.encode()).hexdigest())
         target = (tmp_path / "tigers" / ".claude" / "skills"
                   / "journal-autodrive" / "SKILL.md")
         target.parent.mkdir(parents=True)
-        target.write_text(shipped if body is None else body, encoding="utf-8")
+        target.write_text(version if body is None else body, encoding="utf-8")
         return target
 
     def test_refresh_removes_an_unedited_retired_skill(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         capsys.readouterr()
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert not target.exists() and not target.parent.exists()
@@ -1748,9 +1745,9 @@ class TestRefreshSkills:
 
     def test_refresh_keeps_an_edited_retired_skill_and_says_so(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, "# mine\nkeep\n")
+        target = self._retired_team(tmp_path, registry, "# mine\nkeep\n")
         capsys.readouterr()
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert target.read_text(encoding="utf-8") == "# mine\nkeep\n"
@@ -1760,22 +1757,22 @@ class TestRefreshSkills:
         assert "Nothing to do" in out  # nothing else changed
 
     def test_retiring_keeps_a_folder_that_holds_other_files(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         (target.parent / "notes.md").write_text("team notes\n")
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert not target.exists()
         assert (target.parent / "notes.md").is_file()
 
     def test_plain_init_never_retires(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, registry,
     ):
         """Without ``--refresh`` existing files are never touched, and a
         retired skill's copy is one of them."""
         import tigerharness.init as _init
 
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         sync = _init.install_bundled_skills(tmp_path / "tigers")
         assert target.is_file() and not sync.retired_removed
 
@@ -1801,32 +1798,12 @@ class TestRefreshSkills:
         as current/prior."""
         import tigerharness.init as _init
 
-        assert last_ship in _init._RETIRED_SKILLS[name]
-        bundled = set(_init.bundled_skill_hashes())
+        assert name in _init._RETIRED_SKILLS
+        assert last_ship in shipped.known(shipped.skill(name))
+        bundled = {p.parent.name
+                   for p in _init._bundled_skills_dir().glob("*/SKILL.md")}
         for name in _init._RETIRED_SKILLS:
             assert name not in bundled
-            assert name not in _init._CURRENT_SKILL_HASHES
-            assert name not in _init._PRIOR_SKILL_HASHES
-
-    def test_current_bundled_hash_not_in_prior_manifest(self):
-        """Maintenance footgun guard: the CURRENTLY shipped SKILL.md must
-        never appear in _PRIOR_SKILL_HASHES. The manifest records *prior*
-        versions (so an existing team's unmodified copy refreshes); the
-        documented rule is "append the OLD content's hash" on every edit.
-        Appending the NEW hash instead is the classic slip -- it both stops
-        propagation (old copies look hand-edited) and makes the set
-        self-referential. This catches that at CI time."""
-        import tigerharness.init as _init
-        skills_root = Path(_init.__file__).parent / "_bundled_skills"
-        for name, hashes in _init._PRIOR_SKILL_HASHES.items():
-            skill_md = skills_root / name / "SKILL.md"
-            assert skill_md.is_file(), f"manifest names missing skill {name!r}"
-            current = _init._sha256_text(skill_md.read_text(encoding="utf-8"))
-            assert current not in hashes, (
-                f"{name}: the current bundled SKILL.md hash is listed in "
-                f"_PRIOR_SKILL_HASHES -- you likely appended the NEW hash "
-                f"instead of the OLD one."
-            )
 
     def test_refresh_with_no_settings_file_is_fine(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
@@ -3220,7 +3197,7 @@ class TestRefreshJournalContract:
         return capsys.readouterr().out
 
     def test_unedited_prior_operating_md_is_refreshed(
-        self, tmp_path: Path, capsys, monkeypatch,
+        self, tmp_path: Path, capsys, registry,
     ):
         import hashlib
         from tigerharness.journal.operating_template import OPERATING_MD
@@ -3229,10 +3206,7 @@ class TestRefreshJournalContract:
         op.parent.mkdir()
         prior = "# OPERATING.md -- an earlier ship\n"
         op.write_text(prior, encoding="utf-8")
-        monkeypatch.setattr(
-            "tigerharness.journal.scaffold._PRIOR_OPERATING_HASHES",
-            {hashlib.sha256(prior.encode()).hexdigest()},
-        )
+        registry(shipped.OPERATING_MD, hashlib.sha256(prior.encode()).hexdigest())
         out = self._refresh(tmp_path, capsys)
         assert op.read_text(encoding="utf-8") == OPERATING_MD
         assert "Refreshed the unmodified tigers/journal/OPERATING.md" in out

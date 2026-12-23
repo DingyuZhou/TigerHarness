@@ -19,6 +19,7 @@ import pytest
 
 from tigerharness import board_watch as bw
 from tigerharness import init as init_mod
+from tigerharness import shipped
 from tigerharness.init import (
     BOARD_WATCH_HOOK,
     BOARD_WATCH_HOOK_ENTRY,
@@ -2316,20 +2317,6 @@ def test_hook_entry_matches_the_watch() -> None:
 # ------------------------------------------------------------- init wiring
 
 
-def test_current_hash_is_rolled() -> None:
-    """Change board_watch.py and this fails until you append the old hash
-    to _PRIOR_BOARD_WATCH_HASHES and roll _CURRENT_BOARD_WATCH_HASH, so
-    teams holding the old copy keep getting fixes."""
-    source = Path(bw.__file__).read_text(encoding="utf-8")
-    current = init_mod._sha256_text(source)
-    assert current == init_mod._CURRENT_BOARD_WATCH_HASH, (
-        "board_watch.py changed: add the previous _CURRENT_BOARD_WATCH_HASH "
-        "to _PRIOR_BOARD_WATCH_HASHES and set _CURRENT_BOARD_WATCH_HASH to "
-        f"{current}"
-    )
-    assert current not in init_mod._PRIOR_BOARD_WATCH_HASHES
-    assert all(len(h) == 64 for h in init_mod._PRIOR_BOARD_WATCH_HASHES)
-
 
 @pytest.mark.parametrize("on_disk, status, replaced", [
     (None, "created", True),
@@ -2338,11 +2325,10 @@ def test_current_hash_is_rolled() -> None:
     ("current", "current", True),
 ])
 def test_install_refreshes_only_unedited_copies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, registry,
     on_disk: str | None, status: str, replaced: bool,
 ) -> None:
-    monkeypatch.setattr(init_mod, "_PRIOR_BOARD_WATCH_HASHES",
-                        {init_mod._sha256_text("old watch\n")})
+    registry(shipped.BOARD_WATCH, init_mod._sha256_text("old watch\n"))
     source = Path(bw.__file__).read_text(encoding="utf-8")
     target = tmp_path / BOARD_WATCH_HOOK
     if on_disk is not None:
@@ -2490,11 +2476,10 @@ def test_refresh_writes_settings_for_a_team_without_one(
 
 def test_refresh_replaces_an_earlier_ship(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+    registry,
 ) -> None:
     team = _new_team(tmp_path)
-    monkeypatch.setattr(init_mod, "_PRIOR_BOARD_WATCH_HASHES",
-                        {init_mod._sha256_text("old watch\n")})
+    registry(shipped.BOARD_WATCH, init_mod._sha256_text("old watch\n"))
     (team / BOARD_WATCH_HOOK).write_text("old watch\n")
     out = _refresh(tmp_path, capsys)
     assert "Refreshed the unmodified board watch" in out
