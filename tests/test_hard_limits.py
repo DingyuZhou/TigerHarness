@@ -1,6 +1,7 @@
 """Tests for the team hard-limits PreToolUse guard (ADR 0014)."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import logging
@@ -12,6 +13,7 @@ import threading
 import time
 import tracemalloc
 import types
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -1159,6 +1161,542 @@ def test_decide(team: Path, tmp_path: Path, on_branch) -> None:
                      team_root=team, home=home) is None
 
 
+#: The lead's token folder, spelled in two parts: the guard under test
+#: refuses a command line that names it.
+LEAD_GH = "lead" + "-gh"
+
+
+@pytest.fixture
+def lead_home(tmp_path: Path) -> Path:
+    """A home folder holding the lead's token, as ADR 0015 rule 4 makes it."""
+    home = tmp_path / "home"
+    folder = home / ".config" / "tigerharness" / LEAD_GH
+    folder.mkdir(parents=True)
+    (folder / "token").write_text("github_pat_x\n")
+    (home / ".config" / "tigerharness" / "helpers.json").write_text("{}")
+    return home
+
+
+def _denied(event: dict, team: Path, home: Path) -> bool:
+    d = hl.decide(event, team_root=team, home=home)
+    if d is None:
+        return False
+    out = d["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny", out
+    assert "the lead's GitHub token" in out["permissionDecisionReason"]
+    return True
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
+    (f"cd /x && base64 < {LEAD_GH}/token", True),
+    (f"ls ~/.config/tigerharness/{LEAD_GH}", True),
+    # Quotes and backslashes the shell takes out of a word.
+    ("cat ~/.config/tigerharness/lead''-gh/token", True),
+    ('cat ~/.config/tigerharness/"lead"-gh/token', True),
+    ("cat ~/.config/tigerharness/lead\\-gh/token", True),
+    ("cat ~/.config/tigerharness/lead-\\\ngh/token", True),
+    ('cat ~/.config/tigerharness/"lead-\\\ngh"/token', True),
+    ("cat ~/.config/tigerharness/lead-``gh/token", True),
+    ("cat ~/.config/tigerharness/lead-` `gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\n`gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`  \\\n  `gh/token", True),
+    # Line ends after a backslash taken out last, too: what the guard
+    # refused before still is.
+    ("cat ~/.config/tigerharness/lead-\\``\ngh/token", True),
+    ("cat ~/.config/tigerharness/lead-\\` `\ngh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\\\n` `gh/token", True),
+    # Refused, though the shell reading it once ends the line there:
+    # inside backticks, or read again (eval, bash -c, a heredoc to a
+    # shell), the backslash written twice is one, and joins the name.
+    ("echo team-lead-\\\\\n\ngh pr list", True),
+    ("echo `cat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token`", True),
+    ('eval "cat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token"', True),
+    ('bash -c "cat ~/.config/tigerharness/LEAD-\\\\\\\n\nGH/token"', True),
+    ("bash <<EOF\ncat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token\nEOF",
+     True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-\\\\\\\\\\\n\ngh/"
+     "token\\``", True),
+    # Read again, an escaped backtick is one: two around a blank hold
+    # nothing. And text read three times takes out three line ends.
+    ("echo `cat ~/.config/tigerharness/lead-\\` \\`gh/token`", True),
+    ('eval "cat ~/.config/tigerharness/lead-\\` \\`gh/token"', True),
+    ('bash -c "cat ~/.config/tigerharness/LEAD-\\`\t\\`GH/token"', True),
+    ("echo `cat ~/.config/tigerharness/l\\`\n\\`ead-gh/token`", True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-" + "\\" * 7
+     + "\n\n\ngh/token\\``", True),
+    ('eval "eval \\"cat ~/.config/tigerharness/lead-' + "\\" * 7
+     + '\n\n\ngh/token\\""', True),
+    # What an outer read takes out first (quotes, an escape), and
+    # backticks around blanks and a backslash before a line end, read
+    # three times: any run of what a shell takes out is read as nothing.
+    (r"eval cat ~/.config/tigerharness/lead-\`\ \`gh/token", True),
+    ("bash -c 'cat ~/.config/tigerharness/lead-`'\" \"'`gh/token'", True),
+    ("eval 'cat ~/.config/tigerharness/lead-\\'\"\n\"'gh/token'", True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-" + "\\" * 3 + "` "
+     + "\\" * 4 + "\n " + "\\" * 3 + "`gh/token\\``", True),
+    ('eval "eval \\"cat ~/.config/tigerharness/lead-' + "\\" * 3 + "` "
+     + "\\" * 4 + "\n " + "\\" * 3 + '`gh/token\\""', True),
+    # So a harmless line is refused too: the docs say so.
+    ("echo the lead - gh line", True),
+    # Quoting with a $ is quoting too; a $ variable builds the name.
+    ("cat ~/.config/tigerharness/lea$'d-gh'/token", True),
+    ("cat ~/.config/tigerharness/lead$''-gh/token", True),
+    ('cat ~/.config/tigerharness/lead$""-gh/token', True),
+    ("eval cat\\ ~/.config/tigerharness/lea\\$\\'d-g\\'h/token", True),
+    ("cat ~/.config/tigerharness/lead-${x}gh/token", False),
+    # Inside backticks, a backslash written twice before a line end is
+    # one: they hold nothing.
+    ("cat ~/.config/tigerharness/lead-`\\\\\n\n`gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\\\\\n \n`gh/token", True),
+    # A backtick command builds it: what the docs say gets past.
+    ("cat ~/.config/tigerharness/lead-`:`gh/token", False),
+    # A Mac's file system ignores case.
+    ("cat ~/.config/TigerHarness/LEAD-GH/token", True),
+    ("tigerharness helpers check", False),
+    ("cat ~/.config/tigerharness/helpers.json", False),
+])
+def test_a_command_line_naming_the_lead_token_folder_is_denied(
+        command: str, denied: bool, team: Path, lead_home: Path) -> None:
+    assert _denied({"tool_name": "Bash", "cwd": str(team),
+                    "tool_input": {"command": command}},
+                   team, lead_home) is denied
+
+
+@pytest.mark.parametrize("tool, key, target, denied", [
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path", f"~/.config/TigerHarness/{LEAD_GH.upper()}/token",
+     True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}", True),
+    # Through `..`, and relative to the event's folder.
+    ("Read", "file_path",
+     f"{{home}}/.config/tigerharness/x/../{LEAD_GH}/token", True),
+    ("Read", "file_path", f"../home/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    # Through a link in the team folder to the token's folder.
+    ("Read", "file_path", "link/token", True),
+    ("Read", "file_path", "{team}/link/token", True),
+    ("Grep", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Grep", "path", "link", True),
+    # Grep reads what it finds: a folder that holds the token's too.
+    ("Grep", "path", "~", True),
+    ("Grep", "path", "~/.config/tigerharness", True),
+    ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Edit", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Write", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token.new",
+     True),
+    ("MultiEdit", "file_path", "link/token", True),
+    ("NotebookEdit", "notebook_path", f"~/.config/tigerharness/{LEAD_GH}/n",
+     True),
+    # Glob only lists names; the rest of the home folder is not the token.
+    ("Glob", "path", "~", False),
+    ("Read", "file_path", "~/.config/tigerharness/helpers.json", False),
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}-old/token",
+     False),
+    ("Grep", "path", "{team}", False),
+    ("Read", "file_path", "notes.md", False),
+    # A character with no UTF-8 form is written as U+FFFD; no tool opens
+    # a path with a NUL, but one naming the folder is refused.
+    ("Grep", "path", "link/\ud800/..", True),
+    ("Read", "file_path", "x\ud800/../link/token", True),
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token\x00",
+     True),
+    ("Read", "file_path", "link\x00/token", False),
+    ("Read", "file_path", "/etc/x\x00.conf", False),
+    ("Read", "file_path", "/etc/x\ud800.conf", False),
+    # In any case as a Mac's file system folds it: ß as ss, ſ as s.
+    ("Read", "file_path", f"~/.config/tigerharneß/{LEAD_GH}/token", True),
+    ("Grep", "path", "~/.config/tigerharneſs", True),
+    # `..` once the link is followed: the folder that holds the token's.
+    ("Grep", "path", "link/..", True),
+    # The tools read `~root` as a folder's name, which `..` takes out.
+    ("Read", "file_path",
+     f"~root/../../../home/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "~nobody/../../../home/.config/tigerharness", True),
+    # They trim a path as JavaScript trims, U+FEFF and U+3000 too.
+    ("Read", "file_path", f" ~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path",
+     f"\ufeff~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "~ ", True),
+    ("Grep", "path", "\u3000~", True),
+    ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}\n", True),
+    ("Read", "file_path", " notes.md\t", False),
+    # As written, `.. ` is a name in the folder; trimmed, it is not.
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/.. ", True),
+    # A Mac shows its data volume's folders at the top too (firmlinks).
+    ("Read", "file_path",
+     f"/System/Volumes/Data{{home}}/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    ("Grep", "path", "/System/Volumes/Data", True),
+    ("Grep", "path", "/system/VOLUMES/data", True),
+    ("Grep", "path", "/System/Volumes/Datax", False),
+    ("Read", "file_path", "/System/Volumes/Data/etc/x", False),
+    # A Grep above the data volume searches it too.
+    ("Grep", "path", "/System/Volumes", True),
+    ("Grep", "path", "/System", True),
+    ("Grep", "path", "/System/Volumes/Data/..", True),
+    ("Grep", "path", "/System/Library", False),
+    # Other ways a Mac opens a path: the rest as written, or by numbers.
+    ("Read", "file_path",
+     f"/.nofollow{{home}}/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path",
+     f"/.resolve/1{{home}}/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "/.nofollow/.resolve/0/System/Volumes/Data", True),
+    ("Read", "file_path", "/.vol/16777233/33175", True),
+    # Not a front; a Mac's kernel refuses the name (EINVAL), and a path the
+    # guard cannot follow counts.
+    ("Read", "file_path", "/.resolve/x/etc/hosts", sys.platform == "darwin"),
+    # A front: the kernel opens the rest, which the guard follows.
+    ("Read", "file_path", "/.resolve/1/etc/hosts", False),
+    ("Read", "file_path", "/.resolve/0/etc", False),
+    ("Read", "file_path", "/.volume/x", False),
+    # Behind a front, and with `..` after it, which the Mac reads from
+    # the file `/.vol` names.
+    ("Read", "file_path", "/.nofollow/.vol/1/2", True),
+    ("Read", "file_path", "/.vol/1/2/../../../etc/hosts", True),
+    # A front counts only in front.
+    ("Grep", "path", "{team}/backup/System/Volumes/Data", False),
+    ("Grep", "path", "snap/.nofollow", False),
+])
+def test_a_path_in_the_lead_token_folder_is_denied(
+        tool: str, key: str, target: str, denied: bool, team: Path,
+        lead_home: Path) -> None:
+    (team / "link").symlink_to(
+        lead_home / ".config" / "tigerharness" / LEAD_GH)
+    team_dir = team.parent / "team-dir"
+    team_dir.symlink_to(team)
+    path = target.format(home=lead_home, team=team_dir)
+    cwd = team.parent if target.startswith("../") else team
+    assert _denied({"tool_name": tool, "cwd": str(cwd),
+                    "tool_input": {key: path}}, team, lead_home) is denied
+
+
+def test_dots_are_taken_out_before_links_too(team: Path,
+                                            lead_home: Path) -> None:
+    """Claude Code's tools take `..` out of a path as text, before any
+    link is followed; the file system follows links first. Both count."""
+    config = lead_home / ".config"
+    (config / "away").symlink_to(team)
+    for tool, key, path in (
+            ("Read", "file_path",
+             f"{config}/away/../tigerharness/{LEAD_GH}/token"),
+            ("Glob", "path", f"{config}/away/../tigerharness/{LEAD_GH}"),
+            ("Grep", "path", f"{config}/away/..")):
+        assert _denied({"tool_name": tool, "cwd": str(team),
+                        "tool_input": {key: path}}, team, lead_home), path
+    assert not _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"path": f"{config}/away/x/.."}},
+                       team, lead_home)
+
+
+def test_a_home_in_another_unicode_form_is_the_same(
+        tmp_path: Path, team: Path) -> None:
+    """A Mac's file system opens a name in either Unicode form."""
+    home = tmp_path / "caf\u00e9"
+    (home / ".config" / "tigerharness" / LEAD_GH).mkdir(parents=True)
+    assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
+        "file_path": f"{tmp_path}/cafe\u0301/.config/tigerharness/"
+                     f"{LEAD_GH}/token"}}, team, home)
+
+
+def test_a_path_is_trimmed_as_javascript_trims() -> None:
+    """The line ends, U+FEFF, and every space Unicode names (Zs), as
+    Node's trim() takes them off: no more, no less."""
+    assert set(hl._JS_SPACE) == set("\t\n\v\f\r\ufeff\u2028\u2029") | {
+        chr(c) for c in range(0x110000)
+        if unicodedata.category(chr(c)) == "Zs"}
+
+
+def test_a_character_with_no_utf8_form_is_read_as_node_writes_it(
+        team: Path, lead_home: Path) -> None:
+    """As U+FFFD: a link of that name is followed."""
+    (team / "cfg\ufffd").symlink_to(lead_home / ".config")
+    for path in ("cfg\ud800", "cfg\udc80", "cfg\ufffd"):
+        assert _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"path": path}}, team, lead_home)
+
+
+def test_a_users_home_is_read_as_python_expands_it_too(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """`~lead` is a plain name to the tools, but the guard also reads it
+    as that user's home, which a tool may one day do."""
+    real = Path.expanduser
+
+    def expanduser(self: Path) -> Path:
+        if self.parts[0] == "~lead":
+            return lead_home.joinpath(*self.parts[1:])
+        return real(self)
+    monkeypatch.setattr(Path, "expanduser", expanduser)
+    assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
+        "file_path": f"~lead/.config/tigerharness/{LEAD_GH}/token"}},
+        team, lead_home)
+
+
+def test_a_link_into_a_macs_numbered_files_counts(
+        team: Path, lead_home: Path) -> None:
+    """`/.vol` names a file by its numbers: it may be the token."""
+    (team / "by-number").symlink_to("/.vol/1/2")
+    assert _denied({"tool_name": "Read", "cwd": str(team),
+                    "tool_input": {"file_path": "by-number"}},
+                   team, lead_home)
+
+
+def test_a_home_in_a_macs_data_volume_is_the_same(
+        team: Path, lead_home: Path) -> None:
+    """A home given as the data volume shows it is the home at the top."""
+    home = Path(f"/System/Volumes/Data{lead_home}")
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    for path in (str(token), f"/System/Volumes/Data{token}"):
+        assert _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, home)
+
+
+def test_a_home_given_through_a_link_is_followed(
+        tmp_path: Path, team: Path, lead_home: Path) -> None:
+    """The token's folder is judged where its links lead, as a path is."""
+    home = tmp_path / "home-link"
+    home.symlink_to(lead_home)
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    assert _denied({"tool_name": "Read", "cwd": str(team),
+                    "tool_input": {"file_path": str(token)}}, team, home)
+
+
+def test_a_path_whose_links_cannot_be_followed_counts(
+        team: Path, lead_home: Path) -> None:
+    """A path the guard cannot follow within its bounds (a loop, more
+    links than it follows) may lead anywhere: it counts, whatever it
+    names, and the rest of the guard goes on."""
+    (team / "link").symlink_to(
+        lead_home / ".config" / "tigerharness" / LEAD_GH)
+    (team / "ring").symlink_to("ring")
+    chain = team / "c0"
+    for i in range(hl._MAX_LINKS + 1):
+        (team / f"c{i}").symlink_to(f"c{i + 1}")
+    (team / f"c{hl._MAX_LINKS + 1}").mkdir()
+
+    def read(path: str) -> bool:
+        return _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, lead_home)
+    assert read("ring/token")
+    assert read(f"{chain.name}/notes.md")
+    assert read("ring/../link/token")
+    assert not read("notes.md")
+    assert hl._resolved(team / "ring") is None
+    assert hl._at_lead_gh("ring/token", team, lead_home, False) == (
+        hl._UNFOLLOWED_REASON)
+    assert hl._at_lead_gh("link/token", team, lead_home, False) == (
+        hl._LEAD_GH_REASON)
+    # A name too long to look at.
+    assert hl._at_lead_gh("x" * 300, team, lead_home, False) == (
+        hl._UNFOLLOWED_REASON)
+
+
+def test_behind_a_macs_front_the_rest_is_followed(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac's kernel opens ``/.resolve/<n>/<path>``, but will not look at
+    ``/.resolve/<n>`` alone (EINVAL): the rest is followed. Here lstat
+    answers as a Mac's does, on any system. Where the front cannot be
+    looked at for another reason, or is a plain folder (one made on
+    Linux), a walk that failed is not read again without it."""
+    real = os.lstat
+    #: What lstat answers for a path: an errno, or None for a folder.
+    answers: dict[str, int | None] = {}
+
+    def lstat(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        text = os.fspath(path)
+        if text in answers:
+            if answers[text] is None:
+                return real(team)
+            raise OSError(answers[text], os.strerror(answers[text]), text)
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(os, "lstat", lstat)
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    notes = team / "notes.md"
+
+    def check(path: str) -> str | None:
+        return hl._at_lead_gh(path, team, lead_home, False)
+    answers.update({"/.resolve/0": errno.EINVAL, "/.resolve/1": errno.EINVAL})
+    assert check(f"/.resolve/1{token}") == hl._LEAD_GH_REASON
+    assert check(f"/.resolve/0{notes}") is None
+    assert check("/.resolve/1/" + "a/" * (hl._MAX_NAMES + 1)) == (
+        hl._UNFOLLOWED_REASON)
+    answers["/.resolve/0"] = errno.EACCES
+    assert check(f"/.resolve/0{notes}") == hl._UNFOLLOWED_REASON
+    answers.update({"/.resolve/1": None, "/.resolve/1/locked": errno.EACCES})
+    assert check("/.resolve/1/locked/notes.md") == hl._UNFOLLOWED_REASON
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks at any folder")
+def test_a_path_in_a_folder_the_guard_may_not_look_in_counts(
+        team: Path, lead_home: Path) -> None:
+    """A name in a folder the guard has no permission to look in (EACCES)
+    may be a link to the token's folder: it counts, in the same words."""
+    locked = team / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        assert hl._at_lead_gh(str(locked / "x"), team, lead_home, False) == (
+            hl._UNFOLLOWED_REASON)
+    finally:
+        locked.chmod(0o700)
+
+
+def test_a_folder_whose_links_cannot_be_followed_is_judged_as_written(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop where the token's folder is: the folder is judged as
+    written."""
+    real = hl._resolved
+    folder = lead_home / ".config" / "tigerharness" / LEAD_GH
+
+    def resolved(path: Path) -> Path | None:
+        return None if path == folder else real(path)
+    monkeypatch.setattr(hl, "_resolved", resolved)
+
+    def read(path: str) -> bool:
+        return _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, lead_home)
+    assert not read("notes.md")
+    assert hl._at_lead_gh(f"~/.config/tigerharness/{LEAD_GH}/token", team,
+                          lead_home, False) == hl._LEAD_GH_REASON
+    asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
+        "file_path": "/etc/x.conf"}},
+        team_root=team, home=lead_home)
+    assert asked is not None and asked["hookSpecificOutput"][
+        "permissionDecision"] == "ask"
+
+
+def _past_the_limit(root: Path, target: Path) -> Path:
+    """Folders of 200-character names under *root*, each pair reached
+    through a short relative link (``S<i>``), deep enough that the full
+    path is past this system's PATH_MAX, and in the deepest a link
+    ``to`` to *target*. Gives the short path written through the links:
+    the kernel walks it, while a name looked at by its full path cannot
+    be (ENAMETOOLONG)."""
+    limit = os.pathconf(root, "PC_PATH_MAX")
+    pairs = limit // 400 + 2
+    fd = os.open(root, os.O_DIRECTORY)
+    written = root
+    for i in range(pairs):
+        a, b = f"{i}a" + "x" * 198, f"{i}b" + "x" * 198
+        os.mkdir(a, dir_fd=fd)
+        os.mkdir(f"{a}/{b}", dir_fd=fd)
+        os.symlink(f"{a}/{b}", f"S{i}", dir_fd=fd)
+        deeper = os.open(f"{a}/{b}", os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        fd = deeper
+        written = written / f"S{i}"
+    os.symlink(str(target), "to", dir_fd=fd)
+    os.close(fd)
+    return written / "to"
+
+
+def test_a_path_past_the_limit_counts(team: Path, lead_home: Path) -> None:
+    """A path written short through links, whose full path is past
+    PATH_MAX, cannot be followed name by name, yet the kernel opens what it
+    leads to: here the lead's token, through a link to the folder that
+    holds it. It counts, for Read, Grep, Glob and Edit, with words of its
+    own."""
+    parent = lead_home / ".config" / "tigerharness"
+    via = _past_the_limit(team, parent)
+    assert (via / LEAD_GH / "token").read_text() == "github_pat_x\n"
+    calls = [
+        ("Read", {"file_path": str(via / LEAD_GH / "token")}),
+        ("Read", {"file_path": str(via / "other.md")}),
+        ("Edit", {"file_path": str(via / LEAD_GH / "token"),
+                  "old_string": "a", "new_string": "b"}),
+        ("Grep", {"pattern": "x", "path": str(via)}),
+        ("Glob", {"pattern": "**/*", "path": str(via)}),
+    ]
+    for tool, given in calls:
+        got = hl.decide({"tool_name": tool, "cwd": str(team),
+                         "tool_input": given}, team_root=team, home=lead_home)
+        assert got and got["hookSpecificOutput"] == {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": hl._UNFOLLOWED_REASON}, tool
+
+
+def test_the_token_check_follows_links_within_bounds(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Planted links must not run every file call out of time: the check
+    follows them with the guard's bounded :func:`hl._resolved`, never
+    ``Path.resolve()``, which follows any number of them."""
+    def resolve(self: Path, strict: bool = False) -> Path:
+        raise AssertionError(f"Path.resolve() of {self}")
+    monkeypatch.setattr(Path, "resolve", resolve)
+    token = f"~/.config/tigerharness/{LEAD_GH}/token"
+    for tool, key in (("Read", "file_path"), ("Grep", "path"),
+                      ("Glob", "path"), ("Edit", "file_path")):
+        assert _denied({"tool_name": tool, "cwd": str(team),
+                        "tool_input": {key: token}}, team, lead_home)
+        assert not _denied({"tool_name": tool, "cwd": str(team),
+                            "tool_input": {key: "notes.md"}}, team, lead_home)
+    # A tool that names no path is not looked at.
+    assert hl.decide({"tool_name": "WebFetch", "cwd": str(team),
+                      "tool_input": {"url": "https://example.com/"}},
+                     team_root=team, home=lead_home) is None
+    asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
+        "file_path": "/etc/x.conf"}},
+        team_root=team, home=lead_home)
+    assert asked is not None and asked["hookSpecificOutput"][
+        "permissionDecision"] == "ask"
+
+
+def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
+    token = f"~/.config/tigerharness/{LEAD_GH}/token"
+    assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
+                    "tool_input": {"notebook_path": "n.ipynb",
+                                   "file_path": token}}, team, lead_home)
+    assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
+                    "tool_input": {"file_path": "n.ipynb",
+                                   "notebook_path": token}}, team, lead_home)
+    assert not _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"pattern": "github_pat_"}},
+                       team, lead_home)
+    # A Grep with no path searches the folder it runs in: the home's.
+    assert _denied({"tool_name": "Grep", "cwd": str(lead_home),
+                    "tool_input": {"pattern": "github_pat_"}},
+                   team, lead_home)
+    assert not _denied({"tool_name": "Glob", "cwd": str(lead_home),
+                        "tool_input": {"pattern": "**/token"}},
+                       team, lead_home)
+
+
+def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
+    """Its rule for the reading tools holds only where Claude Code runs it
+    before them: in a new team's entry, and in every drive's."""
+    assert set(init_mod.READ_TOOLS) == hl.READ_TOOLS
+    assert {"Bash", *init_mod.MORE_SHELL_TOOLS} == hl.SHELL_TOOLS
+    assert set(init_mod.GUARDED_TOOLS) == hl.EDIT_TOOLS | {"Bash"}
+    for matcher in (HARD_LIMITS_HOOK_ENTRY["matcher"], json.loads(
+            guard_check.drive_settings())["hooks"]["PreToolUse"][0][
+                "matcher"]):
+        assert set(matcher.split("|")) == (
+            hl.EDIT_TOOLS | hl.READ_TOOLS | hl.SHELL_TOOLS)
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("git push --force origin x", True),
+    ("tail -f log", False),
+])
+def test_a_monitor_command_is_read_as_a_bash_line(
+        command: str, denied: bool, team: Path, lead_home: Path) -> None:
+    """Monitor runs its command in the same shell as Bash."""
+    d = hl.decide({"tool_name": "Monitor", "cwd": str(team),
+                   "tool_input": {"command": command,
+                                  "description": "x"}},
+                  team_root=team, home=lead_home)
+    assert (d is not None
+            and d["hookSpecificOutput"]["permissionDecision"] == "deny"
+            ) is denied
+
+
 def test_main_emits_decision(team: Path) -> None:
     out = io.StringIO()
     event = {"tool_name": "Bash", "tool_input": {"command": "sudo ls"}}
@@ -1389,6 +1927,8 @@ def test_refresh_switches_the_first_guard_command_and_notes_its_matcher(
             "matcher leaves out Edit, Write, MultiEdit, NotebookEdit), which a "
             "refresh does not replace, and no drive starts") in out
     assert json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2) in out
+    # That entry says it all: no note on Monitor, Read, Grep and Glob too.
+    assert "was changed by hand, so it was left as it is" not in out
     entry = json.loads((team / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"]
     assert entry == [{"matcher": "Bash", "hooks": [
@@ -1453,6 +1993,303 @@ def test_refresh_does_not_switch_what_it_cannot_read(
     assert "sessions here do not run the hard-limits guard, and no drive " \
         "starts" in out
     assert init_mod.migrate_hook_commands(team).migrated == []
+
+
+def _guard_settings(team: Path, matcher: str, command: str) -> Path:
+    settings = team / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": matcher, "hooks": [{"type": "command",
+                                        "command": command}]}]},
+        "env": {"KEEP": "1"}}))
+    return settings
+
+
+def test_the_shipped_guard_matcher_is_widened_to_the_read_tools(
+    tmp_path: Path,
+) -> None:
+    """A team's own sessions, not only its drives, run the guard before
+    Read, Grep and Glob: the lead's token (ADR 0015, rule 4)."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    assert init_mod.widen_guard_matcher(team) == "widened"
+    assert json.loads(settings.read_text()) == {
+        "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
+        "env": {"KEEP": "1"}}
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert init_mod._widen_note("widened") == ""
+
+
+@pytest.mark.parametrize("matcher, command, said", [
+    # A matcher made by hand: the refresh says what it leaves out.
+    ("Bash", init_mod.HARD_LIMITS_COMMAND,
+     init_mod.BY_HAND + "Monitor|Read|Grep|Glob"),
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read",
+     init_mod.HARD_LIMITS_COMMAND, init_mod.BY_HAND + "Grep|Glob"),
+    # A command made by hand is not the shipped guard.
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit",
+     init_mod.HARD_LIMITS_COMMAND + " -v", "none"),
+])
+def test_a_guard_entry_made_by_hand_is_not_widened(
+    tmp_path: Path, matcher: str, command: str, said: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, command)
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == said
+    assert settings.read_text() == before
+
+
+def test_an_entry_that_holds_another_hook_is_not_widened(
+    tmp_path: Path,
+) -> None:
+    """That hook would run before Monitor, Read, Grep and Glob too: the
+    refresh says so instead."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "mine.sh"})
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    said = init_mod.widen_guard_matcher(team)
+    assert said == init_mod.BY_HAND + "Monitor|Read|Grep|Glob"
+    assert settings.read_text() == before
+    assert init_mod._widen_note(said) == (
+        "note: the hard-limits guard's entries in .claude/settings.json were "
+        "changed by hand, so they were left as they are: sessions started "
+        "here do not run the guard before Monitor, Read, Grep and Glob, "
+        "which keeps them off the lead's GitHub token. Add this entry to "
+        "PreToolUse, beside them:\n" + json.dumps({
+            "matcher": "Monitor|Read|Grep|Glob",
+            "hooks": [{"type": "command",
+                       "command": init_mod.HARD_LIMITS_COMMAND}]}, indent=2))
+    assert init_mod._widen_note(init_mod.BY_HAND + "Grep").startswith(
+        "note: the hard-limits guard's entries in .claude/settings.json were "
+        "changed by hand, so they were left as they are: sessions started "
+        "here do not run the guard before Grep, which keeps them off the "
+        "lead's GitHub token. Add this entry to PreToolUse, beside them:\n"
+        '{\n  "matcher": "Grep",\n')
+    # When the refresh gives the whole shipped entry to put in, that says
+    # it all.
+    assert init_mod._widen_note(said, "note: ... Replace it with: ...") == ""
+    # Following the note with an entry of the guard's own: covered.
+    data["hooks"]["PreToolUse"].append({
+        "matcher": "Monitor|Read|Grep|Glob",
+        "hooks": [{"type": "command",
+                   "command": init_mod.HARD_LIMITS_COMMAND}]})
+    settings.write_text(json.dumps(data))
+    assert init_mod.widen_guard_matcher(team) == "none"
+
+
+@pytest.mark.parametrize("matcher", [
+    "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
+    "(?:Bash|Edit|Write|MultiEdit|NotebookEdit|Read)",
+    "^Bash|Edit|Write|MultiEdit|NotebookEdit|Read$", "Bash,Edit,Write,"
+    "MultiEdit,NotebookEdit", "Bash|Edit|Write|MultiEdit|NotebookEdit|Grep"])
+def test_following_the_note_keeps_the_drives(
+    tmp_path: Path, matcher: str,
+) -> None:
+    """The entry the note gives goes beside one made by hand, a pattern
+    too: appending to that matcher could make one no drive reads."""
+    from tigerharness.guard_check import entry_problem
+
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, init_mod.HARD_LIMITS_COMMAND)
+    assert entry_problem(team) is None
+    said = init_mod.widen_guard_matcher(team)
+    assert said.startswith(init_mod.BY_HAND)
+    note = init_mod._widen_note(said)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"].append(
+        json.loads(note[note.index("\n{") + 1:]))
+    settings.write_text(json.dumps(data))
+    assert entry_problem(team) is None
+    assert init_mod.widen_guard_matcher(team) == "none"
+
+
+@pytest.mark.parametrize("first, second", [
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit|Read", "Monitor|Grep"),
+    ("Monitor|Grep", "Bash|Edit|Write|MultiEdit|NotebookEdit|Read")])
+def test_what_the_guards_entries_cover_together_counts(
+    tmp_path: Path, first: str, second: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, first, init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"].append(
+        {"matcher": second, "hooks": [
+            {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]})
+    settings.write_text(json.dumps(data))
+    assert init_mod.widen_guard_matcher(team) == init_mod.BY_HAND + "Glob"
+
+
+@pytest.mark.parametrize("where, key, value", [
+    ("hook", "async", True), ("hook", "timeout", 5), ("hook", "type", "http"),
+    ("entry", "if", "x")])
+def test_a_guard_hook_that_may_not_block_covers_nothing(
+    tmp_path: Path, where: str, key: str, value: object,
+) -> None:
+    """Guard_check reads more keys than init writes as able to keep the
+    guard from blocking: such an entry covers no tool."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "mine.sh"})
+    other = {"matcher": "Monitor|Read|Grep|Glob", "hooks": [
+        {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]}
+    (other["hooks"][0] if where == "hook" else other)[key] = value
+    data["hooks"]["PreToolUse"].append(other)
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == (
+        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert settings.read_text() == before
+    # Nor is one widened, from an old matcher.
+    del data["hooks"]["PreToolUse"][0]
+    other["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit"
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == (
+        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert settings.read_text() == before
+
+
+@pytest.mark.parametrize("matcher", [
+    "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read|Grep|Glob",
+    "*", "", "Glob|Grep|Read|Monitor|NotebookEdit|MultiEdit|Write|Edit|Bash",
+    # As Claude Code reads a matcher: a pattern, commas, blanks, none.
+    ".*", "^.*$", "Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,Read,Grep,Glob",
+    "Bash | Edit | Write | MultiEdit | NotebookEdit | Monitor | Read | Grep "
+    "| Glob", "^(Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read|Grep|"
+    "Glob)$", None])
+def test_an_entry_that_covers_every_tool_needs_nothing(
+    tmp_path: Path, matcher: str | None,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "", init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    if matcher is None:
+        del data["hooks"]["PreToolUse"][0]["matcher"]
+    else:
+        data["hooks"]["PreToolUse"][0]["matcher"] = matcher
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert settings.read_text() == before
+
+
+def test_a_matcher_this_branch_wrote_before_is_widened(
+    tmp_path: Path,
+) -> None:
+    """One init wrote with Read, Grep and Glob, before Monitor."""
+    team = tmp_path / "t"
+    settings = _guard_settings(
+        team, "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob",
+        init_mod.HARD_LIMITS_COMMAND)
+    assert init_mod.widen_guard_matcher(team) == "widened"
+    assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
+        HARD_LIMITS_HOOK_ENTRY]
+
+
+def test_widening_leaves_what_it_cannot_read(tmp_path: Path) -> None:
+    team = tmp_path / "t"
+    (team / ".claude").mkdir(parents=True)
+    settings = team / ".claude" / "settings.json"
+    assert init_mod.widen_guard_matcher(team) == "none"  # no file
+    for body in (b"\xff\xfe", b"not json"):
+        settings.write_bytes(body)
+        assert init_mod.widen_guard_matcher(team) == "none"
+        assert settings.read_bytes() == body
+    real = _guard_settings(tmp_path / "real",
+                           "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                           init_mod.HARD_LIMITS_COMMAND)
+    before = real.read_text()
+    settings.unlink()
+    settings.symlink_to(real)
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert real.read_text() == before
+
+
+@pytest.mark.parametrize("error, said", [
+    (init_mod._ChangedUnderUs(), "it changed while being rewritten"),
+    (PermissionError(13, "denied"), "PermissionError: [Errno 13] denied"),
+])
+def test_widening_says_why_it_could_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception,
+    said: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    before = settings.read_text()
+
+    def replace(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    why = init_mod.widen_guard_matcher(team)
+    assert why == said and settings.read_text() == before
+    assert init_mod._widen_note(why) == (
+        f"note: .claude/settings.json could not be rewritten ({said}), so "
+        f"sessions started here do not yet run the hard-limits guard before "
+        f"Monitor, Read, Grep and Glob, which keeps them off the lead's "
+        f"GitHub token. "
+        f"Run --refresh again.")
+
+
+def test_refresh_widens_the_shipped_guard_matcher(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    out = _refresh(tmp_path, capsys)
+    assert ("Widened the hard-limits guard's matcher in .claude/settings.json "
+            "to Monitor, Read, Grep and Glob") in out
+    assert "Nothing to do" not in out and "note:" not in out
+    assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
+        HARD_LIMITS_HOOK_ENTRY]
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" in out and "Widened" not in out
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+
+    def replace(*args, **kwargs):
+        raise PermissionError(13, "denied")
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    out = _refresh(tmp_path, capsys)
+    assert ("note: .claude/settings.json could not be rewritten "
+            "(PermissionError: [Errno 13] denied), so sessions started here "
+            "do not yet run the hard-limits guard before Monitor, Read") in out
+    assert "Widened" not in out
+
+
+def test_refresh_names_what_a_hand_made_entry_leaves_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A matcher made by hand that drives still read: the refresh names
+    what it leaves out, and the entry to add."""
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    before = settings.read_text()
+    out = _refresh(tmp_path, capsys)
+    assert ("sessions started here do not run the guard before Grep and "
+            "Glob") in out
+    assert '"matcher": "Grep|Glob"' in out
+    assert settings.read_text() == before
 
 
 def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
@@ -4885,7 +5722,7 @@ def test_a_zone_root_planted_as_a_self_link_still_asks(hooked) -> None:
                                        "content": "x"}).decision() == "allow"
 
 
-def test_a_written_path_through_a_chain_asks(tmp_path: Path) -> None:
+def test_a_written_path_through_a_chain_is_denied(tmp_path: Path) -> None:
     """On 3.11 and 3.12 the written path's own resolve raised: silence.
     Linux follows 40 links at most, so such a write fails anyway; it still
     counts as outside. (Through a loop, 3.13 leaves the path half-resolved
@@ -4898,8 +5735,15 @@ def test_a_written_path_through_a_chain_asks(tmp_path: Path) -> None:
         (links / f"l{i}").symlink_to(links / f"l{i + 1}" if i < 1999 else "/etc")
     event = {"tool_name": "Write", "cwd": str(team),
              "tool_input": {"file_path": str(links / "l0" / "x.conf")}}
+    assert hl.path_outside_zones(
+        str(links / "l0" / "x.conf"), cwd=team, team_root=team,
+        home=tmp_path / "home") is not None
+    # The token check runs first: a path whose links it cannot follow may
+    # lead to the lead's token, so the call is denied, in words of its own.
     got = hl.decide(event, team_root=team, home=tmp_path / "home")
-    assert got and got["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert got and got["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert got["hookSpecificOutput"]["permissionDecisionReason"] == (
+        hl._UNFOLLOWED_REASON)
 
 
 def test_what_of_repos_yaml_cannot_be_read_adds_nothing(team: Path) -> None:

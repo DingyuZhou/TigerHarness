@@ -76,9 +76,11 @@ flow among them, so the review happens in a session the Operator opens:
 the note says so.
 
 What it does not see: a tool Claude Code offers later in a session than
-its start, and what a drive's shell can start itself (a ``claude`` of its
-own, without any of this). It reads what the drive would be offered; the
-drive box is what keeps a drive in.
+its start, an input of a reviewed tool that its review missed or that a
+later Claude Code adds under the same name (the review missed Monitor's
+``ws``, which the web check refuses), and what a drive's shell can start
+itself (a ``claude`` of its own, without any of this). It reads what the
+drive would be offered; the drive box is what keeps a drive in.
 """
 
 from __future__ import annotations

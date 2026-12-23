@@ -122,7 +122,9 @@ from .init import (
     GUARDED_TOOLS,
     HARD_LIMITS_COMMAND,
     HARD_LIMITS_HOOK,
+    MORE_SHELL_TOOLS,
     OLD_HOOK_COMMANDS,
+    READ_TOOLS,
     STOP_CHECK_HOOK,
     _CURRENT_HARD_LIMITS_HASH,
     _PRIOR_HARD_LIMITS_HASHES,
@@ -330,7 +332,7 @@ DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
 #: not the default.
 DRIVE_TOOLS = {
     "Bash": "the shell; the hard-limits guard sees every call",
-    "Read": "reads a file",
+    "Read": "reads a file; the guard sees every call",
     "Edit": "edits a file; the guard sees every call",
     "Write": "writes a file; the guard sees every call",
     "NotebookEdit": "edits a notebook file; the guard sees every call",
@@ -339,7 +341,9 @@ DRIVE_TOOLS = {
     "ToolSearch": "loads the description of another tool of this list",
     "EnterWorktree": "moves this session into a git worktree here",
     "ExitWorktree": "moves this session out of that worktree",
-    "Monitor": "watches a background command of this session",
+    "Monitor": "runs a shell command and reads its output as it comes; "
+               "the guard reads the command as Bash's, and the web check "
+               "refuses a Monitor that opens a WebSocket (ws) instead",
     "TaskStop": "stops a background command or helper of this session",
     "McpTaskCheck": "reads how a task of an MCP server is going (a drive "
                     "starts none: --strict-mcp-config)",
@@ -452,7 +456,9 @@ def entry_problem(team_dir: Path) -> Problem | None:
 def drive_settings() -> str:
     """The ``--settings`` JSON every drive gets (:func:`guarded_argv`):
     the installed package's ``hard_limits.py`` as a ``PreToolUse`` hook on
-    every guarded tool, run by this interpreter with ``-I``,
+    every guarded tool, Monitor (whose command it reads as Bash's) and
+    the tools that read by path (for the lead's token), run by this
+    interpreter with ``-I``,
     ``disableAllHooks`` false, and an ``env`` that empties what can run
     code before a hook (:data:`EMPTIED_ENV`) and what can send the drive's
     traffic elsewhere (:data:`ROUTE_ENV`), whoever set it: a team file
@@ -474,7 +480,8 @@ def drive_settings() -> str:
 
     And a check before every tool call (:mod:`tigerharness.web_check`,
     matcher ``*``) keeps the web tools to the drive's web reader and the
-    web reader to the web tools, and the same file after each web tool
+    web reader to the web tools, refuses all of them a Monitor that opens a
+    WebSocket, and the same file after each web tool
     call, and at the session's end, deletes the copies Claude Code kept of
     what it fetched, cuts an answer too long to show, and gives every other
     helper the web rule as it starts; Claude
@@ -495,7 +502,8 @@ def drive_settings() -> str:
         "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
         "hooks": {"PreToolUse": [
-            {"matcher": "|".join(GUARDED_TOOLS),
+            {"matcher": "|".join(GUARDED_TOOLS + MORE_SHELL_TOOLS
+                                 + READ_TOOLS),
              "hooks": [{"type": "command", "command": command}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",
@@ -675,20 +683,22 @@ def _shipped_commands() -> frozenset[str]:
                         if new == HARD_LIMITS_COMMAND)})
 
 
-def _left_out(matcher: object) -> list[str]:
-    """The guarded tools *matcher* leaves out (none: it covers them all)."""
+def _left_out(matcher: object,
+              tools: tuple[str, ...] = GUARDED_TOOLS) -> list[str]:
+    """The *tools* (by default the guarded ones) *matcher* leaves out
+    (none: it covers them all)."""
     if matcher is None or matcher in ("", "*"):
         return []
     if not isinstance(matcher, str):
-        return list(GUARDED_TOOLS)
+        return list(tools)
     if _PLAIN_MATCHER.fullmatch(matcher):
         names = {name.strip() for name in re.split(r"[|,]", matcher)}
-        return [tool for tool in GUARDED_TOOLS if tool not in names]
+        return [tool for tool in tools if tool not in names]
     if _EVERY_NAME.fullmatch(matcher):
         return []
     if shape := _NAMES_PATTERN.fullmatch(matcher):
-        return [tool for tool in GUARDED_TOOLS if not _finds(shape, tool)]
-    return list(GUARDED_TOOLS)
+        return [tool for tool in tools if not _finds(shape, tool)]
+    return list(tools)
 
 
 def _finds(shape: re.Match, tool: str) -> bool:

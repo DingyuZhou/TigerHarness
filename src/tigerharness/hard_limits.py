@@ -70,6 +70,24 @@ Decisions:
   line nested too deep to read is refused, and so is one that leaves a
   quote open while it may hold git or ``sudo`` (bash still runs the lines
   before it).
+- ``deny`` for the lead's GitHub token (ADR 0015, rule 4), which only
+  ``tigerharness helpers`` reads: a Bash or Monitor command line with
+  ``lead-gh`` in it, in any case, also with blanks or line ends, quotes
+  (``$'...'`` too), backslashes or backticks between its letters, and a
+  Read, Grep, Glob or file edit whose
+  path (``file_path``, ``notebook_path``, ``path``) is
+  ``~/.config/tigerharness/lead-gh`` or inside it, in any case and
+  Unicode form, in every reading a tool may make of it: as written and
+  trimmed, ``~user`` as a name and as that user's home, ``..`` taken out
+  before links are followed (as the tools do) and after (as the file
+  system does), and as a Mac opens it (``/System/Volumes/Data``,
+  ``/.nofollow`` or ``/.resolve/1`` in front; a path in ``/.vol`` counts);
+  for Grep, which reads
+  what it finds, a folder that holds it too (with no path, the folder it
+  runs in). It keeps a session from reading the token by accident or by
+  its name; a command on a folder above it (``grep -r``, ``cp -r`` or
+  ``tar`` of ``~/.config``), or one that builds the name (a ``$``, a
+  wildcard, braces, a backtick command, a script), gets past it.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -270,6 +288,7 @@ GitHub, an approval before a release publishes).
 """
 from __future__ import annotations
 
+import errno
 import functools
 import itertools
 import json
@@ -283,12 +302,26 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
 log = logging.getLogger("tigerharness.hard_limits")
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+#: The tools that read by path, which the guard looks at only for
+#: :data:`LEAD_GH`.
+READ_TOOLS = {"Read", "Grep", "Glob"}
+#: The tools whose ``command`` runs in a shell: the guard reads each as a
+#: Bash line.
+SHELL_TOOLS = {"Bash", "Monitor"}
+#: The folder of the lead's GitHub token, in the home folder.
+LEAD_GH = Path(".config", "tigerharness", "lead-gh")
+_LEAD_GH_REASON = (
+    "Hard limit: ~/.config/tigerharness/lead-gh holds the lead's GitHub "
+    "token, which only `tigerharness helpers` reads (ADR 0015, rule 4). A "
+    "session does not read it, change it or name it on a command line; "
+    "the Operator does that in a terminal.")
 _PROTECTED_BRANCHES = {"main", "master"}
 
 # ------------------------------------------------------------ shell lexing
@@ -3985,15 +4018,26 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or team_root)
-    if tool == "Bash":
-        found = git_decision(str(tool_input.get("command", "")), cwd,
-                             team_root)
+    if tool in SHELL_TOOLS:
+        command = str(tool_input.get("command", ""))
+        if _names_lead_gh(command):
+            return _decision("deny", _LEAD_GH_REASON)
+        found = git_decision(command, cwd, team_root)
         if found and found[0] == "deny":
             return _decision("deny", f"Hard limit: {found[1]}.")
         if found:
             return _decision("ask", f"{found[1]}: it needs the Operator's "
                                     f"OK for this session.")
         return None
+    if tool in EDIT_TOOLS | READ_TOOLS:
+        for where in [*(tool_input[key] for key in (
+                "file_path", "notebook_path", "path") if tool_input.get(key)),
+                # Grep with no path searches the folder it runs in.
+                *(["."] if tool == "Grep" and not tool_input.get("path")
+                  else [])]:
+            why = _at_lead_gh(str(where), cwd, home, tool == "Grep")
+            if why:
+                return _decision("deny", why)
     if tool in EDIT_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if not target:
@@ -4016,6 +4060,164 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
                 f"Operator's OK for this session.",
             )
     return None
+
+
+def _names_lead_gh(command: str) -> bool:
+    """Whether the command line *command* names :data:`LEAD_GH`, in any
+    case (a Mac's file system ignores it), also with blanks or line ends,
+    quotes (``$'...'`` too), backslashes or backticks between its letters:
+    ``lead''-gh``, ``lead\\-gh``, ``lea$'d-gh'``, ``lead-`` and ``gh``
+    with two backticks and a blank between them. A shell takes such
+    quoting out without changing the word (backticks around nothing, a
+    backslash before a line end), also where
+    it reads the text again, as many times as it is read (inside
+    backticks, ``eval``, ``bash -c``). So it refuses all that any
+    earlier version refused, and some lines that are harmless
+    (``lead - gh``). What builds the name otherwise (a ``$`` variable or
+    command, braces, a wildcard, a backtick command) gets past, as the
+    docs say."""
+    return _SPLIT_LEAD_GH.search(command.lower()) is not None
+
+
+#: A lone surrogate: a character with no UTF-8 form.
+_NO_UTF8 = re.compile("[\ud800-\udfff]")
+
+#: What JavaScript's ``trim()`` takes off both ends of a string, as
+#: Claude Code's tools take it off a path (Python's ``strip()`` leaves
+#: U+FEFF).
+_JS_SPACE = ("\t\n\v\f\r \u00a0\u1680"
+             + "".join(map(chr, range(0x2000, 0x200B)))
+             + "\u2028\u2029\u202f\u205f\u3000\ufeff")
+
+#: Where a Mac keeps its data volume, whose folders it also shows at the
+#: top through firmlinks, which no link reveals: ``/Users`` is
+#: ``/System/Volumes/Data/Users``. Its name folded.
+_DATA_VOLUME = "/system/volumes/data"
+
+#: What a Mac reads in front of a path as a way to open the rest:
+#: :data:`_DATA_VOLUME`, ``/.nofollow`` and ``/.resolve/<number>``, all
+#: there are, in one match.
+_MAC_FRONT = re.compile(
+    r"(?:(?:/system/volumes/data|/\.nofollow|/\.resolve/\d+)(?=/|\Z))+")
+
+#: Where a Mac names a file by its numbers (``/.vol/<device>/<inode>``):
+#: a path there may be any file.
+_BY_NUMBER = Path("/.vol")
+
+#: Why a path the guard cannot follow within its bounds
+#: (:func:`_resolved`) is refused: it may lead to :data:`LEAD_GH`.
+_UNFOLLOWED_REASON = (
+    f"Hard limit: the guard cannot follow this path within its bounds (a "
+    f"loop, more than {_MAX_LINKS} links or {_MAX_NAMES:,} names, a path "
+    f"past the system's length limit, a name it may not or cannot look "
+    f"at), so it may lead to ~/.config/tigerharness/lead-gh, which holds "
+    f"the lead's GitHub token (ADR 0015, rule 4): write the path plainer, "
+    f"or leave it alone.")
+
+#: A Mac's ``/.resolve/<number>`` in front of a path, where its kernel
+#: takes one: only at the start, in small letters, once. It opens the
+#: rest (macOS 15 for 0 and 1, and refuses other numbers), but will not
+#: look at ``/.resolve/<number>`` alone (EINVAL), so the guard's walk name
+#: by name stops there. Any number matches: following the rest reads at
+#: least what the kernel opens.
+_RESOLVE_FRONT = re.compile(r"/\.resolve/[0-9]+(?=/|\Z)")
+
+#: :data:`LEAD_GH`'s name with any run of what a shell may take out
+#: between its letters, for :func:`_names_lead_gh`. No letter of the name
+#: is in the run, so the search is linear.
+_SPLIT_LEAD_GH = re.compile(
+    r"[\s\"'\\`$]*".join(map(re.escape, LEAD_GH.name)))
+
+
+def _at_lead_gh(file_path: str, cwd: Path, home: Path,
+                holder: bool) -> str | None:
+    """Why a call on *file_path* is refused, or None: when it is
+    :data:`LEAD_GH` or inside it (with *holder*, also a folder that holds
+    it), in any reading a tool may make of it:
+    as written and trimmed as JavaScript trims (Claude Code's tools do);
+    with ``~`` and ``~/`` as *home*, and ``~user`` both as a plain name
+    (as the tools read it) and as that user's home; a relative path from
+    *cwd*; ``..`` taken out before links are followed (as the tools do)
+    and after (as the file system does). Names are compared in any case
+    and Unicode form (a Mac's file system ignores both). A character with
+    no UTF-8 form is read as U+FFFD, as Node, which the tools run on,
+    writes it. A path is also read without what a Mac reads in front of
+    it (:data:`_MAC_FRONT`), and the folder is also looked for in the
+    data volume, so that a Grep of ``/System`` holds it; a path in
+    ``/.vol``, as written or with its links followed, counts. Links are
+    followed within the guard's bounds (:func:`_resolved`), so planted
+    ones cannot run a call out of time; a reading they cannot be followed
+    in (a loop, more than :data:`_MAX_LINKS` of them, a full path past the
+    system's limit that the kernel still walks, more than
+    :data:`_MAX_NAMES` names, a name the guard may not look at) may lead
+    anywhere and counts, whatever it names, with words of its own
+    (:data:`_UNFOLLOWED_REASON`); behind a Mac's ``/.resolve/<number>``
+    (:data:`_RESOLVE_FRONT`), when the kernel will not look at it alone,
+    the rest is followed, as the kernel opens it. One holding a NUL, which
+    no tool opens,
+    counts when the path names the folder; the folder itself, when its
+    links cannot be followed, is judged as written."""
+    top = _top(_folded(_resolved(home / LEAD_GH) or home / LEAD_GH))
+    folders = (top, Path(_DATA_VOLUME + str(top)))
+    for text in dict.fromkeys((file_path, file_path.strip(_JS_SPACE))):
+        if text == "~" or text.startswith("~/"):
+            starts = [Path(str(home) + text[1:])]
+        else:
+            starts = [Path(text), _expand(text)]
+        for p in dict.fromkeys(starts):
+            path = _NO_UTF8.sub("\ufffd", str(p if p.is_absolute()
+                                              else cwd / p))
+            for each in (path, os.path.normpath(path)):
+                # What follows `/.vol/<device>/<inode>`, `..` too, is read
+                # from the file it names, which the text does not show.
+                if _inside(_top(_folded(Path(each))), _BY_NUMBER):
+                    return _LEAD_GH_REASON
+                found = _resolved(Path(each))
+                front = _RESOLVE_FRONT.match(each)
+                if found is None and front and _refused_alone(
+                        each[:front.end()]):
+                    found = _resolved(Path("/" + each[front.end():]))
+                if found is None:
+                    if "\x00" not in each:
+                        return _UNFOLLOWED_REASON
+                    if _names_lead_gh(file_path):
+                        return _LEAD_GH_REASON
+                    continue
+                seen = _top(_folded(found))
+                if _inside(seen, _BY_NUMBER):
+                    return _LEAD_GH_REASON
+                for folder in folders:
+                    if _inside(seen, folder) or (
+                            holder and _inside(folder, seen)):
+                        return _LEAD_GH_REASON
+    return None
+
+
+def _refused_alone(front: str) -> bool:
+    """Whether the kernel will not look at *front* alone (EINVAL), as a
+    Mac's will not at a ``/.resolve/<number>`` it takes in front of a
+    path. Where that is a plain name (Linux, or a folder made there), a
+    walk that failed past it is not read again without it."""
+    try:
+        os.lstat(front)
+    except OSError as e:
+        return e.errno == errno.EINVAL
+    return False
+
+
+def _top(path: Path) -> Path:
+    """*path*, which :func:`_folded` gave, without what a Mac reads in
+    front of it as a way to open the rest (:data:`_MAC_FRONT`): the name
+    it shows at the top."""
+    front = _MAC_FRONT.match(str(path))
+    return Path(str(path)[front.end():] or "/") if front else path
+
+
+def _folded(path: Path) -> Path:
+    """*path* as a Mac's file system compares names: in any case
+    (``ß`` as ``ss``) and Unicode form."""
+    return Path(unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", str(path)).casefold()))
 
 
 def _in_git_folder(file_path: str, cwd: Path) -> bool:

@@ -1552,8 +1552,16 @@ HARD_LIMITS_COMMAND = 'python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits
 #: The tools the guard must run before; ``drive-timer run`` refuses a drive
 #: when the guard's matcher leaves one out (:mod:`tigerharness.guard_check`).
 GUARDED_TOOLS = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit")
+#: The tools the guard also runs before, where it refuses only the lead's
+#: token (``hard_limits.READ_TOOLS``). A drive needs no matcher to name
+#: them: a team's entry from before them does not.
+READ_TOOLS = ("Read", "Grep", "Glob")
+#: The tools besides Bash whose ``command`` runs in a shell, which the
+#: guard reads as a Bash line (``hard_limits.SHELL_TOOLS``). A drive needs
+#: no matcher to name them either.
+MORE_SHELL_TOOLS = ("Monitor",)
 HARD_LIMITS_HOOK_ENTRY: dict = {
-    "matcher": "|".join(GUARDED_TOOLS),
+    "matcher": "|".join(GUARDED_TOOLS + MORE_SHELL_TOOLS + READ_TOOLS),
     "hooks": [{
         "type": "command",
         "command": HARD_LIMITS_COMMAND,
@@ -1605,9 +1613,56 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     # 2026-12-21 (7c22438): before planted files: a FIFO, /dev/zero, a link loop or a regex line in
     # configs/repos.yaml hung or silenced it.
     "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
+    # 2026-12-21 (ff00d46): fix: the guard keeps sessions away from the lead's token folder
+    "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c",
+    # 2026-12-21 (ddb1732): fix: the guard reads Monitor and quoted names; told files written over
+    "d56fa143e409c61fa623ebe3368b16b17d717fe70a8bf064cbdaf4d6c8a776d5",
+    # 2026-12-21 (7365ff0): fix: the guard reads split and any-case names; refresh notes a hand entry
+    "0739b6e2c792326683c7bb8481b50d00aeb9eaf4dacfd5981592786943089a06",
+    # 2026-12-21 (edf0362): fix: refresh reads the guard's matchers as Claude Code does
+    "ace1d805733ca9a02f03118ff1ee79ab20e19b81264208bf79da392a2a081cd1",
+    # 2026-12-21 (1e69c21): fix: refresh gives a guard-only entry to add; only blocking ones count
+    "302f4c2ffea07fe911512e361b7faa9578234ac30bdc117a758671f191b9bb8b",
+    # 2026-12-21 (a15b4ba): fix: the guard reads a line both ways; widening needs no extra keys
+    "29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253",
+    # 2026-12-21 (72e6cf2): fix: the guard takes a line end after a backslash out once
+    "7131634312b6d288bddc6d658a62511fc5f5c9546276dcb6259e2137764d5447",
+    # 2026-12-21 (9b6241b): fix: the guard reads a doubled backslash in backticks as one
+    "60536ba728684c829473d77d264366a07821dc066d72b654527a49043be09b0d",
+    # 2026-12-21 (7b519bb): fix: the guard keeps every reading an earlier version had
+    "29426b0b59c43ff6eb50911ee5984963f542d7ced56776414fa95854ec39a654",
+    # 2026-12-21 (4eef840): fix: the guard reads escaped backticks as a shell reading twice does
+    "94e122b9f6071e5b30da3ae204c38a561ee5afe8706d3aa6d1c70bbb55962b62",
+    # 2026-12-21 (cbb71b0): fix: the guard reads any shell-removable run in the name as nothing
+    "132ce26774766afa7519afb2147d47c2903c73095c35f287289f0c484194fa68",
+    # 2026-12-21 (cfd793f): fix: the guard reads $'' quoting in the name as nothing too
+    "4b20e0d5c0c74e15bf91ca598cf9035c310ac4248cb525543647b60acd4c63d2",
+    # 2026-12-21 (823b055): Merge upstream/develop into helper/step-3
+    "3d68c738d1a302fe4fc004d11f569b98e1864dc9246acd006b20297708f4f61f",
+    # 2026-12-21 (ad7bcde): fix: the token check reads a path no file can have, as the tools do
+    "03a22d0ab167ab0d46766b141c91f2e7ba70ccf44c89489a499055f06ba98807",
+    # 2026-12-21 (d0b841d): fix: the token check takes .. out before links too, and folds as APFS
+    "c380f87ae27141ad8aaa673180639be681698193b91f81f9e87619f0da7470e1",
+    # 2026-12-21 (54f086b): fix: the token check judges a path trimmed, and ~user as the tools do
+    "694f980c1520a43533f6a8b1e7ee4069790257ee8a537445b63d1205228fa0ed",
+    # 2026-12-21 (69ea7cb): fix: the token check reads a Mac's data volume path as the top one
+    "123b33d6b984771bcd0a580b50d9840f0206665c631f18bd2bb0f86d60793488",
+    # 2026-12-21 (a90cd43): fix: the token check looks for the folder in the data volume too
+    "0659577c40675614c2c828165a8b79adce05d9a79c325c13d574e5c8d8eadbc3",
+    # 2026-12-21 (061788b): mitsui: a path past the system's bounds is not half-resolved, and a
+    # journal that cannot be listed is an alarm
+    "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e",
+    # 2026-12-22 (9d7887f): fix: the token check reads /.vol behind a front and before links
+    "1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35",
+    # 2026-12-22 (47d4974): Merge helper/step-2 into helper/step-3
+    "e1fbeed55c0cce9937f58f5207fc513206e2bf02be6c6ac48d2c5f1db4b52027",
+    # 2026-12-22 (91f59cf): fix: the token check follows links within the guard's bounds
+    "bf479dd90c1dce7dd3b68022a3089f56997c2fe44dcded585895f05f8661a582",
+    # 2026-12-22 (92cfa59): fix: the token check follows a Mac's /.resolve front, and says why
+    "9aee720d7dcc047d1b76f45725cb92c33f48f0bc88baca3adabbe5392f13ce56",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e"
+_CURRENT_HARD_LIMITS_HASH = "a80e60395fdcdc6c319325725d9b0b1bb60b1e7868d993901209fae0eed693c1"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1915,6 +1970,101 @@ def migrate_hook_commands(team_dir: Path) -> HookMigration:
              ", ".join(result.migrated), path)
     result.status = "migrated"
     return result
+
+
+#: The guard's matchers as init wrote them before: without the tools
+#: that read by path, then with them but without Monitor.
+OLD_GUARD_MATCHERS = ("|".join(GUARDED_TOOLS),
+                      "|".join(GUARDED_TOOLS + READ_TOOLS))
+#: What :func:`widen_guard_matcher` answers, before the tools it names,
+#: when the guard's entries were changed by hand and leave some out.
+BY_HAND = "by hand: "
+
+
+def widen_guard_matcher(team_dir: Path) -> str:
+    """Widen the guard's ``PreToolUse`` entry in ``.claude/settings.json``
+    whose matcher is one init wrote before (:data:`OLD_GUARD_MATCHERS`),
+    whose command is the shipped one, of a ``command`` hook, and which
+    holds no other hook and no key init does not write, to the current
+    matcher, so that the team's own sessions, not only its
+    drives, run the guard before Monitor, Read, Grep and Glob (the lead's
+    token). A matcher or entry made by hand is left alone. Returns
+    ``"widened"``, :data:`BY_HAND` and the tools (``|`` between them) that
+    every entry of the shipped guard, all changed by hand, leaves out,
+    read as Claude Code reads a matcher (an entry or hook with more keys
+    than init writes, ``async`` say, may not block, and covers nothing),
+    ``"none"`` (nothing to widen, or a file the other steps of a refresh
+    already say they cannot read) or why the file could not be
+    written."""
+    from .guard_check import _ENTRY_KEYS, _HOOK_KEYS, _left_out
+
+    path = team_dir / ".claude" / "settings.json"
+    if path.is_symlink():
+        return "none"
+    try:
+        before = path.read_text(encoding="utf-8")
+        data = json.loads(before)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return "none"
+    found = guard = False
+    extra = MORE_SHELL_TOOLS + READ_TOOLS
+    left = list(extra)
+    for entry, hook in hook_objects(data, "PreToolUse"):
+        if hook.get("command") != HARD_LIMITS_COMMAND:
+            continue
+        guard = True
+        if not (set(entry) <= _ENTRY_KEYS and set(hook) <= _HOOK_KEYS
+                and hook.get("type") == "command"):
+            continue
+        # Only an entry of the guard alone: another hook in it would run
+        # before Monitor, Read, Grep and Glob too.
+        if (entry.get("matcher") in OLD_GUARD_MATCHERS
+                and len(entry.get("hooks") or ()) == 1):
+            entry["matcher"] = HARD_LIMITS_HOOK_ENTRY["matcher"]
+            found = True
+        # What no entry of the guard covers, together.
+        left = [tool for tool in left
+                if tool in _left_out(entry.get("matcher"), extra)]
+    if not found:
+        return BY_HAND + "|".join(left) if guard and left else "none"
+    try:
+        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
+                      + "\n", expected=before)
+    except _ChangedUnderUs:
+        return "it changed while being rewritten"
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    log.info("widened the guard's matcher to %s in %s",
+             HARD_LIMITS_HOOK_ENTRY["matcher"], path)
+    return "widened"
+
+
+def _widen_note(widened: str, entry_note: str = "") -> str:
+    """The ``--refresh`` note when :func:`widen_guard_matcher` left the
+    guard's entries as they were and they leave tools out (an entry to
+    add beside them, for those tools: appending to a matcher made by
+    hand, a pattern, say, could make one the drives cannot read), or
+    could not write the file; "" otherwise. Not the first when the
+    refresh's *entry_note* already gives the whole shipped entry."""
+    if widened in ("widened", "none"):
+        return ""
+    if widened.startswith(BY_HAND):
+        if entry_note:
+            return ""
+        tools = widened[len(BY_HAND):].split("|")
+        return (f"note: the hard-limits guard's entries in "
+                f".claude/settings.json were changed by hand, so they were "
+                f"left as they are: sessions started here do not run the "
+                f"guard before {_and_names(tools)}, which keeps them off the "
+                f"lead's GitHub token. Add this entry to PreToolUse, beside "
+                f"them:\n" + json.dumps(
+                    {**HARD_LIMITS_HOOK_ENTRY, "matcher": "|".join(tools)},
+                    indent=2))
+    return (f"note: .claude/settings.json could not be rewritten "
+            f"({widened}), so sessions started here do not yet run the "
+            f"hard-limits guard before Monitor, Read, Grep and Glob, "
+            f"which keeps "
+            f"them off the lead's GitHub token. Run --refresh again.")
 
 
 def _hook_script(command: str) -> str:
@@ -3869,6 +4019,7 @@ def main(argv: list[str] | None = None) -> int:
         link = ensure_agents_skills_link(team_dir)
         # The old commands first, so the merges below see the new ones.
         migration = migrate_hook_commands(team_dir)
+        widened = widen_guard_matcher(team_dir)
         guard = install_hard_limits_hook(team_dir)
         guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
         guard_settings = add_hard_limits_to_settings(team_dir)
@@ -3878,9 +4029,11 @@ def main(argv: list[str] | None = None) -> int:
         check = install_stop_check_hook(team_dir)
         check_path = _format_path(team_dir / STOP_CHECK_HOOK, search_root)
         check_settings = add_stop_check_to_settings(team_dir)
+        guard_note = _hard_limits_settings_note(team_dir, guard_settings)
         settings_note = "\n".join(note for note in (
-            _hard_limits_settings_note(team_dir, guard_settings),
+            guard_note,
             *_migration_notes(migration),
+            _widen_note(widened, guard_note),
             _settings_note(watch_settings, "start the board watch",
                            "SessionStart", BOARD_WATCH_HOOK_ENTRY),
             _settings_note(check_settings, "hear when the Operator asks to "
@@ -3909,6 +4062,7 @@ def main(argv: list[str] | None = None) -> int:
                 and watch_settings != "added"
                 and check_settings != "added" and timer_quiet
                 and guard_settings != "added" and not migration.migrated
+                and widened != "widened"
                 and env_mode.status != "tightened"):
             where = _format_path(team_dir, search_root)
             if settings_note:
@@ -3961,6 +4115,12 @@ def main(argv: list[str] | None = None) -> int:
                   f".claude/settings.json to `python3 -I`: a file planted "
                   f"next to a hook can no longer run in place of a module "
                   f"it imports.")
+        if widened == "widened":
+            print("Widened the hard-limits guard's matcher in "
+                  ".claude/settings.json to Monitor, Read, Grep and Glob: "
+                  "sessions "
+                  "started here from now on run it before those too, which "
+                  "keeps them off the lead's GitHub token.")
         if sync.created:
             print(f"Installed {len(sync.created)} new skill(s):")
             for p in sync.created:

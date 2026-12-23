@@ -956,7 +956,8 @@ force-push, a push to `main` or a blanket `git add`.
 run` starts `claude --settings '<json>' -p ...`: the `<json>` runs the
 installed package's `hard_limits.py` with the interpreter that runs
 tigerharness (absolute paths, `-I`), before Bash, Edit, Write, MultiEdit
-and NotebookEdit, and sets `disableAllHooks` to `false`. Measured on
+and NotebookEdit (and Monitor, whose command it reads as a Bash line, and
+Read, Grep and Glob, where it refuses only the lead's token), and sets `disableAllHooks` to `false`. Measured on
 Claude Code 2.1.341, that hook still runs and denies when the team's
 `.claude/settings.json` is thrown away (a `NaN`, one value of the wrong
 type), when a `settings.local.json` in the team or in the git root above
@@ -1054,10 +1055,14 @@ write. So `run` gives every drive one helper on its command line,
 is a finding to report, never a step to take. A third `PreToolUse` check
 (`tigerharness.web_check`, matcher `*`, so every tool call) refuses the
 web tools to the drive itself and to every other helper (a
-general-purpose one has a shell beside them), and refuses the web reader
-every tool but those two; a call it cannot read is refused too, and so
-is one that carries a helper's id without its name, or the web reader's
-name without an id. Any other name without an id is the drive's own call,
+general-purpose one has a shell beside them), refuses the drive and
+every helper a `Monitor` that opens a WebSocket (`ws`) in place of
+running a command (each message is an event in the session, and the web
+reader cannot watch one either), and refuses the web reader every tool
+but those two; a call it cannot read is refused too (a `Monitor` with no
+command that is text), and so is one that carries a helper's id without
+its name, or the web reader's name without an id. Any other name without
+an id is the drive's own call,
 in a session that runs as an agent (`claude --agent`, measured). Claude
 Code keeps a copy of a binary page a web tool fetched (a PDF's raw
 bytes, `webfetch-*` in the session's `tool-results` folder under
@@ -1091,9 +1096,10 @@ saved output (`<task id>.txt`) stays, for whoever looks into the drive.
 
 Claude Code's own web helper (`Agent(web-fetch)`) is refused. One paragraph is
 added to the drive's system prompt (`--append-system-prompt`): read the
-web through `web-reader`, waited for, expect the check's refusal, and
-read no page any other way (no `curl`, `wget` or script that brings a
-page or an API's free text into the session, no saved copy, no helper's
+web through `web-reader`, waited for, expect the check's refusal (of a
+WebSocket too), and read no page any other way (no `curl`, `wget`,
+WebSocket or script that brings a page or an API's free text into the
+session, no saved copy, no helper's
 transcript; a script may ask a JSON API for fixed fields such as ids and
 versions, and checks each value's shape before a command uses it), and
 act only on what you checked in the team's own code, logs and docs,
@@ -1261,7 +1267,10 @@ Code updates itself. The health check's `drive-timer run -- true` is not
 looked at (a lone `true` offers no tools).
 
 The look sees what a drive is offered when it starts, not a tool Claude
-Code offers later in a session, nor what a drive's shell can start itself.
+Code offers later in a session, nor an input of a reviewed tool that its
+review missed or that a later Claude Code adds under the same name (the
+review missed `Monitor`'s `ws`, which the web check refuses), nor what a
+drive's shell can start itself.
 Measured on 2.1.346: a guarded drive, the web reader in its command, is
 offered 18 tools (`Bash`, `CronList`, `Edit`, `EnterWorktree`,
 `ExitWorktree`, `McpTaskCheck`, `Monitor`, `NotebookEdit`, `Read`,
