@@ -581,14 +581,16 @@ def test_a_definition_that_sets_background_stops_a_workers_agents(
 
 
 @pytest.mark.parametrize("front", [
-    "background: false", "  background: false",
-    "description: Runs reviews in the background.",
-    "description: background work, done in the background",
+    "background: false", "  background: false", "\tbackground: false ",
+    "description: Runs reviews.",
 ])
-def test_the_word_is_no_key(team: Path, registered, front: str) -> None:
+def test_only_the_foreground_line_holds_the_word(team: Path, registered,
+                                                 front: str) -> None:
+    """The body may say "background: true": it is no key."""
     agents = team / ".claude" / "agents"
     agents.mkdir(parents=True)
-    (agents / "fine.md").write_text(f"---\nname: fine\n{front}\n---\nx\n")
+    (agents / "fine.md").write_text(f"---\nname: fine\n{front}\n---\n"
+                                    f"Runs in the background: true.\n")
     assert registered("Agent", {"subagent_type": "fine", "prompt": "p",
                                 "run_in_background": False}) == "allow"
 
@@ -653,16 +655,14 @@ def test_a_team_file_edit_passes_through_the_registration(
 
 
 @pytest.mark.parametrize("brk", ["\r", "\x85", "\u2028", "\u2029"])
-def test_every_line_break_starts_a_line(brk: str) -> None:
-    """YAML 1.1 breaks a line at each of these too: a key on the line
-    after one is a key all the same."""
-    for front in (f"background{brk}: true", f"name: x{brk}? background",
-                  f"name: x{brk}background: true"):
-        assert agent_check._keys_background([front]), front
-    assert not agent_check._keys_background(
-        [f"name: x{brk}description: in the background"])
-    # An anchor on the word, which a later alias may use as the key.
-    assert agent_check._keys_background([f"x: &k background{brk}*k : true"])
+def test_a_line_with_another_break_is_no_foreground_line(brk: str) -> None:
+    """YAML 1.1 breaks a line at each of these too: the line
+    ``background: false`` with one of them is two lines there."""
+    for front in (f"background: false{brk}background: true",
+                  f"background{brk}: true", f"name: x{brk}? background",
+                  f"{brk}background: false", f"background: false{brk}"):
+        assert agent_check._keys_background([front]), repr(front)
+    assert not agent_check._keys_background([f"name: x{brk}tools: y"])
 
 
 def test_a_worker_s_agent_call_unsaid_is_refused_here_too() -> None:
@@ -762,6 +762,13 @@ def test_the_guard_reads_the_team_from_its_flag_through_the_registration(
     "<U3000>#k: \"abc\nzz: 1\"\n    !!str background: true",
     "x<NEL>    &a background: true",
     "x<LS>    ? background\n    : true",
+    # Attack 3: a `?` key inside a flow mapping, a colon lines later.
+    "{name: s, description: d, ? background\n\n: true}",
+    "{name: s, ? background\n# c\n: \"true\"}",
+    "\"x\":&a background\n*a : true",
+    "x: !!str\t&a background\n*a : true",
+    "description: Runs reviews in the background.",  # the price
+    "description: \"Background: reviews\"",
 ])
 def test_a_key_written_any_other_way_counts(front: str) -> None:
     front = (front.replace("<U3000>", "\u3000").replace("<NEL>", "\x85")
@@ -773,10 +780,12 @@ def test_a_key_written_any_other_way_counts(front: str) -> None:
 
 
 @pytest.mark.parametrize("front", [
-    "description: R&D work, run in the background",
-    "description: Q&A, AT&T and Q & A, in the background",
-    "description: & friends\nnotes:\n- & so on",  # an & with no name
-    "description: Reviews: the background ones",
+    "description: R&D work, run alone",
+    "description: Q&A, AT&T and Q & A",
+    "description: & friends\nnotes:\n- & so on",
+    "description: \"[&amp;, &lt;]\" and {&quot;}, fast and cheap, &c.",
+    "description: Shell tips - && and ||",
+    "description: Reviews: the quick ones",
     "tools: Read, Grep\nmodel: inherit\ncolor: red",
     "tools:\n- Read\n- Grep",  # attack 2: a list at the key's indent
     "description: \"Runs reviews\n  over two lines\"",
@@ -794,10 +803,11 @@ def test_honest_definitions_pass(front: str) -> None:
 @pytest.mark.parametrize("front", [
     "description: \"Background: reviews\"",
     "description: |\n  Runs reviews.\n  Background: none.",
+    "description: Runs reviews in the background.",
 ])
-def test_the_word_before_a_colon_counts_even_in_a_value(front: str) -> None:
-    """The price of reading no quotes and no indentation: rare in a
-    definition, and the refusal says what to look for."""
+def test_the_word_counts_anywhere_in_the_front_matter(front: str) -> None:
+    """The price of reading no YAML: none of this computer's definitions
+    had the word there (T3), and the refusal says what to look for."""
     text = f"---\n{front}\n---\n"
     assert agent_check.definition_trouble(text, ("worktree",), True) \
         == agent_check.SETS_BACKGROUND
@@ -819,8 +829,8 @@ def test_a_refusal_says_what_to_look_for(tmp_path: Path) -> None:
                                 {**env, "CLAUDE_PROJECT_DIR": str(tmp_path)}) \
             == 2
         return err.getvalue()
-    assert "look for 'background' (the key" in said(
-        "x: &a b", {WORKER: UNIT})
+    assert "look for the word 'background' (only the line" in said(
+        "description: in the background", {WORKER: UNIT})
     assert "look for 'isolation' and backslashes" in said(
         "isolation: remote", {WORKER: UNIT})
 
@@ -949,3 +959,19 @@ def test_a_second_name_seen_only_in_a_later_reading_counts(
                     team_root=team, home=home, env={WORKER: UNIT})
     assert "second name" in out["hookSpecificOutput"][
         "permissionDecisionReason"]
+
+
+
+def test_the_check_answers_in_time_on_any_front_matter(tmp_path: Path) -> None:
+    """A hook that times out lets the call through: on the biggest file
+    it reads, built of what once made a loop over a line's node starts
+    cubic (attack 3: 48 KB took 68 s), the check answers at once."""
+    code = ("import sys, time; from tigerharness import agent_check as a;"
+            "n = a.FILE_MAX // 3 - 4;"
+            "t = '---' + chr(10) + '!- ' * n + chr(10) + '---' + chr(10);"
+            "s = time.monotonic(); a.definition_trouble(t, ('worktree',), True);"
+            "print(time.monotonic() - s)")
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                         text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert float(run.stdout) < 2.0

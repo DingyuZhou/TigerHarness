@@ -19,13 +19,14 @@ no sweep can end it. So there the call is blocked too when
 
 - its ``run_in_background`` is anything but ``false``: left out, the Agent
   tool runs the helper in the background (its own text; T1); or
-- a definition the session may load gives the key ``background`` any value
-  but ``false`` (Claude Code 2.1.346 reads it from the file after this
-  hook, as it does ``isolation``). The key, not the word: a description
-  may say "background". So a line where ``background`` is followed by a
-  colon (after quotes and blanks), or that opens an explicit key (``?``),
-  must be exactly ``background: false``, and no line may set an anchor
-  (an alias of one could bring the word in as a key written elsewhere).
+- a definition the session may load may give the key ``background`` any
+  value but ``false`` (Claude Code 2.1.346 reads it from the file after
+  this hook, as it does ``isolation``). Judged by the word, not the key:
+  string tests cannot tell a YAML key from the word (T3's attack rounds
+  got a key past each try), and with no backslash the key cannot be
+  spelled without the word. So the word may stand in a definition's front
+  matter only as the line ``background: false``; the body may hold it.
+  None of this computer's 57 definitions had it there (T3).
 
 The worker's hook texts announce both. The marker only adds refusals.
 
@@ -114,62 +115,22 @@ def front_matter(text: str) -> list[str] | None:
     return lines[1:]
 
 
-#: What YAML, or a lenient reader, may take for a line break inside one of
-#: the check's lines (those end at ``\n`` only).
-_BREAKS = ("\r", "\x85", "\u2028", "\u2029")
-
 
 def _keys_background(lines: list[str]) -> bool:
     """Whether *lines* may give the key ``background`` a value other than
-    false. Read with string tests, on lines split again at every other
-    line break (:data:`_BREAKS`), with no idea of indentation (YAML's is
-    not for string tests: a check that judged it was fooled about which
-    lines are the top level, and refused honest lists). A line that is
-    exactly :data:`FOREGROUND` passes; refused: one where the word (in any
-    case) is followed by a colon once quotes and blanks are passed, a flow
-    mapping too (``{background: true}``), wherever it stands, a value
-    too (``"Background: x"``, the price of reading no quotes); one with
-    the word, followed by a line that opens with a colon; one that opens
-    an explicit key (``?``); and one that sets an anchor
-    (:func:`_anchored`), so that no alias can bring the word in as a key
-    written elsewhere (``x: &a background`` and ``*a : true``)."""
-    parts = []
-    for line in lines:
-        for mark in _BREAKS:
-            line = line.replace(mark, "\n")
-        parts += [part.strip() for part in line.split("\n")]
-    folded = [part.casefold() for part in parts]
-    for n, line in enumerate(folded):
-        if line.startswith("?") or _anchored(line):
-            return True
-        if parts[n] == FOREGROUND or "background" not in line:
-            continue
-        if any(rest.lstrip(" \t\"'").startswith(":")
-               for rest in line.split("background")[1:]):
-            return True
-        if n + 1 < len(folded) and folded[n + 1].startswith(":"):
-            return True
-    return False
-
-
-def _anchored(line: str) -> bool:
-    """Whether the stripped *line* may set a YAML anchor: an ``&`` with a
-    name after it where a node may start (the line's start, after a
-    ``: ``, ``- `` or ``? ``, or after ``{``, ``[`` or ``,``), past any
-    tags (``!!str``) there. Not ``R&D`` or ``Q & A`` in a value."""
-    starts = [0]
-    for n, char in enumerate(line):
-        if char in "{[,":
-            starts.append(n + 1)
-        elif char in ":-?" and line[n + 1:n + 2] in (" ", "\t"):
-            starts.append(n + 2)
-    for start in starts:
-        rest = line[start:].lstrip(" \t")
-        while rest.startswith("!"):  # a tag, then the node
-            rest = rest.partition(" ")[2].lstrip(" \t")
-        if rest.startswith("&") and rest[1:2] not in ("", " ", "\t"):
-            return True
-    return False
+    false: whether the word, in any case, stands on any of them but a line
+    that is exactly :data:`FOREGROUND` (spaces and tabs around it aside).
+    The word, not the key: string tests cannot tell YAML's keys (an
+    explicit ``?`` key inside a flow mapping, a colon lines later, an
+    alias of an anchored value; each of T3's three attack rounds got one
+    past them), while the key, with no backslash allowed
+    (:data:`BACKSLASH`), cannot be spelled without the word. A line ends
+    at ``\\n`` only, so one holding another break YAML may know
+    (``\\r``, NEL, LS, PS) is no :data:`FOREGROUND` line. One pass, no
+    loop inside it: the check must answer in time (a hook that times out
+    lets the call through)."""
+    return any("background" in line.casefold()
+               and line.strip(" \t") != FOREGROUND for line in lines)
 
 
 def definition_trouble(text: str, allowed: Iterable[str],
@@ -371,8 +332,8 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         return refuse(stderr, f"the check of the agent definitions failed "
                               f"({type(exc).__name__})")
     if found:
-        look = ("'background' (the key, or the word before a colon), '?' "
-                "keys and '&' anchors" if found[1] == SETS_BACKGROUND
+        look = ("the word 'background' (only the line `background: false` "
+                "may hold it)" if found[1] == SETS_BACKGROUND
                 else "'isolation' and backslashes")
         return refuse(stderr, f"{said(found)}. No agent starts until it is "
                               f"fixed or removed: look for {look} in the "

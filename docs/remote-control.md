@@ -237,9 +237,9 @@ call must say `run_in_background: false` (the server starts without
 `CLAUDE_CODE_FORK_SUBAGENT`, and its settings turn it off: it would send
 every helper to the background whatever the call says), and no agent file
 may give `background` any value but `false`: in its front matter the word
-followed by a colon, anywhere (in a description too), must be the line
-`background: false`, and no line may open a `?` key or set an `&` anchor
-(an alias of one could spell the key). No session edits
+`background` may stand only as the line `background: false` (not in a
+description either; the body may say it), since a check that reads no
+YAML cannot tell the key from the word. No session edits
 `~/.config/tigerharness/workers/`.
 
 ## Limits worth knowing
