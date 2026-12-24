@@ -308,12 +308,15 @@ def _recorded(rec: dict[str, Any]) -> Form | None:
 
 
 def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
-         now: float, notify: Callable[[str], Any]) -> int:
+         now: float, notify: Callable[[str], Any],
+         others: tuple[str, ...] = ()) -> int:
     """``helpers sort N``: sort issue *number* once, keep the form in the
     lead's record, and tell the Operator, once, about one sorted "take" or
     "operator". It shows the session only the verdict, kind and size. Run
     again, it shows those of the form kept, and only tells the Operator
-    when that did not go out before."""
+    when that did not go out before. A form that would leak the list's
+    private words, or *others*, those of the other projects of this user
+    (ADR 0018), becomes "operator"."""
     from .github import account
     from .lead import (REFUSED, RETRY_S, _locked, _seconds, _slack_safe,
                        _stamp, read_state, write_state)
@@ -348,7 +351,7 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
             return REFUSED
         form = parse_form(answer)
         if form is None or leaks(form.lines(), cfg.private_words,
-                                 (gh.token,)):
+                                 (gh.token,), others):
             log.info("helpers sort: #%d: the answer did not fit the form, "
                      "or would leak", number)
             form = UNFIT
@@ -394,10 +397,12 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
 
 
 def close(gh: GitHub, cfg: Any, number: int, out: TextIO,
-          now: float) -> int:
+          now: float, others: tuple[str, ...] = ()) -> int:
     """``helpers close N``: thank the author of issue *number*, once, say
     why in the fixed line for its KIND (:data:`REASONS`), and close it as
-    not planned. An issue closed already counts as done."""
+    not planned. An issue closed already counts as done. The line is
+    checked as every post of the lead's is, for the list's private words
+    and *others*, those of the other projects of this user (ADR 0018)."""
     from .github import account
     from .lead import REFUSED, UNKNOWN, _locked, _stamp, read_state, \
         write_state
@@ -425,12 +430,18 @@ def close(gh: GitHub, cfg: Any, number: int, out: TextIO,
         if why_not:
             return _done(number, why_not, out)
         path = f"/repos/{cfg.repo}/issues/{number}"
+        thanks = f"{THANKS} {REASONS[form.kind]}"
+        hits = leaks(thanks, cfg.private_words, (gh.token,), others)
+        if hits and found["state"] == "open":
+            print(f"Not posted, it would leak: {'; '.join(hits)}. Close "
+                  f"issue #{number} by hand.", file=out)
+            return REFUSED
         try:
             if found["state"] == "open":
                 if not _thanked(gh, path, lead_id,
                                 rec.get("first_at") or rec["form"].get("at")):
                     gh.call("POST", f"{path}/comments",
-                            body={"body": f"{THANKS} {REASONS[form.kind]}"})
+                            body={"body": thanks})
                 gh.call("PATCH", path, body={"state": "closed",
                                              "state_reason": "not_planned"})
         except Unknown as exc:

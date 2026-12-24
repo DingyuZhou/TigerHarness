@@ -490,6 +490,16 @@ class TestSetupInAClone:
                         lead.LeadConfig("owner/other", "/team/journal"))
         assert main(fake, *SETUP)[0] == 0
 
+    def test_the_small_file_a_moved_list_leaves_is_no_lead(
+            self, fake, clone, sandbox_config_root):
+        """Once a lead's list has moved into its project's folder, the old
+        place holds a small file that is no list: setup reads past it."""
+        other = project.folder("owner/other", sandbox_config_root) \
+            / "helpers.json"
+        lead.write_lead(other, lead.LeadConfig("owner/other", "/j"))
+        lead._leave_pointer(sandbox_config_root, other, instead=False)
+        assert main(fake, *SETUP)[0] == 0
+
     def test_hooks_elsewhere_are_refused(self, fake, clone):
         git(clone, "config", "core.hooksPath", "/somewhere")
         code, out = main(fake, *SETUP)
@@ -823,6 +833,14 @@ class TestEveryProjectsWords:
         assert project.other_words(own, root) == (
             "Other", "Old", "Gone", "Led", "Led2")
         assert "Mine" in project.other_words(root / "helper.json", root)
+        assert "Mine" in project.other_words(None, root)
+        # Moved: the small file left in the old place holds no word, and
+        # the list is read in its project's folder.
+        moved = project.folder("o/led2", root) / "helpers.json"
+        lead.write_lead(moved, lead.LeadConfig("o/led2", "/j", (), ("Led2",)))
+        lead._leave_pointer(root, moved, instead=True)
+        assert project.other_words(own, root) == (
+            "Other", "Old", "Gone", "Led", "Led2")
 
     def test_a_session_may_read_each_file_the_scan_reads(self, tmp_path,
                                                          monkeypatch):

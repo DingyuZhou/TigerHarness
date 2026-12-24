@@ -33,9 +33,6 @@ from tests.fake_github import (
     HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub, Pull,
 )
 
-#: The real path of the list: the suite's conftest points the module's at
-#: a temp file in every test, after this module is loaded.
-REAL_LEAD_PATH = lead.lead_path
 NOON = 1797508800.0  # 2026-12-17T12:00:00Z, when the fake's comments are
 HOUR = 3600.0
 PRIVATE = "Acme-Secret"
@@ -290,16 +287,23 @@ class TestList:
         with no_hang(), pytest.raises(SetupError, match="not a plain file"):
             lead.load_lead(path)
 
-    def test_the_list_lives_in_the_users_config(self):
-        assert REAL_LEAD_PATH() == (Path.home() / ".config" / "tigerharness"
-                                    / "helpers.json")
+    def test_the_lists_live_in_the_users_config(self, root,
+                                                sandbox_config_root):
+        """The suite's conftest points the config root at a temp folder."""
+        path = sandbox_config_root / "projects" / "owner" / "project" \
+            / "helpers.json"
+        lead.write_lead(path, lead.LeadConfig("owner/project", str(root)))
+        assert lead.find_list(root).path == path
 
-    def test_a_failed_write_leaves_nothing_aside(self, tmp_path, monkeypatch):
-        def broken(*args):
+    @pytest.mark.parametrize("new", [False, True])
+    def test_a_failed_write_leaves_nothing_aside(self, tmp_path, monkeypatch,
+                                                 new):
+        def broken(*args, **kw):
             raise OSError("disk full")
-        monkeypatch.setattr(lead.os, "replace", broken)
+        monkeypatch.setattr(lead.os, "link" if new else "replace", broken)
         with pytest.raises(OSError):
-            lead.write_lead(tmp_path / "h.json", lead.LeadConfig("o/p", "/j"))
+            lead.write_lead(tmp_path / "h.json", lead.LeadConfig("o/p", "/j"),
+                            new=new)
         assert list(tmp_path.iterdir()) == []
 
 

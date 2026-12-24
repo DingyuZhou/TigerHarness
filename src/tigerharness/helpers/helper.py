@@ -2645,7 +2645,7 @@ def _clone_problem(repo: str, root: Path, clone: Path,
     """Why setup refuses to set up *clone* for *repo* ("" when it does
     not), before it asks GitHub anything (ADR 0018, sections 2, 3 and
     6)."""
-    from .lead import load_lead
+    from .lead import load_lead, old_list
     up = project.upstream(clone, run)
     if up.lower() != repo.lower():
         has = f"names {up}" if up else "is missing"
@@ -2675,9 +2675,11 @@ def _clone_problem(repo: str, root: Path, clone: Path,
             f"moving {old}'s files into {project.folder(old, root)} stopped "
             f"halfway: run `tigerharness helper setup` in a clone of {old} "
             f"first, which finishes it.")
-    for lead in (project.folder(repo, root) / project.LEAD,
-                 root / project.LEAD):
-        if lead.exists() and load_lead(lead).repo.lower() == repo.lower():
+    here, old = project.folder(repo, root) / project.LEAD, root / project.LEAD
+    # The old place may hold only the small file a moved list leaves.
+    for lead, cfg in ((here, load_lead(here) if here.exists() else None),
+                      (old, old_list(old))):
+        if cfg is not None and cfg.repo.lower() == repo.lower():
             return (
                 f"{lead} makes this user the lead of {repo}: one user never "
                 f"leads and helps one project (ADR 0018, section 6).")
