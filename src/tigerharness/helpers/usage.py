@@ -53,11 +53,16 @@ PAUSED = 4
 #: asks Claude Code at most every :data:`.usage_guard.FRESH_S` of these,
 #: and at each while the reading holds the helper at a line.
 FOLLOW_S = 60.0
-#: Within how many minutes a limit reset early (before its time) shows to
-#: the helper, which the messages at a line say: the reader's minute, the
-#: minute Claude Code answers from its own copy (so a reading may be two
-#: minutes old), and the wait's look each minute (:data:`.helper.NAP_S`).
+#: Within how many minutes a limit reset early (before its time) shows in
+#: the reading, while the reader asks at each look: its minute and the
+#: minute Claude Code answers from its own copy make about two, and a slow
+#: answer more. The wait looks at the reading each minute
+#: (:data:`.helper.NAP_S`). The messages at a line say so (:attr:`Hold.soon`).
 RESET_SHOWS_MIN = 3
+#: A reading younger than this, whose last try worked, is one the reader
+#: keeps asking for at each look: only then do the messages promise
+#: :data:`RESET_SHOWS_MIN`.
+SOON_S = 2 * FOLLOW_S
 #: What a sub-agent answers when ``check`` stops it: the loop's skill
 #: knows it.
 ANSWER = "Paused at the usage line."
@@ -107,6 +112,11 @@ class Hold:
     #: How old the reading behind it was, in seconds, when it was looked
     #: at: the messages say so.
     age: float = 0.0
+    #: Whether a limit reset early shows within :data:`RESET_SHOWS_MIN`:
+    #: the reading is young (:data:`SOON_S`) and its last try worked, so
+    #: the reader asks at each look. Else a reader that does not run, or
+    #: tries that fail (then every five minutes), would make it untrue.
+    soon: bool = False
 
     @property
     def unread(self) -> bool:
@@ -147,7 +157,9 @@ def hold(cfg: Config, now: float) -> Hold | None:
     resets = [w.resets_at for w in over]
     until = (None if None in resets
              else max(r for r in resets if r is not None))
-    return Hold(tuple(over), cfg.usage_lines, until, now - reading.read_at)
+    age = now - reading.read_at
+    return Hold(tuple(over), cfg.usage_lines, until, age,
+                not reading.error and age < SOON_S)
 
 
 # --------------------------------------------------------------- messages
@@ -174,16 +186,17 @@ def wait_message(held: Hold) -> str:
         return (f"Paused: {UNREAD}, so it takes no work order. Tell the "
                 f"Operator in a line, once in this session: {FIX}. Then "
                 f"start the wait again.")
+    early = f" {EARLY}." if held.soon else ""
     return (f"Paused at the usage line: {held.why()}, {held.read_text()}. "
             f"It takes no work order {held.until_text()}, or sooner: it "
-            f"looks each minute. {EARLY}. Start the wait again, silently: "
+            f"looks each minute.{early} Start the wait again, silently: "
             f"the roll call shows the pause.")
 
 
 def take_message(held: Hold, number: int) -> str:
     why = (UNREAD if held.unread else f"it is at its usage line "
            f"({held.why()}), {held.read_text()}")
-    early = "" if held.unread else f" {EARLY} of the reset: try again then."
+    early = f" {EARLY} of the reset: try again then." if held.soon else ""
     return (f"Paused: {why}. Nothing was taken. Start the wait again "
             f"without skipping issue #{number}: it offers the order again "
             f"once the helper is below its lines.{early}")
@@ -193,7 +206,7 @@ def check_message(held: Hold, number: int) -> str:
     why = (UNREAD if held.unread
            else f"this helper is at its usage line ({held.why()}), "
                 f"{held.read_text()}")
-    early = "" if held.unread else f" {EARLY} of the reset."
+    early = f" {EARLY} of the reset." if held.soon else ""
     return (f"The order in issue #{number} stands, but {why}. Stop at a "
             f"safe point: finish the git step you are on, push only whole "
             f"commits, open or mark no pull request, and answer \"{ANSWER}\" "
@@ -229,8 +242,8 @@ def _lines_in(trust: Path | None) -> dict[str, usage_guard.Line]:
     """The lines of the trust file *trust*, read again at each look, so a
     change counts at once; none when there is no such file, or it cannot
     be read: then the reader asks every five minutes, as before it knew
-    them. The sandbox cannot write the file, and a planted one would only
-    make the reader ask each minute."""
+    them. The sandbox cannot write the file; a planted one, or a planted
+    clone around the reader, changes only how often it asks."""
     if trust is None:
         return {}
     try:
@@ -327,9 +340,9 @@ def show(cfg: Config, now: float) -> list[str]:
     elif held.unread:
         said.append(f"Paused: {UNREAD}. Fix: {REMEDY}.")
     else:
+        early = f" {EARLY}." if held.soon else ""
         said.append(f"Paused at its usage line ({held.why()}), "
-                    f"{held.until_text()}. {EARLY}, while `tigerharness "
-                    f"helper start` runs.")
+                    f"{held.until_text()}.{early}")
     return said
 
 

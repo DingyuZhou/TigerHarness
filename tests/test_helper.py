@@ -5675,10 +5675,10 @@ class TestUsageLines:
                               "limit, its line 50%, as read 20 minute(s) "
                               "ago. It takes no work order until ")
         # No wait for the reset's date alone (2026-12-24: a session said so
-        # after the Operator had reset the limit).
-        assert (", or sooner: it looks each minute. A limit reset early, "
-                "before its time, shows here within 3 minutes. Start the "
-                "wait again, silently") in out
+        # after the Operator had reset the limit). A reading this old is
+        # not kept fresh, so it makes no promise of minutes.
+        assert (", or sooner: it looks each minute. Start the wait again, "
+                "silently") in out
         assert set(clock.slept) == {helper.NAP_S}
         [line] = [b for b in fake.posted(50) if HERE_HEAD in b]
         at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(start + 1830))
@@ -5785,6 +5785,20 @@ class TestUsageLines:
         assert "did not look at GitHub in 10 minutes, all outside its " \
                "hours" in out
         assert "Paused" not in out
+
+    @pytest.mark.parametrize("error, ago", [("claude did not answer", 0),
+                                            ("", 2 * 60)])
+    def test_no_promise_of_minutes_the_reader_cannot_keep(
+            self, fake, cfg_path, error, ago):
+        """After a failed try the reader asks every five minutes; a reading
+        two minutes old is one no reader keeps fresh."""
+        fake.issue(4, OPERATOR[0], order())
+        reading(time.time() - ago, 10, 60, error=error)
+        for argv in (["take", "4"], ["usage"]):
+            code, out = run(fake, cfg_path, *argv)
+            assert "Paused" in out and "minutes" not in out.replace(
+                "minute(s)", "")
+        assert code == 0
 
     def test_take_at_its_line_takes_nothing(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
@@ -6038,9 +6052,13 @@ class TestUsageLines:
         assert out[2:] == [
             "The last try failed: claude did not answer (exit 1)",
             "Paused at its usage line (61% of its weekly limit, its line "
+            "60%), until " + usage._utc(LATER) + "."]
+        # A reading the reader keeps fresh promises minutes.
+        reading(now - 50, 12, 61)
+        assert run(fake, cfg_path, "usage")[1].splitlines()[2] == (
+            "Paused at its usage line (61% of its weekly limit, its line "
             "60%), until " + usage._utc(LATER) + ". A limit reset early, "
-            "before its time, shows here within 3 minutes, while "
-            "`tigerharness helper start` runs."]
+            "before its time, shows here within 3 minutes.")
         code, out = run(fake, cfg_path, "usage", "--weekly", "70")
         assert code == 0 and out.splitlines() == [
             f"Written: {cfg_path}. A wait running now keeps its old lines "
@@ -6102,6 +6120,18 @@ class TestUsageLines:
 
     def test_the_reader_reads_its_lines_at_each_look(self, cfg, cfg_path,
                                                      tmp_path):
+        """`helper usage --weekly N` counts at the reader's next look."""
+        given = []
+
+        def read(now, *, lines):
+            given.append(lines["weekly"].percent)
+            write_config(cfg_path, replace(cfg, usage_lines=(
+                ("5-hour", 50), ("weekly", 70))))
+        parents = iter([7, 7, 1])
+        usage.follow(7, trust=cfg_path, read=read, ppid=lambda: next(parents),
+                     sleep=lambda s: None)
+        assert given == [60, 70]
+        write_config(cfg_path, cfg)
         assert usage._lines_in(cfg_path) == usage.lines(cfg)
         write_config(cfg_path, replace(cfg, usage_lines=(("5-hour", 50),
                                                          ("weekly", 70))))

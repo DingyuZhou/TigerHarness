@@ -45,10 +45,11 @@ Only drives pause: a session a person opened is theirs to spend.
 **The reading** comes from Claude Code itself (:func:`_ask`), through its
 own sign-in, with no prompt and so no tokens. It takes about a second, and
 is kept in :func:`usage_file` for every team on the computer, and reused
-for :data:`FRESH_S`; while it holds the caller's work at a line, only for
-:data:`AT_LINE_S`, so that a limit reset early (before its time) shows
-within a minute or two. The answer's shape is not a published interface:
-any surprise in it is a failed reading.
+for :data:`FRESH_S`; for a caller that asks with its lines (a helper's
+reader, ``journal usage``), while it holds that work at one of them, only
+for :data:`AT_LINE_S`, so that a limit reset early (before its time)
+shows within a minute or two. The answer's shape is not a published
+interface: any surprise in it is a failed reading.
 
 **A failed reading never stops work.** The last good one still counts for
 :data:`TRUST_S`, since usage only goes up until its limit resets, so a
@@ -90,16 +91,18 @@ LINE_KEY = "pause_at_percent"
 #: drive timer's ten minutes, so each of its checks reads afresh; the
 #: watcher's, several in a row perhaps, share one.
 FRESH_S = 300.0
-#: How long a reading is reused while it holds the caller's work at one of
-#: its lines (:func:`read`), and its last try worked: a limit reset early
-#: shows within about two minutes, not five. Shorter than a helper's reader's
-#: minute, so each of its looks asks again. Asking costs no tokens: a second
-#: and one ``claude`` process of about 150 MiB (measured 2026-12-24, Claude
-#: Code 2.1.346), which answers from its own copy for about 60 s, so
-#: Anthropic is asked at most about once a minute. Tools that ask that
-#: endpoint each 30 to 60 s have been refused with HTTP 429: after a failed
-#: try the reading waits :data:`FRESH_S` again.
-AT_LINE_S = 30.0
+#: How long a reading is reused while it holds the work of a caller that
+#: gives its lines (:func:`read`) at one of them, and its last try worked:
+#: a limit reset early shows within about two minutes, not five. Shorter
+#: than a helper's reader's look (a minute and the ask), so each look asks
+#: again, and no caller asks more than about once a minute. Asking costs no
+#: tokens: a second and one ``claude`` process of about 150 MiB (measured
+#: 2026-12-24, Claude Code 2.1.346), which answers from its own copy for
+#: about 60 s. Tools that ask that endpoint each 30 to 60 s have been
+#: refused with HTTP 429: after a failed try the reading waits
+#: :data:`FRESH_S` again. The team's gate and check give no lines, and keep
+#: :data:`FRESH_S` (:func:`why_paused`).
+AT_LINE_S = 55.0
 #: How long the last good reading counts while newer ones fail.
 TRUST_S = 3600.0
 #: The team is told that the plan cannot be read after this long, and this
@@ -696,7 +699,13 @@ def why_paused(paths: "JournalPaths", now: float | None = None) -> str:
     may. Raises :class:`LineError` as :func:`read_lines` does."""
     now = time.time() if now is None else now
     lines = read_lines(paths)
-    over = read(now, lines=lines).over(lines, now)
+    # At a line too, a reading is kept FRESH_S, not AT_LINE_S: each worker's
+    # wait asks this every minute, a team may sit at its weekly line for
+    # days, and a reading the endpoint refuses for an hour lets drives
+    # start (TRUST_S), so asking more often would be a risk, not only a
+    # cost. The timer's checks are ten minutes apart, and `journal usage`
+    # asks sooner, for the team's next check too.
+    over = read(now).over(lines, now)
     return _why(over, lines) if over else ""
 
 
@@ -809,7 +818,7 @@ def after_check(team_dir: Path, now: float) -> None:
     if before.idle() and not _has_work(team_dir, paths):
         return
     lines = read_lines(paths)
-    reading = read(now, lines=lines)
+    reading = read(now)  # FRESH_S, as the gate (why_paused)
     over = reading.over(lines, now)
     pause = before
     if over:

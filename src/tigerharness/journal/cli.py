@@ -3049,9 +3049,9 @@ def cmd_usage(args: argparse.Namespace) -> int:
             return 0
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    # At a line, a reading half a minute old is asked again: a limit reset
-    # early shows here within two minutes (Claude Code keeps its own
-    # answer about one).
+    # At a line, a reading a minute old is asked again: a limit reset early
+    # shows here within two minutes (Claude Code keeps its own answer about
+    # one), and in the file the team's next check reads.
     reading = usage_guard.read(caller_says_why=True,  # its error is a line
                                lines=lines)
     for line in usage_guard.status_lines(reading, paths=paths):

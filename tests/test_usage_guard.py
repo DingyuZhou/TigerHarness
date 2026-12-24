@@ -338,34 +338,50 @@ def test_a_reset_ends_it_even_before_the_next_reading(plan, paths) -> None:
     assert len(plan.fake.calls) == 1
 
 
-def test_at_a_line_a_limit_reset_early_shows_within_a_minute(
-        plan, paths) -> None:
+#: Lines as a caller that gives them passes them (a helper's reader).
+AT = {name: ug.Line(name, LINE, ug.DEFAULT) for name in ug.NAMES}
+
+
+def test_at_a_line_a_limit_reset_early_shows_within_a_minute(plan) -> None:
     """2026-12-24: the Operator reset the plan's limit early. A reading
-    kept five minutes at the line held the work back that long."""
+    kept five minutes at the line held the helper back that long."""
     plan(91)
-    assert ug.why_paused(paths, NOW)
+    assert ug.read(NOW, lines=AT).over(AT, NOW)
     plan(0, 0)  # reset, long before its time
-    assert ug.why_paused(paths, NOW + ug.AT_LINE_S - 1)  # one reading shared
-    assert ug.why_paused(paths, NOW + 60) == ""  # within a minute
+    assert ug.read(NOW + 30, lines=AT).over(AT, NOW + 30)  # one reading shared
+    assert ug.read(NOW + 60, lines=AT).over(AT, NOW + 60) == []  # a minute
     assert len(plan.fake.calls) == 2
     # Below the lines a reading is kept five minutes, as before.
     plan(91)
-    assert ug.why_paused(paths, NOW + 60 + ug.FRESH_S - 1) == ""
+    assert ug.read(NOW + 60 + ug.FRESH_S - 1, lines=AT).limits[0].percent == 0
     assert len(plan.fake.calls) == 2
 
 
-def test_at_a_line_a_failed_try_waits_five_minutes_again(plan, paths) -> None:
+def test_at_a_line_a_failed_try_waits_five_minutes_again(plan) -> None:
     """An endpoint that refuses (HTTP 429) is not asked each minute."""
     plan(91)
-    assert ug.why_paused(paths, NOW)
+    ug.read(NOW, lines=AT)
     plan.fail()
-    assert ug.why_paused(paths, NOW + ug.AT_LINE_S)  # the last good one
+    assert ug.read(NOW + 60, lines=AT).over(AT, NOW + 60)  # the last good one
     assert len(plan.fake.calls) == 2
     plan(0, 0)
-    assert ug.why_paused(paths, NOW + ug.AT_LINE_S + ug.FRESH_S - 1)
+    assert ug.read(NOW + 60 + ug.FRESH_S - 1, lines=AT).over(AT, NOW)
     assert len(plan.fake.calls) == 2
-    assert ug.why_paused(paths, NOW + ug.AT_LINE_S + ug.FRESH_S) == ""
+    assert ug.read(NOW + 60 + ug.FRESH_S, lines=AT).over(AT, NOW) == []
     assert len(plan.fake.calls) == 3
+
+
+def test_the_gate_asks_no_more_often_at_a_line(plan, paths) -> None:
+    """Each worker's wait asks the gate every minute, a team may sit at a
+    line for days, and readings refused for an hour let drives start: the
+    gate keeps a reading five minutes, at a line too."""
+    plan(91)
+    assert ug.why_paused(paths, NOW)
+    plan(0, 0)
+    assert ug.why_paused(paths, NOW + ug.FRESH_S - 1)
+    assert len(plan.fake.calls) == 1
+    assert ug.why_paused(paths, NOW + ug.FRESH_S) == ""
+    assert len(plan.fake.calls) == 2
 
 
 def test_a_failed_reading_does_not_start_drives_at_once(plan, paths) -> None:
