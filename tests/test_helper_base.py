@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness.helpers import base, helper, notebook, sandbox
+from tigerharness.helpers import base, helper, notebook, project, sandbox
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, TAKEN_HEAD, SetupError, Unknown, mark)
 from tests.fake_github import HELPER, OPERATOR
@@ -544,6 +544,30 @@ class TestUpdateCommand:
         assert code == helper.REFUSED and "in a terminal" in out
         assert git(here.clone, "rev-parse", "HEAD") == here.first
 
+    def test_a_fifo_in_git_is_found_before_any_git_command(
+            self, fake, cfg_path, here, monkeypatch):
+        """git would wait on it, and the Operator get a timeout, not what
+        to do. (Sakuragi's round 4.) A short time bound: a broken order
+        fails, not hangs."""
+        monkeypatch.setattr(helper, "GIT_S", 5)
+        monkeypatch.setattr(project, "GIT_S", 5)
+        head = here.clone / ".git" / "HEAD"
+        head.unlink()
+        os.mkfifo(head)
+        code, out = run(fake, cfg_path, "update")
+        assert code == helper.REFUSED
+        assert out.startswith("tigerharness helper: HEAD in "), out
+        assert "move its folder away" in out
+
+    def test_from_a_folder_of_the_clone_it_looks_after(
+            self, fake, cfg_path, here, monkeypatch):
+        """Not run in the clone's top: :func:`.base.update` looks."""
+        (here.clone / "src").mkdir()
+        monkeypatch.chdir(here.clone / "src")
+        (here.clone / ".git" / "refs" / "x").symlink_to("/dev/null")
+        code, out = run(fake, cfg_path, "update")
+        assert code == helper.REFUSED and "refs/x in " in out, out
+
     def test_it_takes_no_other_trust_file(self, fake, cfg_path, here):
         """The trust file names the project whose branch it switches to:
         never one a session could have written."""
@@ -651,6 +675,34 @@ class TestLinksInGit:
     def test_too_many_entries(self, proj, monkeypatch):
         monkeypatch.setattr(base, "LOOK_MAX", 3)
         self.refused(proj, "holds more than 3 entries")
+
+    def test_what_git_removes_meanwhile_is_passed_over(self, proj,
+                                                       monkeypatch):
+        """git's gc removes loose objects and lock files as it runs, in
+        the background too: gone is not planted. (Sakuragi's round 4.)"""
+        dot_git = proj.clone / ".git"
+        (dot_git / "vanishing").write_text("")
+        (dot_git / "objects" / "zz").mkdir()
+        real = os.scandir
+
+        class Listed(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def scandir(path):
+            if Path(path).name == "zz":  # gone before it is listed
+                (dot_git / "objects" / "zz").rmdir()
+            with real(path) as entries:
+                listed = Listed(entries)
+            if Path(path) == dot_git:  # gone after it was listed
+                (dot_git / "vanishing").unlink()
+            return listed
+        monkeypatch.setattr(base.os, "scandir", scandir)
+        assert base.links_problem(dot_git) == ""
+        assert not (dot_git / "objects" / "zz").exists()
 
     def test_a_folder_that_cannot_be_read(self, proj):
         if os.geteuid() == 0:

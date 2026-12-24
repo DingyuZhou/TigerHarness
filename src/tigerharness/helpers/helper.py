@@ -3539,6 +3539,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          clone=clone() if clone else None, env=env, mac=mac,
                          lines=lines)
         from . import notebook as nb
+        if args.cmd == "update":
+            # In the clone's top, as the page says: before the git commands
+            # every helper command runs, which a FIFO planted in .git would
+            # hold.
+            dot_git = Path.cwd() / ".git"
+            if os.path.isdir(dot_git) and not os.path.islink(dot_git):
+                base.refuse_links(dot_git)
         # `check` runs in an order: a clone that is no longer as setup left
         # it sends the order back (HOOK). Exit 1 would read as "the order
         # no longer stands", and leave it taken, holding the project.

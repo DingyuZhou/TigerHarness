@@ -391,9 +391,9 @@ In this folder, never check out, open a worktree on, merge or rebase onto a
 branch someone else wrote, an order's branch (`helper/issue-<n>`) included: a
 branch can bring a `.claude/settings.json` with hooks that every later session
 here would run. Use only what the lead landed (`develop`, `main`) and the
-`helper/` branches you write with the helper's session. Read an order's work
-from here with `git diff upstream/develop...<branch>` and `git log`, another's
-pull request with `gh pr diff <number>`.
+`helper/` branches you write with the helper's session. Read an order's work,
+or another's, in its pull request (`gh pr diff <number>`), not with git here:
+git reads names and files under `.git` that a session may have written.
 
 Leave the terminal open and the computer on and awake while it should look for
 work: a computer that sleeps makes no looks. On a Mac, `caffeinate -i` in

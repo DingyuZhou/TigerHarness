@@ -214,7 +214,9 @@ def links_problem(git_dir: Path) -> str:
     fsck`` does not look. git writes through them, outside the clone: a
     reflog line, which holds a branch's name, added to a shell's start-up
     file; a new file where a link points. And it reads through them: a
-    FIFO, or a link to ``/dev/zero``, would hold it, or fill memory."""
+    FIFO, or a link to ``/dev/zero``, would hold it, or fill memory. What
+    is gone by the time it is looked at is passed over: git's own clean-up
+    (``gc --auto``, which goes on in the background) removes files."""
     try:
         mode = os.lstat(git_dir).st_mode
     except OSError as exc:
@@ -230,7 +232,10 @@ def links_problem(git_dir: Path) -> str:
                     seen += 1
                     if seen > LOOK_MAX:
                         return f"{git_dir} holds more than {LOOK_MAX} entries"
-                    info = entry.stat(follow_symlinks=False)
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
                     if stat.S_ISDIR(info.st_mode):
                         folders.append((Path(entry.path), shared or (
                             folder == git_dir and entry.name == "objects")))
@@ -244,9 +249,19 @@ def links_problem(git_dir: Path) -> str:
                         named = rel if _SHOWN.fullmatch(rel) else "an entry"
                         return (f"{named} in {git_dir} is a link, a file "
                                 f"with a second name, or not a plain file")
+        except FileNotFoundError:
+            continue
         except OSError as exc:
             return f"{folder} cannot be read ({type(exc).__name__})"
     return ""
+
+
+def refuse_links(git_dir: Path) -> None:
+    """:class:`.github.SetupError`, in words for the Operator, when
+    :func:`links_problem` finds one in *git_dir*."""
+    problem = links_problem(git_dir)
+    if problem:
+        raise SetupError(_moved_away(problem))
 
 
 def _moved_away(why: str) -> str:
@@ -276,14 +291,14 @@ def update(clone: Path, repo: str, base: str, run: Run = subprocess.run
     reads: a ``.claude/settings.json`` of the session's would be written
     outside the sandbox, and the next session would run its hooks. So the
     commit is the one the project's own address names, no replace ref,
-    graft or commit-graph is read (:func:`.helper._git`), no git command
-    runs while a link is where git writes (:func:`links_problem`), and
-    ``git fsck`` checks every object against its id before the switch: a
-    clone that fails either is moved away, not mended."""
+    graft or commit-graph is read (:func:`.helper._git`), none of its git
+    commands runs while a link is in ``.git`` (:func:`links_problem`; the
+    command looks first, before every helper command's git, when run in
+    the clone's top), and ``git fsck`` checks every object against its id
+    before the switch: a clone that fails either is moved away, not
+    mended."""
     from .helper import upstream_url
-    problem = links_problem(clone / ".git")
-    if problem:
-        raise SetupError(_moved_away(problem))
+    refuse_links(clone / ".git")
     tip = remote_tip(run, clone, upstream_url(repo), base)
     if not tip:
         raise Unknown(f"the project's {base} was not found on GitHub")
