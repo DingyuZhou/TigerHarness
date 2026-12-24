@@ -5672,9 +5672,13 @@ class TestUsageLines:
         out = c.out.getvalue()
         assert code == helper.WAKE and looks == []
         assert out.startswith("Paused at the usage line: 55% of its 5-hour "
-                              "limit, its line 50%. It takes no work order "
-                              "until ")
-        assert "Start the wait again, silently" in out
+                              "limit, its line 50%, as read 20 minute(s) "
+                              "ago. It takes no work order until ")
+        # No wait for the reset's date alone (2026-12-24: a session said so
+        # after the Operator had reset the limit). A reading this old is
+        # not kept fresh, so it makes no promise of minutes.
+        assert (", or sooner: it looks each minute. Start the wait again, "
+                "silently") in out
         assert set(clock.slept) == {helper.NAP_S}
         [line] = [b for b in fake.posted(50) if HERE_HEAD in b]
         at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(start + 1830))
@@ -5726,7 +5730,7 @@ class TestUsageLines:
         assert code == helper.WAKE
         assert "unknown" not in out and "found no order" not in out
         assert out.startswith("Paused at the usage line: 70% of its 5-hour "
-                              "limit, its line 50%.")
+                              "limit, its line 50%, as read ")
         assert clock.now == 200 * 60
 
     def test_a_look_after_a_pause_is_what_the_end_says(self, fake, cfg,
@@ -5782,15 +5786,32 @@ class TestUsageLines:
                "hours" in out
         assert "Paused" not in out
 
+    @pytest.mark.parametrize("error, ago", [("claude did not answer", 0),
+                                            ("", 2 * 60)])
+    def test_no_promise_of_minutes_the_reader_cannot_keep(
+            self, fake, cfg_path, error, ago):
+        """After a failed try the reader asks every five minutes; a reading
+        two minutes old is one no reader keeps fresh."""
+        fake.issue(4, OPERATOR[0], order())
+        reading(time.time() - ago, 10, 60, error=error)
+        for argv in (["take", "4"], ["usage"]):
+            code, out = run(fake, cfg_path, *argv)
+            assert "Paused" in out and "minutes" not in out.replace(
+                "minute(s)", "")
+        assert code == 0
+
     def test_take_at_its_line_takes_nothing(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
         reading(time.time(), 10, 60)
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.PAUSED == 4
         assert out == ("Paused: it is at its usage line (60% of its weekly "
-                       "limit, its line 60%). Nothing was taken. Start the "
-                       "wait again without skipping issue #4: it offers the "
-                       "order again once the helper is below its lines.\n")
+                       "limit, its line 60%), as read less than a minute "
+                       "ago. Nothing was taken. Start the wait again without "
+                       "skipping issue #4: it offers the order again once "
+                       "the helper is below its lines. A limit reset early, "
+                       "before its time, shows here within 3 minutes of the "
+                       "reset: try again then.\n")
         assert fake.posted(4) == [] and fake.calls == []
         reading(time.time(), 1, 1).unlink()
         code, out = run(fake, cfg_path, "take", "4")
@@ -5877,11 +5898,13 @@ class TestUsageLines:
         assert code == helper.PAUSED
         assert out == (
             "The order in issue #4 stands, but this helper is at its usage "
-            "line (50% of its 5-hour limit, its line 50%). Stop at a safe "
-            "point: finish the git step you are on, push only whole "
-            "commits, open or mark no pull request, and answer \"Paused at "
-            "the usage line.\" The order stays taken, and the loop "
-            "continues it once the helper is below its lines.\n")
+            "line (50% of its 5-hour limit, its line 50%), as read less "
+            "than a minute ago. Stop at a safe point: finish the git step "
+            "you are on, push only whole commits, open or mark no pull "
+            "request, and answer \"Paused at the usage line.\" The order "
+            "stays taken, and the loop continues it once the helper is "
+            "below its lines. A limit reset early, before its time, shows "
+            "here within 3 minutes of the reset.\n")
         assert json.loads(lease.read_text())["paused"] is True
         assert fake.posted(4)[-1].startswith(mark(TAKEN_HEAD, "Sai"))
         # Still at the line: the wait offers nothing.
@@ -6030,6 +6053,12 @@ class TestUsageLines:
             "The last try failed: claude did not answer (exit 1)",
             "Paused at its usage line (61% of its weekly limit, its line "
             "60%), until " + usage._utc(LATER) + "."]
+        # A reading the reader keeps fresh promises minutes.
+        reading(now - 50, 12, 61)
+        assert run(fake, cfg_path, "usage")[1].splitlines()[2] == (
+            "Paused at its usage line (61% of its weekly limit, its line "
+            "60%), until " + usage._utc(LATER) + ". A limit reset early, "
+            "before its time, shows here within 3 minutes.")
         code, out = run(fake, cfg_path, "usage", "--weekly", "70")
         assert code == 0 and out.splitlines() == [
             f"Written: {cfg_path}. A wait running now keeps its old lines "
@@ -6063,6 +6092,76 @@ class TestUsageLines:
         assert len(sandbox_usage.calls) == 1  # fresh for five minutes
         held = usage.hold(cfg, time.time())
         assert held and held.why() == "52% of its 5-hour limit, its line 50%"
+
+    def test_a_limit_reset_early_frees_it_within_a_minute(
+            self, cfg, cfg_path, monkeypatch, sandbox_usage):
+        """2026-12-24, the first real trip: the Operator reset the plan's
+        limit early, and `take` still refused at 61% minutes later, since
+        the reader kept a reading five minutes. At a line it asks again at
+        each look; below them, every five minutes, as before."""
+        monkeypatch.setattr(usage_guard.drive_slots, "_home",
+                            github.real_home)
+        now = [1_800_000_000.0]
+        sandbox_usage.out = conftest_usage(five_hour=10, weekly=61)
+        held = []
+
+        def sleep(seconds):
+            held.append(usage.hold(cfg, now[0]))
+            now[0] += seconds
+            # The Operator resets the limit, right after the first look.
+            sandbox_usage.out = conftest_usage(five_hour=0, weekly=0)
+        parents = iter([7] * 7 + [1])  # seven looks, a minute apart
+        assert usage.follow(7, trust=cfg_path, ppid=lambda: next(parents),
+                            sleep=sleep, clock=lambda: now[0]) == 0
+        assert held[0].why() == "61% of its weekly limit, its line 60%"
+        assert held[1:] == [None] * 6  # free at the next look
+        # Asked at the first two looks, then again five minutes later.
+        assert len(sandbox_usage.calls) == 3
+
+    def test_the_reader_reads_its_lines_at_each_look(self, cfg, cfg_path,
+                                                     tmp_path):
+        """`helper usage --weekly N` counts at the reader's next look."""
+        given = []
+
+        def read(now, *, lines):
+            given.append(lines["weekly"].percent)
+            write_config(cfg_path, replace(cfg, usage_lines=(
+                ("5-hour", 50), ("weekly", 70))))
+        parents = iter([7, 7, 1])
+        usage.follow(7, trust=cfg_path, read=read, ppid=lambda: next(parents),
+                     sleep=lambda s: None)
+        assert given == [60, 70]
+        write_config(cfg_path, cfg)
+        assert usage._lines_in(cfg_path) == usage.lines(cfg)
+        write_config(cfg_path, replace(cfg, usage_lines=(("5-hour", 50),
+                                                         ("weekly", 70))))
+        assert usage._lines_in(cfg_path)["weekly"].percent == 70
+        # None to read: it asks every five minutes, as before.
+        assert usage._lines_in(None) == {}
+        assert usage._lines_in(tmp_path / "none.json") == {}
+        cfg_path.write_text("{")
+        assert usage._lines_in(cfg_path) == {}
+
+    def test_the_reader_finds_the_trust_file_of_its_clone(self, fake,
+                                                          cfg_path,
+                                                          monkeypatch):
+        followed = []
+        monkeypatch.setattr(usage, "follow", lambda pid, trust:
+                            followed.append(trust) or 0)
+        # A folder that is no clone set up for a helper: no lines.
+        assert helper.main(["usage", "--follow", "123"], env={},
+                           out=io.StringIO()) == 0
+        with mock.patch.object(project, "trust_file",
+                               lambda clone, *a, **k: cfg_path):
+            assert helper.main(["usage", "--follow", "123"], env={},
+                               out=io.StringIO()) == 0
+
+        def refused(clone, *a, **k):
+            raise PermissionError(13, "Permission denied")
+        with mock.patch.object(project, "trust_file", refused):
+            assert helper.main(["usage", "--follow", "123"], env={},
+                               out=io.StringIO()) == 0
+        assert followed == [None, cfg_path, None]
 
     def test_start_runs_the_reader_then_becomes_claude(self, monkeypatch,
                                                        tmp_path):
@@ -6151,10 +6250,10 @@ class TestUsageLines:
 
     def test_usage_follow_runs_the_reader(self, fake, cfg_path, monkeypatch):
         followed = []
-        monkeypatch.setattr(usage, "follow", lambda pid: followed.append(pid)
-                            or 0)
+        monkeypatch.setattr(usage, "follow", lambda pid, trust:
+                            followed.append((pid, trust)) or 0)
         assert run(fake, cfg_path, "usage", "--follow", "123")[0] == 0
-        assert followed == [123]
+        assert followed == [(123, cfg_path)]
 
     def test_setup_makes_the_readings_folder(self, tmp_path):
         clone = git_init(tmp_path / "clone")

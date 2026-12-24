@@ -440,6 +440,36 @@ def _huge(good: dict, digits: int) -> str:
 PLANTED = ["fifo", "zero", "link", "folder", "big", "list", "deep", "huge"]
 
 
+class TestAnEarlyReset:
+    """2026-12-24: the Operator reset the plan's limit early. While a
+    reading holds the team at a line, ``journal usage`` asks again for
+    one a minute old, and the team's next check reads that one; the
+    checks themselves keep a reading five minutes (``usage_guard.
+    why_paused``)."""
+
+    def test_journal_usage_shows_it_and_the_next_check_goes_on(
+        self, team, paths, plan, sandbox_usage, monkeypatch, capsys,
+    ) -> None:
+        _seed(paths, "t1")
+        ug.write_team_lines(paths, {"5-hour": 40})
+        plan(45, 20)
+        ug.after_check(team, NOW)
+        assert ug.asked_to_stop(paths, NOW)
+        plan(0, 0)  # reset, long before its time
+        later = NOW + 60
+        ug.after_check(team, later)  # the check keeps five minutes
+        assert ug.asked_to_stop(paths, later)
+        assert len(sandbox_usage.calls) == 1
+        monkeypatch.setattr(ug.time, "time", lambda: later)
+        assert _usage(paths) == 0
+        out = capsys.readouterr().out
+        assert "5-hour 0%" in out and "paused:" not in out
+        ug.after_check(team, later)
+        assert ug.asked_to_stop(paths, later) == ""
+        assert due.check(paths, team, now=later).code == due.DUE_YES
+        assert len(sandbox_usage.calls) == 2
+
+
 class TestThePauseFile:
     """``journal/.usage-pause.json``: a drive can write it, and the end of
     every check, ``journal claim``, ``release`` and the Slack line read

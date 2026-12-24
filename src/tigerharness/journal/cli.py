@@ -3180,7 +3180,7 @@ def cmd_usage(args: argparse.Namespace) -> int:
     else:
         _note_per_user(args, paths)
     try:
-        usage_guard.read_lines(paths)
+        lines = usage_guard.read_lines(paths)
     except usage_guard.LineError as exc:
         if given:
             # The lines are written; what is wrong is elsewhere (the
@@ -3190,7 +3190,11 @@ def cmd_usage(args: argparse.Namespace) -> int:
             return 0
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    reading = usage_guard.read(caller_says_why=True)  # its error is a line
+    # At a line, a reading a minute old is asked again: a limit reset early
+    # shows here within two minutes (Claude Code keeps its own answer about
+    # one), and in the file the team's next check reads.
+    reading = usage_guard.read(caller_says_why=True,  # its error is a line
+                               lines=lines)
     for line in usage_guard.status_lines(reading, paths=paths):
         print(line)
     return 0
