@@ -2346,3 +2346,64 @@ class TestPlantedFilesRound3:
         TestPlantedFilesRound2.plant(clone, tmp_path, "link")
         assert main(fake, *SETUP)[0] == helper.REFUSED
         assert not notebook.default_folder("owner/project").exists()
+
+
+class TestPlantedFilesRound4:
+    """Review round 4: a lock made so that setup may not open it (a
+    session may `chmod 000` the locks it may write) got the advice to run
+    setup in a terminal, where it ran; and the clone's `.claude` swapped
+    for a link while setup asked its questions."""
+
+    @pytest.fixture(autouse=True)
+    def not_root(self):
+        if os.geteuid() == 0:
+            pytest.skip("root opens a file of mode 000")
+
+    @pytest.mark.parametrize("where", ["project", "replace", "old place",
+                                       "watch"])
+    def test_a_lock_setup_may_not_open_is_named(
+            self, fake, clone, sandbox_config_root, where):
+        here = folder(sandbox_config_root)
+        if where in ("project", "replace"):
+            assert main(fake, *SETUP)[0] == 0
+            lock = here / "helper-take.lock"
+        else:
+            old_place(sandbox_config_root)
+            (sandbox_config_root / "working").mkdir()
+            lock = sandbox_config_root / (
+                "helper.lock" if where == "old place"
+                else "working/watch-4.lock")
+            lock.touch()
+        if where == "replace":
+            write_config(here / "helper.json",
+                         Config("owner/project", "Old",
+                                frozenset({OPERATOR[0]}), (), HELPER[0]))
+        lock.chmod(0)
+        try:
+            code, out = main(fake, *SETUP, *(
+                ("--replace",) if where == "replace" else ()))
+        finally:
+            lock.chmod(0o644)
+        assert code == helper.REFUSED, out
+        assert f"{lock} cannot be opened as a lock (no permission)" in out
+        assert "run this in a terminal" not in out
+
+    def test_a_claude_folder_swapped_while_setup_asks_makes_no_notebook(
+            self, fake, clone, tmp_path):
+        other = tmp_path / "other" / ".claude"
+        other.mkdir(parents=True)
+        asked = []
+
+        def ask(question):
+            asked.append(question)
+            if len(asked) == 2:
+                (clone / ".claude").rmdir()
+                (clone / ".claude").symlink_to(other)
+            return "y"
+        (clone / ".claude").mkdir()
+        code, out = main(fake, *SETUP, ask=ask)
+        assert len(asked) >= 2
+        assert code == helper.REFUSED, out
+        assert "not a folder of the clone's own" in out
+        assert not notebook.default_folder("owner/project").exists()
+        assert list(other.iterdir()) == []

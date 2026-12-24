@@ -593,15 +593,15 @@ class Context:
 
 
 class LockError(SetupError, OSError):
-    """A lock file that is a link, a pipe, a device or a folder: a session
-    put it there (the sandbox lets it write the locks' names). An OSError
-    still, for the places that go on without a lock they cannot open
-    (:func:`_renew`); a refusal everywhere else (:func:`main`)."""
+    """A lock file that is a link, a pipe, a device or a folder, or that
+    the Operator's own commands may not open: a session made it so (the
+    sandbox lets it write the locks' names). An OSError still, for the
+    places that go on without a lock they cannot open (:func:`_renew`);
+    a refusal everywhere else (:func:`main`)."""
 
     def __init__(self, path: Path, why: str) -> None:
-        super().__init__(f"{path} cannot be opened as a lock ({why}): it "
-                         f"must be a plain file. Delete it, then run setup "
-                         f"again")
+        super().__init__(f"{path} cannot be opened as a lock ({why}): "
+                         f"delete it, then run setup again")
 
 
 def lock_file(path: Path) -> TextIO:
@@ -638,15 +638,6 @@ def _kind(mode: int) -> str:
     return "not a plain file"
 
 
-def make_locks(folder: Path) -> None:
-    """Make the project's folder and the locks in it that the sandbox
-    lets a command write (they must exist for it to): through
-    :func:`lock_file`, so a link or a pipe there is refused."""
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in sandbox.LOCKS:
-        lock_file(folder / name).close()
-
-
 def _lock(path: Path) -> Any:
     fh = lock_file(path)
     try:
@@ -655,6 +646,29 @@ def _lock(path: Path) -> Any:
         fh.close()
         return None
     return fh
+
+
+def setup_lock(path: Path) -> Any:
+    """:func:`_lock`, for the Operator's own commands (setup, the move):
+    they run in a terminal, so a lock they may not open is one a session
+    made so (``chmod 000``), refused as such, never as a command Claude
+    Code's sandbox kept from writing (:func:`main`)."""
+    try:
+        return _lock(path)
+    except PermissionError:
+        raise LockError(path, "no permission") from None
+
+
+def make_locks(folder: Path) -> None:
+    """Make the project's folder and the locks in it that the sandbox
+    lets a command write (they must exist for it to): through
+    :func:`setup_lock`, so a link, a pipe or a file nobody may open there
+    is refused. One a wait holds is there already."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in sandbox.LOCKS:
+        held = setup_lock(folder / name)
+        if held is not None:
+            held.close()
 
 
 def session_pid(env: dict[str, str]) -> int:
@@ -3059,6 +3073,9 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     added = (project.exclude(clone, run) if in_clone else project.add_lines(
         clone / ".git" / "info" / "exclude", sandbox.IGNORED))
     make_locks(path.parent)
+    # Read again: Claude Code may have written it while the person read.
+    data = sandbox.merged(sandbox.read(settings), walls)
+    was = data.get(nb.SETTING)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     place = nb.claude_place(claude, clone)
     # Only the first time: after that, the notes in Claude Code's own
@@ -3068,9 +3085,6 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     copied = nb.copy_notes(place, folder) if first else []
     left = [] if first or not nb.setting_problem(str(folder), clone) \
         else nb.note_files(place)
-    # Read again: Claude Code may have written it while the person read.
-    data = sandbox.merged(sandbox.read(settings), walls)
-    was = data.get(nb.SETTING)
     sandbox.write(clone, path, {**data, nb.SETTING: str(folder)})
     print(f"Written: {settings}: Claude Code's sandbox and memory, for each "
           f"session started in this clone from now on" + (

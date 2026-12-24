@@ -32,8 +32,8 @@ from typing import Iterator
 from . import notebook as nb
 from .github import TooLong, Unknown
 from .helper import (
-    TAKE_LOCK, Context, LockError, _lease_take, _lock, ended, lease_state,
-    leases,
+    TAKE_LOCK, Context, LockError, _lease_take, ended, lease_state, leases,
+    setup_lock,
 )
 from .project import MOVING, TRUST
 
@@ -54,12 +54,12 @@ LOCKS = ("helper.lock", TAKE_LOCK)
 def held(root: Path) -> Iterator[bool]:
     """Hold both of the old place's locks for as long as the move runs:
     True when both were free, False when a wait or a take holds one.
-    :class:`.helper.LockError` (a refusal) when one is a link or a pipe,
-    with the other let go."""
+    :class:`.helper.LockError` (a refusal) when one is a link, a pipe or
+    a file setup may not open, with the other let go."""
     with contextlib.ExitStack() as stack:
         handles = []
         for name in LOCKS:
-            handle = _lock(root / name)
+            handle = setup_lock(root / name)
             if handle is not None:
                 stack.enter_context(handle)
             handles.append(handle)
@@ -120,9 +120,10 @@ def problems(root: Path, into: Path, ctx: Context, anyway: bool,
                 f"run setup again with --move-anyway")
     for lock in sorted(working.glob("watch-*.lock")):
         try:
-            handle = _lock(lock)
+            handle = setup_lock(lock)
         except LockError as exc:
-            # A link or a pipe a session put there: no watcher holds it.
+            # A link, a pipe or a file nobody may open, which a session
+            # made: no watcher holds it.
             found.append(str(exc))
             continue
         if handle is None:
