@@ -2272,9 +2272,10 @@ def agent_check_note(name: str, text: str) -> str | None:
         who = "workers start"
     if why is None:
         return None
-    return (f"note: .claude/agents/{name}.md {why}, so while it does "
-            f"{who} no agent (the agent check): reword its description "
-            f"there and in configs/personas.yaml.")
+    return (f"note: .claude/agents/{name}.md {why}; until that changes, "
+            f"{who} no agent (the agent check). Change those words there "
+            f"and in configs/personas.yaml: its description, or the "
+            f"persona's or the team's name it quotes.")
 
 
 def _write_new_file(path: Path, text: str) -> None:

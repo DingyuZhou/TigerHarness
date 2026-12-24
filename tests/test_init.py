@@ -4646,8 +4646,10 @@ class TestAgentCheckNote:
         assert len(notes) == 1
         assert notes[0].startswith(f"note: .claude/agents/scout.md {why}")
         assert notes[0].endswith(
-            f", so while it does {who} start no agent (the agent check): "
-            f"reword its description there and in configs/personas.yaml.")
+            f"; until that changes, {who} start no agent (the agent "
+            f"check). Change those words there and in configs/personas.yaml"
+            f": its description, or the persona's or the team's name it "
+            f"quotes.")
 
     def test_a_plain_one_says_nothing(self, tmp_path: Path) -> None:
         notes: list[str] = []
@@ -4661,8 +4663,8 @@ class TestAgentCheckNote:
         init(persona="Isolation", team="tigers", include_slack=False,
              search_root=tmp_path)
         assert ("note: .claude/agents/Isolation.md names an isolation other "
-                "than a worktree, so while it does drives and workers start "
-                "no agent") in capsys.readouterr().err
+                "than a worktree; until that changes, drives and workers "
+                "start no agent") in capsys.readouterr().err
 
     def test_the_old_teams_refresh_says_so(self, tmp_path: Path) -> None:
         from tigerharness.init import write_missing_agent_files
@@ -4673,7 +4675,8 @@ class TestAgentCheckNote:
         assert result.created == [team / ".claude" / "agents" / "Akagi.md"]
         assert result.notes == [
             "note: .claude/agents/Akagi.md has a '*' (a YAML alias) in its "
-            "front matter, so while it does drives and workers start no "
-            "agent (the agent check): reword its description there and in "
-            "configs/personas.yaml."]
+            "front matter; until that changes, drives and workers start no "
+            "agent (the agent check). Change those words there and in "
+            "configs/personas.yaml: its description, or the persona's or "
+            "the team's name it quotes."]
 
