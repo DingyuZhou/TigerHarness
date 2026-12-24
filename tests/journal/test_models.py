@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from tigerharness.journal import models
 from tigerharness.journal.models import (
     _LEGACY_KEYS,
     RETIRED_KINDS,
@@ -126,6 +128,62 @@ class TestJsonRoundTrip:
         with pytest.raises(JournalModelError) as exc:
             Status.from_json("[1, 2, 3]")
         assert "JSON object" in str(exc.value)
+
+    def test_from_json_refuses_json_too_deep_to_parse(self, monkeypatch):
+        """Pinned here, not left to the stack: from Python 3.14 how deep
+        json.loads goes is the machine's (its C stack), so a test of deep
+        input alone covers this on some computers only."""
+        def too_deep(text: str) -> object:
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(models, "json", SimpleNamespace(
+            loads=too_deep, JSONDecodeError=json.JSONDecodeError))
+        with pytest.raises(JournalModelError, match="nested too deep"):
+            Status.from_json("{}")
+
+    @pytest.mark.parametrize("key", ["state", "autonomy"])
+    def test_from_json_refuses_a_value_too_deep_to_print(self, monkeypatch,
+                                                         key):
+        """Parsed, a list nested too deep raised RecursionError where the
+        message refusing it printed it (``{value!r}``), out of from_json
+        and so out of sweep(): from Python 3.14 json.loads parses deeper
+        than repr() prints, as deep as the C stack allows. Pinned by a
+        value whose repr raises as such a list's does."""
+        class TooDeep:
+            def __repr__(self) -> str:
+                raise RecursionError("maximum recursion depth exceeded")
+
+        good = self._make().to_json()
+        monkeypatch.setattr(models, "json", SimpleNamespace(
+            loads=lambda text: {**json.loads(text), key: TooDeep()},
+            JSONDecodeError=json.JSONDecodeError))
+        with pytest.raises(JournalModelError, match="nested too deep"):
+            Status.from_json(good)
+
+    @pytest.mark.parametrize("key", ["id", "title", "kind", "created_at",
+                                     "updated_at", "next_action",
+                                     "session_ref"])
+    def test_from_json_refuses_text_that_is_not_text(self, key):
+        """A list loaded where text belongs (and printed, a deep one raised
+        RecursionError later); as the kind it raised TypeError, out of
+        sweep(). Each is refused now; the two optional ones may be null."""
+        good = json.loads(self._make().to_json())
+        with pytest.raises(JournalModelError,
+                           match=f"{key} must be a string; got list"):
+            Status.from_json(json.dumps({**good, key: []}))
+        if key in ("next_action", "session_ref"):
+            assert getattr(Status.from_json(json.dumps(
+                {**good, key: None})), key) in ("", None)
+
+    @pytest.mark.parametrize("value, says", [
+        ("1e400", "must be ints"),  # inf: int() raised OverflowError
+        ("9" * 4301, "not valid JSON"),  # json.loads raised ValueError
+    ])
+    def test_from_json_refuses_numbers_python_cannot_hold(self, value, says):
+        text = json.dumps({**json.loads(self._make().to_json()),
+                           "sessions": "@"}).replace('"@"', value)
+        with pytest.raises(JournalModelError, match=says):
+            Status.from_json(text)
 
     def test_from_dict_rejects_missing_required(self):
         with pytest.raises(JournalModelError) as exc:
