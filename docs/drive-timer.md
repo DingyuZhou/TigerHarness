@@ -249,8 +249,8 @@ For the timer to run without you logged in, run
    until it is done, blocked or needs input, then stops: one task per
    drive. The session itself says how the drive ended, through `tigerharness
    notify` (the unit's PATH has `tigerharness`; a bare `python` there may
-   not have the package): in a DM when the Operator needs to act or would
-   want to know, else in the [log channel](notify.md#send). If the drive
+   not have the package): in a DM only when something waits for the
+   Operator, else in the [log channel](notify.md#send). If the drive
    dies without releasing the task (a crash, or the four-hour cap), the
    `claude` process it ran in is gone, so the next check sees the task as
    crashed and starts a drive to resume it. A task that has been claimed `max_sessions` times (default 5)
@@ -270,9 +270,13 @@ For the timer to run without you logged in, run
    stopped: by `journal stop` or `abort --now`, or with `systemctl stop`.
    systemd calls that a failure, since `claude` exits 143 on a stop
    signal. A stop signal from anywhere else (a stray `kill`) is one.
-   After a failure it DMs the Operator on Slack, at most once a day for
-   each kind of failure, and records what it sent in
-   `journal/.drive-timer.json`. A failed drive's note gives its task's
+   After a failure it tells on Slack, at most once a day for each kind of
+   failure, and records what it sent in `journal/.drive-timer.json`: a DM
+   to the Operator, but for a failed drive (out of memory too) that stops
+   no later drive, whose note goes to the log channel (a DM for a team
+   with none, or when Slack does not take it there): its task goes on by
+   itself, or its own state reaches them (out of tries is a DM of its
+   own). A failed drive's note gives its task's
    title, what happened, whether a later drive goes on with the task, and
    the command that shows the log. A failed gate (systemd's `exit-code` with
    no `EXIT_CODE`) is told apart by running the same check again
@@ -516,7 +520,7 @@ winds down: systemd signals every process of the unit, `claude` included,
 and a signal from anyone else (a `kill <MainPID>` by hand) is passed on to
 `claude`, so that still stops a drive; the unit's journal records each one
 passed on. Stop a drive with `systemctl --user stop` (a `kill <MainPID>`
-stops it too, but counts as a failure, so it DMs the Operator): a
+stops it too, but counts as a failure, so the report tells of it): a
 signal systemd sends to the main process alone (`systemctl --user kill
 --kill-whom=main`, or a `KillMode=mixed` or `process` drop-in) reaches only
 the wrapper, which does not pass systemd's signals on. `claude` exiting with one of the
@@ -914,9 +918,9 @@ a session hangs. Each drive gets one thread:
 
 An empty, idle board posts nothing. Sessions post a line of their own here
 with `notify --log` ([notify.md](notify.md#send)): a task's outcome, when it
-is routine. The Operator's DMs (a task that needs them or that they would
-want to hear of, each failed drive, each task out of tries) are not part of
-the feed.
+is routine, and a failed drive's note when no later drive is stopped by
+it. The Operator's DMs (a task that waits for them, a failure that stops
+later drives, each task out of tries) are not part of the feed.
 
 **Turn it on:** set `SLACK_NOTIFY_CHANNEL` in the team's `configs/.env` to
 the channel's id, and invite the bot to the channel

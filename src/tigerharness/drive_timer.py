@@ -1835,9 +1835,11 @@ def report(
     now: float | None = None,
     notifier: Callable[[], object] | None = None,
     probe: Runner | None = None,
+    log_notifier: Callable[[], object] | None = None,
 ) -> Result:
     """``ExecStopPost=``, after every check and every drive: tell the
-    Operator when it did not end cleanly (:func:`_report_failure`); after
+    Operator when it did not end cleanly (:func:`_report_failure`), or the
+    team's log channel (*log_notifier*) when that needs nothing of them; after
     a check, pause the running drives if the Claude plan is nearly used up
     (:func:`tigerharness.usage_guard.after_check`); and tell the team's log
     channel, and the Operator of a task out of tries
@@ -1848,7 +1850,8 @@ def report(
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     team_dir = team_dir.resolve()
-    result = _report_failure(team_dir, env, now, notifier, probe)
+    result = _report_failure(team_dir, env, now, notifier, probe,
+                             log_notifier)
     if env.get(RESULT_ENV):
         task = drive_task(team_dir, env.get(INSIDE_ENV, ""))
         if task is None:
@@ -1863,6 +1866,7 @@ def report(
 def _report_failure(
     team_dir: Path, env: Mapping[str, str], now: float,
     notifier: Callable[[], object] | None, probe: Runner | None,
+    log_notifier: Callable[[], object] | None = None,
 ) -> Result:
     """:func:`report`'s note to the Operator.
 
@@ -1876,9 +1880,15 @@ def _report_failure(
     (:func:`tigerharness.drive_feed.drive_end`); a drive refused because the
     hard-limits guard is not in force (:data:`GUARD_EXIT`) is keyed by what
     is wrong instead (:func:`_guard_failure`). Each key sends one Slack
-    DM through the ``notify`` helpers at most once a day, recorded in
-    ``journal/.drive-timer.json``. A note that could not be sent is not
-    recorded, so the next failure tries again.
+    message through the ``notify`` helpers at most once a day, recorded in
+    ``journal/.drive-timer.json``: a DM, but for a drive whose failure
+    stops no later drive (out of memory too) and whose task waits for
+    nobody (:func:`_goes_on`), which goes to the team's log channel
+    (*log_notifier*; a team with none gets the DM): its task goes on by
+    itself (out of tries has a DM of its own,
+    :func:`tigerharness.drive_feed.unit_ended`). A note
+    that could not be sent is not recorded, so the next failure tries
+    again.
     """
     from . import drive_feed
     from .billing import billing_check
@@ -1919,6 +1929,7 @@ def _report_failure(
     if tasks:
         result.messages.append(f"process limit: {tasks}")
     limits = " ".join(filter(None, (memory, tasks)))
+    routine = False  # a note that needs nothing of the Operator
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`"
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
@@ -1957,17 +1968,46 @@ def _report_failure(
             text += f" {limits}"
         text += stuck
         text += f"\n{logs}"
+        routine = not stuck and _goes_on(team_dir, task)
     from .journal.lock import report_lock
     from .journal.paths import JournalPathError, JournalPaths
 
+    if not routine:
+        log_notifier = None
+    elif log_notifier is None:
+        def log_notifier() -> object:
+            from .slack_bridge.notify import SlackNotifier
+
+            return SlackNotifier.for_log_channel(team_dir)
     try:
         with report_lock(JournalPaths(root=team_dir / "journal")):
-            return _note_once(team_dir, key, text, now, notifier, result)
+            return _note_once(team_dir, key, text, now, notifier, result,
+                              log_notifier)
     except JournalPathError as exc:
         # No journal, or a holder that never let go: a note sent twice
         # beats a failure nobody hears of.
         log.warning("report: sending without the record's lock: %s", exc)
-        return _note_once(team_dir, key, text, now, notifier, result)
+        return _note_once(team_dir, key, text, now, notifier, result,
+                          log_notifier)
+
+
+def _goes_on(team_dir: Path, task: str | None) -> bool:
+    """Whether *task* waits for nobody: pending or in progress, for a later
+    drive, or done. False when it is blocked, parked or paused (only the
+    Operator moves it on), or there is no task or it cannot be read: a
+    failed drive's note of such a task goes to the Operator."""
+    from .journal import deps
+    from .journal.models import JournalModelError, State
+    from .journal.paths import JournalPaths
+
+    if task is None:
+        return False
+    try:
+        status = deps.load(JournalPaths(root=team_dir / "journal"), task)
+    except (JournalModelError, OSError):
+        return False
+    return status is not None and status.state in (
+        State.PENDING, State.IN_PROGRESS, State.DONE)
 
 
 def _was_stopped(team_dir: Path, env: Mapping[str, str]) -> bool:
@@ -2011,9 +2051,12 @@ def _has_job(unit: str) -> bool:
 
 
 def _note_once(team_dir: Path, key: str, text: str, now: float,
-               notifier: Callable[[], object] | None, result: Result) -> Result:
+               notifier: Callable[[], object] | None, result: Result,
+               log_notifier: Callable[[], object] | None = None) -> Result:
     """Send *text* unless *key* was reported in the last day, and record
-    it. :func:`report` holds the record's lock around this, so drives that
+    it: to the team's log channel through *log_notifier*, when given and
+    the team has one, else to the Operator through *notifier*.
+    :func:`report` holds the record's lock around this, so drives that
     fail together each see the others' records. A record dated after
     *now* counts as never sent, and is dropped: kept, it would hold the
     note back for good."""
@@ -2026,12 +2069,16 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     if notifier is None:
         from .slack_bridge.notify import SlackNotifier
         notifier = SlackNotifier.try_load
+    told = "the log channel was told"
     try:
-        backend = notifier()
-        if backend is None:
-            return result.fail(f"{failed}; no Slack credentials, note not sent")
-        if not backend.dm_text(text):  # type: ignore[attr-defined]
-            return result.fail(f"{failed}; the Slack note failed")
+        if not _logged(log_notifier, text):
+            told = "the Operator was told"
+            backend = notifier()
+            if backend is None:
+                return result.fail(f"{failed}; no Slack credentials, note "
+                                   f"not sent")
+            if not backend.dm_text(text):  # type: ignore[attr-defined]
+                return result.fail(f"{failed}; the Slack note failed")
     except Exception as exc:  # what report does next must still happen
         # Not its repr, which can hold the team's .env.
         return result.fail(f"{failed}; the Slack note failed: "
@@ -2045,8 +2092,25 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     except OSError as exc:
         result.messages.append(f"note sent, but not recorded: {exc}")
         return result
-    result.messages.append(f"{failed}; the Operator was told")
+    result.messages.append(f"{failed}; {told}")
     return result
+
+
+def _logged(log_notifier: Callable[[], object] | None, text: str) -> bool:
+    """Whether *text* went to the team's log channel through
+    *log_notifier*. False when there is none to try, the team has no log
+    channel, or Slack did not take it: then the Operator gets it, since a
+    note sent twice beats a failure nobody hears of."""
+    if log_notifier is None:
+        return False
+    try:
+        backend = log_notifier()
+        return backend is not None and bool(
+            backend.dm_text(text))  # type: ignore[attr-defined]
+    except Exception as exc:  # not its repr, which can hold the .env
+        log.warning("report: the log channel did not take the note (%s); "
+                    "it goes to the Operator", type(exc).__name__)
+        return False
 
 
 # ---------------------------------------------------------------- dispatch

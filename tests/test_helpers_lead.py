@@ -998,6 +998,48 @@ class TestCheck:
         assert "needs &lt;https://x|Linux&gt;" in slack.said[0]
         assert lead.read_state(root)["sent"] == {}
 
+    # 2026-12-24: the Operator's DM only for what waits for them.
+
+    def test_an_order_given_back_goes_to_the_log_channel(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Its task is back on the board by itself: nothing waits for the
+        Operator."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False),
+                      routine=Slack(False)))
+        dm, logged = Slack(), Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=dm,
+                             routine=logged)) == ["issue #1: told, returned"]
+        assert dm.said == [] and len(logged.said) == 1
+        assert logged.said[0].startswith("Helper Sai gave back the work order")
+
+    def test_an_ended_order_whose_task_has_a_newer_one_goes_to_the_log(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.issues[1].state = "closed"
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False),
+                      routine=Slack(False)))
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+        dm, logged = Slack(), Slack()
+        lead.check(ck(fake, cfg_path, root, slack=dm, routine=logged))
+        assert dm.said == [] and len(logged.said) == 1
+        assert logged.said[0].startswith("Issue #1 was closed. Task ")
+
+    def test_an_ended_order_whose_task_is_still_paused_goes_to_the_dm(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Only the Operator's `journal resume` puts it back."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.issues[1].state = "closed"
+        dm, logged = Slack(), Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=dm,
+                             routine=logged)) == ["issue #1: was closed"]
+        assert logged.said == [] and len(dm.said) == 1
+        assert f"Task {task} is still paused" in dm.said[0]
+
     @pytest.mark.parametrize("now,wait", [(10.0, "30.0"), (75.0, "15.0")])
     def test_the_resume_waits_for_the_task_no_longer_than_the_check_may(
             self, fake, cfg_path, root, task, tmp_path, now, wait):
@@ -2472,6 +2514,40 @@ class TestSlack:
             monkeypatch.setattr(notify.SlackNotifier, "try_load",
                                 lambda result=result: load(result))
             assert lead._slack()("hello") is said
+
+    def test_a_routine_message_goes_to_the_log_channel_first(
+            self, monkeypatch):
+        from tigerharness.slack_bridge import notify
+
+        said: list[str] = []
+
+        class Fake:
+            def __init__(self, where, works=True):
+                self.where, self.works = where, works
+
+            def dm_text(self, text):
+                said.append(self.where)
+                return self.works
+        for log, dm, where in (
+                (Fake("log"), Fake("dm"), ["log"]),
+                (None, Fake("dm"), ["dm"]),  # no log channel: the DM
+                (Fake("log", False), Fake("dm"), ["log", "dm"]),  # refused
+                (Fake("log", False), None, ["log"])):
+            said.clear()
+            monkeypatch.setattr(notify.SlackNotifier, "for_log_channel",
+                                lambda log=log: log)
+            monkeypatch.setattr(notify.SlackNotifier, "try_load",
+                                lambda dm=dm: dm)
+            assert lead._slack(to_log=True)("hello") is (dm is not None
+                                                         or log.works)
+            assert said == where
+        # Without to_log, the log channel is not asked.
+        said.clear()
+        monkeypatch.setattr(notify.SlackNotifier, "for_log_channel",
+                            lambda: Fake("log"))
+        monkeypatch.setattr(notify.SlackNotifier, "try_load",
+                            lambda: Fake("dm"))
+        assert lead._slack()("hello") is True and said == ["dm"]
 
     def test_a_slow_message_is_not_known_to_be_sent(self, monkeypatch):
         import threading

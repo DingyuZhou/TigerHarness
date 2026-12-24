@@ -220,14 +220,18 @@ them the claim says what of the brief's quote and old answer stands.
 ## Notify
 
 An unattended drive says how it ended in one Slack message (the
-`slack-notify` skill). Routine news goes to the team's log channel, or
-to a DM when it has none: `tigerharness notify text "<message>" --log`.
-Leave out `--log`, for a DM, only when the task needs the Operator
-(blocked, paused, needs input, their approval), when all of something
-they asked for or will notice is finished and live, or for a risk, a
-security hole or big news. A DM has plain words, no ids. Questions
-themselves go through `needs_input/` and `journal answer`: Slack is
-send-only. Without Slack, the `needs_input/` folder is the signal.
+`slack-notify` skill); Slack is send-only, answers come through `journal
+answer`, and without Slack the `needs_input/` folder is the signal.
+
+A DM goes to the Operator only when something waits for them:
+`tigerharness notify text '<two short sentences>' --kind <kind> --task <id>`,
+the kind `question` (parked first), `blocked` (only they can clear it),
+`broken`, `paused` (waiting for their `journal resume`) or `risk` (say what
+they must do); tigerharness adds the task's title. Anything else, done and
+news too, goes to the team's log channel:
+`tigerharness notify text "<what happened>" --log`. In a drive or a worker
+the tool holds to this: done and news go to the log channel, and a message
+with neither `--kind` nor `--log` sends nothing.
 
 ## Billing
 

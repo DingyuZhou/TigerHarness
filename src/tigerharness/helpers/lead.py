@@ -1675,6 +1675,10 @@ class Check:
     #: post first needs them (:meth:`others`).
     list_path: Path | None = None
     other: tuple[str, ...] | None = None
+    #: Where what needs nothing of the Operator goes (an order given back,
+    #: or one that ended with its task back on the board): the team's log
+    #: channel (:func:`_slack`). None: as *notify*.
+    routine: Notify | None = None
 
     def others(self) -> tuple[str, ...]:
         """The private words of the other projects, which no post of this
@@ -1694,15 +1698,18 @@ class Check:
                 and self.ticks() >= self.deadline - ACTION_S):
             raise Late
 
-    def tell(self, rec: dict[str, Any], key: str, text: str) -> bool:
+    def tell(self, rec: dict[str, Any], key: str, text: str,
+             routine: bool = False) -> bool:
         """Tell the Operator *text* about *rec* (an order, or what sorting
-        told); True only once it went out. One whose fate is not known is
-        noted under *key*, and not tried again within :data:`RETRY_S`."""
+        told), or with *routine*, when it needs nothing of them, the
+        team's log channel (:attr:`routine`); True only once it went out.
+        One whose fate is not known is noted under *key*, and not tried
+        again within :data:`RETRY_S`."""
         tried = rec.get("tried", {})
         if key in tried and self.now - _seconds(tried[key]) < RETRY_S:
             return False
         self.go()
-        said = self.notify(text)
+        said = ((routine and self.routine) or self.notify)(text)
         if said is None:
             rec.setdefault("tried", {})[key] = _stamp(self.now)
             return False
@@ -1868,7 +1875,7 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
                 and "unreadable" not in rec["told"]
                 and ck.tell(rec, "unreadable", f"Issue #{number} (task "
                             f"{rec['task']}) has not been readable for "
-                            f"{how}: {why} {_where(data, rec)}")):
+                            f"{how}: {why} {_where(data, rec)[0]}")):
             rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
@@ -1916,6 +1923,7 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     deadline = begin + CHECK_S
     if started is not None:
         deadline = min(deadline, started + REPORT_S)
+    routine = None if notify else _slack(to_log=True)
     notify = notify or _slack()
     when = time.time() if now is None else now
     if path is None:
@@ -1951,7 +1959,7 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     try:
         gh = GitHub((token or lead_token)(), call_s=CHECK_CALL_S)
         return check(Check(cfg, gh, root, notify, journal or _board, when,
-                           deadline, ticks, list_path=path))
+                           deadline, ticks, list_path=path, routine=routine))
     except SignIn as exc:
         _cannot_sign_in(root, told, notify, when, exc, deadline - ACTION_S,
                         ticks)
@@ -2335,29 +2343,33 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     return _taken(ck, data, number, rec, helper, st.takes, raw)
 
 
-def _where(data: dict[str, Any], rec: dict[str, Any]) -> str:
-    """Where an order's task is now, in a sentence for the Operator."""
+def _where(data: dict[str, Any], rec: dict[str, Any]) -> tuple[str, bool]:
+    """Where an order's task is now, in a sentence for the Operator, and
+    whether it waits for them: still paused, it does."""
     if rec.get("resumed"):
-        return f"Task {rec['task']} is back on the board already."
+        return f"Task {rec['task']} is back on the board already.", False
     if rec.get("any"):
-        return "The lead keeps trying."
+        return "The lead keeps trying.", False
     held = _held({**data, "sent": {n: r for n, r in data["sent"].items()
                                    if r is not rec}}, rec["task"])
     if held:  # sent again meanwhile: nothing to resume
-        return f"Task {rec['task']} {held} now."
+        return f"Task {rec['task']} {held} now.", False
     return (f"Task {rec['task']} is still paused: `tigerharness journal "
             f"resume {rec['task']}` puts it back on the board, or finish "
-            f"it.")
+            f"it."), True
 
 
 def _ended(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
            how: str) -> None:
     """An order that ended: forgotten. When no review task came of it, the
-    Operator hears where its task is, once; until then it is kept, marked
-    as ended."""
+    Operator hears where its task is, once (the log channel, unless it
+    waits for them: :func:`_where`); until then it is kept, marked as
+    ended."""
     rec["ended"] = True
+    where, waits = _where(data, rec)
     if "pull" not in rec and not ck.tell(rec, "ended", f"Issue #{number} "
-                                         f"{how}. {_where(data, rec)}"):
+                                         f"{how}. {where}",
+                                         routine=not waits):
         return
     del data["sent"][str(number)]
     _did(ck, data, f"issue #{number}: {how}")
@@ -2407,7 +2419,7 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
               f"helper's words: {_slack_safe(json.dumps(why[:REASON_MAX]))}")
     if ck.tell(rec, "returned", f"Helper {helper.name} gave back the work "
                f"order in issue #{number}. Task {rec['task']} is back on the "
-               f"board. {reason}"):
+               f"board. {reason}", routine=True):
         del data["sent"][str(number)]
         _did(ck, data, f"issue #{number}: told, returned")
 
@@ -2701,18 +2713,27 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _slack() -> Notify:
-    """Tell the Operator in a Slack DM, within :data:`SLACK_S`: True when
-    it went out, False when it did not (also when its settings cannot be
-    read), None when Slack did not answer in time (:data:`RETRY_S`)."""
+def _slack(to_log: bool = False) -> Notify:
+    """Tell the Operator in a Slack DM, or with *to_log* the team's log
+    channel (the DM when it has none, or Slack does not take it there),
+    within :data:`SLACK_S` each: True when it went out, False when it did
+    not (also when its settings cannot be read), None when Slack did not
+    answer in time (:data:`RETRY_S`)."""
     from ..slack_bridge.notify import SlackNotifier
+
+    def post(slack: SlackNotifier, text: str) -> bool:
+        return bool(bounded(lambda: slack.dm_text(text), SLACK_S))
 
     def tell(text: str) -> bool | None:
         try:
+            if to_log:
+                channel = SlackNotifier.for_log_channel()
+                if channel is not None and post(channel, text):
+                    return True
             slack = SlackNotifier.try_load()
             if slack is None:
                 return False
-            return bool(bounded(lambda: slack.dm_text(text), SLACK_S))
+            return post(slack, text)
         except Unknown:
             log.warning("helpers: Slack did not answer within %g s; the "
                         "message may have gone out", SLACK_S)
@@ -2820,7 +2841,8 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
             return close(gh, cfg, args.issue, out, clock(), others)
         ck = Check(cfg, GitHub(gh.token, gh.api, CHECK_CALL_S),
                    Path(cfg.journal), notify or _slack(), journal, clock(),
-                   time.monotonic() + CHECK_S, list_path=path)
+                   time.monotonic() + CHECK_S, list_path=path,
+                   routine=None if notify else _slack(to_log=True))
         for line in check(ck):
             print(line, file=out)
         if ck.late:
