@@ -54,6 +54,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -101,8 +102,10 @@ PAUSED = usage.PAUSED
 #: ``wait`` and ``take``: another order of the project is in progress on
 #: this computer (ADR 0018): wait again.
 BUSY = 5
-#: ``check``: the pre-push hook git would run is not the scan (ADR 0018):
-#: the order goes back, with that reason.
+#: ``check``: the clone is not as setup left it (ADR 0018): the pre-push
+#: hook git would run is not the scan, the clone names another program or
+#: no project, or its commit tracks the settings file. The order goes
+#: back, with that reason.
 HOOK = 6
 #: The longest reason ``return`` posts.
 WHY_MAX = 300
@@ -668,14 +671,20 @@ TAKE_LOCK = "helper-take.lock"
 
 def write_lease(path: Path, record: dict[str, Any]) -> None:
     """Write a lease (or another small note) aside, then put it in place.
-    Nothing is left aside when that fails."""
+    Nothing is left aside when that fails. The file aside is made new,
+    under a name nobody can know before (never through a link): a
+    session in the sandbox writes ``working/``, and the Operator's own
+    commands, outside it (``setup --replace``, ``return``), write there
+    too, so a link planted at a name known in advance would turn their
+    write onto any file of the Operator's."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
         os.replace(tmp, path)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        Path(tmp).unlink(missing_ok=True)
         raise
 
 
@@ -3357,7 +3366,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          clone=clone() if clone else None, env=env, mac=mac,
                          lines=lines)
         from . import notebook as nb
-        path = given or project.trust_file(nb.clone_root())
+        # `check` runs in an order: a clone that is no longer as setup left
+        # it sends the order back (HOOK). Exit 1 would read as "the order
+        # no longer stands", and leave it taken, holding the project.
+        unlike_setup = HOOK if args.cmd == "check" else REFUSED
+        try:
+            path = given or project.trust_file(nb.clone_root())
+        except SetupError as exc:
+            print(f"tigerharness helper: {exc}", file=out)
+            return unlike_setup
 
         def load(path: Path) -> Config:
             """The trust file, with the other projects' private words."""
@@ -3372,14 +3389,14 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                        or project.tracked_problem(Path.cwd()))
             if problem:
                 print(f"tigerharness helper: {problem}", file=out)
-                return REFUSED
+                return unlike_setup
             lined = bool(project.local(top, project.PROJECT_KEY))
             if lined and args.cmd in ("wait", "check"):
                 problem = hook_problem() or program_problem(top)
                 if problem:
                     print(f"tigerharness helper: {problem.rstrip('.')}. "
                           f"Nothing else was done.", file=out)
-                    return HOOK if args.cmd == "check" else REFUSED
+                    return unlike_setup
         if args.cmd == "where":
             print(path.parent, file=out)
             return 0

@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import replace
@@ -550,7 +551,7 @@ class TestSetupInAClone:
         (clone / ".git" / "info").mkdir(exist_ok=True)
         (clone / ".git" / "info" / "exclude").unlink(missing_ok=True)
         (clone / ".git" / "info" / "exclude").mkdir()
-        with pytest.raises(SetupError, match="cannot be read"):
+        with pytest.raises(SetupError, match="not a plain file"):
             project.exclude(clone)
 
 
@@ -1044,7 +1045,9 @@ class TestHooksAndProgram:
         git(clone, "add", "-f", ".claude/settings.local.json")
         for argv in (["where"], ["scan", "-"], ["check", "1"]):
             code, out = main(fake, *argv)
-            assert code == helper.REFUSED and "tracks" in out, argv
+            # `check` sends the order back: exit 1 would leave it taken.
+            want = helper.HOOK if argv[0] == "check" else helper.REFUSED
+            assert code == want and "tracks" in out, argv
 
     def test_a_worktree_that_tracks_the_settings_file(self, fake, clone,
                                                       monkeypatch):
@@ -1889,3 +1892,94 @@ class TestReviewSeven:
         finally:
             locked.chmod(0o755)
         assert code == 0, out
+
+
+@contextlib.contextmanager
+def no_hang(seconds: int = 10):
+    """Fail, never hang: a main-thread alarm stops a blocked read."""
+    def stop(*_):
+        raise TimeoutError("it hung")
+    old = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+class TestPlantedFiles:
+    """Review round 1 of the merge onto develop: the Operator's commands
+    run outside the sandbox, and write where a session can write."""
+
+    def test_replace_never_writes_through_a_link_at_a_lease_name(
+            self, fake, clone, sandbox_config_root, tmp_path):
+        """`setup --replace` marks an ended order's lease finished. Its
+        file aside once had a name known in advance (the process number),
+        where a session could plant a link to the Operator's files."""
+        here = folder(sandbox_config_root)
+        write_config(here / "helper.json",
+                     Config("owner/project", "Old", frozenset({OPERATOR[0]}),
+                            (), HELPER[0]))
+        order(fake, 4, "Old", HELPER[0])
+        fake.comment(4, HELPER[0], mark(helper.RETURNED_HEAD, "Old"))
+        working = here / "working"
+        lease(working, 4, pid=dead_pid(), session="$(true)")
+        victim = tmp_path / "victim"
+        victim.write_text("as it was\n")
+        (working / f".issue-4.json.{os.getpid()}").symlink_to(victim)
+        code, out = main(fake, *SETUP, "--replace")
+        assert code == 0, out
+        assert victim.read_text() == "as it was\n"
+        lease_file = working / "issue-4.json"
+        assert not lease_file.is_symlink()
+        assert json.loads(lease_file.read_text())["finished"] is True
+
+    @pytest.mark.parametrize("kind", ["link", "pipe", "hard link",
+                                      "linked folder"])
+    def test_the_exclude_file_is_a_plain_file_of_the_clone(
+            self, clone, tmp_path, kind):
+        """Setup appends to it, and a session may write `.git/info/`."""
+        info = clone / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        exclude = info / "exclude"
+        exclude.unlink(missing_ok=True)
+        victim = tmp_path / "victim"
+        victim.write_text("as it was\n")
+        if kind == "link":
+            exclude.symlink_to(victim)
+        elif kind == "pipe":
+            os.mkfifo(exclude)
+        elif kind == "hard link":
+            os.link(victim, exclude)
+        else:
+            shutil.rmtree(info)
+            elsewhere = tmp_path / "elsewhere"
+            elsewhere.mkdir()
+            info.symlink_to(elsewhere)
+        with no_hang(), pytest.raises(SetupError, match="not a plain file"):
+            project.exclude(clone)
+        assert victim.read_text() == "as it was\n"
+        if kind == "linked folder":
+            assert not (tmp_path / "elsewhere" / "exclude").exists()
+
+    def test_the_hook_scan_from_a_worktree_reads_the_clone(
+            self, fake, clone, monkeypatch):
+        """Git sets GIT_DIR for a pre-push hook it runs from a worktree,
+        and GIT_DIR wins over `git -C`: the scan read the worktree's
+        commit where it meant the clone's (measured with git 2.56)."""
+        assert main(fake, *SETUP)[0] == 0
+        git(clone, "commit", "-q", "--allow-empty", "-m", "base")
+        tree = clone / ".worktrees" / "issue-1"
+        git(clone, "worktree", "add", "-q", str(tree), "-b", "helper/issue-1")
+        git(clone, "add", "-f", ".claude/settings.local.json")
+        git(clone, "commit", "-q", "-m", "the clone's commit tracks it")
+        monkeypatch.setattr(notebook, "clone_root", REAL_CLONE_ROOT)
+        monkeypatch.chdir(tree)
+        monkeypatch.setenv("GIT_DIR", str(clone / ".git" / "worktrees"
+                                          / "issue-1"))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+        code, out = main(fake, "scan", "--pre-push", "origin",
+                         "https://github.com/helper/project.git")
+        assert code == helper.REFUSED
+        assert "tracks .claude/settings.local.json" in out

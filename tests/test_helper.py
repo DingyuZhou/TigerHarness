@@ -3224,10 +3224,13 @@ class TestMain:
         """Without --config, a command finds its project from the clone it
         runs in (ADR 0018); a folder that is no git clone has none."""
         out = io.StringIO()
+        # `check` runs in an order: it sends the order back (HOOK).
         assert helper.main(["check", "1"], env={}, out=out,
-                           token=lambda: TOKEN) == helper.REFUSED
+                           token=lambda: TOKEN) == helper.HOOK
         assert "cannot be read" in out.getvalue()
         assert str(sandbox_notebook) in out.getvalue()
+        assert helper.main(["where"], env={}, out=io.StringIO(),
+                           token=lambda: TOKEN) == helper.REFUSED
 
     def test_program_names_the_one_beside_this_python(self, monkeypatch,
                                                       tmp_path):

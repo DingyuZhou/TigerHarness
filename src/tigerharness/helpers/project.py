@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
@@ -54,6 +55,8 @@ MOVING = "moving"
 EXCLUDED = (*IGNORED, "/.worktrees/")
 SETTINGS = ".claude/settings.local.json"
 GIT_S = 300
+#: The most of the exclude file read: past it, a line may be added twice.
+EXCLUDE_MAX = 1 << 20
 
 Run = Callable[..., subprocess.CompletedProcess]
 
@@ -73,12 +76,26 @@ def folder(repo: str, root: Path | None = None) -> Path:
     return (root or config_root()) / "projects" / owner / name
 
 
+#: What git's environment may say of which repository to use
+#: (``git rev-parse --local-env-vars``). Git sets ``GIT_DIR`` for a hook it
+#: runs from a worktree, and it wins over ``-C``: the pre-push hook's scan
+#: would read the worktree where it means the clone.
+REPO_ENV = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+    "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"})
+
+
 def git(clone: Path, run: Run, *args: str) -> subprocess.CompletedProcess:
-    """Run git in *clone*; :class:`SetupError` when it does not finish."""
+    """Run git in *clone*, which alone names the repository (not
+    :data:`REPO_ENV`); :class:`SetupError` when it does not finish."""
+    env = {k: v for k, v in os.environ.items() if k not in REPO_ENV}
     try:
         return run(["git", "-C", str(clone), *args], capture_output=True,
                    text=True, encoding="utf-8", errors="replace",
-                   timeout=GIT_S)
+                   timeout=GIT_S, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git {args[0]}` did not finish "
                          f"({type(exc).__name__})") from None
@@ -164,23 +181,33 @@ def exclude(clone: Path, run: Run = subprocess.run) -> list[str]:
     path = Path(done.stdout.strip())
     if not path.is_absolute():
         path = clone / path
+    # Setup runs outside the sandbox, and a session may write the clone's
+    # .git/info/: never through a link it planted (here or for the folder),
+    # nor into a pipe, a device or a file with a second name.
+    bad = (f"{path} is not a plain file with one name in a folder of the "
+           f"clone's: make it one (or delete it), then run setup again")
+    if path.parent.is_symlink():
+        raise SetupError(bad)
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        text = ""
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT
+                     | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
     except OSError as exc:
-        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
-            from None
-    have = {line.strip() for line in text.splitlines()}
-    new = [line for line in EXCLUDED if line not in have]
-    if new:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
+        raise SetupError(f"{bad} ({type(exc).__name__})") from None
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(fd)
+        raise SetupError(bad)
+    with os.fdopen(fd, "r+", encoding="utf-8", errors="replace") as fh:
+        text = fh.read(EXCLUDE_MAX)
+        have = {line.strip() for line in text.splitlines()}
+        new = [line for line in EXCLUDED if line not in have]
+        if new:
             if text and not text.endswith("\n"):
                 fh.write("\n")
             fh.write("# Written by `tigerharness helper setup` (ADR 0018)\n")
             fh.write("".join(f"{line}\n" for line in new))
-        log.info("added %s to %s", ", ".join(new), path)
+            log.info("added %s to %s", ", ".join(new), path)
     return new
 
 

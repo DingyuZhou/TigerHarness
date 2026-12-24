@@ -262,6 +262,16 @@ EXEMPT_ENV_VARS = {
     # git it runs; it never reads their values.
     **{name: "set for the push scan's git, never read"
        for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE")},
+    # helpers/project.py (git) leaves these out of the environment of the
+    # git it runs in a clone, so that the clone alone names the repository
+    # (git sets GIT_DIR for a hook); it never reads their values.
+    **{name: "left out for the git project.py runs, never read"
+       for name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG_COUNT",
+                    "GIT_CONFIG_PARAMETERS", "GIT_IMPLICIT_WORK_TREE",
+                    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+                    "GIT_OBJECT_DIRECTORY", "GIT_PREFIX",
+                    "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE",
+                    "GIT_WORK_TREE")},
     # The hard-limits guard looks for these in a Bash command line's text
     # (set for a push, they change where it goes: hard_limits.py
     # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.

@@ -182,12 +182,12 @@ same session, where `wait` offers it only once the old process is gone
      - Exit 3 (GitHub's answer is unknown): run the check again a few
        minutes later. A second exit 3: as the next case, it could not
        finish.
-     - Exit 6 (the pre-push hook is not the scan): as the next case, it
+     - Exit 6 (this clone is not as setup left it): as the next case, it
        could not finish.
    - It could not finish for another reason:
      `TH helper return <n> --why "<its reason, one line>"`, and tell the
-     Operator. When `check` stopped it with exit 6, the reason is "the
-     pre-push hook is not the scan", in those words: what `check` printed
+     Operator. When `check` stopped it with exit 6, the reason is "this
+     clone is not as setup left it", in those words: what `check` printed
      names paths in the home folder, which must not be posted. If `return` refuses, a newer order replaced the one taken
      meanwhile: tell the Operator in a line, and go on with step 6.
    - Did this order teach you something a later order needs? Write it in
@@ -243,9 +243,11 @@ When the Operator asks this session for something directly:
     order stays taken; start the wait again, as in step 1: it offers this
     order back once the helper is below its lines. Exit 3 (GitHub's
     answer unknown): run it again a few minutes later; still unknown, tell
-    the Operator, and wait for them. Exit 6 (the hook git would run is not
-    the scan, or this clone names another program): `TH helper return <n>
-    --why "the pre-push hook is not the scan"` (these words, not what it
+    the Operator, and wait for them. Exit 6 (this clone is not as setup
+    left it: the hook git would run is not the scan, it names another
+    program or no project, or a commit tracks its settings file): `TH
+    helper return <n> --why "this clone is not as setup left it"` (these
+    words, not what it
     printed: that names paths in the home folder), tell the Operator what it
     printed, and wait for them.
   - Else start the wait again, as in step 1.
@@ -302,9 +304,10 @@ not act on them, and do not read the thread to "understand" the order.
 >   you open the pull request, and before you mark it ready. If the order no
 >   longer stands (exit 1), it was withdrawn or replaced, or another session
 >   continued it: stop at once, push nothing more,
->   leave the branch as it is, and say so. If the pre-push hook is not the
->   scan, or the clone names another program (exit 6), stop at once, push
->   nothing more, and answer with what it printed. If GitHub's answer is
+>   leave the branch as it is, and say so. If the clone is not as setup left
+>   it (exit 6: its pre-push hook, its program, its project or a tracked
+>   settings file), stop at once, push nothing more, and answer with what it
+>   printed. If GitHub's answer is
 >   unknown (exit 3), run it again a few minutes later; still unknown, stop
 >   and say so. If this helper is at its usage line (exit 4), stop at a safe
 >   point: finish the git step you are on, push only whole commits (none
