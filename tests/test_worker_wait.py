@@ -5,9 +5,11 @@ bundled ``worker`` skill. No test starts a real ``claude`` or asks the real
 systemd: ``/proc`` is the suite's fake tree, systemd a stand-in."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
+import pwd
 import subprocess
 import threading
 from pathlib import Path
@@ -50,6 +52,8 @@ CONTROL_TOOLS = [
 
 #: A list that passes: every reviewed name.
 GOOD = ",".join(sorted(worker.WORKER_TOOLS))
+#: The real function, taken before the suite's sandbox replaces it.
+REAL_PASSWD_HOME = ws.passwd_home
 
 
 class Clock:
@@ -155,6 +159,34 @@ class TestTheLoop:
         code = wait_loop.run(lambda: 1000.0, alive=lambda: True, end=150,
                              at_end=lambda: 7, clock=clock, sleep=clock.sleep)
         assert code == 7 and clock.now == 150
+
+    def test_a_slow_alive_never_makes_a_negative_nap(self):
+        class Jumpy(Clock):
+            def __init__(self):
+                super().__init__()
+                self.reads = 0
+
+            def __call__(self):
+                self.reads += 1
+                return self.now
+        clock = Jumpy()
+
+        def alive():
+            if clock.now >= 59.0:
+                clock.now = 60.0001  # alive() took the rest, and more
+            return True
+        looks = []
+
+        def look():
+            looks.append(clock.now)
+            if len(looks) == 1:
+                clock.now = 0.0
+                return 60.0
+            return wait_loop.Ended(4)
+        assert wait_loop.run(look, alive=alive, end=None, at_end=lambda: 9,
+                             clock=clock, sleep=lambda s: (
+                                 clock.sleep(s), setattr(clock, "now", 59.0))
+                             ) == 4
 
     def test_a_look_that_ends_returns_its_code(self):
         clock = Clock()
@@ -354,7 +386,8 @@ class TestTheRecord:
         state = worker.state_dir(team, home)
         state.parent.mkdir(parents=True)
         state.symlink_to(real)
-        assert ws.refused(team, session(), home=home) == ws.UNREAD
+        with pytest.raises(ws.Unknown):
+            ws.refused(team, session(), home=home)
         assert not ws.record(team, session(), ws.PASSED, home=home)
         assert json.loads((real / ws.SESSIONS / session().key).read_text()
                           ) == {"belt": "passed"}
@@ -363,9 +396,19 @@ class TestTheRecord:
         folder = self.write(team, home, "x")
         folder.chmod(0)
         try:
-            assert ws.refused(team, session(), home=home) == ws.UNREAD
+            with pytest.raises(ws.Unknown):
+                ws.refused(team, session(), home=home)
+            # A wait hands out nothing, tells of no tool, and ends with the
+            # words that start it again (Sakuragi, attack 1, L3).
+            looked = []
+            code, out, clock = run(team, home, tools="Bash,NotReviewed",
+                                   look=lambda: looked.append(1) or TASK)
+            assert (code, out.strip()) == (ww.WAKE, ww.STILL)
+            assert clock.now == 90 * 60 and looked == []
+            assert not (team / "journal" / ww.LEASES).exists()
         finally:
             folder.chmod(0o700)
+        assert ws.belt(team, session(), home=home) is None
 
     def test_a_lease_changes_nothing(self, team, home):
         run(team, home, tools="Bash,NotReviewed", who=session())
@@ -390,10 +433,101 @@ class TestTheRecord:
 
     def test_a_pass_that_cannot_be_written_is_only_logged(
             self, team, home, monkeypatch, caplog):
-        monkeypatch.setattr(worker, "_write_at",
+        monkeypatch.setattr(ws, "_write_new",
                             lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
         assert not ws.record(team, session(), ws.PASSED, home=home)
         assert "could not be recorded" in caplog.text
+
+
+    def test_the_home_is_the_passwd_entrys_never_HOME(
+            self, team, sandbox_worker_home, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+        assert REAL_PASSWD_HOME() == Path(pwd.getpwuid(os.getuid()).pw_dir)
+        assert REAL_PASSWD_HOME() != tmp_path / "elsewhere"
+        assert ws.record(team, session(), ws.REFUSED)
+        assert (worker.state_dir(team, sandbox_worker_home) / ws.SESSIONS
+                / session().key).is_file()
+        # The record holds whatever HOME a command sets (attack 1, M1).
+        looked = []
+        code, out, _ = run(team, None, look=lambda: looked.append(1) or TASK)
+        assert (code, out.strip()) == (ww.FOR_GOOD, ww.FOR_GOOD_WORDS)
+        assert looked == []
+
+    def test_a_pass_never_replaces_a_refusal(self, team, home):
+        assert ws.record(team, session(), ws.REFUSED, home=home)
+        assert not ws.record(team, session(), ws.PASSED, home=home)
+        assert ws.refused(team, session(), home=home) == ws.SEAT_BELT
+        folder = worker.state_dir(team, home) / ws.SESSIONS
+        assert sorted(p.name for p in folder.iterdir()) == [session().key]
+        assert ws.record(team, session(3009), ws.PASSED, home=home)
+        assert ws.record(team, session(3009), ws.REFUSED, home=home)
+        assert ws.refused(team, session(3009), home=home) == ws.SEAT_BELT
+
+    def test_a_refusal_written_meanwhile_holds(self, team, home, monkeypatch):
+        real = ws.record
+
+        def racing(team_dir, who, verdict, **kw):
+            real(team_dir, who, ws.REFUSED, **kw)  # another wait, first
+            return real(team_dir, who, verdict, **kw)
+        monkeypatch.setattr(ws, "record", racing)
+        looked = []
+        code, out, _ = run(team, home, look=lambda: looked.append(1) or TASK)
+        assert (code, out.strip()) == (ww.FOR_GOOD, ww.FOR_GOOD_WORDS)
+        assert looked == []
+
+    def test_a_record_check_that_cannot_be_redone(self, team, home,
+                                                  monkeypatch):
+        monkeypatch.setattr(ws, "record", lambda *a, **k: False)
+        calls = []
+
+        def refused(*a, **k):
+            calls.append(1)
+            if len(calls) > 1:
+                raise ws.Unknown("EMFILE")
+            return ""
+        monkeypatch.setattr(ws, "refused", refused)
+        looked = []
+        code, out, _ = run(team, home, look=lambda: looked.append(1) or TASK)
+        assert (code, out.strip()) == (ww.WAKE, ww.STILL) and looked == []
+
+    @pytest.mark.parametrize("error, answer", [
+        (errno.EMFILE, "unknown"), (errno.EIO, "unknown"),
+        (errno.EACCES, ""), (errno.ELOOP, ""), (errno.ENXIO, "")])
+    def test_what_an_open_error_says(self, team, home, monkeypatch, error,
+                                     answer):
+        self.write(team, home, session().key, b'{"belt": "passed"}')
+        real = os.open
+
+        def failing(path, *a, **k):
+            if path == session().key:
+                raise OSError(error, os.strerror(error))
+            return real(path, *a, **k)
+        monkeypatch.setattr(ws.os, "open", failing)
+        if answer == "unknown":
+            with pytest.raises(ws.Unknown):
+                ws.belt(team, session(), home=home)
+        else:
+            assert ws.belt(team, session(), home=home) == answer
+
+    def test_a_read_error_is_unknown(self, team, home, monkeypatch):
+        self.write(team, home, session().key, b'{"belt": "passed"}')
+        monkeypatch.setattr(ws.os, "read", lambda *a: (_ for _ in ()).throw(
+            OSError(errno.EIO, "io")))
+        with pytest.raises(ws.Unknown):
+            ws.belt(team, session(), home=home)
+
+    def test_a_file_nobody_may_read_is_no_record(self, team, home):
+        folder = self.write(team, home, session().key, b'{"belt": "passed"}')
+        (folder / session().key).chmod(0)
+        try:
+            assert ws.refused(team, session(), home=home) == ws.UNREAD
+        finally:
+            (folder / session().key).chmod(0o600)
+
+    def test_a_refused_session_writes_no_lease(self, team, home):
+        run(team, home, tools="Bash,NotReviewed")
+        run(team, home, tools=None)
+        assert not (team / "journal" / ww.LEASES).exists()
 
 
 # ------------------------------------------------------------ the session
@@ -568,21 +702,36 @@ class TestTheSession:
         assert state_files(home) == []
         assert not (team / "journal" / ww.LEASES).exists()
 
+    def test_main_finds_its_own_session_whatever_claude_pid_says(
+            self, team, sandbox_proc, monkeypatch):
+        from tigerharness import remote_control
+
+        tree(sandbox_proc, team)
+        monkeypatch.setattr(remote_control, "_systemctl", systemd())
+        monkeypatch.setattr(ws.os, "getpid", lambda: ME)
+        got = []
+        monkeypatch.setattr(ww, "wait", lambda team_dir, who, **k: got.append(who) or 0)
+        for pid in (OTHER, SERVER, SHELL, ME, 0):
+            monkeypatch.setenv("CLAUDE_PID", str(pid))
+            assert ww.main(team, GOOD, env={}) == 0
+        assert {who.pid for who in got} == {SESSION_PID}
+
     def test_main_hands_its_session_and_id_on(self, team, monkeypatch):
         got = {}
         monkeypatch.setattr(ws, "find", lambda team_dir: session())
         monkeypatch.setattr(ww, "wait", lambda *a, **k: got.update(k) or 7)
-        assert ww.main(team, "Bash", env={"CLAUDE_CODE_SESSION_ID":
-                                          f" {SID} "}) == 7
+        assert ww.main(team, "Bash", skip=[TASK], env={
+            "CLAUDE_CODE_SESSION_ID": f" {SID} "}) == 7
         assert got["session_id"] == SID and got["tools"] == "Bash"
+        assert got["skip"] == frozenset({TASK})
 
     def test_the_cli(self, team, monkeypatch):
         got = []
-        monkeypatch.setattr(ww, "main", lambda t, tools: got.append(
-            (t, tools)) or 3)
+        monkeypatch.setattr(ww, "main", lambda t, tools, skip: got.append(
+            (t, tools, skip)) or 3)
         assert worker.main(["wait", "--team-dir", str(team), "--tools",
-                            "Bash,Read"]) == 3
-        assert got == [(team.resolve(), "Bash,Read")]
+                            "Bash,Read", "--skip", TASK, "--skip", TASK2]) == 3
+        assert got == [(team.resolve(), "Bash,Read", [TASK, TASK2])]
 
 
 # ------------------------------------------------------------ the journal
@@ -717,6 +866,22 @@ class TestTheLook:
     def test_the_id_shape(self, text, ok):
         assert ww.is_task_id(text) is ok
 
+    def test_a_skipped_task_is_left_out(self, team, home):
+        p = self.paths(team)
+        _task(p, TASK)
+        _task(p, TASK2)
+        assert ww.due_task(p, NOW, skip=frozenset({TASK})) == TASK2
+        assert ww.due_task(p, NOW, skip=frozenset({TASK, TASK2})) is None
+        # The wait passes its skips to its look: a take that keeps refusing
+        # costs no turn a minute (Sakuragi, attack 1, M2).
+        out = io.StringIO()
+        clock = Clock()
+        code = ww.wait(team, session(), tools=GOOD, out=out, home=home,
+                       skip=frozenset({TASK}), alive=lambda: True,
+                       holds=lambda: None, clock=clock, sleep=clock.sleep,
+                       epoch=lambda: NOW)
+        assert (code, out.getvalue().strip()) == (ww.WAKE, ww.due_words(TASK2))
+
     def test_held_by_the_session_by_its_claim(self, team, sandbox_proc):
         p = self.paths(team)
         mine = sandbox_proc.add(SESSION_PID, "claude", ppid=SERVER, starttime=700)
@@ -735,8 +900,7 @@ class TestTheLook:
         assert clock.slept == []
         code, out, _ = run(team, home, holds=lambda: "a sentence")
         assert code == ww.REFUSED and "sentence" not in out
-        assert out.strip() == ("This session still holds task: finish or "
-                               "release it before the next wait.")
+        assert out.strip() == ww.HOLDS_ODD
 
     def test_the_default_look_and_hold_read_the_teams_journal(
             self, team, home, sandbox_proc):
@@ -882,6 +1046,23 @@ class TestTheSkill:
                 ) in text
         assert "tigerharness worker take <id>" in text
         assert "tigerharness worker done <id>" in text
+
+    def test_a_refused_take_is_skipped_after(self):
+        text = " ".join(self.text().split())
+        take = text.split("**Take:**", 1)[1].split("**Hand it over**", 1)[0]
+        assert "adding `--skip <id>` for it from now on" in take
+        assert "--skip <id> ..." in text
+
+    def test_the_operator_never_restarts_a_refused_wait(self):
+        text = " ".join(self.text().split())
+        rule = text.split("The Operator writes in this chat?", 1)[1]
+        assert f'unless a wait said "{ww.FOR_GOOD_WORDS}"' in rule
+
+    def test_its_description_is_short_and_names_no_team_file(self):
+        head = self.text().split("---")[1]
+        description = head.split("description:", 1)[1].strip()
+        assert len(description) <= 250, len(description)
+        assert "knowledge/" not in self.text()
 
     def test_it_is_installed_with_the_others(self, tmp_path):
         from tigerharness.init import install_bundled_skills

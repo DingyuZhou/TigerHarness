@@ -255,7 +255,11 @@ every tool the chat can use; when one is not on the reviewed list, is one
 a worker is denied, or comes from an MCP server, that chat is refused for
 good (it writes "Stopped: a tool nobody reviewed was offered." and takes no
 task): a new chat would run the same Claude Code with the same settings, so
-reopening one does not help until the tool list is reviewed.
+reopening one does not help until the tool list is reviewed. That refusal
+is kept in the account's own state folder (found from the account, not
+from `$HOME`); while the folder cannot be read, no wait hands out a task.
+A task that `worker take` refuses is left out of the chat's later waits
+(`--skip`), so it costs no turn a minute.
 
 ## Limits worth knowing
 

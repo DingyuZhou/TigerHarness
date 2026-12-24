@@ -1614,12 +1614,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="every tool this session can call or load, deferred "
                         "ones too, separated by commas (the first wait of a "
                         "session must give it)")
+    p.add_argument("--skip", action="append", default=[], metavar="TASK",
+                   help="leave this task out (again for each)")
     args = parser.parse_args(argv)
     team_dir = args.team_dir.resolve()
     if args.cmd == "wait":
         from . import worker_wait
 
-        return worker_wait.main(team_dir, args.tools)
+        return worker_wait.main(team_dir, args.tools, skip=args.skip)
     if args.cmd in ("show", "prepare", "serve"):
         claude_bin = args.claude or rc.find_claude()
         if claude_bin is None:

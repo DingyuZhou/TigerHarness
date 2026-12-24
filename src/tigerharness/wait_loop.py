@@ -55,5 +55,8 @@ def run(look: Look, *, alive: Callable[[], bool], end: float | None,
         if end is not None:
             wake_at = min(wake_at, end)
         while clock() < wake_at and alive():
-            sleep(min(NAP_S, wake_at - clock()))
+            left = wake_at - clock()  # a slow alive() may have used it up
+            if left <= 0:
+                break
+            sleep(min(NAP_S, left))
     return None

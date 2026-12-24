@@ -26,16 +26,24 @@ outside every write zone), one file per session named by its boot id, pid
 and start time; never a lease, which a session writes. The folder is read
 as every folder a session can write is: opened one name at a time without
 following a link, a file read only when it is a regular file with one name
-under a size cap. A record that is there but cannot be read counts as
-refused, with its own reason: fail closed, since the belt cannot tell
-otherwise.
+under a size cap. A record that is there but is no good record (a link, a
+FIFO, a second name, too big, not a record) counts as refused, with its own
+reason: fail closed, since the belt cannot tell otherwise. Records that
+cannot be looked at now (a folder on the way that is a link or cannot be
+opened, ``EMFILE``, ``EIO``) are :class:`Unknown`: nothing is handed out,
+and nobody is told a tool was offered. The home folder is the passwd
+entry's, never ``$HOME``, which any command sets.
 """
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
+import pwd
+import secrets
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -167,27 +175,88 @@ def alive(session: Session, proc_root: Path | None = None) -> bool:
 # ---------------------------------------------------------------- records
 
 
+class Unknown(Exception):
+    """The records cannot be looked at now (a folder on the way is a link,
+    not a folder, or cannot be opened or read: ``EACCES``, ``EMFILE``,
+    ``EIO``): whether a session is refused is not known. A caller hands
+    out nothing this time and asks again later; it never takes this for
+    "not refused", nor for "refused for good"."""
+
+
+def passwd_home() -> Path:
+    """This user's home folder, from the passwd entry: ``$HOME`` is a
+    variable any command sets (``HOME=/tmp/x tigerharness worker wait``),
+    and would lead to a folder with no record (Sakuragi, attack 1). The
+    suite points it at a temporary folder (``tests/conftest.py``)."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+#: Errors of opening a record that say what is at its name (a planted
+#: link, a socket, a file nobody may read): a record, but no good one.
+_PLANTED = (errno.ELOOP, errno.EACCES, errno.EPERM, errno.ENXIO,
+            errno.EOPNOTSUPP, errno.ENODEV, errno.ETXTBSY)
+
+
+def _read_record(folder: int, name: str) -> bytes | None:
+    """The bytes of the record *name* in *folder*: None when there is
+    none; raises :class:`worker._Refused` when what is there is no good
+    record (a link, not a regular file, a second name, too big), and
+    :class:`Unknown` for an error that says nothing of it (``EMFILE``,
+    ``EIO``)."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in _PLANTED:
+            raise worker._Refused("is not a record that can be read") from None
+        raise Unknown(os.strerror(exc.errno or 0)) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise worker._Refused("is not a regular file with one name")
+        data = b""
+        while len(data) <= RECORD_MAX:
+            chunk = os.read(fd, RECORD_MAX + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError as exc:
+        raise Unknown(os.strerror(exc.errno or 0)) from None
+    finally:
+        os.close(fd)
+    if len(data) > RECORD_MAX:
+        raise worker._Refused("is too big")
+    return data
+
+
 def belt(team_dir: Path, session: Session, *, home: Path | None = None
          ) -> str | None:
     """The seat belt's verdict on *session* as recorded: :data:`PASSED`,
     :data:`REFUSED`, None when there is no record, or ``""`` when there is
-    one that cannot be read (a link, not a regular file, a second name,
-    too big, not a record, or a folder on the way that is not a plain
-    folder or cannot be opened)."""
-    home = home or Path.home()
+    one that is no good record (a link, not a regular file, a second
+    name, too big, not a record). Raises :class:`Unknown` when the records
+    cannot be looked at now."""
+    home = home or passwd_home()
     try:
         with worker._state(team_dir, home, make=False) as state:
             folder = worker._open_dir(state, SESSIONS)
             try:
-                data = worker._read_at(folder, session.key, RECORD_MAX)
+                data = _read_record(folder, session.key)
+            except worker._Refused as exc:
+                log.warning("worker session: a record %s", exc)
+                return ""
             finally:
                 os.close(folder)
     except FileNotFoundError:
         return None
     except (OSError, worker._Refused) as exc:
-        log.warning("worker session: a record cannot be read (%s)",
+        log.warning("worker session: the records cannot be looked at (%s)",
                     worker._said(exc))
-        return ""
+        raise Unknown(worker._said(exc)) from None
+    if data is None:
+        return None
     try:
         verdict = json.loads(data.decode("utf-8")).get("belt")
     except (ValueError, AttributeError, RecursionError):
@@ -202,7 +271,8 @@ def refused(team_dir: Path, session: Session, *, home: Path | None = None
             ) -> str:
     """Why *session* is refused for good, in fixed words, or "" when it
     is not: the one answer the wait, ``take`` and the check share (module
-    docstring). Nothing a lease says changes it."""
+    docstring). Nothing a lease says changes it, nor ``$HOME``. Raises
+    :class:`Unknown` when that cannot be told now."""
     verdict = belt(team_dir, session, home=home)
     if verdict == REFUSED:
         return SEAT_BELT
@@ -215,21 +285,32 @@ def record(team_dir: Path, session: Session, verdict: str, *,
            home: Path | None = None, now: float | None = None) -> bool:
     """Record the seat belt's *verdict* on *session*, with when (epoch
     seconds; the check compares it with the main chat's review). True when
-    it was written. A refusal that cannot be written takes away a pass
+    it was written. A pass is written only where no record is yet (a link
+    to the name, which refuses one that exists), so it never replaces a
+    refusal another wait of the session wrote meanwhile; a refusal replaces
+    whatever is there. A refusal that cannot be written takes away a pass
     recorded before, so that no later wait trusts it; it is logged either
     way."""
     assert verdict in (PASSED, REFUSED)
-    home = home or Path.home()
+    home = home or passwd_home()
     body = json.dumps({"belt": verdict,
                        "at": time.time() if now is None else now})
     try:
         with worker._state(team_dir, home, make=True) as state:
             folder = worker._open_dir(state, SESSIONS, make=True)
             try:
-                worker._write_at(folder, session.key, body.encode("utf-8"))
+                if verdict == REFUSED:
+                    worker._write_at(folder, session.key,
+                                     body.encode("utf-8"))
+                else:
+                    _write_new(folder, session.key, body.encode("utf-8"))
             finally:
                 os.close(folder)
         return True
+    except FileExistsError:
+        log.info("worker session: a record of this session is there "
+                 "already; the pass is not written")
+        return False
     except (OSError, worker._Refused) as exc:
         log.error("worker session: the seat belt's %s could not be recorded "
                   "(%s)", verdict, worker._said(exc))
@@ -242,3 +323,26 @@ def record(team_dir: Path, session: Session, verdict: str, *,
                 finally:
                     os.close(folder)
     return False
+
+
+def _write_new(folder: int, name: str, data: bytes) -> None:
+    """*data* as the file *name* in *folder*, only where nothing has that
+    name: written whole under a temp name, then linked to *name*
+    (``FileExistsError`` when something is there), the temp name taken
+    away either way."""
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.link(tmp, name, src_dir_fd=folder, dst_dir_fd=folder,
+                follow_symlinks=False)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
