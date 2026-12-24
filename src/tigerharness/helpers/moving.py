@@ -115,7 +115,14 @@ def problems(root: Path, into: Path, ctx: Context, anyway: bool,
                 f"end; or, once you have checked that no session works it, "
                 f"run setup again with --move-anyway")
     for lock in sorted(working.glob("watch-*.lock")):
-        handle = _lock(lock)
+        try:
+            handle = _lock(lock)
+        except OSError as exc:
+            # A link or a pipe a session put there: no watcher holds it.
+            found.append(f"{lock} cannot be opened as a lock "
+                         f"({type(exc).__name__}): delete it, then run "
+                         f"setup again")
+            continue
         if handle is None:
             found.append(f"a watcher runs ({lock}): it ends within a minute "
                          f"of its order's end")

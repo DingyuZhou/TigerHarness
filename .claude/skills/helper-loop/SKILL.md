@@ -188,8 +188,11 @@ same session, where `wait` offers it only once the old process is gone
      `TH helper return <n> --why "<its reason, one line>"`, and tell the
      Operator. When `check` stopped it with exit 6, the reason is "this
      clone is not as setup left it", in those words: what `check` printed
-     names paths in the home folder, which must not be posted. If `return` refuses, a newer order replaced the one taken
-     meanwhile: tell the Operator in a line, and go on with step 6.
+     names paths in the home folder, which must not be posted. If
+     `return` refuses after `check`'s exit 6 (the clone names no project,
+     so it cannot either), tell the Operator what `check` printed, and
+     wait for them. Any other refusal: a newer order replaced the one
+     taken meanwhile; tell the Operator in a line, and go on with step 6.
    - Did this order teach you something a later order needs? Write it in
      your notebook (Claude Code's auto memory) by the rules in
      `AGENTS.md`, only from what you saw yourself: the checks you ran, and

@@ -349,7 +349,8 @@ def write(clone: Path, trust: Path, data: dict[str, Any]) -> Path:
     """Write *data* (:func:`merged`) as the clone's settings file; make
     the lock files and the folder the sandbox lets a command write (they
     must exist for it to), the plan usage's folder (the same) and uv's
-    cache; and keep the files git must not commit out of its sight."""
+    cache. The exclude file is :func:`.project.add_lines`'s: a session
+    may write the clone's ``.git/info/``, so only it opens that file."""
     path = settings_path(clone)
     _replace(path, json.dumps(data, indent=2) + "\n")
     trust.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -359,12 +360,6 @@ def write(clone: Path, trust: Path, data: dict[str, Any]) -> Path:
     usage.reading_folder(github.real_home()).mkdir(parents=True,
                                                    exist_ok=True)
     (clone / UV_CACHE).mkdir(exist_ok=True)
-    exclude = clone / ".git" / "info" / "exclude"
-    had = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-    new = [line for line in IGNORED if line not in had.splitlines()]
-    if new:
-        _replace(exclude, had + ("\n" if had and not had.endswith("\n")
-                                 else "") + "\n".join(new) + "\n")
     return path
 
 

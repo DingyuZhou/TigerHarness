@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness.helpers import (
-    github, helper, lead, notebook, project, usage)
+    github, helper, lead, notebook, project, sandbox, usage)
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, TAKEN_HEAD, Config, SetupError, is_branch,
     load_config, mark, write_config,
@@ -1894,11 +1894,17 @@ class TestReviewSeven:
         assert code == 0, out
 
 
+class Hung(BaseException):
+    """Raised by :func:`no_hang`'s alarm: no ``except OSError`` (nor
+    ``Exception``) in the code under test takes it for a failed read and
+    goes on to the next one, which would then hang with no alarm left."""
+
+
 @contextlib.contextmanager
 def no_hang(seconds: int = 10):
     """Fail, never hang: a main-thread alarm stops a blocked read."""
     def stop(*_):
-        raise TimeoutError("it hung")
+        raise Hung("it hung")
     old = signal.signal(signal.SIGALRM, stop)
     signal.alarm(seconds)
     try:
@@ -1983,3 +1989,182 @@ class TestPlantedFiles:
                          "https://github.com/helper/project.git")
         assert code == helper.REFUSED
         assert "tracks .claude/settings.local.json" in out
+
+
+#: A file of the Operator's that a session must never get a copy of.
+KEY = "PRIVATE KEY 7f3a\n"
+
+
+class TestPlantedFilesRound2:
+    """Review round 2 of the merge onto develop: the writers and readers
+    the first round's fixes did not reach."""
+
+    @staticmethod
+    def plant(clone: Path, tmp_path: Path, kind: str) -> Path:
+        """The clone's exclude file made *kind*; the key it may point to."""
+        key = tmp_path / "id_key"
+        key.write_text(KEY)
+        info = clone / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        exclude = info / "exclude"
+        exclude.unlink(missing_ok=True)
+        if kind == "link":
+            exclude.symlink_to(key)
+        elif kind == "pipe":
+            os.mkfifo(exclude)
+        elif kind == "linked folder":
+            shutil.rmtree(info)
+            (tmp_path / "elsewhere").mkdir()
+            info.symlink_to(tmp_path / "elsewhere")
+        else:  # the clone's whole git folder, through a link
+            moved = tmp_path / "git-folder"
+            (clone / ".git").rename(moved)
+            (clone / ".git").symlink_to(moved)
+            (moved / "info" / "exclude").unlink(missing_ok=True)
+        return key
+
+    @staticmethod
+    def leaked(clone: Path) -> list[Path]:
+        """The plain files of the clone that hold the key."""
+        return [path for path in clone.rglob("*")
+                if path.is_file() and not path.is_symlink()
+                and KEY.strip() in path.read_text(errors="replace")]
+
+    @pytest.mark.parametrize("config", [False, True])
+    @pytest.mark.parametrize("kind", ["link", "pipe", "linked folder",
+                                      "linked git folder"])
+    def test_setup_copies_nothing_through_the_exclude_file(
+            self, fake, clone, tmp_path, kind, config):
+        """`sandbox.write` read the exclude file through a link a session
+        planted, and wrote what it read into the clone, an SSH key too,
+        before the safe writer ran; a pipe there hung setup. In the clone
+        and with --config alike."""
+        key = self.plant(clone, tmp_path, kind)
+        given = ("--config", str(tmp_path / "c" / "helper.json"))
+        with no_hang():
+            code, out = main(fake, *(given if config else ()), *SETUP)
+        assert code == helper.REFUSED, out
+        assert ("not a plain file" if kind != "linked git folder"
+                else "not in a .git folder of the clone") in out
+        assert key.read_text() == KEY
+        assert not (tmp_path / "elsewhere" / "exclude").exists()
+        assert not (tmp_path / "git-folder" / "info" / "exclude").exists()
+        # Refused before the settings are written: nothing half done.
+        assert not sandbox.settings_path(clone).exists()
+        assert self.leaked(clone) == []
+
+    def test_with_config_the_lines_are_added_as_before(self, fake, clone,
+                                                       tmp_path):
+        exclude = clone / ".git" / "info" / "exclude"
+        exclude.write_text("# git's own")
+        given = ("--config", str(tmp_path / "c" / "helper.json"))
+        for _ in range(2):
+            assert main(fake, *given, *SETUP)[0] == 0
+            assert exclude.read_text() == (
+                "# git's own\n/.claude/settings.local.json\n"
+                "/.claude/worktrees/\n/.uv-cache/\n")
+
+    @pytest.mark.parametrize("kind", ["pipe", "link", "endless",
+                                      "too long"])
+    def test_a_note_a_session_planted_is_never_read_whole(self, tmp_path,
+                                                          kind):
+        """The Operator's commands (`setup --replace`, the move, `return`)
+        read the leases and the roll call's note in `working/`, which a
+        session writes: a pipe hung them, and a link to /dev/zero took
+        all the memory it could."""
+        note = tmp_path / "issue-4.json"
+        real = tmp_path / "real.json"
+        real.write_text(json.dumps({"issue": 4, "take": 1, "pid": 1,
+                                    "session": "s"}))
+        if kind == "pipe":
+            os.mkfifo(note)
+        elif kind == "link":
+            note.symlink_to(real)
+        elif kind == "endless":
+            note.symlink_to("/dev/zero")
+        else:
+            note.write_text(json.dumps({"issue": 4, "take": 1, "pid": 1,
+                                        "pad": "x" * helper.NOTE_MAX}))
+        with no_hang():
+            with pytest.raises((OSError, ValueError)):
+                helper.read_note(note)
+            assert helper.lease_state(note, 1) == "alive"
+            assert helper._lease_take(note) is None
+            assert helper._held_by(note) == {}
+
+    def test_a_note_read_is_the_note(self, tmp_path):
+        note = tmp_path / "issue-4.json"
+        assert pytest.raises(FileNotFoundError, helper.read_note, note)
+        helper.write_lease(note, {"issue": 4})
+        assert helper.read_note(note) == {"issue": 4}
+
+    def test_the_roll_calls_note_as_a_pipe_holds_nothing(self, fake,
+                                                         tmp_path):
+        working = tmp_path / "working"
+        working.mkdir()
+        os.mkfifo(working / "roll-call.json")
+        cfg = Config("owner/project", "Sai", frozenset({OPERATOR[0]}), (),
+                     HELPER[0])
+        ctx = helper.Context(cfg, github.GitHub(TOKEN, fake.url),
+                             io.StringIO(), HELPER[0], working=working)
+        with no_hang():
+            helper.roll_call(ctx, "waiting", (), once_a_day=True)
+
+    @pytest.mark.parametrize("kind", ["pipe", "dangling link"])
+    def test_the_move_opens_no_watch_lock_a_session_planted(
+            self, fake, clone, sandbox_config_root, tmp_path, kind):
+        """A pipe hung the move; a link made a file where it pointed."""
+        root = sandbox_config_root
+        old_place(root)
+        working = root / "working"
+        working.mkdir()
+        lock = working / "watch-4.lock"
+        made = tmp_path / "made-here"
+        if kind == "pipe":
+            os.mkfifo(lock)
+        else:
+            lock.symlink_to(made)
+        with no_hang():
+            code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "cannot be opened as a lock" in out
+        assert not made.exists()
+        lock.unlink()
+        assert main(fake, *SETUP)[0] == 0
+
+    @pytest.mark.parametrize("kind", ["pipe", "pipe being read", "link"])
+    def test_a_lock_is_a_plain_file(self, tmp_path, kind):
+        lock = tmp_path / "helper-take.lock"
+        made = tmp_path / "made-here"
+        reader = None
+        if kind.startswith("pipe"):
+            os.mkfifo(lock)
+            if kind == "pipe being read":  # opened then: not a plain file
+                reader = os.open(lock, os.O_RDONLY | os.O_NONBLOCK)
+        else:
+            lock.symlink_to(made)
+        try:
+            with no_hang(), pytest.raises(OSError):
+                helper.lock_file(lock)
+        finally:
+            if reader is not None:
+                os.close(reader)
+        assert not made.exists()
+
+    def test_return_gives_back_what_check_sent_back(self, fake, clone,
+                                                    monkeypatch):
+        """`check` ends with exit 6 when a commit tracks the settings
+        file, and the session gives the order back: `return` refused for
+        the same reason, and the order stayed taken, holding the
+        project."""
+        monkeypatch.setattr(helper, "detach", lambda argv: None)
+        assert main(fake, *SETUP)[0] == 0
+        fake.issue(4, OPERATOR[0],
+                   f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n{ORDER_END}")
+        assert main(fake, "take", "4")[0] == 0
+        git(clone, "add", "-f", ".claude/settings.local.json")
+        assert main(fake, "check", "4")[0] == helper.HOOK
+        code, out = main(fake, "return", "4", "--why",
+                         "this clone is not as setup left it")
+        assert code == 0, out
+        assert fake.posted(4)[-1].startswith(
+            mark(helper.RETURNED_HEAD, "Sai"))

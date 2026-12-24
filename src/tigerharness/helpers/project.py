@@ -171,6 +171,10 @@ def tracked_problem(clone: Path, run: Run = subprocess.run) -> str:
             f"a switch. A helper cannot work in it yet. Nothing was done.")
 
 
+#: The line above those setup adds to a clone's exclude file.
+EXCLUDE_HEAD = "# Written by `tigerharness helper setup` (ADR 0018)\n"
+
+
 def exclude(clone: Path, run: Run = subprocess.run) -> list[str]:
     """Add :data:`EXCLUDED` to the clone's exclude file, which is never
     pushed (in a worktree too: git names it). The lines added."""
@@ -181,15 +185,22 @@ def exclude(clone: Path, run: Run = subprocess.run) -> list[str]:
     path = Path(done.stdout.strip())
     if not path.is_absolute():
         path = clone / path
-    # Setup runs outside the sandbox, and a session may write the clone's
-    # .git/info/: never through a link it planted (here or for the folder),
-    # nor into a pipe, a device or a file with a second name.
+    return add_lines(path, EXCLUDED, EXCLUDE_HEAD)
+
+
+def add_lines(path: Path, lines: tuple[str, ...], head: str = ""
+              ) -> list[str]:
+    """Add those of *lines* missing from the exclude file at *path*, under
+    *head*. The lines added. Setup runs outside the sandbox, and a session
+    may write the clone's ``.git/info/``: never through a link it planted
+    (here or for ``info/``; setup refuses a linked ``.git/`` first), nor
+    into a pipe, a device or a file with a second name."""
     bad = (f"{path} is not a plain file with one name in a folder of the "
            f"clone's: make it one (or delete it), then run setup again")
     if path.parent.is_symlink():
         raise SetupError(bad)
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT
                      | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
     except OSError as exc:
@@ -201,12 +212,11 @@ def exclude(clone: Path, run: Run = subprocess.run) -> list[str]:
     with os.fdopen(fd, "r+", encoding="utf-8", errors="replace") as fh:
         text = fh.read(EXCLUDE_MAX)
         have = {line.strip() for line in text.splitlines()}
-        new = [line for line in EXCLUDED if line not in have]
+        new = [line for line in lines if line not in have]
         if new:
             if text and not text.endswith("\n"):
                 fh.write("\n")
-            fh.write("# Written by `tigerharness helper setup` (ADR 0018)\n")
-            fh.write("".join(f"{line}\n" for line in new))
+            fh.write(head + "".join(f"{line}\n" for line in new))
             log.info("added %s to %s", ", ".join(new), path)
     return new
 

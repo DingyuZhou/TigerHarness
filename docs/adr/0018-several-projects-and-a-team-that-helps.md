@@ -377,7 +377,8 @@
    project can start tracking it later, and git then overwrites an excluded
    file on a switch without a word: so every helper command, and the pre-push
    hook's scan, checks first and refuses while the commit checked out in the
-   clone, or in the worktree the command runs in, tracks it. This comes in step 1, with the first clone
+   clone, or in the worktree the command runs in, tracks it (all but
+   `return`, which gives the order back then). This comes in step 1, with the first clone
    of a second project. Writing the marketplace into the settings file instead was rejected: it
    is added in the background after a session starts, so that first session would
    run without the rules.

@@ -399,7 +399,7 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     # The marker's version too: a helper updated today writes v2 at once.
     record = {"line": line, "day": today(), "here": here_head()}
     try:
-        before = json.loads(memory.read_text(encoding="utf-8"))
+        before = read_note(memory)
     except (OSError, ValueError, RecursionError):
         before = None
     if once_a_day and before == record:
@@ -592,8 +592,21 @@ class Context:
         return self._login
 
 
+def lock_file(path: Path) -> TextIO:
+    """*path* opened to be locked, made when missing: never through a
+    link, nor a pipe or a device, as a session may write the folder it is
+    in (``working/``) and the Operator's commands run outside the
+    sandbox. An OSError otherwise."""
+    fh = open(path, "a", encoding="utf-8", opener=lambda name, flags:
+              os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644))
+    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+        fh.close()
+        raise OSError(f"{path} is not a plain file")
+    return fh
+
+
 def _lock(path: Path) -> Any:
-    fh = open(path, "a", encoding="utf-8")
+    fh = lock_file(path)
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -688,6 +701,30 @@ def write_lease(path: Path, record: dict[str, Any]) -> None:
         raise
 
 
+#: The most a note in ``working/`` is read of (a lease is under 1 KiB).
+NOTE_MAX = 64 * 1024
+
+
+def read_note(path: Path) -> Any:
+    """The JSON of the note (a lease, the roll call's) at *path*: a
+    session in the sandbox writes ``working/``, and the Operator's own
+    commands read it, outside the sandbox. So never through a link, nor
+    from a pipe or a device, nor more than :data:`NOTE_MAX` bytes.
+    FileNotFoundError when there is none; another OSError or a
+    ValueError when it cannot be read as one."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                 | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a plain file")
+        data = os.read(fd, NOTE_MAX + 1)
+    finally:
+        os.close(fd)
+    if len(data) > NOTE_MAX:
+        raise ValueError(f"{path} is longer than {NOTE_MAX} bytes")
+    return json.loads(data.decode("utf-8"))
+
+
 def _same_session(data: dict[str, Any], mine: tuple[int, str]) -> bool:
     """Whether the lease *data* names the session *mine* (its process and
     its id, as Claude Code gives them): the same process, or the same id
@@ -712,7 +749,7 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
     cannot be read counts as alive: never two sessions on one order. A
     lease of another order in the issue counts as none."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_note(path)
     except FileNotFoundError:
         return "none"
     except (OSError, ValueError, RecursionError):
@@ -810,7 +847,7 @@ def leases(working: Path) -> list[tuple[int, Path]]:
 def _lease_take(path: Path) -> int | None:
     """The take a lease names; None when it cannot be read."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_note(path)
     except (OSError, ValueError, RecursionError):
         return None
     take = data.get("take", 1) if isinstance(data, dict) else None
@@ -885,7 +922,7 @@ def _told(working: Path | None, held: tuple[int, int]) -> bool:
     note = working / HELD
     record = {"issue": held[0], "take": held[1]}
     try:
-        if json.loads(note.read_text(encoding="utf-8")) == record:
+        if read_note(note) == record:
             return True
     except (OSError, ValueError, RecursionError):
         pass
@@ -901,7 +938,7 @@ def _locked_holding(ctx: Context, number: int, continuing: bool
                     ) -> tuple[int, int] | None:
     if ctx.working is None:
         return None
-    with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
+    with lock_file(ctx.working.parent / TAKE_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return holding(ctx, number, continuing)
 
@@ -910,7 +947,7 @@ def _held_by(path: Path) -> dict[str, Any]:
     """The session the lease at *path* names (its ``pid`` and
     ``session``), or nothing when it names none or cannot be read."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_note(path)
     except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(data, dict):
@@ -1081,7 +1118,7 @@ def take(ctx: Context, number: int, lock_path: Path,
         _pause_own(ctx, number, (pid, session))
         print(usage.take_message(held, number), file=ctx.out)
         return PAUSED
-    with open(lock_path, "a", encoding="utf-8") as lock:
+    with lock_file(lock_path) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
         if st.state == "taken":
@@ -1150,7 +1187,7 @@ def _locked_continue(ctx: Context, number: int, take: int,
     own) was told to pause at its usage line (:func:`_paused`)."""
     if ctx.working is None:
         return "alive"
-    with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
+    with lock_file(ctx.working.parent / TAKE_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = lease_path(ctx.working, number)
         return to_continue(ctx, number, take,
@@ -1167,10 +1204,9 @@ def _pause_own(ctx: Context, number: int, mine: tuple[int, str]) -> None:
         return
     path = lease_path(ctx.working, number)
     try:
-        with open(ctx.working.parent / TAKE_LOCK, "a",
-                  encoding="utf-8") as lock:
+        with lock_file(ctx.working.parent / TAKE_LOCK) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_note(path)
             if (isinstance(data, dict) and data.get("finished") is not True
                     and _same_session(data, mine)):
                 write_lease(path, {**data, "paused": True})
@@ -1183,7 +1219,7 @@ def _paused(path: Path, take: int) -> bool:
     """Whether the lease at *path*, of the *take*-th order, says its
     session was told to pause (``check``, exit :data:`PAUSED`)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_note(path)
     except (OSError, ValueError, RecursionError):
         return False
     return (isinstance(data, dict) and data.get("take", 1) == take
@@ -1218,11 +1254,10 @@ def _renew(ctx: Context, number: int, take: int,
         return ""
     path = lease_path(ctx.working, number)
     try:
-        with open(ctx.working.parent / TAKE_LOCK, "a",
-                  encoding="utf-8") as lock:
+        with lock_file(ctx.working.parent / TAKE_LOCK) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = read_note(path)
             except (OSError, ValueError, RecursionError):
                 return ""  # none, or unreadable: it holds as it is
             if not (isinstance(data, dict) and data.get("take", 1) == take):
@@ -1474,7 +1509,7 @@ def stop_own_watchers(working: Path | None, session: str) -> None:
         return
     for path in sorted(working.glob("issue-*.json")):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_note(path)
         except (OSError, ValueError, RecursionError):
             continue
         if (isinstance(data, dict) and data.get("session") == session
@@ -1585,8 +1620,7 @@ def moved_at(working: Path, number: int, claude: Path,
     lines: it does other things then (``wait``), so a pause of more than
     :data:`WATCH_IDLE_S` ends the watcher, and the order goes on."""
     try:
-        lease = json.loads(lease_path(working, number).read_text(
-            encoding="utf-8"))
+        lease = read_note(lease_path(working, number))
     except (OSError, ValueError, RecursionError):
         lease = {}
     if not isinstance(lease, dict):
@@ -2990,6 +3024,10 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     # Read again: Claude Code may have written it while the person read.
     data = sandbox.merged(sandbox.read(settings), walls)
     was = data.get(nb.SETTING)
+    # Before the settings: refused (a link a session planted, say), it
+    # leaves them as they were.
+    added = (project.exclude(clone, run) if in_clone else project.add_lines(
+        clone / ".git" / "info" / "exclude", sandbox.IGNORED))
     sandbox.write(clone, path, {**data, nb.SETTING: str(folder)})
     print(f"Written: {settings}: Claude Code's sandbox and memory, for each "
           f"session started in this clone from now on" + (
@@ -3006,7 +3044,6 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
         (path.parent / "working" / "roll-call.json").unlink(missing_ok=True)
     if in_clone:
         project.write_lines(clone, repo, program_path(), run)
-        added = project.exclude(clone, run)
         print(f"Written: this clone's git config" + (
             f", and {', '.join(added)} in its exclude file" if added
             else ""), file=out)
@@ -3380,7 +3417,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             """The trust file, with the other projects' private words."""
             return replace(load_config(path),
                            other_words=project.other_words(path))
-        if args.config is None:
+        # Not for `return`: it writes nothing in the clone, and gives an
+        # order back when `check` found the clone not as setup left it.
+        if args.config is None and args.cmd != "return":
             top = nb.clone_root()
             # The clone's commit, whose file Claude Code reads, and the
             # one of the worktree the command runs in: switched in the
