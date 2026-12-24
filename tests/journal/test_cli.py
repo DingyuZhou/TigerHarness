@@ -1732,8 +1732,8 @@ class TestReleaseOriginThreadLine:
         assert "Parked t1" in out
         assert "origin thread: 1.618 --" in out  # no channel suffix
         # The command that tells the Operator, with who asks and about what.
-        assert ("`tigerharness notify text '<what you ask, in plain words>' "
-                "--kind question --task t1`") in out
+        assert ("`tigerharness notify text '<what you ask: at most two short "
+                "sentences>' --kind question --task t1`") in out
 
     @pytest.mark.parametrize("payload", [
         "{not json",

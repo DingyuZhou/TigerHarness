@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -1832,6 +1833,115 @@ def test_one_tasks_failure_does_not_hide_anothers(tmp_path: Path) -> None:
         "Shohoku: a drive failed: t1", "Shohoku: a drive failed: t2"]
     assert res.messages == [
         "drive failed (exit-code:1:t2); already reported today"]
+
+
+# A failed drive that stops no later drive needs nothing of the Operator
+# (2026-12-24: "too detailed ... I normally don't read them"): its note goes
+# to the team's log channel, and a team with none keeps the DM.
+
+
+@pytest.mark.parametrize("state", ["in_progress", "pending", "blocked",
+                                   "done"])
+@pytest.mark.parametrize("env", [
+    {}, {"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed",
+         "EXIT_STATUS": "KILL"},
+    {"SERVICE_RESULT": "timeout", "EXIT_STATUS": "143"}])
+def test_a_failed_drive_that_stops_no_later_one_goes_to_the_log_channel(
+    tmp_path: Path, state: str, env: dict[str, str],
+) -> None:
+    team = _team(tmp_path)
+    _task(team, state=state)
+    dm, logged = FakeSlack(), FakeSlack()
+    res = dt.report(team, env=_drive_end("t1", **env), now=1.0,
+                    notifier=lambda: dm, log_notifier=lambda: logged)
+    assert dm.sent == [] and len(logged.sent) == 1
+    assert logged.sent[0].startswith("Shohoku: a drive failed: T\n")
+    assert res.ok and res.messages[-1].endswith("; the log channel was told")
+    # Recorded as any note: once a day.
+    dt.report(team, env=_drive_end("t1", **env), now=2.0,
+              notifier=lambda: dm, log_notifier=lambda: logged)
+    assert dm.sent == [] and len(logged.sent) == 1
+
+
+@pytest.mark.parametrize("cause", ["billing", "slots", "127"])
+def test_a_failed_drive_no_later_one_can_follow_goes_to_the_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str,
+) -> None:
+    from tigerharness import drive_slots
+
+    team = _team(tmp_path)
+    _task(team)
+    env = _drive_end("t1")
+    if cause == "billing":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    elif cause == "slots":
+        drive_slots.limit_file().parent.mkdir(parents=True)
+        drive_slots.limit_file().write_text("{")
+        env = _drive_end("t1", EXIT_STATUS="254")
+    else:
+        env = _drive_end("t1", EXIT_STATUS=cause)
+    dm, logged = FakeSlack(), FakeSlack()
+    res = dt.report(team, env=env, notifier=lambda: dm,
+                    log_notifier=lambda: logged)
+    assert logged.sent == [] and len(dm.sent) == 1
+    assert res.messages[-1].endswith("; the Operator was told")
+
+
+def test_the_check_and_the_guard_still_go_to_the_operator(
+    tmp_path: Path,
+) -> None:
+    team = guard_team(_team(tmp_path))
+    (team / ".claude" / "hooks" / "hard-limits.py").unlink()
+    dm, logged = FakeSlack(), FakeSlack()
+    for env in (_drive_failed(str(dt.GUARD_EXIT)), _gate_failed()):
+        dt.report(team, env=env, now=1.0, notifier=lambda: dm,
+                  log_notifier=lambda: logged, probe=Probe())
+    assert logged.sent == [] and len(dm.sent) == 2
+
+
+def _broken_log() -> object:
+    raise OSError("the .env cannot be read")
+
+
+@pytest.mark.parametrize("log_notifier", [
+    lambda: None,  # no log channel: today's DM
+    lambda: FakeSlack(ok=False),  # Slack refused it (the bot not invited)
+    _broken_log,
+])
+def test_a_note_the_log_channel_does_not_take_goes_to_the_operator(
+    tmp_path: Path, log_notifier: Callable[[], object],
+) -> None:
+    team = _team(tmp_path)
+    _task(team)
+    dm = FakeSlack()
+    res = dt.report(team, env=_drive_end("t1"), notifier=lambda: dm,
+                    log_notifier=log_notifier)
+    assert len(dm.sent) == 1 and dm.sent[0].startswith(
+        "Shohoku: a drive failed: T\n")
+    assert res.ok and res.messages[-1].endswith("; the Operator was told")
+
+
+def test_the_log_channel_is_the_teams_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Found from the team's folder, as the drive feed finds it."""
+    from tigerharness.slack_bridge.notify import SlackNotifier
+
+    team = _team(tmp_path)
+    _task(team)
+    logged, asked = FakeSlack(), []
+
+    def for_log_channel(base=None):
+        asked.append(base)
+        return logged
+
+    monkeypatch.setattr(SlackNotifier, "for_log_channel",
+                        staticmethod(for_log_channel))
+    dm = FakeSlack()
+    dt.report(team, env=_drive_end("t1"), notifier=lambda: dm)
+    # The drive feed asks too, for its own lines.
+    assert set(asked) == {team.resolve()} and dm.sent == []
+    assert len(logged.sent) == 1
 
 
 @pytest.mark.parametrize("status, said", [
