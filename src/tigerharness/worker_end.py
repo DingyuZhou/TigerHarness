@@ -23,22 +23,32 @@ listing is never signalled. The main process, this process and its parents
 are never signalled. Each is stopped first (``SIGSTOP``: a stopped process
 starts no other), the tree is listed again until nothing new is below, and
 then all of them are killed (``SIGKILL``) through the same handles; one
-that left the unit meanwhile is let go on (``SIGCONT``). Only counts and
-pids are logged: a process's name is the session's text.
+that left the unit meanwhile is let go on (``SIGCONT``). From the first
+stop to the last kill this process holds back ``SIGTERM``, ``SIGHUP`` and
+``SIGINT``, so a signal to it in between leaves no session stopped. Only
+counts and pids are logged: a process's name is the session's text.
 
 **done and take** (:func:`leftovers`), from the waiting session (found from
 their own parents, :func:`tigerharness.worker_session.find`), end:
 
 - every process below their own session's ``claude`` but that process and
-  their own chain (the command and its parents: a ``done`` moved to the
-  background past its timeout keeps its shells);
-- of the detached ones, only those that started before every other process
-  in the unit that holds a task by the journal's claims (each owner
-  checked against ``/proc``; a lease says nothing): a process older than a
-  session cannot be that session's work. The processes are listed before
-  the claims are read, so a claim that lands after the read cannot own one
-  of them; and only those listed then are ended. While any task entry
-  cannot be read, no detached one is ended.
+  the command itself: its chain (the command and its parents: a ``done``
+  moved to the background past its timeout keeps its shells) and its own
+  process session, when its leader is the command or one of those parents
+  (Claude Code starts each Bash call in a session of its own: the other
+  end of its pipe is in it, a leftover of another call is not);
+- of the detached ones, only those that started before every other task
+  held now was taken (:func:`_floor`): who holds what by the journal's
+  claims, each owner checked against ``/proc`` and counted for the worker
+  session at or above it (a claim that no session holds counts for
+  nobody); when by ``take``'s record of that task (the take's
+  ``CLOCK_BOOTTIME``, in the worker's state folder outside every write
+  zone; never a lease), else when the session started. What started
+  before a task was taken is no work of it. The processes are listed
+  before the claims are read, so a claim that lands after the read cannot
+  own one of them; and only those listed then are ended. While any task
+  entry cannot be read (one the journal's read leaves out without a word
+  too: :func:`_skipped`), no detached one is ended.
 
 **worker end <task>** (:func:`end`) ends the session that holds the task,
 from the journal claim's owner, never a lease: it must be alive, run in the
@@ -50,23 +60,29 @@ worker unit (no worker ends a worker); ``journal stop --now`` and ``abort
 --now`` end a worker's session through it, and the check does, below.
 
 **The check** (:func:`check`), after each run of the drive timer's check
-(its report, which runs even when the gate skips): the hard stop ends a
-session :data:`HARD_STOP_S` after the check first saw it hold its task, by
-the check's own clock (``CLOCK_BOOTTIME``, which a session cannot set), kept
-in the worker's state folder outside every write zone
-(:data:`HELD`); no lease, claim time or other file a session writes moves
-it. Then the sweep ends the detached processes older than every process
-holding a task (all of them when none holds one). A task entry that cannot
-be read ends no detached one, and the Operator hears so once a day, the
-task named by its id only.
+(its report, which runs even when the gate skips; a team without the drive
+timer has neither the hard stop nor the sweep): the hard stop ends a
+session :data:`HARD_STOP_S` after it took its task by ``take``'s record,
+else after the check first saw it hold it (:data:`HELD`), by the boot's
+clock (``CLOCK_BOOTTIME``, which a session cannot set), both kept in the
+worker's state folder outside every write zone; no lease, claim time or
+other file a session writes moves it, and a look that cannot read the
+journal keeps the count. A release ends the count: the next take starts
+another. Each hard stop holds the task's lock and reads the claim again
+first. Then the sweep ends the detached processes that started before
+every task held now was taken (all of them when none is held). A task
+entry that cannot be read ends no detached one, and the Operator hears so
+once a day, the task named by its id only.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import math
 import os
 import signal
+import stat as _stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -103,6 +119,13 @@ END_NAP_S = 0.05
 #: The check's wait (its report has other work after it; the next check
 #: looks again).
 CHECK_END_WAIT_S = 3.0
+#: How long the check waits for a task's lock before its hard stop (a
+#: journal command of the session holds it; the next check tries again).
+CHECK_LOCK_WAIT_S = 5.0
+#: Held back from the first stop to the last kill: ended in between, this
+#: process would leave a session stopped, still holding its task
+#: (Sakuragi, T4c attack 1).
+DEFERRED = frozenset({signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
 
 
 class Signaller(Protocol):
@@ -141,6 +164,8 @@ class Proc:
     ppid: int
     starttime: int
     comm: str
+    #: Its process session (``setsid`` makes a new one).
+    sid: int = 0
 
 
 @dataclass
@@ -183,7 +208,8 @@ def _list(root: Path, unit: str) -> dict[int, Proc]:
             if (stat is None or stat.pid != pid
                     or stat.state in _owner._EXITED_STATES):
                 continue
-            procs[pid] = Proc(pid, stat.ppid, stat.starttime, stat.comm)
+            procs[pid] = Proc(pid, stat.ppid, stat.starttime, stat.comm,
+                              stat.sid)
     return procs
 
 
@@ -205,6 +231,25 @@ def _chain(root: Path, pid: int) -> set[int]:
     return {s.pid for s in _owner._ancestors(pid, root)}
 
 
+def _command_sid(root: Path, me: int, session: int) -> int:
+    """The process session of the command *me*, when its leader is the
+    command or one of its parents below *session* (module docstring); 0
+    when it is not (a command in the session's own process session, say):
+    then only the chain is kept."""
+    chain = _owner._ancestors(me, root)
+    if not chain or chain[0].pid != me:
+        return 0
+    below: set[int] = set()
+    for stat in chain:
+        if stat.pid == session:
+            break
+        below.add(stat.pid)
+    else:
+        return 0  # not below the session
+    sid = chain[0].sid
+    return sid if sid > 1 and sid in below else 0
+
+
 # ---------------------------------------------------------------- ending
 
 
@@ -214,11 +259,16 @@ class _Ending:
     stopped."""
 
     def __init__(self, unit: str, root: Path, keep: Iterable[int],
-                 signaller: Signaller | None = None) -> None:
+                 signaller: Signaller | None = None,
+                 keep_sid: int = 0) -> None:
         self.unit = unit
         self.root = root
         self.keep = set(keep)
+        #: The command's own process session: never signalled (0: none).
+        self.keep_sid = keep_sid
         self.signaller = signaller or SIGNALLER
+        #: The signals held back before :meth:`__enter__`, put back after.
+        self._mask: set[int] = set()
         self.held: dict[tuple[int, int], int] = {}
         #: Every process tried once, held or not: one that cannot be
         #: stopped is not tried again at each look.
@@ -227,7 +277,14 @@ class _Ending:
         self.overflow = 0
 
     def __enter__(self) -> "_Ending":
+        self._mask = signal.pthread_sigmask(signal.SIG_BLOCK, DEFERRED)
         return self
+
+    def spared(self, proc: Proc) -> bool:
+        """Whether *proc* is never signalled: kept aside, pid 1 or below,
+        or in the command's own process session."""
+        return (proc.pid in self.keep or proc.pid <= 1
+                or (self.keep_sid > 1 and proc.sid == self.keep_sid))
 
     def _same(self, pid: int, starttime: int) -> bool:
         stat = _owner.read_stat(pid, self.root)
@@ -240,7 +297,7 @@ class _Ending:
         key = (proc.pid, proc.starttime)
         if key in self.held:
             return True
-        if proc.pid in self.keep or proc.pid <= 1:
+        if self.spared(proc):
             return False
         self.tried.add(key)
         try:
@@ -263,7 +320,11 @@ class _Ending:
         return False
 
     def __exit__(self, *exc: object) -> None:
-        self.kill()
+        try:
+            self.kill()
+        finally:
+            # A signal held back meanwhile comes now, after the kills.
+            signal.pthread_sigmask(signal.SIG_SETMASK, self._mask)
 
     def kill(self) -> int:
         """Kill every process held (one that left the unit goes on);
@@ -292,7 +353,7 @@ def _stop_tree(ending: _Ending, root: Path, unit: str, top: int,
     procs = first
     for _ in range(ROUNDS):
         new = [p for p in procs.values()
-               if p.pid not in ending.keep and p.pid != prune
+               if not ending.spared(p) and p.pid != prune
                and _below(procs, p.pid, top)
                and not (prune is not None and _below(procs, p.pid, prune))
                and (p.pid, p.starttime) not in ending.tried]
@@ -300,7 +361,12 @@ def _stop_tree(ending: _Ending, root: Path, unit: str, top: int,
             return
         for proc in new:
             ending.stop(proc)
-        procs = _list(root, unit)
+        try:
+            procs = _list(root, unit)
+        except ws.Unknown as exc:
+            log.warning("worker end: the processes cannot be listed again "
+                        "(%s); what was found is ended", exc)
+            return
     log.warning("worker end: still more below process %d after %d looks",
                 top, ROUNDS)
 
@@ -318,9 +384,47 @@ class Holder:
     owner: _owner.Owner
     ppid: int
 
-    @property
-    def key(self) -> str:
-        return f"{self.owner.boot_id}.{self.owner.pid}.{self.owner.starttime}"
+
+def _skipped(paths: JournalPaths) -> list[str]:
+    """The task folders of ``active/`` that the journal's read leaves out
+    without a word (it lists only those whose ``status.json`` is a file):
+    one whose ``status.json`` is there but no regular file, or cannot be
+    looked at (a folder nobody may read). Each may be a task a worker
+    holds. Raises :class:`ws.Unknown` when ``active/`` cannot be listed."""
+    from .journal.ids import is_safe_task_id
+
+    out: list[str] = []
+    try:
+        entries = os.scandir(paths.active)
+    except FileNotFoundError:
+        return out
+    except OSError:
+        raise ws.Unknown("the journal cannot be read") from None
+    with entries:
+        for n, entry in enumerate(entries):
+            if n >= SCAN_MAX:
+                log.warning("worker end: the journal has more than %d "
+                            "entries; the rest are not looked at", SCAN_MAX)
+                break
+            if not is_safe_task_id(entry.name):
+                continue
+            status = os.path.join(entry.path, "status.json")
+            try:
+                if not entry.is_dir():
+                    continue
+                mode = os.lstat(status).st_mode
+                if _stat.S_ISLNK(mode):
+                    mode = os.stat(status).st_mode
+            except FileNotFoundError:
+                if os.path.lexists(status):
+                    out.append(entry.name)  # a link to nothing
+                continue
+            except OSError:
+                out.append(entry.name)
+                continue
+            if not _stat.S_ISREG(mode):
+                out.append(entry.name)
+    return out
 
 
 def _holders(paths: JournalPaths, root: Path, unit: str
@@ -337,8 +441,9 @@ def _holders(paths: JournalPaths, root: Path, unit: str
         log.warning("worker end: the journal cannot be read: %s",
                     type(exc).__name__)
         raise ws.Unknown("the journal cannot be read") from None
-    unread = [m.task_id if ww.is_task_id(m.task_id) else ""
-              for m in result.malformed]
+    unread = [tid if ww.is_task_id(tid) else ""
+              for tid in (*(m.task_id for m in result.malformed),
+                          *_skipped(paths))]
     holders = []
     for status in (*result.in_progress_busy, *result.in_progress_crashed,
                    *result.in_progress_idle):
@@ -376,10 +481,65 @@ def _detached(procs: dict[int, Proc], server: int, floor: float
             and p.starttime < floor]
 
 
-def _floor(holders: Iterable[Holder]) -> float:
-    """The start time of the oldest holder: no detached process that
-    started at or after it is ended (:data:`math.inf` when none)."""
-    return min((h.owner.starttime for h in holders), default=math.inf)
+def _session_of(holder: Holder, procs: dict[int, Proc],
+                server: int) -> Proc | None:
+    """The worker session (a child of the server) that is the claim's
+    owner or is above it in the listing; None when there is none (the
+    owner is detached, or the server) or the owner's liveness cannot be
+    told."""
+    if holder.ppid == -1:
+        return None
+    proc = procs.get(holder.owner.pid)
+    if proc is None or proc.starttime != holder.owner.starttime:
+        return None
+    seen: set[int] = set()
+    while (proc is not None and proc.pid != server and proc.pid not in seen
+           and len(seen) < _owner._MAX_DEPTH):
+        if proc.ppid == server:
+            return proc
+        seen.add(proc.pid)
+        proc = procs.get(proc.ppid)
+    return None
+
+
+def taken_at(team_dir: Path, home: Path, session: ws.Session, task: str,
+             now: float) -> float | None:
+    """When *session* took *task*, by ``take``'s record (the take's
+    ``CLOCK_BOOTTIME``, :func:`tigerharness.worker_take.take`), or None: no
+    record of that task, no such time in it, or one still to come."""
+    from . import worker_take as wt
+
+    at = wt._boottime(wt._take_record(team_dir, session, task, home=home))
+    return at if at is not None and at <= now else None
+
+
+def _floor(team_dir: Path, home: Path, holders: Iterable[Holder],
+           procs: dict[int, Proc], server: int, now: float,
+           mine: tuple[int, int] | None = None) -> float:
+    """The start time, in clock ticks, before which a detached process is
+    no work of a task held now (but by *mine*, the session running ``done``
+    or ``take``; module docstring): for each holder's session, when it took
+    its task by ``take``'s record, else when it started; for an owner whose
+    liveness cannot be told, when it started (fail closed). A claim that no
+    session holds counts for nobody. :data:`math.inf` when no task is
+    held."""
+    tick = os.sysconf("SC_CLK_TCK")
+    floors: list[float] = []
+    for h in holders:
+        if (h.owner.pid, h.owner.starttime) == mine:
+            continue
+        if h.ppid == -1:
+            floors.append(h.owner.starttime)
+            continue
+        s = _session_of(h, procs, server)
+        if s is None or (s.pid, s.starttime) == mine:
+            continue
+        at = taken_at(team_dir, home, ws.Session(s.pid, s.starttime,
+                                                 h.owner.boot_id),
+                      h.task, now)
+        floors.append(s.starttime if at is None
+                      else max(s.starttime, math.floor(at * tick)))
+    return min(floors, default=math.inf)
 
 
 # ---------------------------------------------------------------- done, take
@@ -388,7 +548,8 @@ def _floor(holders: Iterable[Holder]) -> float:
 def leftovers(team_dir: Path, session: ws.Session, *,
               proc_root: Path | None = None, runner: rc.Runner | None = None,
               signaller: Signaller | None = None,
-              me: int | None = None) -> Ended:
+              me: int | None = None, home: Path | None = None,
+              clock: Callable[[], float] | None = None) -> Ended:
     """End what a task left behind, for ``done`` and ``take`` run by
     *session* (module docstring). *me* is this command's process (default:
     this one). Never raises: what cannot be told ends nothing more."""
@@ -407,18 +568,17 @@ def leftovers(team_dir: Path, session: ws.Session, *,
                 JournalPaths(team_dir / "journal"), root, unit)
         except ws.Unknown:
             holders, ended.unread = [], [""]
-        own = _chain(root, me)
-        keep = own | {server, session.pid}
-        with _Ending(unit, root, keep, signaller) as ending:
+        keep = _chain(root, me) | {server, session.pid}
+        detached = [] if ended.unread else _detached(first, server, _floor(
+            team_dir, home or ws.passwd_home(), holders, first, server,
+            (clock or _clock)(), mine=(session.pid, session.starttime)))
+        with _Ending(unit, root, keep, signaller,
+                     keep_sid=_command_sid(root, me, session.pid)) as ending:
             if session.pid in first and first[session.pid].starttime == session.starttime:
                 _stop_tree(ending, root, unit, session.pid, first, me)
             ended.below = len(ending.held) + ending.overflow
-            if not ended.unread:
-                others = [h for h in holders
-                          if (h.owner.pid, h.owner.starttime)
-                          != (session.pid, session.starttime)]
-                for proc in _detached(first, server, _floor(others)):
-                    ending.stop(proc)
+            for proc in detached:
+                ending.stop(proc)
             ended.detached = len(ending.held) + ending.overflow - ended.below
     except ws.Unknown as exc:
         log.warning("worker end: leftovers not looked at: %s", exc)
@@ -569,19 +729,25 @@ def _read_held(state: int, boot: str) -> dict[tuple[str, str], float]:
     """The record of when each session was first seen holding its task,
     as ``{(session key, task): seconds}`` of this boot; empty when there is
     none, it is another boot's, or it is no good record (it is written
-    anew)."""
+    anew). An entry that is no good one is left out, not the record."""
     try:
         data = worker._read_at(state, HELD, HELD_MAX)
         body = json.loads(data.decode("utf-8"))
         if body.get("boot_id") != boot:
             return {}
+        entries = body["seen"]
+        if not isinstance(entries, list):
+            raise TypeError
         kept = {}
-        for entry in body["seen"][:HELD_ENTRIES_MAX]:
-            since = entry["since"]
-            if (isinstance(entry["session"], str) and isinstance(entry["task"], str)
+        for entry in entries[:HELD_ENTRIES_MAX]:
+            if not isinstance(entry, dict):
+                continue
+            since, key, task = (entry.get("since"), entry.get("session"),
+                                entry.get("task"))
+            if (isinstance(key, str) and isinstance(task, str)
                     and isinstance(since, (int, float))
                     and not isinstance(since, bool) and math.isfinite(since)):
-                kept[(entry["session"], entry["task"])] = float(since)
+                kept[(key, task)] = float(since)
         return kept
     except FileNotFoundError:
         return {}
@@ -602,27 +768,87 @@ def _keep_held(state: int, boot: str,
     worker._write_at(state, HELD, json.dumps(body).encode("utf-8"))
 
 
-def _hard_stops(team_dir: Path, holders: list[Holder], server: int,
-                now: float, boot: str, home: Path) -> list[Holder]:
-    """Note when each session holding a task was first seen holding it
-    (the check's own clock, *now*), and return those held
-    :data:`HARD_STOP_S` or longer. A record that cannot be written ends
-    nobody this time."""
-    sessions = [h for h in holders if h.ppid == server]
+def _hard_stops(team_dir: Path, holders: list[Holder],
+                procs: dict[int, Proc], server: int, now: float, boot: str,
+                home: Path, unread: list[str]) -> list[tuple[Holder, Proc]]:
+    """The holders whose session has held its task :data:`HARD_STOP_S` or
+    longer, each with that session (the one at or above the claim's
+    owner): since ``take``'s record of that task, else since this record
+    first saw it (the boot's clock, *now*). A pair this look does not see
+    is let go (a release ends the count), but one of a task whose entry
+    cannot be read now while its session runs. A record that cannot be
+    written ends nobody this time."""
+    held = [(h, s) for h in holders
+            if (s := _session_of(h, procs, server)) is not None]
+    live = {f"{boot}.{p.pid}.{p.starttime}" for p in procs.values()
+            if p.ppid == server}
+
+    def key(h: Holder, s: Proc) -> tuple[str, str]:
+        return (f"{boot}.{s.pid}.{s.starttime}", h.task)
     try:
         with worker._state(team_dir, home, make=True) as state:
             old = _read_held(state, boot)
-            seen = {}
-            for h in sessions:
-                since = old.get((h.key, h.task))
-                seen[(h.key, h.task)] = (since if since is not None
-                                         and since <= now else now)
+            seen: dict[tuple[str, str], float] = {}
+            for h, s in held:
+                at = taken_at(team_dir, home, ws.Session(s.pid, s.starttime,
+                                                         boot), h.task, now)
+                first = old.get(key(h, s))
+                seen[key(h, s)] = (at if at is not None else first
+                                   if first is not None and first <= now
+                                   else now)
+            for (session, task), since in old.items():
+                if task and task in unread and session in live:
+                    seen.setdefault((session, task), since)
             _keep_held(state, boot, seen)
     except (OSError, worker._Refused) as exc:
         log.error("worker check: the record of held tasks cannot be kept "
                   "(%s); no hard stop this time", worker._said(exc))
         return []
-    return [h for h in sessions if now - seen[(h.key, h.task)] >= HARD_STOP_S]
+    return [(h, s) for h, s in held if now - seen[key(h, s)] >= HARD_STOP_S]
+
+
+def _hard_stop(team_dir: Path, paths: JournalPaths, holder: Holder,
+               session: Proc, proc_root: Path | None,
+               runner: rc.Runner | None,
+               signaller: Signaller | None) -> None:
+    """End *session*, which held *holder*'s task past the hard stop, under
+    the task's lock and once the claim, read again, still names the same
+    owner: no journal command of the session is cut in half, and a session
+    that let the task go meanwhile is not ended for it."""
+    from .journal import deps
+    from .journal.lock import task_lock
+    from .journal.models import JournalModelError, State
+    from .journal.paths import JournalPathError
+
+    named = _named(holder.task)
+    owner = holder.owner
+    if (owner.pid, owner.starttime) != (session.pid, session.starttime):
+        owner = dataclasses.replace(owner, pid=session.pid,
+                                    starttime=session.starttime,
+                                    session_id=None)
+    try:
+        with task_lock(paths, holder.task, wait_s=CHECK_LOCK_WAIT_S):
+            try:
+                status = deps.load(paths, holder.task)
+            except (JournalModelError, OSError):
+                status = None
+            if (status is None or status.state is not State.IN_PROGRESS
+                    or status.owner != holder.owner):
+                log.info("worker check: task %s is not held as it was; no "
+                         "hard stop", named)
+                return
+            why = end(team_dir, owner, proc_root=proc_root, runner=runner,
+                      signaller=signaller, wait_s=CHECK_END_WAIT_S)
+    except JournalPathError as exc:  # its lock, past the wait, too
+        log.error("worker check: the hard stop of task %s waits: its lock "
+                  "cannot be had (%s)", named, type(exc).__name__)
+        return
+    if why:
+        log.error("worker check: the hard stop of task %s failed: %s",
+                  named, why)
+    else:
+        log.warning("worker check: task %s was held past %g hours: its "
+                    "session was ended", named, HARD_STOP_S / 3600)
 
 
 def _tell_unread(team_dir: Path, unread: list[str], home: Path, epoch: float,
@@ -695,24 +921,25 @@ def _check(team_dir: Path, ended: Ended, proc_root: Path | None,
     boot = _owner.boot_id(root) or ""
     first = _list(root, unit)  # before the claims are read
     paths = JournalPaths(team_dir / "journal")
+    now = clock()
     try:
         holders, ended.unread = _holders(paths, root, unit)
     except ws.Unknown:
         holders, ended.unread = [], [""]
-    if ws._is_uuid(boot):
-        for h in _hard_stops(team_dir, holders, server, clock(), boot, home):
-            why = end(team_dir, h.owner, proc_root=proc_root, runner=runner,
-                      signaller=signaller, wait_s=CHECK_END_WAIT_S)
-            if why:
-                log.error("worker check: the hard stop of task %s failed: %s",
-                          _named(h.task), why)
-            else:
-                log.warning("worker check: task %s was held past %g hours: "
-                            "its session was ended", _named(h.task),
-                            HARD_STOP_S / 3600)
+        # The record of held tasks is kept as it is.
+        log.warning("worker check: the journal cannot be read; no hard stop "
+                    "this time")
     else:
-        log.error("worker check: this boot's id cannot be read; no hard stop")
-    detached = _detached(first, server, _floor(holders))
+        if ws._is_uuid(boot):
+            for h, s in _hard_stops(team_dir, holders, first, server, now,
+                                    boot, home, ended.unread):
+                _hard_stop(team_dir, paths, h, s, proc_root, runner,
+                           signaller)
+        else:
+            log.error("worker check: this boot's id cannot be read; no hard "
+                      "stop")
+    detached = _detached(first, server, _floor(team_dir, home, holders, first,
+                                               server, now))
     if ended.unread:
         if _detached(first, server, math.inf):
             _tell_unread(team_dir, ended.unread, home, epoch(), notifier)

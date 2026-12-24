@@ -28,7 +28,9 @@ no reason to leave a task out for days (Sakuragi, T4b attack 2). Taken: the leas
 id>.json``, :func:`tigerharness.worker_wait.write_lease`) records the task
 and the time, for the stop check's four-hour request, and the take record
 in the worker's state folder (outside every write zone; never a lease)
-counts the send-back.
+counts the send-back and keeps the take's ``CLOCK_BOOTTIME``, read just
+before the claim (what started before it is no work of this task: the kill
+paths' floor and hard stop, :mod:`tigerharness.worker_end`).
 
 **done <id>**, once the task's helper has returned: released (this session
 holds the task no more): wait again. Still held, with no stop asked of the
@@ -48,8 +50,9 @@ halfway, inside the worker.
 
 **Leftovers.** Both end, first, what a task left behind
 (:func:`tigerharness.worker_end.leftovers`): every process below this
-session but the session and the command's own chain, and the detached
-ones no other worker's session can own; ``take`` before it claims.
+session but the session and the command itself (its chain, and its own
+process session: the other end of its pipe), and the detached ones no
+other worker's task can own; ``take`` before it claims.
 
 When the journal, or any task entry in it,
 cannot be read, ``done`` cannot tell whether the task is still held and
@@ -63,6 +66,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -184,10 +188,17 @@ def _still_due(paths: JournalPaths, task_id: str) -> bool:
 
 
 def _record_take(team_dir: Path, session: ws.Session, task_id: str,
-                 sent_back: bool, at: float) -> bool:
+                 sent_back: bool, at: float,
+                 boottime: float | None = None) -> bool:
     """Write the take record of *session* (task, when, whether it was sent
-    back) whole into the worker's state folder; True when written."""
-    body = json.dumps({"task": task_id, "at": at, "sent_back": sent_back})
+    back; and *boottime*, the take's ``CLOCK_BOOTTIME``, which the kill
+    paths read: :func:`tigerharness.worker_end.taken_at`) whole into the
+    worker's state folder; True when written."""
+    record: dict[str, object] = {"task": task_id, "at": at,
+                                 "sent_back": sent_back}
+    if boottime is not None:
+        record["boottime"] = boottime
+    body = json.dumps(record)
     try:
         with worker._state(team_dir, ws.passwd_home(), make=True) as state:
             folder = worker._open_dir(state, TAKES, make=True)
@@ -203,11 +214,12 @@ def _record_take(team_dir: Path, session: ws.Session, task_id: str,
 
 
 def _take_record(team_dir: Path, session: ws.Session,
-                 task_id: str) -> dict | None:
+                 task_id: str, home: Path | None = None) -> dict | None:
     """*session*'s take record when it is of *task_id*, else None (none,
     another task's, or one that cannot be read)."""
     try:
-        with worker._state(team_dir, ws.passwd_home(), make=False) as state:
+        with worker._state(team_dir, home or ws.passwd_home(),
+                           make=False) as state:
             folder = worker._open_dir(state, TAKES)
             try:
                 data = ws._read_record(folder, session.key)
@@ -222,6 +234,16 @@ def _take_record(team_dir: Path, session: ws.Session,
             and not isinstance(record.get("at"), bool)):
         return None
     return record
+
+
+def _boottime(record: dict | None) -> float | None:
+    """The take's ``CLOCK_BOOTTIME`` in a take record, kept as it is
+    when the task is sent back."""
+    value = None if record is None else record.get("boottime")
+    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0):
+        return float(value)
+    return None
 
 
 def _sent_back_yet(team_dir: Path, session: ws.Session, task_id: str) -> bool:
@@ -316,8 +338,8 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
          find: Callable[[Path], ws.Session] = ws.find,
          notifier: worker.Notifier | None = None,
          epoch: Callable[[], float] = time.time,
-         leftovers: Callable[[Path, ws.Session], object] | None = None
-         ) -> int:
+         leftovers: Callable[[Path, ws.Session], object] | None = None,
+         clock: Callable[[], float] | None = None) -> int:
     """``worker take <task_id>`` (module docstring)."""
     env = dict(os.environ) if env is None else env
     team_dir = Path(team_dir).resolve()
@@ -364,6 +386,8 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
             session.pid, session.starttime, session.boot_id):
         print(NOT_ITS_OWN, file=out)
         return REFUSED
+    # Before the claim: what started before it is no work of this task.
+    boottime = (clock or we._clock)()
     code = _journal(team_dir, ["claim", task_id, *_driver(team_dir)])
     if code == 2 and ww._billing_refused(paths, epoch()):
         print(BILLING, file=out)
@@ -378,7 +402,7 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
     _forget_refusal(team_dir, session)
     record = _take_record(team_dir, session, task_id)
     if held != task_id or record is None:
-        _record_take(team_dir, session, task_id, False, now)
+        _record_take(team_dir, session, task_id, False, now, boottime)
         taken_at = now
     else:  # a take again (after a compaction) keeps its count and its
         # time (Sakuragi, T4b attack 1); a time to come counts as now
@@ -434,7 +458,8 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
     if not (_stop_or_pause(paths, task_id, session_id, epoch())
             or _sent_back_yet(team_dir, session, task_id)
             or _hands_out_nothing(team_dir, session)):
-        if _record_take(team_dir, session, task_id, True, epoch()):
+        if _record_take(team_dir, session, task_id, True, epoch(),
+                        _boottime(_take_record(team_dir, session, task_id))):
             log.info("worker done: task %s is sent back once", task_id)
             print(SEND_BACK.format(id=task_id, prompt=SEND_BACK_PROMPT.format(
                 id=task_id)), file=out)

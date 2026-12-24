@@ -43,9 +43,17 @@ def proc(tmp_path) -> FakeProc:
 class TestParseStat:
     def test_fields(self):
         st = parse_stat(stat_line(42, "bash", state="R", ppid=7,
-                                  starttime=12345))
-        assert (st.pid, st.comm, st.state, st.ppid, st.starttime) == (
-            42, "bash", "R", 7, 12345)
+                                  starttime=12345, sid=40))
+        assert (st.pid, st.comm, st.state, st.ppid, st.starttime, st.sid) == (
+            42, "bash", "R", 7, 12345, 40)
+
+    @pytest.mark.skipif(not Path("/proc/self/stat").exists(),
+                        reason="needs /proc")
+    def test_the_session_id_is_the_real_ones(self):
+        """Field 6, as the kernel writes it (the worker's kill paths keep
+        the command's own session by it)."""
+        st = parse_stat(Path("/proc/self/stat").read_text())
+        assert (st.pid, st.sid) == (os.getpid(), os.getsid(0))
 
     @pytest.mark.parametrize("comm", [
         "a b", "x) y", "((", "))", ") 1 2 3 (", "",
