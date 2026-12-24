@@ -34,7 +34,9 @@ from pathlib import Path
 from typing import Callable
 
 from tigerharness.journal.ids import is_safe_task_id
-from tigerharness.journal.lock import WAIT_S, after_lock, task_lock
+from tigerharness.journal.lock import (
+    WAIT_S, after_lock, task_lock, worker_claim_lock,
+)
 from tigerharness.journal.models import (
     ABORTED_PREFIX,
     JournalModelError,
@@ -289,8 +291,9 @@ def _new_mark(args: argparse.Namespace,
     beats none). Nor, in a drive, does a mark that is itself a copy: one
     important task's approval is important, not every task its drives
     queue after it. A worker (:mod:`tigerharness.markers`) is refused
-    ``--important`` too, and copies no mark yet: its unit names no task,
-    and which one its session holds is for the plan's T4b to say."""
+    ``--important`` too, and copies only the mark of the task its session
+    holds by the journal's claims (its unit names no task), by the same
+    rules."""
     sources = list(dict.fromkeys(args.important_if or []))
     odd = [t for t in sources if not is_safe_task_id(t)]
     if odd:
@@ -306,38 +309,40 @@ def _new_mark(args: argparse.Namespace,
             return None, 1
         return _important.record("journal new --important",
                                  _utcnow_iso()), 0
-    if not unit and markers.by_itself() and sources:
-        # A worker: its unit names no task, and which one this session
-        # holds is for `worker take` to say (the plan's T4b). Until then
-        # it copies no mark.
-        log.info("new: in a worker, --important-if %s copies nothing",
-                 sources)
-        print(f"note: --important-if: a worker copies no mark yet, so "
-              f"{', '.join(sources)} gave none.", file=sys.stderr)
-        return None, 0
-    if unit:
-        # The team folder as the drive timer named the unit (resolved):
-        # the journal's, the one --journal-dir names before a link in it
-        # is followed, or the folder a drive runs in.
-        teams = [paths.root.parent, Path.cwd().resolve()]
-        if args.journal_dir:
-            teams.append(Path(args.journal_dir).expanduser().absolute()
-                         .parent.resolve())
-        own = next(filter(None, (drive_timer.drive_task(team, unit)
-                                 for team in teams)), None)
+    alone = markers.by_itself()
+    if (unit or alone) and sources:
+        if unit:
+            # The team folder as the drive timer named the unit
+            # (resolved): the journal's, the one --journal-dir names
+            # before a link in it is followed, or the folder a drive runs
+            # in.
+            teams = [paths.root.parent, Path.cwd().resolve()]
+            if args.journal_dir:
+                teams.append(Path(args.journal_dir).expanduser().absolute()
+                             .parent.resolve())
+            own = next(filter(None, (drive_timer.drive_task(team, unit)
+                                     for team in teams)), None)
+            where = f"drive {own}"
+        else:
+            # A worker: its unit names no task, so its own task is the one
+            # this session holds by the journal's claims (`worker take`
+            # claimed it for the session).
+            me = _owner.current_owner()
+            own = None if me is None else _held_by(paths, me)
+            where = f"a worker's task {own}"
         others = [t for t in sources if t != own]
         if others:
-            log.info("new: in drive %s, --important-if %s copies nothing",
-                     own, others)
-            print(f"note: --important-if: a drive copies only the mark of "
-                  f"its own task ({own or 'none here'}), so "
+            log.info("new: in %s, --important-if %s copies nothing", where,
+                     others)
+            print(f"note: --important-if: a drive or a worker copies only "
+                  f"the mark of its own task ({own or 'none here'}), so "
                   f"{', '.join(others)} gave none.", file=sys.stderr)
         sources = [t for t in sources if t == own]
         folder = _important.folder_of(paths, own) if sources else None
         if folder is not None and not _important.set_by_person(folder):
-            log.info("new: in drive %s, its mark is a copy; not copied", own)
+            log.info("new: in %s, its mark is a copy; not copied", where)
             print(f"note: --important-if: the mark of {own} is itself a "
-                  f"copy, and a drive does not copy one again.",
+                  f"copy, and a drive or a worker does not copy one again.",
                   file=sys.stderr)
             sources = []
     marked = [t for t in sources if _important.is_important(paths, t)]
@@ -1642,8 +1647,95 @@ def cmd_claim(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    return _run_locked(paths, args.task_id,
-                       lambda: _claim_locked(args, paths, me))
+    return claim_as(args, paths, me)
+
+
+def claim_as(args: argparse.Namespace, paths: JournalPaths,
+             me: _owner.Owner) -> int:
+    """Claim ``args.task_id`` for *me* under the task's lock (the rest of
+    :func:`cmd_claim`, after the billing guard and the owner's identity;
+    ``worker take`` comes in here too). In a worker (:func:`_in_a_worker`)
+    one task per session is a wall, not a rule: under the journal's worker
+    claim lock, taken first, a claim of a task while this session holds
+    another is refused (the team's ``knowledge/workers-plan.md``, 3.5).
+    The marker only tightens: a session that sets it for one command
+    refuses itself more, nothing else."""
+    if not _in_a_worker(me):
+        return _run_locked(paths, args.task_id,
+                           lambda: _claim_locked(args, paths, me))
+    try:
+        with worker_claim_lock(paths):
+            return _run_locked(paths, args.task_id,
+                               lambda: _claim_locked(args, paths, me,
+                                                     one=True))
+    except JournalPathError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+#: Where :func:`_in_a_worker` reads control groups (a test repoints it).
+PROC = Path("/proc")
+
+
+def _in_a_worker(me: _owner.Owner) -> bool:
+    """Whether a claim for *me* comes from a worker: the worker marker
+    set, or this process or *me*'s (the session's) in a worker unit's
+    control group (:data:`tigerharness.worker.UNIT_PREFIX`, a
+    ``.service``): the marker is a
+    variable a command can unset (``env -u``: Sakuragi, T4b attack 1), a
+    control group is not. Only ever tightens."""
+    if os.environ.get(markers.WORKER_ENV):
+        return True
+    from tigerharness.worker import UNIT_PREFIX
+
+    for pid in ("self", str(me.pid)):
+        try:
+            with open(PROC / pid / "cgroup", "rb") as handle:
+                text = handle.read(65536).decode("utf-8", "replace")
+        except OSError:
+            continue
+        if any(part.startswith(UNIT_PREFIX) and part.endswith(".service")
+               for line in text.splitlines() for part in line.split("/")):
+            return True
+    return False
+
+
+def _other_held(paths: JournalPaths, task_id: str,
+                me: _owner.Owner) -> str | None:
+    """Why *me* may not claim *task_id* in a worker: the id of another
+    task its process holds (by pid, start time and boot, the claim's
+    owner), or a sentence when that cannot be told (a task entry that
+    cannot be read: fail closed); None when it holds none."""
+    result = sweep(paths, read_only=True)
+    if result.malformed:
+        return (f"{len(result.malformed)} task entries cannot be read, so "
+                f"whether this session holds another task cannot be told")
+    for status in (*result.in_progress_busy, *result.in_progress_crashed,
+                   *result.in_progress_idle):
+        held = status.owner
+        if (status.id != task_id and held is not None
+                and (held.pid, held.starttime, held.boot_id)
+                == (me.pid, me.starttime, me.boot_id)):
+            return status.id
+    return None
+
+
+def _held_by(paths: JournalPaths, me: _owner.Owner) -> str | None:
+    """The id of the one task *me* holds by the journal's claims (pid,
+    start time and boot), or None: none, more than one, or a journal
+    that cannot be read."""
+    try:
+        result = sweep(paths, read_only=True)
+    except Exception as exc:  # cannot tell: nothing is its own
+        log.warning("cannot read the journal: %s", type(exc).__name__)
+        return None
+    held = [status.id for status in (*result.in_progress_busy,
+                                     *result.in_progress_crashed,
+                                     *result.in_progress_idle)
+            if status.owner is not None
+            and (status.owner.pid, status.owner.starttime,
+                 status.owner.boot_id) == (me.pid, me.starttime, me.boot_id)]
+    return held[0] if len(held) == 1 else None
 
 
 def _busy_refusal(status: Status, me: _owner.Owner, klass: str) -> str:
@@ -1676,8 +1768,9 @@ def _busy_refusal(status: Status, me: _owner.Owner, klass: str) -> str:
 
 
 def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
-                  me: _owner.Owner) -> int:
-    """:func:`cmd_claim` under the task's lock."""
+                  me: _owner.Owner, *, one: bool = False) -> int:
+    """:func:`cmd_claim` under the task's lock; with *one*, a worker's
+    (:func:`claim_as`): refused while *me* holds another task."""
     status = _load_task(paths, args.task_id)
     if status is None:
         return 1
@@ -1786,6 +1879,17 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         return 1
     if unanswered:
         return _park_again(paths, status, unanswered)
+
+    other = _other_held(paths, status.id, me) if one else None
+    if other is not None:
+        log.warning("claim refused: %s: in a worker, this session holds "
+                    "another task (%s)", status.id, other, extra=ALSO_PRINTED)
+        said = (f"this session holds task {other}"
+                if is_safe_task_id(other) else other)
+        print(f"error: claim refused: a worker's session works one task at a "
+              f"time, and {said}. Finish or release it first. Nothing was "
+              f"claimed.", file=sys.stderr)
+        return 1
 
     token = secrets.token_hex(8)
     status.state = State.IN_PROGRESS

@@ -394,18 +394,20 @@ class TestNew:
         assert "a drive or a worker does not mark" in capsys.readouterr().err
         assert JournalPaths(root=jdir).list_active_ids() == []
 
-    def test_a_worker_copies_no_mark_yet(self, jdir, tmp_path, capsys,
-                                         monkeypatch):
-        """T3: a worker's unit names no task, so ``--important-if`` copies
-        nothing there (the plan's T4b says which task a worker holds); the
-        task is still made, and a note says so."""
+    def test_a_worker_holding_no_task_copies_no_mark(self, jdir, tmp_path,
+                                                     capsys, monkeypatch):
+        """A worker copies only the mark of the task its session holds (the
+        plan's T4b; ``tests/test_worker_take.py`` has the held one): here
+        it holds none, so nothing is copied; the task is still made, and a
+        note says so."""
         paths = JournalPaths(root=jdir)
         _task(paths, A, tray="done", state=State.DONE, mark=True)
         monkeypatch.setenv("TIGERHARNESS_WORKER_UNIT",
                            "claude-worker-t.service")
         assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona", "P",
                   "--important-if", A) == 0
-        assert "a worker copies no mark yet" in capsys.readouterr().err
+        assert ("a drive or a worker copies only the mark of its own task "
+                "(none here)") in capsys.readouterr().err
         made = paths.list_active_ids()
         assert len(made) == 1
         assert not imp.is_important(paths, made[0])
@@ -445,7 +447,8 @@ class TestNew:
         data = json.loads((paths.task_dir(self._made(out)) / imp.FILE)
                           .read_text())
         assert data["as_important_as"] == [A]
-        assert (f"a drive copies only the mark of its own task ({A}), so "
+        assert (f"a drive or a worker copies only the mark of its own task "
+                f"({A}), so "
                 f"{C} gave none.") in err
 
     def test_a_drive_does_not_copy_a_copy(self, jdir, tmp_path, capsys,
