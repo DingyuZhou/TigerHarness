@@ -244,6 +244,49 @@ since a check that reads no YAML cannot tell the key from the word. No
 session edits
 `~/.config/tigerharness/workers/`.
 
+A worker chat waits with `tigerharness worker wait`, run in the background
+by the bundled `worker` skill: a script that looks at the journal every
+minute and spends no tokens, ending when a task is due for a worker or
+after 90 minutes (the chat then writes one line, "Waiting for work.", and
+starts it again). Each task goes to a fresh helper, so it starts with a
+fresh context. The wait finds its chat from its own processes, never from a
+variable, and refuses to run anywhere else. The first wait of a chat names
+every tool the chat can use; when one is not on the reviewed list, is one
+a worker is denied, or comes from an MCP server, that chat is refused for
+good (it writes "Stopped: a tool nobody reviewed was offered." and takes no
+task): a new chat would run the same Claude Code with the same settings, so
+reopening one does not help until the tool list is reviewed. That refusal
+is kept in the account's own state folder (found from the account, not
+from `$HOME`); while the folder cannot be read, no wait hands out a task.
+A task whose refused `worker take` says to skip it is left out of the
+chat's later waits (`--skip`), so it costs no turn a minute.
+
+When a task is due, the chat runs `tigerharness worker take <id>`, which
+claims it for that chat through `journal claim` (a worker chat holds one
+task at a time: there `journal claim` itself refuses a second one), and
+hands it to one fresh `worker-task` helper with a drive's prompt. `take`
+hands out nothing while Claude Code has been updated under the server (one
+Slack message a day says to restart it: `systemctl --user restart
+claude-worker-<team>`), while a file in `.worker` that Claude Code loads
+differs from what `prepare` wrote there, or is one it did not write (a
+`.claude` folder, a `CLAUDE*.md` or a `.mcp.json` in any subfolder too; it
+keeps a copy of each beside the settings, so an edit of the team lessons is
+no tampering), and to a chat
+that was open while such a file was changed. The helper's answer never
+reaches the waiting chat: a hook gives it fixed words instead, so no
+task's text reaches the next task. Then `tigerharness worker done <id>`:
+a task the helper released means wait again; one it left claimed goes back
+once to a fresh helper, never under a stop, the usage pause, past the
+four hours below or while `take` would hand out nothing, and else `done`
+releases it with a note to resume from `progress.md`. A worker chat
+can stay open for days: Claude Code gives every helper the rules, persona
+files and skills the chat loaded at its start, so a helper's start text
+names what changed since (the team's `AGENTS.md` and team lessons, a
+skill, its own persona file) to read first. The stop check asks a worker's
+helper to stop its task, as it asks a drive, once the task was taken more
+than four hours ago; the waiting chat hears, then and at a stop or the
+usage pause, to hand the task back with `worker done`.
+
 ## Limits worth knowing
 
 These come from Claude Code and cannot be changed:

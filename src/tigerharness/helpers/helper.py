@@ -63,6 +63,7 @@ from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
 from . import github, hours, project, sandbox, usage
+from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
     ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HERE_HEAD, HERE_V1_HEAD, ORDER_HEAD,
@@ -84,7 +85,7 @@ MAX_POLL_S = 900.0
 UNKNOWN_SAY_S = 3600.0
 #: The longest the wait sleeps before it looks whether its session is
 #: still there.
-NAP_S = 60.0
+NAP_S = wait_loop.NAP_S
 #: How long a new wait waits for the lock: a wait left behind by a closed
 #: session notices within :data:`NAP_S`, or after the look it is in. (One
 #: that cannot see its session, in Claude Code's sandbox on Linux, ends
@@ -1059,7 +1060,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             return unknown_message(ctx.cfg, why,
                                    int((clock() - failed_since) // 60))
 
-        while alive():
+        def look() -> float | wait_loop.Ended:
+            nonlocal failed_since, why, looked, delay, paused, said
             inside = hours.is_open(windows, now())
             at_line = usage.hold(ctx.cfg, epoch()) if inside else None
             if at_line:
@@ -1071,8 +1073,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     said = at_line.roll_line()
                     log.info("helper wait: %s", said)
                 roll_call(ctx, said, (ctx.gh.token,), today, once_a_day=True)
-                pause = NAP_S
-            elif inside:
+                return NAP_S
+            if inside:
                 looked, paused = True, None
                 try:
                     orders = open_orders(
@@ -1092,7 +1094,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     why = str(exc)
                     if clock() - failed_since >= UNKNOWN_SAY_S:
                         print(unknown(), file=ctx.out)
-                        return WAKE
+                        return wait_loop.Ended(WAKE)
                     delay = min(delay * 2, max(MAX_POLL_S, every))
                 else:
                     for number, (_key, st) in sorted(seen.items()):
@@ -1108,7 +1110,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                   f"is said once: run `tigerharness helper "
                                   f"wait` again to go on waiting.",
                                   file=ctx.out)
-                            return BUSY
+                            return wait_loop.Ended(BUSY)
                     elif first:
                         log.info("helper wait: open orders in issues %s",
                                  [w.number for w in orders])
@@ -1116,30 +1118,30 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                             first.order, len(orders),
                                             first.priority, first.resume),
                               file=ctx.out)
-                        return WAKE
+                        return wait_loop.Ended(WAKE)
                     failed_since, delay = None, every
                     roll_call(ctx, "waiting", (ctx.gh.token,), today,
                               once_a_day=True)
-                pause = delay
-            elif failed_since is not None:
+                return delay
+            if failed_since is not None:
                 log.info("helper wait: its hours ended on a failed look")
                 print(unknown(), file=ctx.out)
-                return WAKE
-            else:
-                opens = hours.next_open(windows, now()) - now()
-                pause = min(NAP_S, max(opens.total_seconds(), 1.0))
-            if end is not None and clock() >= end:
-                # A pause since the last look, at the lines or for no
-                # reading, is what it says, even once its hours ended.
-                print(usage.wait_message(paused) if paused
-                      else still_waiting(ctx.cfg, minutes, looked)
-                      if failed_since is None else unknown(), file=ctx.out)
-                return WAKE
-            wake_at = clock() + pause
-            if end is not None:
-                wake_at = min(wake_at, end)
-            while clock() < wake_at and alive():
-                sleep(min(NAP_S, wake_at - clock()))
+                return wait_loop.Ended(WAKE)
+            opens = hours.next_open(windows, now()) - now()
+            return min(NAP_S, max(opens.total_seconds(), 1.0))
+
+        def at_end() -> int:
+            # A pause since the last look, at the lines or for no
+            # reading, is what it says, even once its hours ended.
+            print(usage.wait_message(paused) if paused
+                  else still_waiting(ctx.cfg, minutes, looked)
+                  if failed_since is None else unknown(), file=ctx.out)
+            return WAKE
+
+        code = wait_loop.run(look, alive=alive, end=end, at_end=at_end,
+                             clock=clock, sleep=sleep)
+        if code is not None:
+            return code
         log.info("helper wait: its session is gone")
         return 0
     finally:

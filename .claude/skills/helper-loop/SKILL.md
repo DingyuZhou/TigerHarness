@@ -9,7 +9,10 @@ A helper takes work orders from GitHub issues and answers each with a pull
 request to `develop`. The design is
 [ADR 0015](../../../docs/adr/0015-several-computers-through-github.md); the
 rules for a helper are in [AGENTS.md](../../../AGENTS.md). This session waits
-and stays small; a sub-agent with a fresh context does each order.
+and stays small; a sub-agent with a fresh context does each order. A team's
+worker runs the same shape on the journal: the bundled `worker` skill
+([its file](../../../src/tigerharness/_bundled_skills/worker/SKILL.md)),
+whose wait shares this one's loop.
 
 `TH` below is the installed tigerharness, by the full path this clone's git
 config names: `git config --local tigerharness.program` prints it. Run it by
