@@ -556,7 +556,11 @@ def _open_dir(parent: int, name: str, *, make: bool = False) -> int:
     except FileExistsError:
         return _open_dir(parent, name)
     fd = _open_dir(parent, name)
-    os.fchmod(fd, 0o700)  # the umask may have taken a bit the owner needs
+    try:
+        os.fchmod(fd, 0o700)  # the umask may have taken a bit the owner needs
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 

@@ -347,8 +347,10 @@ LOCK_NAP_S = 0.05
 
 def _lock(folder: int) -> bool:
     """Take the lock on *folder* (``flock`` on its descriptor; closing it
-    lets it go): True when got within :data:`LOCK_WAIT_S`. A wait stopped
-    while it holds the lock cannot hang the others."""
+    lets it go): True when got within :data:`LOCK_WAIT_S`, False when not,
+    or when the folder takes no lock (``ENOLCK``): a refusal is then
+    written anyway, a pass is not. A wait stopped while it holds the lock
+    cannot hang the others."""
     deadline = time.monotonic() + LOCK_WAIT_S
     while True:
         try:
@@ -358,6 +360,10 @@ def _lock(folder: int) -> bool:
             if time.monotonic() >= deadline:
                 return False
             time.sleep(LOCK_NAP_S)
+        except OSError as exc:
+            log.warning("worker session: the folder cannot be locked (%s)",
+                        os.strerror(exc.errno or 0))
+            return False
 
 
 def _there(folder: int, name: str) -> bool:

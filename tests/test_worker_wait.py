@@ -511,8 +511,9 @@ class TestTheRecord:
         def writing(folder, *a, **k):
             other = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=folder)
             try:
-                with pytest.raises(BlockingIOError):
-                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for kind in (fcntl.LOCK_SH, fcntl.LOCK_EX):  # exclusive
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(other, kind | fcntl.LOCK_NB)
                 held.append(1)
             finally:
                 os.close(other)
@@ -521,6 +522,36 @@ class TestTheRecord:
         assert ws.record(team, session(), ws.PASSED, home=home)
         assert ws.record(team, session(9), ws.REFUSED, home=home)
         assert held == [1, 1]
+
+    def test_a_dangling_link_is_a_record(self, team, home):
+        folder = self.write(team, home, "x")
+        (folder / session().key).symlink_to(folder / "nowhere")
+        assert ws.refused(team, session(), home=home) == ws.UNREAD
+        assert not ws.record(team, session(), ws.PASSED, home=home)
+        assert (folder / session().key).is_symlink()
+
+    def test_a_folder_that_takes_no_lock(self, team, home, monkeypatch,
+                                         caplog):
+        monkeypatch.setattr(ws.fcntl, "flock", lambda *a: (_ for _ in ()).throw(
+            OSError(errno.ENOLCK, "no locks")))
+        assert not ws.record(team, session(), ws.PASSED, home=home)
+        assert ws.belt(team, session(), home=home) is None
+        assert ws.record(team, session(), ws.REFUSED, home=home)
+        assert ws.refused(team, session(), home=home) == ws.SEAT_BELT
+        assert "cannot be locked" in caplog.text
+
+    def test_a_made_folder_whose_mode_cannot_be_set(self, tmp_path,
+                                                    monkeypatch):
+        monkeypatch.setattr(worker.os, "fchmod", lambda *a: (_ for _ in ()).throw(
+            OSError(errno.EPERM, "no")))
+        parent = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            before = len(os.listdir("/proc/self/fd"))
+            with pytest.raises(OSError):
+                worker._open_dir(parent, "made", make=True)
+            assert len(os.listdir("/proc/self/fd")) == before
+        finally:
+            os.close(parent)
 
     def test_a_folder_made_meanwhile_keeps_its_mode(self, tmp_path,
                                                     monkeypatch):
@@ -956,6 +987,13 @@ class TestTheLook:
         _task(p, "do-this-now")
         assert ww.due_task(p, NOW) is None
         assert "do-this-now" not in caplog.text
+        assert "1 due task(s) have no task id's shape" in caplog.text
+        _task(p, TASK)
+        assert ww.due_task(p, NOW) == TASK
+
+    def test_a_resumable_task_without_an_ids_shape_hides_none(self, team):
+        p = self.paths(team)
+        _task(p, "fix-login", state=State.IN_PROGRESS)
         _task(p, TASK)
         assert ww.due_task(p, NOW) == TASK
 

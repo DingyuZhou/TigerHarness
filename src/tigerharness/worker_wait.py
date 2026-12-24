@@ -76,6 +76,7 @@ from . import usage_guard, wait_loop, worker
 from . import worker_session as ws
 from .journal import due as _due
 from .journal import owner as _owner
+from .journal.models import Status
 from .journal.paths import JournalPaths
 from .journal.sweep import sweep
 from .tool_check import denies
@@ -184,10 +185,18 @@ def due_task(paths: JournalPaths, now: float, *,
         log.info("worker wait: %d task entries cannot be read; nothing is "
                  "handed out", len(result.malformed))
         return None
-    # Left out of each list before choosing: a skipped task that comes back
-    # (resumable) must not hide the pending ones (Sakuragi, attack 2).
-    tasks = ([s for s in result.resumable() if s.id not in skip]
-             or [s for s in result.startable() if s.id not in skip])
+    # Left out of each list before choosing: a skipped task, or one without
+    # a task id's shape, that is resumable must not hide the pending ones
+    # (Sakuragi, attacks 2 and 3).
+    resumable, startable = result.resumable(), result.startable()
+    odd = sum(not is_task_id(s.id) for s in (*resumable, *startable))
+    if odd:
+        log.warning("worker wait: %d due task(s) have no task id's shape",
+                    odd)
+
+    def kept(statuses: list[Status]) -> list[Status]:
+        return [s for s in statuses if s.id not in skip and is_task_id(s.id)]
+    tasks = kept(resumable) or kept(startable)
     if not tasks:
         return None
     if _billing_refused(paths, now):
@@ -204,12 +213,7 @@ def due_task(paths: JournalPaths, now: float, *,
     if why:
         log.info("worker wait: at the usage line; nothing is handed out")
         return None
-    for status in tasks:
-        if is_task_id(status.id):
-            return status.id
-    log.warning("worker wait: %d due task(s) have no task id's shape",
-                len(tasks))
-    return None
+    return tasks[0].id
 
 
 def _billing_refused(paths: JournalPaths, now: float) -> bool:
