@@ -6,20 +6,25 @@ computer's folders. From the next session started in the clone:
 
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
   not be run outside it. Of the logins' home folders (all of ``/Users``
-  on a Mac, ``/home`` elsewhere) it reads only the clone, TigerHarness's
-  folder, the helper's notebook, the helper's own GitHub CLI folder,
-  Claude Code's records of sessions (``helper watch`` reads when the work
-  moved), git's settings and the programs it runs (and Claude Code opens
-  some of its own files). It writes the clone, uv's cache (in the clone,
-  also from a worktree), the notebook, the helper's two lock files, its
-  notes in ``working/`` and its temporary folder. It reads, and never
-  writes, the plan usage that ``helper start`` keeps read beside the
-  session (:mod:`.usage`). Its hosts are GitHub's and PyPI's;
+  on a Mac, ``/home`` elsewhere) it reads only the clone; of
+  TigerHarness's folder the project folders, every project's notes
+  included, and the old place's files the scan reads (not a lead's
+  sign-in); the helper's notebook, the helper's own GitHub CLI folder,
+  Claude Code's records of sessions (``helper watch`` reads when the
+  work moved), git's settings and the programs it runs (and Claude Code
+  opens some of its own files). It writes the clone, uv's cache (in the
+  clone, also from a worktree), the notebook, the helper's two lock
+  files, its notes in ``working/`` and its temporary folder. It reads,
+  and never writes, the plan usage that ``helper start`` keeps read
+  beside the session (:mod:`.usage`). Its hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone;
 - deny rules keep Bash commands, and the Edit and Write tools, which the
-  sandbox does not bind, off the trust file, the program the hook runs
-  and the Python it runs on, and what a session started in the clone
-  loads or runs (:data:`KEPT`, :data:`HOME_KEPT`).
+  sandbox does not bind, off what decides trust and sign-in in
+  TigerHarness's folder (every project's trust file, lead's list and
+  move marker, other projects' folders, the lead's sign-in:
+  :func:`.project.closed_places`), the program the hook runs and the
+  Python it runs on, and what a session started in the clone loads or
+  runs (:data:`KEPT`, :data:`HOME_KEPT`).
 
 It is a second layer, not the wall: Claude Code's documentation calls
 its sandbox no security boundary. Git data written inside it can make git
@@ -242,15 +247,23 @@ def open_homes(own: Path, top: Path, programs: tuple[Path, ...] = (),
 
 
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path], claude: Path, notebook: Path, *,
+          programs: list[Path], claude: Path, notebook: Path,
+          closed: list[str], scanned: list[Path], *,
           installs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
-    Edit and Write in the clone: it takes away the EnterWorktree tool.)"""
+    Edit and Write in the clone: it takes away the EnterWorktree tool.)
+    Of TigerHarness's folder, a command reads the project's folder and
+    the *scanned* places, whose private words the scan reads: not the
+    rest, such as a lead's sign-in. Edit and Write may change neither
+    the trust file nor the *closed* places (:func:`.project.closed_places`).
+    Claude Code makes each Edit deny rule a write deny of the sandbox
+    as well, which wins over ``allowWrite``: so no rule may cover a place
+    the helper's commands write."""
     reads = list(dict.fromkeys([
-        clone, trust.parent, notebook, gh, usage.reading_folder(home),
-        claude / "projects", home / ".gitconfig",
+        clone, trust.parent, *scanned, notebook, gh,
+        usage.reading_folder(home), claude / "projects", home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
         *(home / ".local" / "share" / "uv" / name
@@ -283,7 +296,7 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
         "deny": list(dict.fromkeys([
-            f"Edit(/{trust})",
+            f"Edit(/{trust})", *(f"Edit(/{place})" for place in closed),
             *(f"Edit(/{clone}/{name})" for name in KEPT),
             *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
             # Claude Code's folder, wherever CLAUDE_CONFIG_DIR puts it: the
@@ -339,7 +352,7 @@ def write(clone: Path, trust: Path, data: dict[str, Any]) -> Path:
     cache; and keep the files git must not commit out of its sight."""
     path = settings_path(clone)
     _replace(path, json.dumps(data, indent=2) + "\n")
-    trust.parent.mkdir(parents=True, exist_ok=True)
+    trust.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name in LOCKS:
         (trust.parent / name).touch()
     (trust.parent / WORKING).mkdir(exist_ok=True)

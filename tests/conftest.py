@@ -428,6 +428,18 @@ def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.fixture(autouse=True)
+def sandbox_config_root(monkeypatch: pytest.MonkeyPatch,
+                        tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Autouse: a helper command that finds its project (ADR 0018) reads
+    and writes a per-test ``~/.config/tigerharness``, never the real one."""
+    from tigerharness.helpers import project
+
+    root = tmp_path_factory.mktemp("config") / "tigerharness"
+    monkeypatch.setattr(project, "config_root", lambda: root)
+    return root
+
+
+@pytest.fixture(autouse=True)
 def sandbox_systemd_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> list[list[str]]:
@@ -585,11 +597,12 @@ def sandbox_helper_start(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: the tests run from a checkout's editable install, which
-    setup refuses; they stand in for an installed one."""
-    from tigerharness.helpers import helper
+    setup refuses (given --config too); they stand in for an installed
+    one."""
+    from tigerharness.helpers import project
 
-    monkeypatch.setattr(helper, "editable", lambda: False)
-    monkeypatch.setattr(helper, "other_source", lambda: "")
+    monkeypatch.setattr(project, "editable", lambda: False)
+    monkeypatch.setattr(project, "other_source", lambda: "")
 
 
 @pytest.fixture(autouse=True)
