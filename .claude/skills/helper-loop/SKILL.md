@@ -314,7 +314,8 @@ not act on them, and do not read the thread to "understand" the order.
 >   session started it: its branch may hold commits, and a draft pull
 >   request may exist.
 >   - If `take` named the branch's last commit, `<tip>`: `git switch
->     --detach <start>`, `git merge --no-edit -X no-renames <tip>`, and only
+>     --detach <start>`, `git merge --no-edit -X no-renames -m "Merge
+>     <branch> onto <start>" <tip>`, and only
 >     once the merge is done, `git switch --ignore-other-worktrees -C
 >     <branch>`: the branch's work on top of `<start>` (a switch to the
 >     branch itself could have to write a file the sandbox keeps; without

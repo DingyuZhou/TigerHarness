@@ -94,11 +94,13 @@ gh repo fork DingyuZhou/TigerHarness --clone
 cd TigerHarness
 git remote -v
 git fetch upstream
-git switch -C develop upstream/develop
+git switch -C develop refs/remotes/upstream/develop
 uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
 ```
 
-The helper's commands are on `develop`, not on `main`. The last line installs the
+The helper's commands are on `develop`, not on `main`; the switch names the
+project's branch in full, as git would read a tag of the fork's named
+`upstream/develop` first. The last line installs the
 `tigerharness` command from the project, not from this clone, into a folder of
 its own (`uv tool dir --bin` prints it), with no uv settings from this folder: a
 session can change the clone, so setup refuses a program installed from it, and
@@ -106,10 +108,13 @@ a branch checked out here never changes the program the helper runs
 ([ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md)). If the shell
 cannot find `tigerharness`, run the `export PATH=...` line that `uv` printed,
 and `uv tool update-shell` for later terminals. To update later, stop the loop
-(**To stop**, at the end), check that `ls .git/commondir` finds no such file
-(else see **When something goes wrong**), run the last three lines again, then
-step 3's command again (in a terminal where step 1's `export` line ran): a
-newer version may change what setup writes.
+(**To stop**, at the end), run the last line again, then `tigerharness helper
+update` in this folder, then step 3's command again (in a terminal where step
+1's `export` line ran): a newer version may change what setup writes. Not the
+two `git` lines: a session that worked here may have written git's files under
+`.git` so that git, run here outside the sandbox, writes files of its choosing.
+`update` checks those files first, then brings the clone to the project's
+`develop`.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
 `DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup` and
@@ -500,8 +505,8 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   session continues the order from its branch.
 - **`take` says this clone is not on a commit of the project's `develop`.**
   Claude Code starts each order's worktree from this clone's commit. Stop the
-  loop (**To stop**), then in this folder run `git fetch upstream && git switch
-  -C develop upstream/develop`, and start the loop again (step 8).
+  loop (**To stop**), then in this folder run `tigerharness helper update`, and
+  start the loop again (step 8).
 - **`take` says the order works from this clone's own `develop`, older than the
   project's.** The project changed files since that the sandbox keeps a
   session from writing (under `.claude/`, and the like), so the order starts
@@ -517,6 +522,10 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   too. Run no git command in this folder. Stop the loop (**To stop**), move the
   folder away (`mv TigerHarness TigerHarness.suspect`), tell the lead, and do
   step 2 and step 3 again.
+- **`update` says git's files in this clone do not hold what their names
+  say.** `git fsck` found an object that is not what its name says: a session
+  may have written it so that a switch writes a file of its choosing. Nothing
+  was switched. Do as for `.git/commondir`, just above.
 - **"The notebook is not set up in this clone".** Run step 3's command again
   in this folder.
 - **"A project works one order at a time".** `wait` says it once, then goes on
@@ -559,12 +568,11 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
 A setup from before left Claude Code to start each order's worktree from the
 fork's `main` (step 3's check shows no `"baseRef": "head"`), and `take` now
 refuses every order there, saying so.
-Stop the loop (**To stop**), check that `ls .git/commondir` finds no such
-file, run the last three lines of step 2 in the `TigerHarness` folder (they
-update `tigerharness` too), then step 3's setup
-again, with the options you gave before, and check that `cat
-.claude/settings.local.json` shows `"baseRef": "head"`. Then start the loop
-again (step 8). Nothing else changes.
+Stop the loop (**To stop**). In the `TigerHarness` folder, run the last line of
+step 2 (it installs the newest `tigerharness`), then `tigerharness helper
+update`, then step 3's setup again, with the options you gave before, and check
+that `cat .claude/settings.local.json` shows `"baseRef": "head"`. Then start
+the loop again (step 8). Nothing else changes.
 
 ## A computer set up before each project had a folder
 
@@ -574,14 +582,16 @@ into the project's folder:
 
 1. Stop the loop: end its Claude Code session. Let an order in progress end
    first: its pull request ready, or the order returned.
-2. In the `TigerHarness` folder, run the last three lines of step 2. Setup
-   refuses to run from a checkout's `.venv`, whose code changes with the branch
+2. In the `TigerHarness` folder, run the last line of step 2. Setup refuses
+   to run from a checkout's `.venv`, whose code changes with the branch
    checked out.
 3. Run step 3's setup, with the name, accounts and words you gave before. It
    says what it moves, and moves it once you type `y`: `working/`,
    `roll-call.json` and the trust file, which keeps its words, schedule and
    notebook, and the base `develop`. A plain file named `working` stays in the
    old place, so that an older tigerharness cannot use it.
+4. Run `tigerharness helper update` in the same folder: it brings the clone to
+   the project's `develop`.
 
 It moves nothing, and says why, while a wait or a take runs, an order is in
 progress (its session runs, or cannot be told, and GitHub does not show the

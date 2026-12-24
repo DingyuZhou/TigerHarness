@@ -1231,7 +1231,7 @@ def start_lines(cfg: Config, start: base.Start) -> list[str]:
             f"from writing ({start.shown()}): the order works from the "
             f"older one. Tell the Operator in a line, once: to bring this "
             f"clone up to date when no order is in progress, "
-            f"{base.update_line(cfg.base)}."]
+            f"{base.UPDATE_LINE}."]
 
 
 def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
@@ -3313,6 +3313,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("where", help="print the folder of this clone's "
                                  "project: its trust file, locks and "
                                  "working files")
+    sub.add_parser("update", help="the Operator, in a terminal, with no "
+                                  "session in this clone: bring it to the "
+                                  "project's base branch as GitHub has it "
+                                  "now, once git's files here are checked")
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,
@@ -3483,14 +3487,22 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         # A wrong argument is a refusal: exit 2 would read as an order.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    if args.cmd in ("wait", "notebook") and args.config is not None:
+    if args.cmd in ("wait", "notebook", "update") and args.config is not None:
         # Its trust file says whether this login is the helper's alone,
-        # and names the notebook `notebook after` puts back: never one a
-        # session could have written.
+        # names the notebook `notebook after` puts back, and the project
+        # whose branch `update` switches to: never one a session could
+        # have written.
         print(f"tigerharness helper: `{args.cmd}` reads the trust file in "
               f"this login's own home folder only, as its password entry "
               f"names it: run it without --config. Nothing was done.",
               file=out)
+        return REFUSED
+    if args.cmd == "update" and not (terminal or _stdin_is_a_terminal)():
+        # Run in the sandbox, the switch would stop half done at the files
+        # it keeps; and only the Operator decides when the clone moves.
+        print("tigerharness helper: `update` switches this clone, which the "
+              "person at this computer does, in a terminal, with no session "
+              "working here. Nothing was done.", file=out)
         return REFUSED
     # From the top: the sandbox's settings name the trust file so.
     given = Path(os.path.abspath(args.config)) if args.config else None
@@ -3562,6 +3574,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                     return unlike_setup
         if args.cmd == "where":
             print(path.parent, file=out)
+            return 0
+        if args.cmd == "update":
+            cfg = load_config(path)
+            made = base.update(nb.clone_root(), cfg.repo, cfg.base)
+            print(f"This clone is on {made}, the project's {cfg.base} as "
+                  f"GitHub has it now. Start the helper again.", file=out)
             return 0
         if args.cmd == "schedule":
             return schedule(path, args.every, args.hours, args.any_time, out)

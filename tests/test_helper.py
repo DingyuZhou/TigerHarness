@@ -145,7 +145,7 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     kw.setdefault("clone", notebook.clone_root)
     kw.setdefault("mac", False)
     out = io.StringIO()
-    if argv[:1] in (("wait",), ("notebook",)):
+    if argv[:1] in (("wait",), ("notebook",), ("update",)):
         # These take no --config: their trust file is the one of the
         # project the clone names, in the login's own home. They read the
         # clone with git.

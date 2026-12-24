@@ -193,12 +193,50 @@ def setting_problem(clone: Path) -> str:
             f"with the options it was given (docs/add-a-computer.md, step 3)")
 
 
-def update_line(base: str) -> str:
-    """What the Operator runs to bring the clone to the project's *base*,
-    outside the sandbox (docs/add-a-computer.md, step 2)."""
-    return (f"stop the helper, then in a terminal in this clone run `git "
-            f"fetch upstream && git switch -C {base} upstream/{base}`, and "
-            f"start the helper again")
+#: What the Operator does to bring the clone to the project's base
+#: (:func:`update`). A command, not git's lines: git run outside the
+#: sandbox must not trust what a session wrote in the clone's ``.git``.
+UPDATE_LINE = ("stop the helper, then in a terminal in this clone run "
+               "`tigerharness helper update`, and start the helper again")
+
+
+def update(clone: Path, repo: str, base: str, run: Run = subprocess.run
+           ) -> str:
+    """Bring the clone to the project's *base* as GitHub has it now: what
+    the Operator runs in a terminal, outside the sandbox, with no session
+    in the clone (``tigerharness helper update``). The commit it switched
+    the clone to.
+
+    A session can write in the clone's ``.git`` all but its settings and
+    hooks: refs (a tag or branch named ``upstream/develop`` comes before
+    the remote's own), replace refs, and the object files themselves,
+    under the very ids of the project's commits and files. git trusts an
+    object file to hold what its id says, and a switch writes what it
+    reads: a ``.claude/settings.json`` of the session's would be written
+    outside the sandbox, and the next session would run its hooks. So the
+    commit is the one the project's own address names, no replace ref,
+    graft or commit-graph is read (:func:`.helper._git`), and ``git
+    fsck`` checks every object against its id before the switch: a clone
+    that fails it is moved away, not mended."""
+    from .helper import upstream_url
+    tip = remote_tip(run, clone, upstream_url(repo), base)
+    if not tip:
+        raise Unknown(f"the project's {base} was not found on GitHub")
+    try:
+        _git(run, clone, "fsck", "--no-dangling", "--no-progress")
+    except SetupError as exc:
+        raise SetupError(
+            f"{exc}. git's files in this clone do not hold what their names "
+            f"say: a session may have written them, so that a switch run "
+            f"here, outside the sandbox, writes files of its choosing. "
+            f"Nothing was switched. Run no other git command in this clone: "
+            f"move its folder away, make a new clone and set it up again "
+            f"(docs/add-a-computer.md, steps 2 and 3)") from None
+    # The name `git fetch upstream` moves, which the page's lines read.
+    _git(run, clone, "update-ref", "--no-deref",
+         f"refs/remotes/upstream/{base}", tip)
+    _git(run, clone, "switch", "-q", "--no-guess", "-C", base, tip)
+    return tip
 
 
 def choose(clone: Path, repo: str, base: str, fork: str = "",
@@ -224,7 +262,7 @@ def choose(clone: Path, repo: str, base: str, fork: str = "",
             f"this clone is on {here[:12]}, which is not a commit of the "
             f"project's {base}: Claude Code starts an order's worktree from "
             f"it. Nothing was taken. Tell the Operator in a line: "
-            f"{update_line(base)}")
+            f"{UPDATE_LINE}")
     held = tuple(p for p in changed(run, clone, here, newest) if kept(p))
     start = Start(here if held else newest, newest, held)
     if not branch:
