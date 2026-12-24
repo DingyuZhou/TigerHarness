@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 from dataclasses import replace
@@ -2168,3 +2169,180 @@ class TestPlantedFilesRound2:
         assert code == 0, out
         assert fake.posted(4)[-1].startswith(
             mark(helper.RETURNED_HEAD, "Sai"))
+
+
+def plant(path: Path, kind: str, target: Path) -> None:
+    """Something else than a plain file at *path*: a link to *target*
+    (made first for ``link``), a pipe or a folder."""
+    if kind == "dangling link":
+        path.symlink_to(target)
+    elif kind == "link":
+        target.write_text("as it was\n")
+        os.utime(target, (1, 1))
+        path.symlink_to(target)
+    elif kind == "pipe":
+        os.mkfifo(path)
+    else:
+        path.mkdir()
+
+
+def unplant(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        path.rmdir()
+    else:
+        path.unlink()
+
+
+class TestPlantedFilesRound3:
+    """Review round 3 of the merge onto develop: the locks setup makes, a
+    lock no command can open, and the clone's ``.claude`` folder; the
+    sandbox lets a session write each of them, or the folder they are
+    in."""
+
+    @pytest.mark.parametrize("name", ["helper.lock", "helper-take.lock"])
+    @pytest.mark.parametrize("kind", ["dangling link", "link", "pipe",
+                                      "folder"])
+    def test_setup_makes_no_lock_through_a_link(
+            self, fake, clone, sandbox_config_root, tmp_path, name, kind):
+        """Setup touched the locks: through a link it made a file where
+        the link pointed, or changed that file's times. Now it refuses,
+        before the notebook and the settings are made."""
+        here = folder(sandbox_config_root)
+        here.mkdir(parents=True)
+        target = tmp_path / "target"
+        plant(here / name, kind, target)
+        with no_hang():
+            code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED, out
+        assert f"{here / name} cannot be opened as a lock" in out
+        assert (target.read_text() == "as it was\n"
+                and target.stat().st_mtime == 1) if kind == "link" else (
+            not target.exists())
+        assert not sandbox.settings_path(clone).exists()
+        assert not notebook.default_folder("owner/project").exists()
+        assert not (here / "helper.json").exists()
+        unplant(here / name)
+        assert main(fake, *SETUP)[0] == 0
+        assert (here / name).is_file() and not (here / name).is_symlink()
+
+    @pytest.mark.parametrize("name", ["helper.lock", "helper-take.lock"])
+    @pytest.mark.parametrize("kind", ["dangling link", "pipe"])
+    def test_the_old_places_lock_is_a_refusal(
+            self, fake, clone, sandbox_config_root, tmp_path, name, kind):
+        """The move holds both of the old place's locks: one that is a
+        link or a pipe raised out of `main`."""
+        old_place(sandbox_config_root)
+        made = tmp_path / "made-here"
+        plant(sandbox_config_root / name, kind, made)
+        with no_hang():
+            code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED, out
+        assert "cannot be opened as a lock" in out and not made.exists()
+        assert not (folder(sandbox_config_root) / "helper.json").exists()
+        unplant(sandbox_config_root / name)
+        assert main(fake, *SETUP)[0] == 0
+
+    @pytest.mark.parametrize("command", [
+        ("setup", *SETUP[1:], "--replace"), ("take", "4"),
+        ("wait", "--minutes", "0")])
+    def test_a_linked_lock_is_a_refusal(self, fake, clone,
+                                        sandbox_config_root, tmp_path,
+                                        command):
+        """`setup --replace` (of another helper), `take` and `wait` open
+        a lock in the project's folder: through a link, each raised out
+        of `main`."""
+        assert main(fake, *SETUP)[0] == 0
+        fake.issue(4, OPERATOR[0],
+                   f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n{ORDER_END}")
+        here = folder(sandbox_config_root)
+        if command[0] == "setup":
+            write_config(here / "helper.json",
+                         Config("owner/project", "Old",
+                                frozenset({OPERATOR[0]}), (), HELPER[0]))
+        name = "helper.lock" if command[0] == "wait" else "helper-take.lock"
+        lock = here / name
+        lock.unlink()
+        made = tmp_path / "made-here"
+        lock.symlink_to(made)
+        with no_hang():
+            code, out = main(fake, *command)
+        assert code == helper.REFUSED, out
+        assert f"{lock} cannot be opened as a lock (a link)" in out
+        assert not made.exists()
+
+    def test_a_lock_that_cannot_be_made_raises_as_it_comes(
+            self, tmp_path, monkeypatch):
+        """Only a file that is there and not plain is a refusal; a socket
+        is named as no plain file."""
+        with pytest.raises(FileNotFoundError):
+            helper.lock_file(tmp_path / "gone" / "helper.lock")
+        monkeypatch.chdir(tmp_path)
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind("sock")
+            with pytest.raises(helper.LockError, match=r"\(not a plain "):
+                helper.lock_file(tmp_path / "sock")
+
+    @pytest.mark.parametrize("kind", ["linked folder", "file", "linked file",
+                                      "hard link", "pipe"])
+    def test_setup_writes_no_other_projects_settings(self, fake, clone,
+                                                     tmp_path, kind):
+        """Setup read and wrote the settings through a linked `.claude`:
+        another project's then named this one's notebook and the folders
+        it may write. A linked or second-named settings file is refused
+        too, and a pipe hung setup."""
+        other = tmp_path / "other" / ".claude"
+        other.mkdir(parents=True)
+        theirs = other / "settings.local.json"
+        theirs.write_text('{"env": {"THEIRS": "1"}}\n')
+        mine = clone / ".claude"
+        if kind == "linked folder":
+            mine.symlink_to(other)
+        elif kind == "file":
+            mine.write_text("not a folder\n")
+        else:
+            mine.mkdir()
+            if kind == "linked file":
+                (mine / "settings.local.json").symlink_to(theirs)
+            elif kind == "hard link":
+                os.link(theirs, mine / "settings.local.json")
+            else:
+                os.mkfifo(mine / "settings.local.json")
+        with no_hang():
+            code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED, out
+        assert str(mine) in out
+        assert theirs.read_text() == '{"env": {"THEIRS": "1"}}\n'
+        assert sorted(other.iterdir()) == [theirs]
+        assert not notebook.default_folder("owner/project").exists()
+
+    def test_the_settings_are_written_in_the_folder_read(self, clone,
+                                                         tmp_path):
+        """A `.claude` swapped for a link after setup read the settings
+        is refused when it writes them; one with no settings file yet
+        gets one, and one far too long is refused."""
+        trust = tmp_path / "c" / "helper.json"
+        other = tmp_path / "other"
+        other.mkdir()
+        (clone / ".claude").symlink_to(other)
+        with pytest.raises(SetupError, match="not a folder of the clone's"):
+            sandbox.write(clone, trust, {"a": 1})
+        assert list(other.iterdir()) == []
+        (clone / ".claude").unlink()
+        (clone / ".claude").mkdir()
+        path = sandbox.settings_path(clone)
+        assert sandbox.read(path) == {}
+        sandbox.write(clone, trust, {"a": 1})
+        assert sandbox.read(path) == {"a": 1}
+        assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+        assert path.stat().st_mode & 0o777 == 0o600
+        path.write_text(" " * (sandbox.SETTINGS_MAX + 1))
+        with pytest.raises(SetupError, match="longer than 1 MiB"):
+            sandbox.read(path)
+
+    def test_a_first_setup_refused_at_the_exclude_file_makes_no_notebook(
+            self, fake, clone, tmp_path):
+        """It made the notebook and copied the notes first, so that the
+        next setup listed them as not copied."""
+        TestPlantedFilesRound2.plant(clone, tmp_path, "link")
+        assert main(fake, *SETUP)[0] == helper.REFUSED
+        assert not notebook.default_folder("owner/project").exists()

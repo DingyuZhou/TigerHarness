@@ -592,17 +592,59 @@ class Context:
         return self._login
 
 
+class LockError(SetupError, OSError):
+    """A lock file that is a link, a pipe, a device or a folder: a session
+    put it there (the sandbox lets it write the locks' names). An OSError
+    still, for the places that go on without a lock they cannot open
+    (:func:`_renew`); a refusal everywhere else (:func:`main`)."""
+
+    def __init__(self, path: Path, why: str) -> None:
+        super().__init__(f"{path} cannot be opened as a lock ({why}): it "
+                         f"must be a plain file. Delete it, then run setup "
+                         f"again")
+
+
 def lock_file(path: Path) -> TextIO:
     """*path* opened to be locked, made when missing: never through a
     link, nor a pipe or a device, as a session may write the folder it is
-    in (``working/``) and the Operator's commands run outside the
-    sandbox. An OSError otherwise."""
-    fh = open(path, "a", encoding="utf-8", opener=lambda name, flags:
-              os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644))
-    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+    in (``working/``, the project's folder) and the Operator's commands
+    run outside the sandbox. :class:`LockError`, which every command
+    prints as a refusal, when something else is there; another OSError
+    as it comes (a folder the sandbox keeps from writing, say)."""
+    try:
+        fh = open(path, "a", encoding="utf-8", opener=lambda name, flags:
+                  os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644))
+    except OSError:
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            mode = stat.S_IFREG  # nothing there: the open's own error tells
+        if not stat.S_ISREG(mode):
+            raise LockError(path, _kind(mode)) from None
+        raise
+    mode = os.fstat(fh.fileno()).st_mode
+    if not stat.S_ISREG(mode):
         fh.close()
-        raise OSError(f"{path} is not a plain file")
+        raise LockError(path, _kind(mode))
     return fh
+
+
+def _kind(mode: int) -> str:
+    """What a file of *mode* is, in a word or two, for a refusal."""
+    for test, kind in ((stat.S_ISLNK, "a link"), (stat.S_ISFIFO, "a pipe"),
+                       (stat.S_ISDIR, "a folder")):
+        if test(mode):
+            return kind
+    return "not a plain file"
+
+
+def make_locks(folder: Path) -> None:
+    """Make the project's folder and the locks in it that the sandbox
+    lets a command write (they must exist for it to): through
+    :func:`lock_file`, so a link or a pipe there is refused."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in sandbox.LOCKS:
+        lock_file(folder / name).close()
 
 
 def _lock(path: Path) -> Any:
@@ -3012,6 +3054,11 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
                  run: Callable[..., subprocess.CompletedProcess]) -> int:
     """What setup writes, once confirmed (and the old place moved)."""
     from . import notebook as nb
+    # First what a session may have put a link or a pipe at: refused
+    # there, setup leaves the notebook and the settings as they were.
+    added = (project.exclude(clone, run) if in_clone else project.add_lines(
+        clone / ".git" / "info" / "exclude", sandbox.IGNORED))
+    make_locks(path.parent)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     place = nb.claude_place(claude, clone)
     # Only the first time: after that, the notes in Claude Code's own
@@ -3024,10 +3071,6 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     # Read again: Claude Code may have written it while the person read.
     data = sandbox.merged(sandbox.read(settings), walls)
     was = data.get(nb.SETTING)
-    # Before the settings: refused (a link a session planted, say), it
-    # leaves them as they were.
-    added = (project.exclude(clone, run) if in_clone else project.add_lines(
-        clone / ".git" / "info" / "exclude", sandbox.IGNORED))
     sandbox.write(clone, path, {**data, nb.SETTING: str(folder)})
     print(f"Written: {settings}: Claude Code's sandbox and memory, for each "
           f"session started in this clone from now on" + (

@@ -34,12 +34,14 @@ keychain in reach. The wall is a computer login of the helper's own.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import plistlib
 import re
 import pwd
-import tempfile
+import secrets
+import stat
 from pathlib import Path
 from typing import Any, Callable
 
@@ -160,13 +162,64 @@ def settings_path(clone: Path) -> Path:
     return clone / ".claude" / "settings.local.json"
 
 
+#: The most of the clone's settings file setup reads (as the notebook).
+SETTINGS_MAX = 1 << 20
+
+
+def _folder(path: Path, make: bool = False) -> int:
+    """The clone's ``.claude`` folder at *path*, opened once, never
+    through a link: a session writes the clone, and setup, outside the
+    sandbox, would read and write another project's settings through
+    it. Made when missing with *make*; else FileNotFoundError then."""
+    if make:
+        with contextlib.suppress(FileExistsError):
+            path.mkdir()
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                       | os.O_CLOEXEC)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not make:
+            raise
+        raise SetupError(f"{path} is not a folder of the clone's own "
+                         f"({type(exc).__name__}: a link, say): make it "
+                         f"one, then run setup again") from None
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    """The bytes of the settings file *path*, None when there is none:
+    never through a link (its folder's too), a pipe or a device, nor of
+    a file with a second name, nor past :data:`SETTINGS_MAX`."""
+    try:
+        folder = _folder(path.parent)
+    except FileNotFoundError:
+        return None
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(folder)
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise SetupError(f"{path} is not a plain file with one name: "
+                             f"make it one (or move it), then run setup "
+                             f"again")
+        raw = fh.read(SETTINGS_MAX + 1)
+    if len(raw) > SETTINGS_MAX:
+        raise SetupError(f"{path} is longer than {SETTINGS_MAX >> 20} MiB: "
+                         f"mend or move it, then run setup again")
+    return raw
+
+
 def read(path: Path) -> dict[str, Any]:
     """The settings file at *path*, empty when there is none:
     :class:`SetupError` when it is there but not as Claude Code reads
-    it."""
+    it, or not a plain file (:func:`_read_bytes`)."""
     try:
-        data = (json.loads(path.read_text(encoding="utf-8"))
-                if path.exists() else {})
+        raw = _read_bytes(path)
+        data = json.loads(raw.decode("utf-8")) if raw is not None else {}
     except (OSError, ValueError, RecursionError) as exc:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__}): "
                          f"mend or move it, then run setup again") from None
@@ -333,29 +386,36 @@ def merged(data: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def _replace(path: Path, text: str) -> None:
-    """Write *text* to *path* aside first, then put it in place."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    """Write *text* to *path* aside first, under a name nobody can know
+    before, then put it in place: all in its folder opened once
+    (:func:`_folder`), so never through a link a session planted."""
+    folder = _folder(path.parent, make=True)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+        tmp = f".{path.name}-{secrets.token_hex(8)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=folder)
+            raise
+    finally:
+        os.close(folder)
 
 
 def write(clone: Path, trust: Path, data: dict[str, Any]) -> Path:
     """Write *data* (:func:`merged`) as the clone's settings file; make
-    the lock files and the folder the sandbox lets a command write (they
-    must exist for it to), the plan usage's folder (the same) and uv's
-    cache. The exclude file is :func:`.project.add_lines`'s: a session
-    may write the clone's ``.git/info/``, so only it opens that file."""
+    the folder the sandbox lets a command write (it must exist for it
+    to), the plan usage's folder (the same) and uv's cache. The lock
+    files are :func:`.helper.make_locks`'s and the exclude file
+    :func:`.project.add_lines`'s, both made first: a session may write
+    where they are, so only those open them."""
     path = settings_path(clone)
     _replace(path, json.dumps(data, indent=2) + "\n")
     trust.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in LOCKS:
-        (trust.parent / name).touch()
     (trust.parent / WORKING).mkdir(exist_ok=True)
     usage.reading_folder(github.real_home()).mkdir(parents=True,
                                                    exist_ok=True)

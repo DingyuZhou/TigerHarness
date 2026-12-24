@@ -5064,7 +5064,7 @@ class TestSandbox:
 
     def test_a_failed_write_leaves_nothing_aside_and_no_trust_file(
             self, fake, tmp_path, monkeypatch):
-        def fail(*args):
+        def fail(*args, **kwargs):
             raise OSError("disk full")
         monkeypatch.setattr(sandbox.os, "replace", fail)
         with pytest.raises(OSError):

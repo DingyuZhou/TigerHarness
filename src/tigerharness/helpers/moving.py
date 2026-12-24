@@ -32,7 +32,8 @@ from typing import Iterator
 from . import notebook as nb
 from .github import TooLong, Unknown
 from .helper import (
-    TAKE_LOCK, Context, _lease_take, _lock, ended, lease_state, leases,
+    TAKE_LOCK, Context, LockError, _lease_take, _lock, ended, lease_state,
+    leases,
 )
 from .project import MOVING, TRUST
 
@@ -52,14 +53,17 @@ LOCKS = ("helper.lock", TAKE_LOCK)
 @contextlib.contextmanager
 def held(root: Path) -> Iterator[bool]:
     """Hold both of the old place's locks for as long as the move runs:
-    True when both were free, False when a wait or a take holds one."""
-    handles = [_lock(root / name) for name in LOCKS]
-    try:
+    True when both were free, False when a wait or a take holds one.
+    :class:`.helper.LockError` (a refusal) when one is a link or a pipe,
+    with the other let go."""
+    with contextlib.ExitStack() as stack:
+        handles = []
+        for name in LOCKS:
+            handle = _lock(root / name)
+            if handle is not None:
+                stack.enter_context(handle)
+            handles.append(handle)
         yield all(h is not None for h in handles)
-    finally:
-        for h in handles:
-            if h is not None:
-                h.close()
 
 
 def _moved(root: Path) -> bool:
@@ -117,11 +121,9 @@ def problems(root: Path, into: Path, ctx: Context, anyway: bool,
     for lock in sorted(working.glob("watch-*.lock")):
         try:
             handle = _lock(lock)
-        except OSError as exc:
+        except LockError as exc:
             # A link or a pipe a session put there: no watcher holds it.
-            found.append(f"{lock} cannot be opened as a lock "
-                         f"({type(exc).__name__}): delete it, then run "
-                         f"setup again")
+            found.append(str(exc))
             continue
         if handle is None:
             found.append(f"a watcher runs ({lock}): it ends within a minute "
