@@ -1545,7 +1545,7 @@ class TestContinue:
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "V2." in out
         code, out = run(fake, cfg_path, "take", "4")
-        assert code == 0 and "branch helper/issue-4-2, which may" in out
+        assert code == 0 and "branch helper/issue-4-2, which holds" in out
         fake.pulls.append((f"{HELPER[1]}:helper/issue-4-2", False, "open"))
         ended(fake, cfg_path, "take", "4")
         assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
@@ -4843,7 +4843,9 @@ class TestSandbox:
                         root / "forgotten", book, gh,
                         # The plan usage `helper start` keeps read.
                         home / ".local/state/tigerharness",
-                        claude / "projects", home / ".gitconfig",
+                        claude / "projects",
+                        # The shell snapshot each command reads first.
+                        claude / "shell-snapshots", home / ".gitconfig",
                         home / ".config/git/config",
                         home / ".config/git/ignore",
                         home / ".config/git/attributes",
@@ -4903,7 +4905,9 @@ class TestSandbox:
                     ".claude.json") if claude != home / ".claude"),
                 *(f"Edit(/{path}/**)" for path in installs),
                 f"Edit(/{home}/.local/state/tigerharness/**)"])),
-            "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
+            "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")},
+            # A sub-agent's worktree starts from the clone's own HEAD.
+            "worktree": {"baseRef": "head"}}
 
     def test_claude_codes_records_are_where_its_settings_say(self, fake,
                                                              tmp_path):
@@ -4917,6 +4921,13 @@ class TestSandbox:
                 "allowRead"]
         assert str(tmp_path / "cc" / "projects") in reads
         assert str(Path.home() / ".claude" / "projects") not in reads
+
+    @pytest.mark.parametrize("found", ["fresh", None, ["head"]])
+    def test_worktree_settings_of_another_shape_are_replaced(self, found):
+        got = sandbox.merged({"worktree": found}, {
+            "sandbox": {"filesystem": {}, "network": {}}, "env": {},
+            "permissions": {}, "deny": [], "worktree": sandbox.WORKTREE})
+        assert got["worktree"] == {"baseRef": "head"}
 
     def test_the_settings_in_full(self, tmp_path):
         home, clone = tmp_path / "home", tmp_path / "clone"
@@ -4966,7 +4977,8 @@ class TestSandbox:
                                        "allowRead": ["/mine"]},
                         "network": {"deniedDomains": ["example.org"]}},
             "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto",
-                            "deny": ["Bash(curl:*)", "Edit(/.git/config)"]}}))
+                            "deny": ["Bash(curl:*)", "Edit(/.git/config)"]},
+            "worktree": {"baseRef": "fresh", "sparsePaths": ["src"]}}))
         exclude = clone / ".git" / "info" / "exclude"
         exclude.write_text("# git's own\n/.claude/worktrees/")
         for _ in range(2):  # a second run changes nothing more
@@ -4974,6 +4986,10 @@ class TestSandbox:
             assert code == 0 and f"Written: {settings}" in out
             data = json.loads(settings.read_text())
             assert data["model"] == "opus"
+            # A sub-agent's worktree starts from the clone's HEAD; the
+            # file's other worktree settings stay.
+            assert data["worktree"] == {"baseRef": "head",
+                                        "sparsePaths": ["src"]}
             # The notebook is setup's (test_helper_notebook.py).
             assert data["autoMemoryDirectory"] == load_config(path).notebook
             assert data["env"] == {"GH_CONFIG_DIR": "/gh-helper",

@@ -452,6 +452,24 @@ def sandbox_config_root(monkeypatch: pytest.MonkeyPatch,
     return root
 
 
+#: The commit a helper's order starts from, in every test but those of
+#: the choice itself.
+START_COMMIT = "5" * 40
+
+
+@pytest.fixture(autouse=True)
+def an_order_starts_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: ``helper take`` asks GitHub for the project's base branch
+    with git, in the clone it runs in, before it marks an order taken
+    (:mod:`tigerharness.helpers.base`). Here every order starts from
+    :data:`START_COMMIT`, the base's newest. ``tests/test_helper_base.py``
+    calls the real choice, with repositories of its own."""
+    from tigerharness.helpers import base
+
+    monkeypatch.setattr(base, "choose", lambda *a, **k: base.Start(
+        START_COMMIT, START_COMMIT))
+
+
 @pytest.fixture(autouse=True)
 def sandbox_systemd_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,

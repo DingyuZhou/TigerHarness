@@ -176,8 +176,14 @@ and the program in this clone's git config (`tigerharness.project`,
 finds that folder: `tigerharness helper where` prints it. It adds
 `/.claude/settings.local.json`, `/.claude/worktrees/`, `/.uv-cache/` and
 `/.worktrees/` to the clone's exclude file, and writes the pre-push hook (step
-5). One project has one helper on a computer's
-user: setup refuses another name or account for it, unless `--replace`. That
+5). In `.claude/settings.local.json` it also makes Claude Code start the
+worktree it makes for each order from this clone's own commit
+(`"worktree": {"baseRef": "head"}`), not from the fork's `main`: so keep this
+clone on `develop`, as step 2 left it. Before it marks an order taken,
+`tigerharness helper take` checks that this commit is one of the project's
+`develop` on GitHub, and names the commit the order starts from. One project
+has one helper on a computer's user: setup refuses another name or account for
+it, unless `--replace`. That
 too is refused while an order of the helper it replaces is in progress: run it
 again once the order has ended.
 
@@ -209,9 +215,9 @@ before.
 **Check:** it prints `Written:` and the path of `.claude/settings.local.json`,
 `Written:` and a path in `~/.config/tigerharness/projects/`, and `Written:
 .git/hooks/pre-push`; `tigerharness helper where` prints the project's folder.
-`cat .claude/settings.local.json` shows `sandbox`, and `autoMemoryDirectory`
-with the notebook's folder. If it notes another login's home folder, step 4
-closes it. If it notes settings that weaken the sandbox, the helper still works:
+`cat .claude/settings.local.json` shows `sandbox`, `"baseRef": "head"`, and
+`autoMemoryDirectory` with the notebook's folder. If it notes another login's
+home folder, step 4 closes it. If it notes settings that weaken the sandbox, the helper still works:
 they weaken the second layer.
 If it says the account can write to the project,
 start over, whichever account it names: the sign-in, the fork and the clone's
@@ -488,6 +494,19 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   helper waits and looks again, and never takes "no answer" for "no work".
 - **The session closed mid-order.** Start the loop again (step 8). The new
   session continues the order from its branch.
+- **`take` says this clone is not on a commit of the project's `develop`.**
+  Claude Code starts each order's worktree from this clone's commit. Stop the
+  loop (**To stop**), then in this folder run `git fetch upstream && git switch
+  -C develop upstream/develop`, and start the loop again (step 8).
+- **`take` says the order works from this clone's own `develop`, older than the
+  project's.** The project changed files since that the sandbox keeps a
+  session from writing (under `.claude/`, and the like), so the order starts
+  from the older commit, which is safe. Once no order is in progress, bring
+  the clone up to date as in the line above: the session then loads the
+  project's newer rules too.
+- **`take` says the settings do not start an order's worktree from this
+  clone's commit.** The clone was set up before setup wrote that: run step 3
+  again in this folder.
 - **"The notebook is not set up in this clone".** Run step 3's command again
   in this folder.
 - **"A project works one order at a time".** `wait` says it once, then goes on
@@ -524,6 +543,17 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   while the work moves, ends by itself after a day with nothing moved;
   `tigerharness helper watch <issue> --stop` ends it within a minute, once a
   look in progress is done.
+
+## A computer set up before orders started from `develop`
+
+A setup from before left Claude Code to start each order's worktree from the
+fork's `main` (step 3's check shows no `"baseRef": "head"`), and `take` now
+refuses every order there, saying so.
+Stop the loop (**To stop**), run the last three lines of step 2 in the
+`TigerHarness` folder (they update `tigerharness` too), then step 3's setup
+again, with the options you gave before, and check that `cat
+.claude/settings.local.json` shows `"baseRef": "head"`. Then start the loop
+again (step 8). Nothing else changes.
 
 ## A computer set up before each project had a folder
 

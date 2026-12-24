@@ -62,7 +62,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import github, hours, project, sandbox, usage
+from . import base, github, hours, project, sandbox, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -1189,22 +1189,49 @@ def take(ctx: Context, number: int, lock_path: Path,
             print(busy_message(number, busy) + " Nothing was taken: wait "
                   "again.", file=ctx.out)
             code = BUSY
-        elif (taken := _take_open(ctx, number, secrets, st)) is None:
-            code = REFUSED
         else:
-            _lease(ctx, number, (pid, session), taken.takes)
-            print("\n".join([
-                f"Taken: issue #{number}. Work it on the branch "
-                f"{branch(number, taken.takes)}, from "
-                f"upstream/{ctx.cfg.base}, as the helper-loop skill says. "
-                f"Its pull request goes to {ctx.cfg.base}.", "",
-                *_quoted_order(number, taken.order)]), file=ctx.out)
-            code = 0
+            # Before the mark: an order that cannot start here is not
+            # taken.
+            start = where(ctx)
+            taken = _take_open(ctx, number, secrets, st)
+            if taken is None:
+                code = REFUSED
+            else:
+                _lease(ctx, number, (pid, session), taken.takes)
+                print("\n".join([
+                    f"Taken: issue #{number}. Work it on the branch "
+                    f"{branch(number, taken.takes)}, from the commit "
+                    f"{start.commit}, as the helper-loop skill says. Its "
+                    f"pull request goes to {ctx.cfg.base}.",
+                    *start_lines(ctx.cfg, start), "",
+                    *_quoted_order(number, taken.order)]), file=ctx.out)
+                code = 0
         ctx.out.flush()
     if code == 0:
         roll_call(ctx, f"on #{number}", secrets)
         start_watch(ctx, number)
     return code
+
+
+def where(ctx: Context, name: str = "") -> base.Start:
+    """Where an order starts in the clone this command runs in
+    (:func:`.base.choose`); with the branch *name*, a continued one."""
+    from . import notebook as nb
+    fork = fork_of(ctx.cfg, lambda: ctx.gh) if name else ""
+    return base.choose(nb.clone_root(), ctx.cfg.repo, ctx.cfg.base, fork,
+                       name)
+
+
+def start_lines(cfg: Config, start: base.Start) -> list[str]:
+    """What ``take`` says of the commit an order starts from."""
+    if start.commit == start.newest:
+        return [f"It is the project's {cfg.base} as GitHub has it now."]
+    return [f"It is this clone's own {cfg.base}, older than the project's, "
+            f"which has changed files since that the sandbox keeps a session "
+            f"from writing ({start.shown()}): the order works from the "
+            f"older one. Tell the Operator in a line, once: to bring this "
+            f"clone up to date when no order is in progress, "
+            f"{base.update_line(cfg.base)}."]
 
 
 def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
@@ -1360,14 +1387,19 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         print(busy_message(number, held) + " Nothing was continued: wait "
               "again.", file=ctx.out)
         return BUSY
+    name = branch(number, st.takes)
+    start = where(ctx, name)  # nothing is noted for one that cannot go on
     _lease(ctx, number, (pid, session), st.takes)
+    how = (f"which holds work already: start it again from the commit "
+           f"{start.commit} and merge its last commit, {start.tip}, into it"
+           if start.tip else
+           f"which holds no commit yet: start it from the commit "
+           f"{start.commit}, as a new order")
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone{UNSEEN}, or is "
-        f"this one; continue on the branch {branch(number, st.takes)}, which "
-        f"may hold work already (else start it from upstream/"
-        f"{ctx.cfg.base}), as the helper-loop skill says. Its pull request "
-        f"goes to {ctx.cfg.base}.",
-        "",
+        f"this one; continue on the branch {name}, {how}, as the "
+        f"helper-loop skill says. Its pull request goes to {ctx.cfg.base}.",
+        *start_lines(ctx.cfg, start), "",
         *_quoted_order(number, st.order)]), file=ctx.out)
     return 0
 

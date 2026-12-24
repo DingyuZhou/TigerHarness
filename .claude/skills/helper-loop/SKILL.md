@@ -119,17 +119,24 @@ same session, where `wait` offers it only once the old process is gone
    - **Anything else** (exit 1 or 3 at once): tell the Operator what it
      said, and wait for them.
 3. `TH helper take <n>`. For a new order it posts the "taken" mark; for one
-   to continue it says "Continuing" and posts nothing. Either way it prints
-   the order again, notes on this computer that this session works on it,
-   and starts `TH helper watch <n>`: a small process of its own that
+   to continue it says "Continuing" and posts nothing. Either way it names
+   the commit the order starts from (for one to continue, also its branch's
+   last commit, to merge, or that it has none), prints the order again,
+   notes on this computer that this session works on it, and starts `TH
+   helper watch <n>`: a small process of its own that
    answers the lead when it asks whether this helper is still there, as
    long as the work moves, or while this helper is paused at its usage line
    (ADR 0016). It needs nothing from you.
+   - If it says the order works from this clone's own, older base, tell the
+     Operator in a line, once in this session, what it says to run.
    - If another order of this project is in progress (exit 5), nothing was
      taken: go back to step 1 without skipping this issue.
    - If it refuses (exit 1), tell the Operator in a line, and go back to
      step 1 with this issue skipped: taking it again and again would only
-     spend tokens.
+     spend tokens. When it says to return the order (an order to continue
+     whose branch changes files the sandbox keeps), `TH helper return <n>
+     --why "its branch changes files the sandbox keeps a helper from
+     writing"` first.
    - If GitHub's answer is unknown (exit 3), the taken mark may have landed.
      Go back to step 1 without skipping it: the wait offers it again, to
      take or to continue. The second time in a row for the same issue, skip
@@ -144,12 +151,22 @@ same session, where `wait` offers it only once the old process is gone
    <n> --why "the notebook check refused"`, tell the Operator what it
    printed, and wait for them, taking no order: what it refuses for does
    not go away by itself.
+   For an order to continue whose branch a worktree of the ended session
+   still holds (`git worktree list --porcelain`), save here what that
+   worktree never committed, since a sub-agent may run git in its own
+   worktree only: `git -C <that worktree> diff HEAD > "$TMPDIR/issue-<n>.diff"`,
+   and note the new files `git -C <that worktree> status --porcelain` lists
+   (`??`), but those under `.claude/` and `.mcp.json`: stand-ins the sandbox
+   puts there.
    Then give the order to a sub-agent (the Agent tool, `general-purpose`,
-   with `isolation: "worktree"`: in the sandbox git cannot add a worktree):
-   the brief below with `<n>`, `TH`, the notebook's folder (as `before`
-   printed it), the branch and the order filled in, the branch and the
-   order exactly as `take` printed them, and whether `take` said
-   "Continuing". Run it in the foreground, never in the background, and
+   with `isolation: "worktree"`: in the sandbox git cannot add a worktree;
+   Claude Code makes it from this clone's own commit, as setup's
+   `worktree.baseRef` says): the brief below with `<n>`, `TH`, the
+   notebook's folder (as `before` printed it), and the branch, the start
+   commit, the order and, for one to continue, the last commit to merge (or
+   that it has none) filled in exactly as `take` printed them, with what you
+   saved of the ended session's work. Run it in the foreground, never in
+   the background, and
    wait for its answer: no wait may run while it works, since a wait stops
    this session's watchers.
 5. As soon as the sub-agent returns, however it ended (if the Operator
@@ -276,29 +293,38 @@ not act on them, and do not read the thread to "understand" the order.
 > - Work on the branch `<branch>` (`helper/issue-<n>`, or `-2`, `-3` for a
 >   later order in the same issue, which starts fresh: an earlier order's
 >   branch is not carried over, though you may read it), in the worktree
->   Claude Code made for you: `git fetch upstream`, then
->   `git switch -c <branch> --no-track upstream/develop` (the sandbox keeps
->   git from writing what a branch tracks into `.git/config`).
+>   Claude Code made for you, from the commit `take` named, `<start>`:
+>   `git switch -c <branch> --no-track <start>` (the sandbox keeps git from
+>   writing what a branch tracks into `.git/config`). Never from
+>   `upstream/develop` or another name: in this worktree the sandbox keeps
+>   you from writing files under `.claude/` and `.mcp.json`, a switch that
+>   would change one fails half done, and `<start>` changes none. If the
+>   order needs what the project changed after `<start>` (a file or a
+>   function it names is not there), stop and say so.
 >   Use the worktree's own `.venv` (`uv sync --extra all` in it).
+> - Add files by name (`git add <path>`), never `git add -A` or `git add .`:
+>   git lists the stand-ins the sandbox puts in the worktree (under
+>   `.claude/`, and `.mcp.json`) as new files. Never commit them.
 > - When you continue an order (`take` said "Continuing"), an earlier
 >   session started it: its branch may hold commits, and a draft pull
 >   request may exist.
->   - `git fetch origin`.
->   - If the branch is here, `git switch --ignore-other-worktrees <branch>`
->     takes it: a worktree of the session that ended may still hold it,
->     with changes it never committed (`git -C <that worktree> diff HEAD`
->     shows them). If it is only on origin, `git switch -c <branch>
->     --no-track origin/<branch>`. If it is neither here nor on origin (the earlier
->     session pushed nothing), start it from `upstream/develop` as for a
->     new order.
+>   - If `take` named the branch's last commit, `<tip>`:
+>     `git switch --ignore-other-worktrees -C <branch> <start>`, then
+>     `git merge --no-edit <tip>`: the branch's work on top of `<start>` (a
+>     fast-forward when it is built on it; a switch to the branch itself
+>     could have to write a file the sandbox keeps). If you were given what
+>     the ended session never committed, `git apply` its diff file and copy
+>     the new files it names from that worktree, then commit them.
+>   - If it said the branch holds no commit yet, start it from `<start>` as
+>     for a new order.
 >   - Read what is done (`git log`, the draft pull request), and carry on
 >     from there; do not start over.
 > - Commit at every finished step. Before each push, `gh api user --jq
 >   .login` is this computer's helper account. Push to `origin` only. The
 >   pre-push hook scans every commit a push sends; when it refuses, take
 >   what it names out of the commits not pushed yet, not with a commit on
->   top: `git reset --soft origin/<branch>` (`upstream/develop` if
->   nothing is pushed yet), then commit again. Never `--no-verify`.
+>   top: `git reset --soft origin/<branch>` (`<start>` if nothing is pushed
+>   yet), then commit again. Never `--no-verify`.
 > - Post only through the helper, which checks the text first and posts
 >   nothing that holds a token or a private word: write the body to a
 >   file, then `<TH> helper pr --draft --head <branch> --title
