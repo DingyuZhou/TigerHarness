@@ -44,6 +44,7 @@ import logging
 import os
 import pwd
 import stat
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,10 +97,15 @@ def _is_uuid(text: str) -> bool:
 
 def main_pid(unit: str, runner: rc.Runner | None = None) -> int:
     """The unit's main process, as systemd says it; 0 when it has none
-    or the answer is not a number."""
+    or the answer is not a number. Raises :class:`Unknown` when systemd
+    gives no answer in time."""
     try:
         proc = (runner or rc._systemctl)(
             ["show", "-p", "MainPID", "--value", unit])
+    except subprocess.SubprocessError as exc:
+        log.warning("worker session: systemctl gave no answer: %s",
+                    type(exc).__name__)
+        raise Unknown("systemd gave no answer in time") from None
     except (OSError, ValueError) as exc:
         log.warning("worker session: systemctl could not run: %s",
                     type(exc).__name__)
@@ -178,9 +184,10 @@ def alive(session: Session, proc_root: Path | None = None) -> bool:
 class Unknown(Exception):
     """The records cannot be looked at now (a folder on the way is a link,
     not a folder, or cannot be opened or read: ``EACCES``, ``EMFILE``,
-    ``EIO``): whether a session is refused is not known. A caller hands
-    out nothing this time and asks again later; it never takes this for
-    "not refused", nor for "refused for good"."""
+    ``EIO``), or systemd gives no answer in time: whether a session is
+    refused, or a worker at all, is not known. A caller hands out nothing
+    this time and asks again later; it never takes this for "not
+    refused", nor for "refused for good" or "not a worker"."""
 
 
 def passwd_home() -> Path:

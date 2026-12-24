@@ -49,9 +49,10 @@ model's text (only how many failed, and by which rule).
 resumable and the pending: the skill names each task whose refused
 ``take`` said to skip it, so a refusal that lasts cannot make the session
 take a turn a minute (Sakuragi, attacks 1 and 2). When the records
-of refused sessions cannot be looked at (:class:`~tigerharness.worker_session.Unknown`),
-the wait hands out nothing and ends after its time with "Still nothing
-due".
+of refused sessions cannot be looked at, or systemd gives no answer in
+time (:class:`~tigerharness.worker_session.Unknown`), the wait hands out
+nothing and ends after its time with "Still nothing due". A session that
+holds a task is told so before any list is judged.
 
 **The lease**, ``journal/.workers/<session id>.json`` (pid, start time and
 boot id, all from ``/proc``, when it began waiting; no task yet), is for
@@ -309,6 +310,15 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
         verdict = None if why else ws.belt(team_dir, session, home=home)
     except ws.Unknown:
         unknown = True
+    if not (unknown or why):
+        # Before the belt judges a list: a session that holds a task has
+        # read one, and a list given now may come from its text (Akagi,
+        # review: a first pass that was never written).
+        held = holds()
+        if held is not None:
+            print(HOLDS.format(id=held) if is_task_id(held) else HOLDS_ODD,
+                  file=out)
+            return REFUSED
     if unknown:
         log.warning("worker wait: the records of refused sessions cannot be "
                     "looked at; nothing is handed out in this wait")
@@ -347,11 +357,6 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
                 unknown = True
     idle = unknown or bool(why)  # hands out nothing
     if not idle:
-        held = holds()
-        if held is not None:
-            print(HOLDS.format(id=held) if is_task_id(held) else HOLDS_ODD,
-                  file=out)
-            return REFUSED
         write_lease(team_dir, session, session_id, epoch())
 
     def found() -> float | wait_loop.Ended:
@@ -379,8 +384,11 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
 def main(team_dir: Path, tools: str | None, *,
          skip: Iterable[str] = (),
          env: Mapping[str, str] | None = None,
-         out: TextIO | None = None) -> int:
-    """``worker wait``: find this command's session, then :func:`wait`."""
+         out: TextIO | None = None,
+         clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], None] = time.sleep) -> int:
+    """``worker wait``: find this command's session, then :func:`wait`
+    (*clock* and *sleep* are for tests, of a wait that cannot tell)."""
     env = os.environ if env is None else env
     out = sys.stdout if out is None else out
     team_dir = team_dir.resolve()
@@ -390,6 +398,21 @@ def main(team_dir: Path, tools: str | None, *,
         log.info("worker wait: refused: %s", exc)
         print(NOT_A_WORKER.format(why=exc), file=out)
         return REFUSED
+    except ws.Unknown as exc:
+        # Cannot tell now (systemd gave no answer in time): no task, and no
+        # "not a worker" that would stop a healthy one (Akagi, review).
+        log.warning("worker wait: cannot tell whether this is a worker "
+                    "(%s); nothing is handed out in this wait", exc)
+
+        def at_end() -> int:
+            print(STILL, file=out)
+            return WAKE
+        start = clock()
+        code = wait_loop.run(lambda: wait_loop.NAP_S, alive=lambda: True,
+                             end=start + WAIT_MINUTES * 60, at_end=at_end,
+                             clock=clock, sleep=sleep)
+        assert code is not None  # alive() never says no
+        return code
     return wait(team_dir, session, tools=tools, out=out,
                 skip=frozenset(skip),
                 session_id=env.get(_owner.SESSION_ID_ENV, "").strip())

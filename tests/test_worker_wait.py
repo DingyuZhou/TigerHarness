@@ -848,6 +848,25 @@ class TestTheSession:
             assert ww.main(team, GOOD, env={}) == 0
         assert {who.pid for who in got} == {SESSION_PID}
 
+    def test_a_systemd_that_does_not_answer_is_no_refusal(
+            self, team, sandbox_proc, monkeypatch):
+        from tigerharness import remote_control
+
+        def slow(args, timeout=0):
+            raise subprocess.TimeoutExpired(args, timeout)
+        tree(sandbox_proc, team)
+        with pytest.raises(ws.Unknown):
+            ws.main_pid("x.service", slow)
+        monkeypatch.setattr(remote_control, "_systemctl", slow)
+        monkeypatch.setattr(ws.os, "getpid", lambda: ME)
+        monkeypatch.setattr(ww, "wait", lambda *a, **k: pytest.fail("waited"))
+        clock = Clock()
+        out = io.StringIO()
+        assert ww.main(team, GOOD, env={}, out=out, clock=clock,
+                       sleep=clock.sleep) == ww.WAKE
+        assert out.getvalue().strip() == ww.STILL
+        assert clock.now == 90 * 60 and max(clock.slept) <= 60
+
     def test_main_hands_its_session_and_id_on(self, team, monkeypatch):
         got = {}
         monkeypatch.setattr(ws, "find", lambda team_dir: session())
@@ -1050,6 +1069,18 @@ class TestTheLook:
         assert code == ww.REFUSED and "sentence" not in out
         assert out.strip() == ww.HOLDS_ODD
 
+    def test_a_list_given_while_a_task_is_held_is_not_judged(self, team,
+                                                            home):
+        # No verdict yet (the first pass was never written), and a helper
+        # of the task runs a wait with a list of its own (Akagi, review).
+        for tools in ("Bash,NotReviewed", None):
+            code, out, _ = run(team, home, tools=tools, holds=lambda: TASK)
+            assert (code, out.strip()) == (ww.REFUSED,
+                                           ww.HOLDS.format(id=TASK))
+        assert ws.belt(team, session(), home=home) is None
+        code, out, _ = run(team, home, look=lambda: TASK)
+        assert (code, out.strip()) == (ww.WAKE, ww.due_words(TASK))
+
     def test_the_default_look_and_hold_read_the_teams_journal(
             self, team, home, sandbox_proc):
         p = self.paths(team)
@@ -1202,6 +1233,13 @@ class TestTheSkill:
                 "<id>` for it from now on") in take
         assert "Skip no other" in take
         assert "--skip <id> ..." in text
+
+    def test_a_silent_end_is_tried_once_more(self):
+        text = " ".join(self.text().split())
+        line = text.split("- Nothing (it ends with no line", 1)[1].split(
+            "- \"Not a worker", 1)[0]
+        assert "step 1 once more" in line
+        assert "`Stopped: the wait cannot find this session.`" in line
 
     def test_the_operator_never_restarts_a_refused_wait(self):
         text = " ".join(self.text().split())

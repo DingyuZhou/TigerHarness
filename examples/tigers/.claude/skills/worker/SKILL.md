@@ -41,7 +41,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    - "Name the tools first: ...": step 1 once more, with every name. If it
      says so again, stop, and end the turn with its line.
    - "This session still holds task `<id>`: ...": step 5 for that task.
-   - Nothing (it ends silently when its session is gone): nothing to do.
+   - Nothing (it ends with no line when it finds its session gone): step 1
+     once more. If that wait also ends with no line, stop, and end the
+     turn with: `Stopped: the wait cannot find this session.`
    - "Not a worker: ...", or anything else: stop, and end the turn with
      what it printed. Start no wait.
 3. **Take:** `tigerharness worker take <id>`. It claims the task for this
