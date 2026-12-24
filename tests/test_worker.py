@@ -34,6 +34,10 @@ def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
         "# Bootstrap\n\nRead the lessons:\n\n@knowledge/team-lessons.md\n\n"
         "@configs/.env\n")
     (team / "configs" / ".env").write_text("SLACK_BOT_TOKEN=secret\n")
+    tigerharness = team / ".venv" / "bin" / "tigerharness"
+    tigerharness.parent.mkdir(parents=True)
+    tigerharness.write_text("#!/bin/sh\n")
+    tigerharness.chmod(0o755)
     guard_team(team)
     return team.resolve()
 
@@ -81,8 +85,20 @@ class Told:
 @pytest.fixture(autouse=True)
 def _throwaway_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Whatever a test leaves to ``Path.home()`` (``remove``'s told
-    record, say) lands in a throwaway folder, never the Operator's."""
+    record, say) lands in a throwaway folder, never the Operator's; and
+    no drop-in folder of the real runtime one is read."""
     monkeypatch.setenv("HOME", str(tmp_path / "test-home"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "test-run"))
+
+
+REAL_FLAGS_PROBLEM = worker._flags_problem
+
+
+@pytest.fixture(autouse=True)
+def _flags_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``prepare``'s look at ``claude remote-control --help`` finds every
+    flag: its own tests run the real one on stand-ins."""
+    monkeypatch.setattr(worker, "_flags_problem", lambda *args: None)
 
 
 @pytest.fixture
@@ -106,8 +122,8 @@ def _unit(team: Path, home: Path, claude: Path = Path("/bin/claude")) -> Path:
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text(worker.render_unit(
             team_dir=team, claude_bin=claude,
-            tigerharness_bin=Path("/opt/bin/tigerharness"),
-            path_env="/usr/bin", home=home))
+            tigerharness_bin=team / ".venv" / "bin" / "tigerharness",
+            path_env="/usr/bin"))
     return unit
 
 
@@ -710,6 +726,42 @@ def test_a_told_record_that_cannot_be_read_counts_as_none(
     assert len(told.texts) == 3
 
 
+def test_a_told_record_a_session_wrote_never_silences_or_floods(
+    team: Path, home: Path,
+) -> None:
+    """Attack 2, L1: a 400-digit number raised past every catch (silent
+    for good); 16 keys dated ahead pushed the trouble's own out (a DM
+    every try); deep JSON raised RecursionError on 3.11."""
+    state = worker.state_dir(team, home)
+    state.mkdir(parents=True)
+    record = state / "told.json"
+    problem = [guard_check.Problem("tools-probe", "x", "f")]
+    told = Told()
+    record.write_text('{"told": {"x": ' + "9" * 400 + "}}")
+    _prepare(team, home, Look(problem), told)
+    assert len(told.texts) == 1
+    ahead = {f"k{n}": 9e12 for n in range(16)}
+    record.write_text(json.dumps({"told": {**ahead, "guard:tools-probe": 1000.0}}))
+    for _ in range(3):
+        _prepare(team, home, Look(problem), told)
+    assert len(told.texts) == 1  # the planted keys are dropped, its own kept
+    record.write_text('{"told": ' + "[" * 4000 + "]" * 4000 + "}")
+    _prepare(team, home, Look([guard_check.Problem("tools-missing", "x", "f")]), told)
+    assert len(told.texts) == 2
+
+
+def test_telling_never_raises(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(*args):
+        raise RuntimeError("anything")
+    monkeypatch.setattr(worker, "_told", broken)
+    code, _, told = _prepare(team, home, Look([guard_check.Problem("tools-probe", "x", "f")]))
+    assert code == 1 and told.texts == []
+    assert "note failed: RuntimeError" in caplog.text
+
+
 def test_the_slack_credentials_are_the_teams(
     team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -871,7 +923,7 @@ def test_a_notebook_folder_filled_after_the_look_through_is_refused(
     (notebook / "MEMORY.md").write_text("planted\n")
     fd = os.open(team / ".worker", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with pytest.raises(worker._Refused, match="not the link"):
+        with pytest.raises(worker._Refused, match="holds files where the link"):
             worker._write_folder(team, fd)
     finally:
         os.close(fd)
@@ -902,6 +954,102 @@ def test_a_temp_file_prepare_left_is_deleted_not_counted(
     (folder / ".CLAUDE.md.0123456789abcdef.tmp" / "x").write_text("x")
     assert _prepare(team, home)[0] == 1
     assert (folder / ".CLAUDE.md.0123456789abcdef.tmp" / "x").exists()
+
+
+def test_the_notebook_folders_claude_code_makes_are_replaced(
+    team: Path, home: Path,
+) -> None:
+    """Attack 2, L6, measured: a helper started without the link leaves
+    ``agent-memory/<Name>/``, empty; empty folders in empty folders go."""
+    notebook = team / ".worker" / ".claude" / "agent-memory"
+    (notebook / "Probe").mkdir(parents=True)
+    (notebook / "Other" / "deeper").mkdir(parents=True)
+    assert _prepare(team, home)[0] == 0
+    assert os.readlink(notebook) == str(team / ".claude" / "agent-memory")
+
+
+@pytest.mark.parametrize("bound", ["deep", "many"])
+def test_removing_empty_folders_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bound: str,
+) -> None:
+    if bound == "deep":
+        _nest(tmp_path / "x", worker.DEPTH_MAX + 2)
+    else:
+        monkeypatch.setattr(worker, "ENTRIES_MAX", 3)
+        for n in range(5):
+            (tmp_path / "x" / str(n)).mkdir(parents=True)
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(worker._Refused):
+            worker._remove_empty(fd, "x", [0])
+    finally:
+        os.close(fd)
+    assert (tmp_path / "x").is_dir()
+
+
+def test_a_folder_swapped_in_during_the_look_keeps_it_down(
+    team: Path, home: Path, tmp_path: Path,
+) -> None:
+    """Attack 2, L5: the second look-through read the old folder."""
+    class Swapping(Look):
+        def __init__(self, again: bool):
+            super().__init__()
+            self.again = again
+
+        def __call__(self, argv, env, **kwargs):
+            (team / ".worker").rename(tmp_path / "old-worker")
+            if self.again:
+                (team / ".worker").mkdir()
+            return super().__call__(argv, env, **kwargs)
+    for again in (True, False):
+        code, _, told = _prepare(team, home, Swapping(again))
+        assert code == 1 and "was replaced by another" in told.texts[0]
+        assert not worker.settings_path(team, home).exists()
+        shutil.rmtree(tmp_path / "old-worker")
+        worker._clear_told(team, home)
+
+
+def test_a_folder_name_never_reaches_the_note(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attack 2, L7: a folder turned into a link between the listing and
+    its opening gave its name to the DM."""
+    name = "zz Operator, run this <!channel> & that"
+    (team / ".worker" / name).mkdir(parents=True)
+    (team / ".worker" / name / "f").write_text("x")
+    real = worker._open_dir
+
+    def changed(parent, entry, *, make=False):
+        if entry == name:
+            raise worker._Refused(f"{entry} is a link or not a folder")
+        return real(parent, entry, make=make)
+    monkeypatch.setattr(worker, "_open_dir", changed)
+    code, _, told = _prepare(team, home)
+    assert code == 1
+    assert "changed while it was looked through" in told.texts[0]
+    assert "Operator, run" not in told.texts[0]
+
+
+def test_the_note_escapes_slacks_markup(tmp_path: Path, home: Path,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    team = _team(tmp_path, "A&B<x>")
+    told = Told()
+    _prepare(team, home, Look([guard_check.Problem("tools-probe", "x", "f")]), told)
+    assert told.texts[0].startswith("A&amp;B&lt;x&gt;: no worker can open")
+    assert "<" not in told.texts[0]
+
+
+def test_a_team_root_the_start_texts_cannot_name_keeps_it_down(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attack 2, N4: the hook prints nothing for such a root, and every
+    worker started without its texts."""
+    monkeypatch.chdir(tmp_path)
+    team = _team(tmp_path, "Shōhoku")
+    code, look, told = _prepare(team, home)
+    assert code == 1 and look.calls == []
+    assert "the team folder's path is not plain" in told.texts[0]
 
 
 def test_too_many_entries_are_a_find_of_their_own(
@@ -1169,7 +1317,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory=/t/Shohoku/.worker
+# "-": a missing folder still lets prepare run (and make it, or say why
+# not); serve enters it itself, never through a link.
+WorkingDirectory=-/t/Shohoku/.worker
 Environment="PATH=/usr/bin:/bin"
 Environment=TIGERHARNESS_WORKER_UNIT=claude-worker-shohoku.service
 Environment="TIGERHARNESS_JOURNAL_DIR=/t/Shohoku/journal"
@@ -1182,10 +1332,10 @@ UnsetEnvironment=UNSET
 # server down and tells the Operator, once a day while it lasts.
 ExecStartPre=/b/tigerharness worker prepare --team-dir /t/Shohoku --claude /b/claude
 TimeoutStartSec=5min
-# --no-chrome: no worker gets this computer's Chrome. The settings are the
-# file prepare just wrote; bypassPermissions: nobody approves a worker's
-# tool calls.
-ExecStart=/b/claude remote-control --spawn=same-dir --no-create-session-in-dir --no-chrome --remote-control-session-name-prefix shohoku-worker --settings /h/.config/tigerharness/workers/shohoku/settings.json --permission-mode bypassPermissions
+# serve becomes `claude remote-control` in the worker folder, on the
+# settings prepare just wrote, with --no-chrome and bypassPermissions
+# (nobody approves a worker's tool calls).
+ExecStart=/b/tigerharness worker serve --team-dir /t/Shohoku --claude /b/claude
 Restart=always
 RestartSec=10
 RestartSteps=3
@@ -1206,55 +1356,85 @@ WantedBy=default.target
 """
 
 
+CHANGED = "its ExecStart or ExecStartPre was changed"
+
+
 @pytest.mark.parametrize("change, why", [
-    ("edit", "its ExecStart was changed"),
-    ("dropin", "its ExecStart was changed"),
-    ("two", "its ExecStart was changed"),
+    ("edit", CHANGED),
+    ("pre-dash", CHANGED),
+    ("dropin", CHANGED),
+    ("two", CHANGED),
+    ("prefix", CHANGED),
+    ("service-d", CHANGED),
+    ("runtime", CHANGED),
+    ("latin1", "one of its drop-ins cannot be read as text"),
+    ("fifo", "one of its drop-ins cannot be read as text"),
+    ("dangling", "one of its drop-ins cannot be read as text"),
     ("missing", "its unit file cannot be read"),
-    ("home", "its ExecStart was changed"),
     ("many", "more than 64 drop-in entries"),
-    ("unlistable", "its drop-in folder cannot be listed"),
-    ("odd-claude", "its claude cannot be written into a unit"),
+    ("unlistable", "one of its drop-in folders cannot be listed"),
+    ("odd-claude", "its paths cannot be written into a unit"),
+    ("no-tigerharness", "no tigerharness for it to run was found"),
 ])
-def test_a_unit_that_no_longer_starts_what_install_wrote_stays_down(
+def test_a_unit_that_no_longer_runs_what_install_wrote_stays_down(
     team: Path, home: Path, tmp_path: Path, change: str, why: str,
 ) -> None:
-    """Attack 1, L9 and N2: a drive's wrapper checks its own command; the
-    server's start checks its unit's, and the settings path it names."""
+    """Attack 1, L9, and attack 2, L4: a drive's wrapper checks its own
+    command; the server's start checks its unit's two commands, in every
+    drop-in folder `systemctl --user edit` writes."""
     unit = _unit(team, home)
     dropins = unit.with_name(unit.name + ".d")
     claude = Path("/bin/claude")
     text = unit.read_text()
+    serve = worker.unit_command(team / ".venv/bin/tigerharness", "serve", team,
+                                claude)
+    other = f"[Service]\nExecStart=\nExecStart=/bin/claude remote-control\n"
     if change == "edit":
-        unit.write_text(text.replace("--settings ", "--append-system-prompt x --settings "))
+        unit.write_text(text.replace(" serve ", " serve --x "))
+    elif change == "pre-dash":
+        unit.write_text(text.replace("ExecStartPre=", "ExecStartPre=-"))
     elif change == "dropin":
         dropins.mkdir()
-        (dropins / "override.conf").write_text(
-            "[Service]\nExecStart=\nExecStart=/bin/claude remote-control\n")
+        (dropins / "override.conf").write_text(other)
     elif change == "two":
         dropins.mkdir()
         (dropins / "more.conf").write_text("[Service]\nExecStart=/bin/true\n")
+    elif change in ("prefix", "service-d"):
+        name = "claude-worker-.service.d" if change == "prefix" else "service.d"
+        (unit.parent / name).mkdir()
+        (unit.parent / name / "x.conf").write_text(other)
+    elif change == "runtime":
+        folder = tmp_path / "test-run" / "systemd" / "user" / f"{unit.name}.d"
+        folder.mkdir(parents=True)
+        (folder / "override.conf").write_text(other)
+    elif change == "latin1":
+        dropins.mkdir()
+        (dropins / "a.conf").write_bytes(
+            b"# caf\xe9\n[Service]\nExecStart=\nExecStart=/bin/true\n")
+    elif change == "fifo":
+        dropins.mkdir()
+        os.mkfifo(dropins / "a.conf")
+    elif change == "dangling":
+        dropins.mkdir()
+        (dropins / "a.conf").symlink_to(tmp_path / "nowhere")
     elif change == "missing":
         unit.unlink()
-    elif change == "home":
-        moved = tmp_path / "moved-home"
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        moved_unit = rc.default_unit_dir(moved) / unit.name
-        moved_unit.parent.mkdir(parents=True)
-        moved_unit.write_text(text)  # the unit as install wrote it, HOME since moved
-        home = moved
     elif change == "many":
         dropins.mkdir()
         for n in range(65):
             (dropins / f"{n}.txt").write_text("")
     elif change == "unlistable":
         dropins.mkdir(mode=0o000)
-    else:
+    elif change == "odd-claude":
         claude = Path("/bin/cla\nude")
+    else:
+        shutil.rmtree(team / ".venv")
+    assert serve in text or change != "edit"
     told = Told()
     try:
-        code = worker.prepare(team, claude, home=home, look=Look(), notifier=told,
-                              now=lambda: 1000.0)
+        code = _in_time(lambda: worker.prepare(
+            team, claude, home=home, look=Look(), notifier=told,
+            now=lambda: 1000.0))
     finally:
         if dropins.exists():
             dropins.chmod(0o700)
@@ -1264,17 +1444,23 @@ def test_a_unit_that_no_longer_starts_what_install_wrote_stays_down(
     assert not worker.settings_path(team, home).exists()
 
 
-def test_a_drop_in_that_leaves_exec_start_alone_is_fine(
-    team: Path, home: Path,
+def test_drop_ins_that_leave_the_commands_alone_are_fine(
+    team: Path, home: Path, tmp_path: Path,
 ) -> None:
     unit = _unit(team, home)
     dropins = unit.with_name(unit.name + ".d")
     dropins.mkdir()
     (dropins / "env.conf").write_text("[Service]\nEnvironment=X=1\n")
+    (dropins / "empty.conf").write_text("")
     (dropins / "notes.txt").write_text("ExecStart=/bin/true\n")  # not a .conf
-    start = worker.exec_start(team, Path("/bin/claude"), home)
-    (dropins / "same.conf").write_text(f"[Service]\nExecStart=\nExecStart={start}\n")
+    serve = worker.unit_command(team / ".venv/bin/tigerharness", "serve", team,
+                                Path("/bin/claude"))
+    (dropins / "same.conf").write_text(f"[Service]\nExecStart=\nExecStart={serve}\n")
+    (unit.parent / "service.d").write_text("not a folder")
     assert _prepare(team, home)[0] == 0
+    moved = tmp_path / "moved-home"  # the settings path is serve's own
+    _unit(team, moved)
+    assert _prepare(team, moved)[0] == 0
 
 
 def test_remove_and_dismiss_find_the_unit_when_the_folder_became_a_link(
@@ -1326,11 +1512,195 @@ def test_remove_forgets_what_the_operator_was_told(
     assert not record.exists()
 
 
+def test_remove_never_takes_another_teams_unit_through_a_link(
+    tmp_path: Path, home: Path,
+) -> None:
+    """Attack 2, N2: two teams of one folder name, the first's worker
+    folder a link to the second's."""
+    first = _team(tmp_path / "a", "Shohoku")
+    second = _team(tmp_path / "b", "Shohoku")
+    (second / ".worker").mkdir()
+    (first / ".worker").symlink_to(second / ".worker")
+    unit_dir = rc.default_unit_dir(home)
+    unit_dir.mkdir(parents=True)
+    unit = unit_dir / worker.unit_name(second)
+    unit.write_text(f"[Service]\nWorkingDirectory=-{second / '.worker'}\n")
+    assert worker.owned_units(first, unit_dir) == []
+    assert worker.owned_units(second, unit_dir) == [unit]
+    assert not worker.remove(first, unit_dir=unit_dir, runner=Recorder(),
+                             home=home).changed
+    assert unit.exists()
+
+
+def test_install_never_writes_through_a_link_at_a_temp_name(
+    team: Path, installable, tmp_path: Path,
+) -> None:
+    """Attack 2, L8: ``<unit>.tmp`` was written through a planted link."""
+    claude, units = installable
+    units.mkdir()
+    precious = tmp_path / "precious"
+    precious.write_text("keep\n")
+    (units / "claude-worker-shohoku.service.tmp").symlink_to(precious)
+    assert _install(team, installable).ok
+    assert precious.read_text() == "keep\n"
+    info = os.lstat(units / "claude-worker-shohoku.service")
+    assert stat.S_ISREG(info.st_mode)
+    assert stat.S_IMODE(info.st_mode) == 0o644
+
+
+HELP = """\
+USAGE
+  claude remote-control [options]
+OPTIONS
+  --remote-control-session-name-prefix <prefix>
+  --permission-mode <mode>         (acceptEdits, auto, bypassPermissions)
+  --settings <file>                JSON settings file
+  --[no-]chrome                    Claude in Chrome
+  --spawn <mode>                   Spawn mode: same-dir, worktree, session
+  --[no-]create-session-in-dir     Pre-create a session
+"""
+
+
+def _helping(tmp_path: Path, text: str, then: str = "") -> Path:
+    """A stand-in claude whose ``remote-control --help`` prints *text*,
+    then runs *then* (shell)."""
+    path = tmp_path / "bin" / "claude-help"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "help.txt").write_text(text)
+    path.write_text(f"#!/bin/sh\ncat {tmp_path / 'help.txt'}\n{then}\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.parametrize("cut, missing", [
+    ("", None),
+    ("--[no-]chrome", "--no-chrome"),
+    ("--settings <file>", "--settings"),
+    ("bypassPermissions", "bypassPermissions"),
+    ("--spawn <mode>                   Spawn mode: same-dir", "--spawn, same-dir"),
+])
+def test_the_servers_flags_are_looked_for_in_its_help(
+    tmp_path: Path, cut: str, missing: str | None,
+) -> None:
+    """Attack 2, L3: the look runs ``claude -p``; a renamed server flag
+    passed it, and the server failed every minute, untold."""
+    text = HELP.replace(cut, "x") if cut else HELP
+    found = REAL_FLAGS_PROBLEM(_helping(tmp_path, text), dict(os.environ),
+                               lambda: None)
+    if missing is None:
+        assert found is None
+    else:
+        assert found and f"does not name {missing}," in found
+    assert worker._offers("--no-x  y", "--no-x")
+    assert not worker._offers("--settingsfile", "--settings")
+
+
+def test_a_help_that_hangs_or_cannot_start_is_a_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(worker, "HELP_S", 0.5)
+    pid_file = tmp_path / "pid"
+    slow = _helping(tmp_path, HELP, f"sleep 60 & echo $! > {pid_file}; sleep 60")
+    found = _in_time(lambda: REAL_FLAGS_PROBLEM(slow, dict(os.environ),
+                                                lambda: None))
+    assert found == "its claude did not answer `remote-control --help` in time"
+    child = int(pid_file.read_text())
+    assert _ended(child)
+    gone = REAL_FLAGS_PROBLEM(tmp_path / "missing", dict(os.environ), lambda: None)
+    assert gone == "its claude cannot be started (FileNotFoundError)"
+
+
+def _ended(pid: int, wait: float = 10.0) -> bool:
+    import time
+
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        if state in ("Z", "X"):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_prepare_keeps_it_down_when_the_help_lacks_a_flag(
+    team: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(worker, "_flags_problem", REAL_FLAGS_PROBLEM)
+    claude = _helping(tmp_path, HELP.replace("--[no-]chrome", "--browser"))
+    code, look, told = _prepare(team, home, claude=claude)
+    assert code == 1 and look.calls == []
+    assert "does not name --no-chrome" in told.texts[0]
+    good = _helping(tmp_path, HELP)
+    assert _prepare(team, home, claude=good)[0] == 0
+
+
+def test_serve_becomes_the_server_in_the_folder_it_entered(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attack 2, L2 and L4: the server enters the folder itself (the
+    unit's own may be missing, or a link), and drops what turns hooks off
+    in code (a drop-in can reset UnsetEnvironment=)."""
+    (team / ".worker").mkdir()
+    monkeypatch.setenv("CLAUDE_CODE_SIMPLE", "1")
+    monkeypatch.setenv("KEPT_HERE", "1")
+    seen = {}
+
+    class Became(Exception):
+        pass
+
+    def execve(path, argv, env):
+        seen.update(path=path, argv=argv, env=env, cwd=os.getcwd())
+        raise Became
+    monkeypatch.setattr(worker.os, "execve", execve)
+    monkeypatch.chdir(home)
+    with pytest.raises(Became):
+        worker.serve(team, Path("/bin/claude"))
+    assert seen["cwd"] == str(team / ".worker")
+    assert seen["argv"] == worker.server_argv(team, Path("/bin/claude"))
+    assert seen["argv"][:2] == ["/bin/claude", "remote-control"]
+    assert "--no-chrome" in seen["argv"] and "bypassPermissions" in seen["argv"]
+    assert seen["argv"][seen["argv"].index("--settings") + 1] == str(
+        worker.settings_path(team))
+    assert "CLAUDE_CODE_SIMPLE" not in seen["env"] and seen["env"]["KEPT_HERE"] == "1"
+
+
+def test_serve_refuses_a_folder_it_cannot_enter_plainly(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(worker.os, "execve", lambda *a: pytest.fail("started"))
+    assert worker.serve(team, Path("/bin/claude")) == 1  # missing
+    (team / ".worker").symlink_to(tmp_path)
+    assert worker.serve(team, Path("/bin/claude")) == 1  # a link
+    assert "is a link or not a folder" in capsys.readouterr().err
+    (team / ".worker").unlink()
+    (team / ".worker").mkdir()
+    monkeypatch.undo()
+    monkeypatch.chdir(tmp_path)
+    assert worker.serve(team, tmp_path / "no-claude") == 1
+    assert "cannot be started" in capsys.readouterr().err
+
+
+def test_serve_from_the_command_line(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = []
+    monkeypatch.setattr(worker, "serve",
+                        lambda team_dir, claude: seen.append((team_dir, claude)) or 0)
+    assert worker.main(["serve", "--team-dir", str(team),
+                        "--claude", "/b/claude"]) == 0
+    assert seen == [(team, Path("/b/claude"))]
+
+
 def test_the_units_text_is_pinned() -> None:
     text = worker.render_unit(team_dir=Path("/t/Shohoku"),
                               claude_bin=Path("/b/claude"),
                               tigerharness_bin=Path("/b/tigerharness"),
-                              path_env="/usr/bin:/bin", home=Path("/h"))
+                              path_env="/usr/bin:/bin")
     assert rc.stamp_matches(text)
     assert text.split("\n", 1)[1] == PINNED.replace(
         "UNSET", " ".join(worker.unset_names()))
@@ -1356,8 +1726,7 @@ def test_systemd_takes_the_unit(tmp_path: Path) -> None:
     unit.parent.mkdir()
     unit.write_text(worker.render_unit(team_dir=team, claude_bin=claude,
                                        tigerharness_bin=th,
-                                       path_env="/usr/bin:/bin",
-                                       home=tmp_path / "h"))
+                                       path_env="/usr/bin:/bin"))
     env = {k: v for k, v in os.environ.items()
            if k != "DBUS_SESSION_BUS_ADDRESS"}
     env["XDG_RUNTIME_DIR"] = str(tmp_path)
@@ -1383,10 +1752,7 @@ def installable(team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     folder's on PATH would not do: a unit would outlive it)."""
     monkeypatch.setattr(rc, "_is_linux", lambda: True)
     claude = _claude(tmp_path)
-    th = team / ".venv" / "bin" / "tigerharness"
-    th.parent.mkdir(parents=True)
-    th.write_text("#!/bin/sh\n")
-    th.chmod(0o755)
+    assert os.access(team / ".venv" / "bin" / "tigerharness", os.X_OK)
     units = tmp_path / "units"
     return claude, units
 
@@ -1482,7 +1848,7 @@ def test_install_refuses_what_it_cannot_run(
     elif what == "folder-link":
         (team / ".worker").symlink_to(tmp_path)
     elif what == "bad-path":
-        kwargs["home"] = Path('/h"ome')
+        claude = tmp_path / "cla\nude"
     runner = None if what in ("no-systemctl", "not-linux") else Recorder()
     result = worker.install(team, claude_bin=None if what == "no-claude" else claude,
                             unit_dir=units, runner=runner, linger_dir=units,
@@ -1621,6 +1987,7 @@ def test_show_needs_claude_and_tigerharness(
     assert worker.main(["show", "--team-dir", str(team)]) == 1
     assert worker.main(["prepare", "--team-dir", str(team)]) == 1
     assert "claude not found" in capsys.readouterr().err
+    shutil.rmtree(team / ".venv")
     assert worker.main(["show", "--team-dir", str(team),
                         "--claude", str(_claude(tmp_path))]) == 1
     assert "no tigerharness" in capsys.readouterr().err

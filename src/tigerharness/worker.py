@@ -20,7 +20,9 @@ from the files ``prepare`` writes into ``.worker``.
 - ``remove`` stops, disables and deletes it, and refuses from inside it,
   as ``dismiss`` does;
 - ``prepare`` is the unit's ``ExecStartPre``: before every start of the
-  server (:func:`prepare`).
+  server (:func:`prepare`);
+- ``serve`` is its ``ExecStart``: it enters the worker folder and becomes
+  the server (:func:`serve`).
 
 **The settings** (:func:`worker_settings`): exactly a drive's
 (:func:`tigerharness.guard_check.drive_settings`: the hard-limits guard,
@@ -85,6 +87,7 @@ import contextlib
 import errno
 import json
 import logging
+import math
 import os
 import secrets
 import shlex
@@ -474,7 +477,11 @@ def planted(team_dir: Path, worker: int) -> list[str]:
                 if path != NOTEBOOKS or os.readlink(entry.name, dir_fd=fd) != link:
                     found.append(path)
             elif entry.is_dir(follow_symlinks=False):
-                sub = _open_dir(fd, entry.name)
+                try:
+                    sub = _open_dir(fd, entry.name)
+                except _Refused:  # its message would hold the name
+                    raise _Refused("a folder in it changed while it was "
+                                   "looked through") from None
                 try:
                     walk(sub, path + "/", depth + 1)
                 finally:
@@ -631,20 +638,44 @@ def _write_folder(team_dir: Path, worker: int) -> None:
         try:
             os.symlink(target, name, dir_fd=claude)
         except FileExistsError:
-            # Ours (planted() said so), or an empty folder, which goes:
-            # Claude Code makes one when a helper starts without the link.
-            with contextlib.suppress(OSError):
-                os.rmdir(name, dir_fd=claude)
+            # Ours (planted() said so), or a folder of empty folders, which
+            # goes: Claude Code makes `agent-memory/<Name>/` when a helper
+            # starts without the link.
+            with contextlib.suppress(OSError, _Refused):
+                _remove_empty(claude, name, [0])
                 os.symlink(target, name, dir_fd=claude)
         try:
             made = os.readlink(name, dir_fd=claude) == target
         except OSError:
             made = False
         if not made:
-            raise _Refused(f"{NOTEBOOKS} is not the link to the team's "
-                           f"notebooks")
+            raise _Refused(f"{FOLDER}/{NOTEBOOKS} holds files where the link "
+                           f"to the team's notebooks goes: move it out")
     finally:
         os.close(claude)
+
+
+def _remove_empty(parent: int, name: str, seen: list[int],
+                  depth: int = 0) -> None:
+    """Delete the folder *name* in *parent* when it holds only folders
+    that hold nothing else, through descriptors, never following a link;
+    raises OSError or :class:`_Refused` otherwise (bounded as
+    :func:`planted`)."""
+    if depth > DEPTH_MAX:
+        raise _Refused("too deep")
+    fd = _open_dir(parent, name)
+    try:
+        with os.scandir(fd) as entries:
+            listed = [(e.name, e.is_dir(follow_symlinks=False))
+                      for e in entries]
+        for sub, folder in listed:
+            seen[0] += 1
+            if not folder or seen[0] > ENTRIES_MAX:
+                raise _Refused("not empty")
+            _remove_empty(fd, sub, seen, depth + 1)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent)
 
 
 # --------------------------------------------------------------- prepare
@@ -735,8 +766,13 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
              ) -> tuple[Trouble | None, object]:
     """:func:`prepare`'s steps: the trouble, or None and the look's
     verdict."""
-    from . import guard_check, tool_check
+    from . import guard_check, tool_check, worker_hook
 
+    if worker_hook.plain_root(str(team_dir)) is None:
+        return Trouble("worker-root", (
+            f"the team folder's path is not plain (printable ASCII, no "
+            f"backquote, at most {worker_hook.ROOT_MAX} characters), and the "
+            f"worker's start texts must name it")), None
     changed = unit_problem(team_dir, claude_bin, home)
     if changed:
         name = unit_name(team_dir)
@@ -766,6 +802,11 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
             return Trouble("worker-write", f"the worker's files in "
                            f"{worker_dir(team_dir)} could not be written "
                            f"({_said(exc)})"), None
+        flags = _flags_problem(claude_bin, _look_env(os.environ),
+                               _in_folder(worker))
+        if flags:
+            return Trouble("worker-flags", (
+                f"{unit_name(team_dir)} cannot start its server: {flags}")), None
         try:
             verdict = (look or tool_check.check)(
                 look_argv(claude_bin, worker_settings(team_dir)),
@@ -785,6 +826,10 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
         trouble = _planted_trouble(team_dir, worker)
         if trouble:
             return trouble, verdict
+        if not _same_folder(team_dir, worker):
+            return Trouble("worker-folder", (
+                f"{worker_dir(team_dir)} was replaced by another while it "
+                f"was looked at")), verdict
     finally:
         os.close(worker)
     try:
@@ -794,6 +839,20 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
             f"the worker's settings could not be written to "
             f"{config_dir(team_dir, home)} ({_said(exc)})")), verdict
     return None, verdict
+
+
+def _same_folder(team_dir: Path, worker: int) -> bool:
+    """Whether the worker folder at its path is still the one open as
+    *worker* (a folder renamed away, with another made in its place,
+    would pass a second look through the old one)."""
+    try:
+        with _opened(team_dir) as team:
+            there = os.stat(FOLDER, dir_fd=team, follow_symlinks=False)
+        mine = os.fstat(worker)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(there.st_mode)
+            and (there.st_dev, there.st_ino) == (mine.st_dev, mine.st_ino))
 
 
 def _planted_trouble(team_dir: Path, worker: int) -> Trouble | None:
@@ -902,20 +961,31 @@ def _state(team_dir: Path, home: Path, *, make: bool) -> contextlib.AbstractCont
     return _opened(home.resolve(), *names, make=make)
 
 
-def _told(team_dir: Path, home: Path) -> dict[str, float]:
+def _told(team_dir: Path, home: Path, now: float) -> dict[str, float]:
     """The troubles told, each with when: empty when there is no record,
-    or none that can be read."""
+    or none that can be read. Only a finite time no later than *now* is
+    believed: a session can write the record, and an entry dated ahead
+    would hold its note back, or push the others out."""
     try:
         with _state(team_dir, home, make=False) as folder:
             data = _read_at(folder, TOLD, TOLD_MAX)
         told = json.loads(data.decode("utf-8")).get("told")
-    except (OSError, _Refused, ValueError, AttributeError):
+    except (OSError, _Refused, ValueError, AttributeError, RecursionError):
         return {}
     if not isinstance(told, dict):
         return {}
-    return {key: float(at) for key, at in told.items()
-            if isinstance(key, str) and isinstance(at, (int, float))
-            and not isinstance(at, bool)}
+    kept = {}
+    for key, at in told.items():
+        if not (isinstance(key, str) and isinstance(at, (int, float))
+                and not isinstance(at, bool)):
+            continue
+        try:
+            at = float(at)
+        except OverflowError:
+            continue
+        if math.isfinite(at) and at <= now:
+            kept[key] = at
+    return kept
 
 
 def _keep_told(team_dir: Path, home: Path, told: dict[str, float]) -> None:
@@ -934,8 +1004,18 @@ def _tell(team_dir: Path, home: Path, trouble: Trouble,
     written does not silence it: the DM goes anyway, and says it may come
     again (a drive can make the record unwritable; team lessons: record
     elsewhere, or send it anyway). Never raises."""
-    told = _told(team_dir, home)
+    try:
+        _tell_once(team_dir, home, trouble, notifier, now)
+    except Exception as exc:  # the server stays down anyway; say so
+        log.error("worker: the Operator's note failed: %s",
+                  type(exc).__name__, exc_info=True)
+
+
+def _tell_once(team_dir: Path, home: Path, trouble: Trouble,
+               notifier: Notifier | None, now: Callable[[], float]) -> None:
+    """:func:`_tell`'s steps."""
     at = now()
+    told = _told(team_dir, home, at)
     last = told.get(trouble.key)
     if last is not None and 0 <= at - last < TOLD_AGAIN_S:
         log.info("worker: the Operator was told of this already (%s)",
@@ -954,8 +1034,7 @@ def _tell(team_dir: Path, home: Path, trouble: Trouble,
              f"try until that is put right.")
     text = (f"{team_dir.name}: no worker can open, because the worker server "
             f"stays down: {trouble.what.rstrip('.')}. It tries again every "
-            f"minute; "
-            f"{again}")
+            f"minute; {again}")
     if not _send(text, notifier) and recorded:
         with contextlib.suppress(OSError, _Refused):
             _keep_told(team_dir, home, told)
@@ -963,19 +1042,18 @@ def _tell(team_dir: Path, home: Path, trouble: Trouble,
 
 def _send(text: str, notifier: Notifier | None) -> bool:
     """Send *text* as a DM, in a thread waited for :data:`NOTE_WAIT_S`
-    (a socket's timeout bounds each read, not the call). True when it
-    went."""
+    (a socket's timeout bounds each read, not the call), with Slack's
+    markup characters escaped here, where it is sent (a path in it is a
+    team's). True when it went."""
     sent: list[bool] = []
 
     def send() -> None:
         try:
-            if notifier is None:
-                from .slack_bridge.notify import SlackNotifier
-                backend = SlackNotifier.try_load()
-            else:
-                backend = notifier()
-            sent.append(bool(backend is not None
-                             and backend.dm_text(text)))  # type: ignore[attr-defined]
+            from .slack_bridge.notify import SlackNotifier, slack_escape
+
+            backend = SlackNotifier.try_load() if notifier is None else notifier()
+            sent.append(bool(backend is not None and backend.dm_text(  # type: ignore[attr-defined]
+                slack_escape(text))))
         except Exception as exc:  # not its repr, which can hold the .env
             log.warning("worker: the Slack note failed: %s", type(exc).__name__)
 
@@ -1016,70 +1094,205 @@ def unset_names() -> list[str]:
                   | guard_check.ROUTE_ENV)
 
 
-def exec_start(team_dir: Path, claude_bin: Path,
-               home: Path | None = None) -> str:
-    """The unit's ``ExecStart=`` value: the server, on the settings file
-    ``prepare`` writes. Raises ValueError for a path that cannot be
-    written into a unit."""
-    return (f"{rc._exec_path(str(claude_bin))} remote-control "
-            f"--spawn=same-dir --no-create-session-in-dir --no-chrome "
-            f"--remote-control-session-name-prefix "
-            f"{rc.unit_slug(team_dir)}-worker --settings "
-            f"{rc._exec_word(str(settings_path(team_dir, home)))} "
-            f"--permission-mode bypassPermissions")
+#: The server's own flags (``claude remote-control``), each looked for in
+#: its ``--help`` before every start (:func:`_flags_problem`): a Claude Code
+#: update that renamed one would have the server fail at every start, with
+#: ``prepare`` passing and nobody told. And the values they need.
+SERVER_FLAGS = ("--spawn", "--no-create-session-in-dir", "--no-chrome",
+                "--remote-control-session-name-prefix", "--settings",
+                "--permission-mode")
+SERVER_VALUES = ("same-dir", "bypassPermissions")
+#: How long that ``--help`` may take, and the most of it read.
+HELP_S = 30.0
+HELP_MAX = 256 * 1024
+
+
+def server_argv(team_dir: Path, claude_bin: Path,
+                home: Path | None = None) -> list[str]:
+    """The server :func:`serve` becomes: Remote Control in the worker
+    folder, on the settings file ``prepare`` writes. ``--no-chrome``: no
+    worker gets this computer's Chrome; ``bypassPermissions``: nobody
+    approves a worker's tool calls."""
+    return [str(claude_bin), "remote-control", "--spawn=same-dir",
+            "--no-create-session-in-dir", "--no-chrome",
+            "--remote-control-session-name-prefix",
+            f"{rc.unit_slug(team_dir)}-worker",
+            "--settings", str(settings_path(team_dir, home)),
+            "--permission-mode", "bypassPermissions"]
+
+
+def unit_command(tigerharness_bin: Path, word: str, team_dir: Path,
+                 claude_bin: Path) -> str:
+    """The unit's ``tigerharness worker <word>`` line (``prepare``,
+    ``serve``). Raises ValueError for a path that cannot be written into a
+    unit."""
+    return " ".join([rc._exec_path(str(tigerharness_bin)), "worker", word,
+                     "--team-dir", rc._exec_word(str(team_dir)),
+                     "--claude", rc._exec_word(str(claude_bin))])
+
+
+def _dropin_folders(unit: Path, runtime: Path | None) -> list[Path]:
+    """The drop-in folders systemd reads for *unit* in its own folder and
+    in the runtime one (``systemctl --user edit [--runtime]``): the
+    unit's own, the ones of each ``-`` prefix of its name, and
+    ``service.d``."""
+    parts = unit.name.removesuffix(".service").split("-")
+    names = ["service.d", *(f"{'-'.join(parts[:n])}-.service.d"
+                            for n in range(1, len(parts))), f"{unit.name}.d"]
+    bases = [unit.parent, *([runtime] if runtime else [])]
+    return [base / name for base in bases for name in names]
 
 
 def unit_problem(team_dir: Path, claude_bin: Path, home: Path) -> str | None:
-    """How the team's unit file, and the drop-ins beside it
-    (``systemctl --user edit`` writes them), do not start exactly
-    :func:`exec_start`, in fixed words; None when they do. A drive's
-    wrapper checks its own command the same way, as an alarm for a
-    well-meant edit, not a lock (whoever can write the unit chooses the
-    program anyway). It also finds a home folder that moved since
-    ``install``: the server would read settings ``prepare`` no longer
-    writes."""
+    """How the team's unit and its drop-ins do not run exactly the
+    ``prepare`` and ``serve`` lines ``install`` wrote, in fixed words;
+    None when they do. A drive's wrapper checks its own command the same
+    way: an alarm for a well-meant edit (by hand, or ``systemctl --user
+    edit``, ``--runtime`` too), not a lock, since whoever can write a unit
+    chooses the program anyway. Not read: drop-ins in ``/etc`` and the
+    other folders a person rarely writes. The server's folder and
+    environment are :func:`serve`'s own, so a drop-in that changes
+    ``WorkingDirectory=`` or resets ``UnsetEnvironment=`` changes nothing
+    that matters."""
+    tigerharness_bin = _tigerharness_bin(team_dir)
+    if tigerharness_bin is None:
+        return "no tigerharness for it to run was found"
+    try:
+        wanted = {key: [unit_command(tigerharness_bin, word, team_dir,
+                                     claude_bin)]
+                  for key, word in (("ExecStartPre", "prepare"),
+                                    ("ExecStart", "serve"))}
+    except ValueError:
+        return "its paths cannot be written into a unit"
     unit = rc.default_unit_dir(home) / unit_name(team_dir)
     lines = rc._unit_lines(unit)
     if not lines:
         return "its unit file cannot be read"
-    dropins = unit.with_name(unit.name + ".d")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    runtime_dir = Path(runtime) / "systemd" / "user" if runtime else None
     confs: list[Path] = []
-    try:
-        with os.scandir(dropins) as entries:
-            for entry in entries:
-                if len(confs) >= DROPINS_MAX:
-                    return f"it has more than {DROPINS_MAX} drop-in entries"
-                confs.append(dropins / entry.name)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return "its drop-in folder cannot be listed"
-    confs = sorted(p for p in confs if p.name.endswith(".conf"))
-    starts: list[str] = []
-    for part in (lines, *(rc._unit_lines(p) for p in confs)):
-        for line in part:
-            value = rc._value_of(line, "ExecStart")
-            if value is not None:
-                starts = [value] if value else []
-    try:
-        wanted = exec_start(team_dir, claude_bin, home)
-    except ValueError:
-        return "its claude cannot be written into a unit"
-    if starts != [wanted]:
-        return "its ExecStart was changed (by an edit, a drop-in or a move of the home folder)"
+    for folder in _dropin_folders(unit, runtime_dir):
+        try:
+            with os.scandir(folder) as entries:
+                for count, entry in enumerate(entries):
+                    if count >= DROPINS_MAX:
+                        return f"it has more than {DROPINS_MAX} drop-in entries"
+                    if entry.name.endswith(".conf"):
+                        confs.append(folder / entry.name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return "one of its drop-in folders cannot be listed"
+    found: dict[str, list[str]] = {key: [] for key in wanted}
+    for part in (unit, *sorted(confs, key=lambda p: p.name)):
+        part_lines = lines if part == unit else rc._unit_lines(part)
+        if not part_lines and not _empty_file(part):
+            return "one of its drop-ins cannot be read as text"
+        for line in part_lines:
+            for key in wanted:
+                value = rc._value_of(line, key)
+                if value is not None:
+                    found[key] = [*found[key], value] if value else []
+    if found != wanted:
+        return ("its ExecStart or ExecStartPre was changed (by an edit or a "
+                "drop-in)")
     return None
 
 
+def _empty_file(path: Path) -> bool:
+    """Whether *path* is an empty regular file (following a link, as
+    systemd does)."""
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size == 0
+
+
+def _offers(text: str, flag: str) -> bool:
+    """Whether the help *text* names *flag*, as ``--flag`` or ``--[no-]``
+    (string tests: the text is a program's output)."""
+    name = flag[2:]
+    if name.startswith("no-"):
+        return f"--{name}" in text or f"--[no-]{name[3:]}" in text
+    return (any(f"{flag}{end}" in text for end in (" ", "\n", "=", ","))
+            or f"--[no-]{name}" in text)
+
+
+def _flags_problem(claude_bin: Path, env: dict[str, str],
+                   setup: Callable[[], None]) -> str | None:
+    """Whether ``claude remote-control --help`` names every flag and value
+    the server is started with (:data:`SERVER_FLAGS`, :data:`SERVER_VALUES`),
+    in fixed words; None when it does. The look runs ``claude -p``, never
+    the server's own command. The help goes to a file, not a pipe (a child
+    it leaves cannot hold a pipe open), at most :data:`HELP_MAX` of it is
+    read, and its process group is killed after :data:`HELP_S`."""
+    import signal
+    import tempfile
+
+    with tempfile.TemporaryFile() as out:
+        try:
+            child = subprocess.Popen(
+                [str(claude_bin), "remote-control", "--help"],
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                env=env, preexec_fn=setup, start_new_session=True)
+        except OSError as exc:
+            return f"its claude cannot be started ({type(exc).__name__})"
+        try:
+            child.wait(HELP_S)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            return "its claude did not answer `remote-control --help` in time"
+        out.seek(0)
+        text = out.read(HELP_MAX).decode("utf-8", "replace")
+    missing = [*(f for f in SERVER_FLAGS if not _offers(text, f)),
+               *(v for v in SERVER_VALUES if v not in text)]
+    if missing:
+        return (f"its claude's `remote-control --help` does not name "
+                f"{', '.join(missing)}, which the server is started with (a "
+                f"Claude Code update may have renamed it)")
+    return None
+
+
+def serve(team_dir: Path, claude_bin: Path) -> int:
+    """The unit's ``ExecStart``: become the server (:func:`server_argv`)
+    in the worker folder, entered through a descriptor opened one name at
+    a time from the team root without following a link (the unit's
+    ``WorkingDirectory=`` may be missing, and the folder a link since
+    ``prepare``), with :func:`unset_names` taken out of the environment in
+    code too (a drop-in can reset ``UnsetEnvironment=``), as ``drive-timer
+    run`` does for a drive. Returns 1 when the folder cannot be entered or
+    claude not started; otherwise it does not return."""
+    team_dir = Path(team_dir).resolve()
+    argv = server_argv(team_dir, claude_bin)
+    try:
+        with _opened(team_dir, FOLDER) as worker:
+            os.fchdir(worker)
+    except (_Refused, OSError) as exc:
+        print(f"worker serve: {worker_dir(team_dir)} cannot be entered "
+              f"({_said(exc)})", file=sys.stderr)
+        return 1
+    dropped = set(unset_names())
+    env = {key: value for key, value in os.environ.items()
+           if key not in dropped}
+    try:
+        os.execve(argv[0], argv, env)
+    except OSError as exc:
+        print(f"worker serve: {argv[0]} cannot be started ({_said(exc)})",
+              file=sys.stderr)
+    return 1
+
+
 def render_unit(*, team_dir: Path, claude_bin: Path, tigerharness_bin: Path,
-                path_env: str, home: Path | None = None) -> str:
+                path_env: str) -> str:
     """The unit's text, under its render stamp. Raises ValueError for a
     path that cannot be written into a unit."""
     name = unit_name(team_dir)
-    prepare_cmd = " ".join([
-        rc._exec_path(str(tigerharness_bin)), "worker", "prepare",
-        "--team-dir", rc._exec_word(str(team_dir)),
-        "--claude", rc._exec_word(str(claude_bin))])
-    start = exec_start(team_dir, claude_bin, home)
+    prepare_cmd = unit_command(tigerharness_bin, "prepare", team_dir,
+                               claude_bin)
+    serve_cmd = unit_command(tigerharness_bin, "serve", team_dir, claude_bin)
     limits = "\n".join(f"{key}={value}" for key, value in LIMITS)
     return rc._stamped(f"""\
 [Unit]
@@ -1092,7 +1305,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory={rc._spec(str(worker_dir(team_dir)))}
+# "-": a missing folder still lets prepare run (and make it, or say why
+# not); serve enters it itself, never through a link.
+WorkingDirectory=-{rc._spec(str(worker_dir(team_dir)))}
 Environment="PATH={rc._spec(path_env)}"
 Environment={INSIDE_ENV}={name}
 Environment="{JOURNAL_ENV}={rc._spec(str(team_dir / 'journal'))}"
@@ -1105,10 +1320,10 @@ UnsetEnvironment={' '.join(unset_names())}
 # server down and tells the Operator, once a day while it lasts.
 ExecStartPre={prepare_cmd}
 TimeoutStartSec={START_TIMEOUT}
-# --no-chrome: no worker gets this computer's Chrome. The settings are the
-# file prepare just wrote; bypassPermissions: nobody approves a worker's
-# tool calls.
-ExecStart={start}
+# serve becomes `claude remote-control` in the worker folder, on the
+# settings prepare just wrote, with --no-chrome and bypassPermissions
+# (nobody approves a worker's tool calls).
+ExecStart={serve_cmd}
 Restart=always
 RestartSec=10
 RestartSteps=3
@@ -1133,11 +1348,22 @@ def owned_units(team_dir: Path, unit_dir: Path) -> list[Path]:
     ``remove`` and ``dismiss`` still find it."""
     team_dir = team_dir.resolve()
     folder = worker_dir(team_dir)
-    moved = Path(os.path.realpath(folder))  # never raises, a loop too
     own = unit_name(team_dir)
     return [p for p in sorted(unit_dir.glob("*.service"))
             if rc.read_working_directory(p) == folder
-            or (p.name == own and rc.read_working_directory(p) == moved)]
+            or (p.name == own and _named_folder(p) == str(folder))]
+
+
+def _named_folder(unit: Path) -> str | None:
+    """The unit's last ``WorkingDirectory=`` as written, not resolved
+    (``-`` and quotes taken off, ``%%`` read as ``%``): a folder that has
+    become a link still names this team's, never another's."""
+    value = None
+    for line in rc._unit_lines(unit):
+        found = rc._value_of(line, "WorkingDirectory")
+        if found is not None:
+            value = found.strip('"').removeprefix("-").replace("%%", "%")
+    return value
 
 
 def _tigerharness_bin(team_dir: Path) -> Path | None:
@@ -1219,14 +1445,16 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
     try:
         text = render_unit(team_dir=team_dir, claude_bin=claude_bin,
                            tigerharness_bin=tigerharness_bin,
-                           path_env=path_env, home=home)
+                           path_env=path_env)
         previous = target.read_text(encoding="utf-8") if target.exists() else None
         result.changed = previous != text
         if result.changed:
             unit_dir.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(target.name + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, target)
+            folder = os.open(unit_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:  # a new file renamed over the name, never through a link
+                _write_at(folder, target.name, text.encode("utf-8"), 0o644)
+            finally:
+                os.close(folder)
             result.messages.append(f"wrote {target}")
     except (OSError, ValueError) as exc:
         return result.fail(f"could not write {target}: {exc}")
@@ -1305,6 +1533,8 @@ def main(argv: list[str] | None = None) -> int:
         ("remove", "stop, disable and delete the team's worker server"),
         ("prepare", "the server's ExecStartPre: check, then write its "
                     "settings and folder"),
+        ("serve", "the server's ExecStart: become the server in the worker "
+                  "folder"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--team-dir", default=".", type=Path,
@@ -1315,7 +1545,7 @@ def main(argv: list[str] | None = None) -> int:
                                 "~/.local/bin/claude, else PATH)")
     args = parser.parse_args(argv)
     team_dir = args.team_dir.resolve()
-    if args.cmd in ("show", "prepare"):
+    if args.cmd in ("show", "prepare", "serve"):
         claude_bin = args.claude or rc.find_claude()
         if claude_bin is None:
             print("error: claude not found; pass --claude PATH",
@@ -1323,6 +1553,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if args.cmd == "prepare":
             return prepare(team_dir, claude_bin.absolute())
+        if args.cmd == "serve":
+            return serve(team_dir, claude_bin.absolute())
         tigerharness_bin = _tigerharness_bin(team_dir)
         if tigerharness_bin is None:
             print("error: no tigerharness for the unit to run",

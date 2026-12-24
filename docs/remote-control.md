@@ -212,8 +212,12 @@ that the tools a worker would be offered are the reviewed ones; then it
 writes the server's settings to
 `~/.config/tigerharness/workers/<team>/settings.json`. Anything wrong keeps
 the server down and sends you one Slack message, and again once a day
-while it lasts; it tries again every minute. `tigerharness worker show`
-prints the unit; `worker remove` and `dismiss` remove it.
+while it lasts; it tries again every minute. It also checks that this
+Claude Code's `remote-control --help` still names every flag the server is
+started with. The server itself is `tigerharness worker serve`, which
+enters `.worker` (never through a link) and becomes `claude
+remote-control` there. `tigerharness worker show` prints the unit; `worker
+remove` and `dismiss` remove it.
 
 ## Limits worth knowing
 
