@@ -24,7 +24,8 @@ no sweep can end it. So there the call is blocked too when
   hook, as it does ``isolation``). The key, not the word: a description
   may say "background". So a line where ``background`` is followed by a
   colon (after quotes and blanks), or that opens an explicit key (``?``),
-  must be exactly ``background: false``.
+  must be exactly ``background: false``, and no line may set an anchor
+  (an alias of one could bring the word in as a key written elsewhere).
 
 The worker's hook texts announce both. The marker only adds refusals.
 
@@ -119,57 +120,56 @@ _BREAKS = ("\r", "\x85", "\u2028", "\u2029")
 
 
 def _keys_background(lines: list[str]) -> bool:
-    """Whether the front matter *lines* may give the key ``background`` a
-    value other than false. Read with string tests, on lines split again
-    at every other line break (:data:`_BREAKS`). The lines as indented as
-    the first that holds anything, the top-level keys, must each be a
-    plain ``key: value`` (:func:`_plain_key`), and the one named
-    ``background`` (in any case) exactly :data:`FOREGROUND`: anything else
-    there may set it (an alias or a merge key, which bring in a key
-    written elsewhere; a tag, quotes, an explicit ``?`` key or a flow
-    mapping, which may spell one; a line with no colon, which may be a
-    key's first half). A line indented deeper is inside a value, where a
-    key sets nothing; one that starts with the key as Claude Code spells
-    it (``background:``, in lower case) counts all the same, for a reader
-    more lenient than YAML, while prose there (``Background: none.``)
-    does not."""
+    """Whether *lines* may give the key ``background`` a value other than
+    false. Read with string tests, on lines split again at every other
+    line break (:data:`_BREAKS`), with no idea of indentation (YAML's is
+    not for string tests: a check that judged it was fooled about which
+    lines are the top level, and refused honest lists). A line that is
+    exactly :data:`FOREGROUND` passes; refused: one where the word (in any
+    case) is followed by a colon once quotes and blanks are passed, a flow
+    mapping too (``{background: true}``), wherever it stands, a value
+    too (``"Background: x"``, the price of reading no quotes); one with
+    the word, followed by a line that opens with a colon; one that opens
+    an explicit key (``?``); and one that sets an anchor
+    (:func:`_anchored`), so that no alias can bring the word in as a key
+    written elsewhere (``x: &a background`` and ``*a : true``)."""
     parts = []
     for line in lines:
         for mark in _BREAKS:
             line = line.replace(mark, "\n")
-        parts += line.split("\n")
-    top = None
-    for part in parts:
-        text = part.strip()
-        if not text or text.startswith("#"):
+        parts += [part.strip() for part in line.split("\n")]
+    folded = [part.casefold() for part in parts]
+    for n, line in enumerate(folded):
+        if line.startswith("?") or _anchored(line):
+            return True
+        if parts[n] == FOREGROUND or "background" not in line:
             continue
-        depth = len(part) - len(part.lstrip(" "))
-        top = depth if top is None else top
-        if depth > top:
-            word = text.lstrip("-? \t\"'")
-            if (text != FOREGROUND and word.startswith("background")
-                    and word[len("background"):].lstrip(" \t\"'")
-                    .startswith(":")):
-                return True
-            continue
-        key = _plain_key(text)
-        if key is None or key == "background" and text != FOREGROUND:
+        if any(rest.lstrip(" \t\"'").startswith(":")
+               for rest in line.split("background")[1:]):
+            return True
+        if n + 1 < len(folded) and folded[n + 1].startswith(":"):
             return True
     return False
 
 
-def _plain_key(text: str) -> str | None:
-    """The key of the line *text*, folded and without blanks at its ends,
-    when it is a plain ``key: value`` whose key holds only ASCII letters,
-    digits, ``_``, ``-`` and blanks, a letter, digit or ``_`` first; else
-    None."""
-    key, colon, _ = text.partition(":")
-    if not colon or not key[:1].isascii() or not (key[:1].isalnum()
-                                                  or key[:1] == "_"):
-        return None
-    if not all(c.isascii() and (c.isalnum() or c in "_- ") for c in key):
-        return None
-    return key.strip().casefold()
+def _anchored(line: str) -> bool:
+    """Whether the stripped *line* may set a YAML anchor: an ``&`` with a
+    name after it where a node may start (the line's start, after a
+    ``: ``, ``- `` or ``? ``, or after ``{``, ``[`` or ``,``), past any
+    tags (``!!str``) there. Not ``R&D`` or ``Q & A`` in a value."""
+    starts = [0]
+    for n, char in enumerate(line):
+        if char in "{[,":
+            starts.append(n + 1)
+        elif char in ":-?" and line[n + 1:n + 2] in (" ", "\t"):
+            starts.append(n + 2)
+    for start in starts:
+        rest = line[start:].lstrip(" \t")
+        while rest.startswith("!"):  # a tag, then the node
+            rest = rest.partition(" ")[2].lstrip(" \t")
+        if rest.startswith("&") and rest[1:2] not in ("", " ", "\t"):
+            return True
+    return False
 
 
 def definition_trouble(text: str, allowed: Iterable[str],
@@ -371,10 +371,12 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         return refuse(stderr, f"the check of the agent definitions failed "
                               f"({type(exc).__name__})")
     if found:
+        look = ("'background' (the key, or the word before a colon), '?' "
+                "keys and '&' anchors" if found[1] == SETS_BACKGROUND
+                else "'isolation' and backslashes")
         return refuse(stderr, f"{said(found)}. No agent starts until it is "
-                              f"fixed or removed: look for 'isolation' and "
-                              f"backslashes in the front matter of the .md "
-                              f"files there")
+                              f"fixed or removed: look for {look} in the "
+                              f"front matter of the .md files there")
     return 0
 
 

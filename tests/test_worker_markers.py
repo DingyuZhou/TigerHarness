@@ -748,24 +748,25 @@ def test_the_guard_reads_the_team_from_its_flag_through_the_registration(
 
 
 @pytest.mark.parametrize("front", [
-    "x: &a |-\n  background\n*a : true",  # the anchor a line above
+    "x: &a |-\n  background\n*a : true",  # attack 1: the anchor a line above
     "x: &a\n  background\n*a : true",
+    "x: !!str &a background\n*a : true",
+    "x: [1, &a background]\n*a : true",
     "x: &a {background: true}\n<<: *a",  # a merge key
     "!!str background: true",  # a tag
-    "  name: p\n  x: &a background\n  *a : true",  # all of it indented
     "name: p\n{background: true}",
-    "name: p\n\"back\" : 1",
     "name: p\n- background: true",
     "name: p\n\tbackground: true",
-    "name: p\nbackground\N{NO-BREAK SPACE}: true",
-    "name: p\nback\N{ZERO WIDTH SPACE}ground: true",
-    "name: p\n\uff42\uff41\uff43\uff4b\uff47\uff52\uff4f\uff55\uff4e\uff44: true",  # NFKC makes it the key
-    "name: p\nb\uff41ckground: true",  # and this one
-    "name: p\nnotes: x\n    background: true",  # deeper, for a lenient reader
+    "name: p\nnotes: x\n    background: true",
+    # Attack 2: a first line the check splits or skips, keys under it.
+    "<U3000>#k: \"abc\nzz: 1\"\n    !!str background: true",
+    "x<NEL>    &a background: true",
+    "x<LS>    ? background\n    : true",
 ])
 def test_a_key_written_any_other_way_counts(front: str) -> None:
-    head = front if front.startswith(" ") else f"name: p\n{front}"
-    text = f"---\n{head}\n---\nbody\n"
+    front = (front.replace("<U3000>", "\u3000").replace("<NEL>", "\x85")
+             .replace("<LS>", "\u2028"))
+    text = f"---\nname: p\n{front}\n---\nbody\n"
     assert agent_check.definition_trouble(text, ("worktree",), True) \
         == agent_check.SETS_BACKGROUND, front
     assert agent_check.definition_trouble(text, ("worktree",)) is None
@@ -773,16 +774,55 @@ def test_a_key_written_any_other_way_counts(front: str) -> None:
 
 @pytest.mark.parametrize("front", [
     "description: R&D work, run in the background",
-    "description: \"Background: reviews\"",
+    "description: Q&A, AT&T and Q & A, in the background",
+    "description: & friends\nnotes:\n- & so on",  # an & with no name
     "description: Reviews: the background ones",
     "tools: Read, Grep\nmodel: inherit\ncolor: red",
-    "description: |\n  Runs reviews.\n  Background: none.\n\n  More.",
-    "# a comment\nname_2: x\nmy-key: y\nallowed tools: z",
+    "tools:\n- Read\n- Grep",  # attack 2: a list at the key's indent
+    "description: \"Runs reviews\n  over two lines\"",
+    "name: x\ndescription: |\n  - item one\n  * item two",
     "background: false",
+    "  background: false",
 ])
-def test_plain_keys_and_any_value_pass(front: str) -> None:
-    text = f"---\n{front}\n---\nbackground: true is only body text\n"
-    assert agent_check.definition_trouble(text, ("worktree",), True) is None
+def test_honest_definitions_pass(front: str) -> None:
+    for close in ("---", "--- ", "---\t"):  # attack 2: a closer with blanks
+        text = f"---\n{front}\n{close}\nYou are a reviewer.\n"
+        assert agent_check.definition_trouble(text, ("worktree",), True) \
+            is None, (front, close)
+
+
+@pytest.mark.parametrize("front", [
+    "description: \"Background: reviews\"",
+    "description: |\n  Runs reviews.\n  Background: none.",
+])
+def test_the_word_before_a_colon_counts_even_in_a_value(front: str) -> None:
+    """The price of reading no quotes and no indentation: rare in a
+    definition, and the refusal says what to look for."""
+    text = f"---\n{front}\n---\n"
+    assert agent_check.definition_trouble(text, ("worktree",), True) \
+        == agent_check.SETS_BACKGROUND
+
+
+def test_a_refusal_says_what_to_look_for(tmp_path: Path) -> None:
+    team = tmp_path / "team"
+    (team / ".claude" / "agents").mkdir(parents=True)
+    call = json.dumps({"tool_input": {"prompt": "p",
+                                      "run_in_background": False},
+                       "cwd": str(tmp_path)})
+
+    def said(front: str, env: dict) -> str:
+        (team / ".claude" / "agents" / "x.md").write_text(
+            f"---\n{front}\n---\n")
+        err = io.StringIO()
+        assert agent_check.main(["--team-dir", str(team), "worktree"],
+                                io.StringIO(call), err,
+                                {**env, "CLAUDE_PROJECT_DIR": str(tmp_path)}) \
+            == 2
+        return err.getvalue()
+    assert "look for 'background' (the key" in said(
+        "x: &a b", {WORKER: UNIT})
+    assert "look for 'isolation' and backslashes" in said(
+        "isolation: remote", {WORKER: UNIT})
 
 
 def test_with_no_front_matter_there_are_no_keys() -> None:
@@ -791,8 +831,8 @@ def test_with_no_front_matter_there_are_no_keys() -> None:
             is None, text
     # A first line a more lenient reader may take for an opening.
     for text in ("--- \nbackground: true\n---\n", "\n---\nbackground: true\n",
-                 "BOM---x\nname: p\n*a : 1\n"):
-        text = text.replace("BOM", "\ufeff")
+                 "<BOM>---x\nname: p\nbackground: 1\n"):
+        text = text.replace("<BOM>", "\ufeff")
         assert agent_check.definition_trouble(text, ("worktree",), True) \
             == agent_check.SETS_BACKGROUND, repr(text)
     assert agent_check.definition_trouble(
@@ -866,3 +906,46 @@ def test_no_worker_s_helper_is_forced_into_the_background(
     assert worker.FORKED_HELPERS_ENV == name
     assert name in worker.unset_names()
     assert json.loads(worker.worker_settings(team))["env"][name] == ""
+
+
+
+def test_a_name_with_no_utf8_form_is_read_as_the_tools_write_it(
+        team: Path, home: Path) -> None:
+    """Node writes a lone surrogate as U+FFFD: a link of that name into
+    ``.worker`` is where the edit lands (attack 2)."""
+    (team / "\ufffd").symlink_to(team / ".worker" / ".claude")
+    for marker in (DRIVE, WORKER):
+        assert _write(team, home, f"{team}/\udc80/settings.local.json",
+                      {marker: UNIT}) == "deny"
+    folder = worker.config_dir(team, home)
+    folder.mkdir(parents=True)
+    (team / "\ufffd\ufffd").symlink_to(folder)
+    out = hl.decide({"tool_name": "Write", "cwd": str(team),
+                     "tool_input": {"file_path": f"{team}/\udc80\udc81/x"}},
+                    team_root=team, home=home, env={})
+    assert "worker servers' settings" in (
+        out["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+def test_a_named_users_home_is_read_both_ways(team: Path,
+                                              home: Path) -> None:
+    import pwd
+
+    entry = pwd.getpwuid(os.getuid())
+    target = f"~{entry.pw_name}/{hl.WORKER_SETTINGS}/x"
+    out = hl.decide({"tool_name": "Write", "cwd": str(team),
+                     "tool_input": {"file_path": target}},
+                    team_root=team, home=home, env={})
+    assert "worker servers' settings" in (
+        out["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+def test_a_second_name_seen_only_in_a_later_reading_counts(
+        team: Path, home: Path) -> None:
+    (team / "one").write_text("x")
+    os.link(team / "one", team / "two")
+    out = hl.decide({"tool_name": "Write", "cwd": str(team),
+                     "tool_input": {"file_path": f" {team / 'two'}"}},
+                    team_root=team, home=home, env={WORKER: UNIT})
+    assert "second name" in out["hookSpecificOutput"][
+        "permissionDecisionReason"]

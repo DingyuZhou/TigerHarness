@@ -4283,8 +4283,9 @@ def _edit_readings(target: str, cwd: Path, home: Path) -> list[str]:
     """*target* in every reading an edit tool may make of it, as
     :func:`_at_lead_gh` lists them: as written and trimmed as JavaScript
     trims; ``~`` and ``~/`` as *home*, ``~user`` as a plain name and as
-    that user's home; relative from *cwd*; and with ``..`` taken out
-    before links are followed (as the tools do) as well as after."""
+    that user's home; relative from *cwd*; a character with no UTF-8 form
+    as written and as U+FFFD (as Node writes it); and with ``..`` taken
+    out before links are followed (as the tools do) as well as after."""
     found = []
     for text in dict.fromkeys((target, target.strip(_JS_SPACE))):
         if text == "~" or text.startswith("~/"):
@@ -4293,7 +4294,8 @@ def _edit_readings(target: str, cwd: Path, home: Path) -> list[str]:
             starts = [Path(text), _expand(text)]
         for start in starts:
             path = str(start if start.is_absolute() else cwd / start)
-            found += [path, os.path.normpath(path)]
+            for each in dict.fromkeys((path, _NO_UTF8.sub("\ufffd", path))):
+                found += [each, os.path.normpath(each)]
     return list(dict.fromkeys(found))
 
 
