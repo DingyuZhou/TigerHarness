@@ -50,7 +50,12 @@ and a checkout's `.venv` runs that checkout's code
   last hour, it takes no new work order: `TH helper usage` shows the
   lines, the last reading and whether it is paused. To change the lines,
   the Operator runs `TH helper usage --five-hour N --weekly N` in a
-  terminal.
+  terminal. A limit can reset early, before the date a pause names (the
+  Operator may reset it): that shows within 3 minutes, and the wait goes
+  on by itself. So on a pause never tell the Operator to wait for that
+  date, or to raise a line, as if nothing else ends it; when they say
+  they reset a limit, start the wait again (it offers the order once the
+  helper is below its lines), or run `take` again 3 minutes later.
 - Setup also writes the git pre-push hook that scans every push, a
   worktree's too, and refuses one that holds a token or a private word,
   this project's or another's on this computer, goes anywhere but the

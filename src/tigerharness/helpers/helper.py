@@ -3387,6 +3387,17 @@ def _here() -> str:
         return ""
 
 
+def _trust_here() -> Path | None:
+    """The trust file of the clone this command runs in, or None when it
+    is no clone set up for a helper: for the reader, which then asks as
+    often as it did before it knew a helper's lines."""
+    from . import notebook as nb
+    try:
+        return project.trust_file(nb.clone_root())
+    except (SetupError, OSError):  # a reader that died would hold it
+        return None
+
+
 def detach(argv: list[str]) -> None:
     """Start *argv* as a process of its own, in a session of its own, so
     that the command that starts it, and its session's limits, end
@@ -3438,9 +3449,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return usage.start([], out, program=program_path(), spawn=spawn,
                                execv=execv, env=env)
         if args.cmd == "usage" and args.follow is not None:
-            # The reader `start` runs reads no trust file either, and the
-            # folder it starts in need not be a clone set up for one.
-            return usage.follow(args.follow)
+            # The reader `start` runs needs no trust file, and the folder
+            # it starts in need not be a clone set up for one; it reads
+            # the lines of the clone's, when there is one.
+            return usage.follow(args.follow, trust=given or _trust_here())
         if args.cmd == "setup":
             if not (terminal or _stdin_is_a_terminal)():
                 # The person at this computer answers, not a pipe: the

@@ -330,11 +330,42 @@ def test_why(plan, paths) -> None:
 
 
 def test_a_reset_ends_it_even_before_the_next_reading(plan, paths) -> None:
-    plan(91, resets_at=NOW + 60)
+    # Within AT_LINE_S, so that no new reading is asked for.
+    plan(91, resets_at=NOW + 25)
     assert ug.why_paused(paths, NOW)
-    assert ug.why_paused(paths, NOW + 59)
-    assert ug.why_paused(paths, NOW + 60) == ""
+    assert ug.why_paused(paths, NOW + 24)
+    assert ug.why_paused(paths, NOW + 25) == ""
     assert len(plan.fake.calls) == 1
+
+
+def test_at_a_line_a_limit_reset_early_shows_within_a_minute(
+        plan, paths) -> None:
+    """2026-12-24: the Operator reset the plan's limit early. A reading
+    kept five minutes at the line held the work back that long."""
+    plan(91)
+    assert ug.why_paused(paths, NOW)
+    plan(0, 0)  # reset, long before its time
+    assert ug.why_paused(paths, NOW + ug.AT_LINE_S - 1)  # one reading shared
+    assert ug.why_paused(paths, NOW + 60) == ""  # within a minute
+    assert len(plan.fake.calls) == 2
+    # Below the lines a reading is kept five minutes, as before.
+    plan(91)
+    assert ug.why_paused(paths, NOW + 60 + ug.FRESH_S - 1) == ""
+    assert len(plan.fake.calls) == 2
+
+
+def test_at_a_line_a_failed_try_waits_five_minutes_again(plan, paths) -> None:
+    """An endpoint that refuses (HTTP 429) is not asked each minute."""
+    plan(91)
+    assert ug.why_paused(paths, NOW)
+    plan.fail()
+    assert ug.why_paused(paths, NOW + ug.AT_LINE_S)  # the last good one
+    assert len(plan.fake.calls) == 2
+    plan(0, 0)
+    assert ug.why_paused(paths, NOW + ug.AT_LINE_S + ug.FRESH_S - 1)
+    assert len(plan.fake.calls) == 2
+    assert ug.why_paused(paths, NOW + ug.AT_LINE_S + ug.FRESH_S) == ""
+    assert len(plan.fake.calls) == 3
 
 
 def test_a_failed_reading_does_not_start_drives_at_once(plan, paths) -> None:

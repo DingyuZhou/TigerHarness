@@ -440,6 +440,35 @@ def _huge(good: dict, digits: int) -> str:
 PLANTED = ["fifo", "zero", "link", "folder", "big", "list", "deep", "huge"]
 
 
+class TestAnEarlyReset:
+    """2026-12-24: the Operator reset the plan's limit early. While a
+    reading holds the team at a line, one half a minute old is asked
+    again, by the check and by ``journal usage``."""
+
+    def test_the_next_check_ends_the_pause(self, team, paths, plan) -> None:
+        _seed(paths, "t1")
+        ug.write_team_lines(paths, {"5-hour": 40})
+        plan(45, 20)
+        ug.after_check(team, NOW)
+        assert ug.asked_to_stop(paths, NOW)
+        plan(0, 0)
+        later = NOW + 60  # a minute later
+        ug.after_check(team, later)  # first: the gate would read it anew
+        assert ug.asked_to_stop(paths, later) == ""
+        assert due.check(paths, team, now=later).code == due.DUE_YES
+
+    def test_journal_usage_shows_it(self, paths, plan, monkeypatch,
+                                    capsys) -> None:
+        ug.write_team_lines(paths, {"5-hour": 40})
+        plan(45, 20)
+        ug.read(NOW)
+        plan(0, 0)
+        monkeypatch.setattr(ug.time, "time", lambda: NOW + 60)
+        assert _usage(paths) == 0
+        out = capsys.readouterr().out
+        assert "5-hour 0%" in out and "paused:" not in out
+
+
 class TestThePauseFile:
     """``journal/.usage-pause.json``: a drive can write it, and the end of
     every check, ``journal claim``, ``release`` and the Slack line read
