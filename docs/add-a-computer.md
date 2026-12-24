@@ -336,7 +336,11 @@ on the lead's computer, in the team's folder, and answer `y`:
 tigerharness helpers add Kim --account kim-helper
 ```
 
-The first time, it also needs `--repo DingyuZhou/TigerHarness`.
+The first time, it also needs `--repo DingyuZhou/TigerHarness`. The lead's
+list goes into the project's folder,
+`~/.config/tigerharness/projects/dingyuzhou/tigerharness/helpers.json`, and
+names the team: every `tigerharness helpers` command finds it from the team's
+folder it runs in, so run them there.
 
 If you gave the helper hours in step 6, send them too, with this computer's time
 zone, so that the lead gives it orders for any helper only then:

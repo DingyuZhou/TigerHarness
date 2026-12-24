@@ -412,20 +412,23 @@ def closed_places(root: Path, own: Path) -> list[str]:
             f"{root / 'forgotten'}/**", f"{root / LEAD_GH}/**"]
 
 
-def other_words(own: Path, root: Path | None = None) -> tuple[str, ...]:
+def other_words(own: Path | None,
+                root: Path | None = None) -> tuple[str, ...]:
     """The private words of every trust file and lead's list of this user
-    but *own* (ADR 0018, section 2): those in the project folders, the old
-    place and ``forgotten/``. No post or push of one project may hold
-    another's either. A file or folder that cannot be read raises: the
-    scan refuses rather than skip it."""
-    from .lead import load_lead
+    but the trust file *own* (ADR 0018, section 2): those in the project
+    folders, the old place and ``forgotten/``. No post or push of one
+    project may hold another's either. A file or folder that cannot be
+    read raises: the scan refuses rather than skip it. In the old place,
+    the small file a lead's list leaves when it moves holds none
+    (:func:`.lead.old_list`)."""
+    from .lead import load_lead, old_list
     root = root or config_root()
     folders = _projects(root)
     trusts = [p / TRUST for p in folders]
     trusts += [root / TRUST, root / "forgotten" / TRUST]
-    leads = [p / LEAD for p in folders] + [root / LEAD]
+    leads = [p / LEAD for p in folders]
     words: list[str] = []
-    mine = own.resolve()
+    mine = own.resolve() if own else None
     try:
         for path in trusts:
             if _there(path) and path.resolve() != mine:
@@ -433,6 +436,8 @@ def other_words(own: Path, root: Path | None = None) -> tuple[str, ...]:
         for path in leads:
             if _there(path):
                 words += load_lead(path).private_words
+        old = old_list(root / LEAD) if _there(root / LEAD) else None
+        words += old.private_words if old else ()
     except (SetupError, OSError):
         raise SetupError(UNREAD) from None
     return tuple(dict.fromkeys(words))

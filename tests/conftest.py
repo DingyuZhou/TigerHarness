@@ -411,19 +411,6 @@ def sandbox_state_home(
 
 
 @pytest.fixture(autouse=True)
-def sandbox_helpers_list(monkeypatch: pytest.MonkeyPatch,
-                         tmp_path_factory: pytest.TempPathFactory) -> None:
-    """Autouse: the lead's list of helpers (ADR 0015) is a per-test path
-    that does not exist. The drive feed follows the helpers after every
-    check, and on a lead's computer the real list would make the suite
-    talk to GitHub."""
-    from tigerharness.helpers import lead
-
-    missing = tmp_path_factory.mktemp("helpers") / "helpers.json"
-    monkeypatch.setattr(lead, "lead_path", lambda: missing)
-
-
-@pytest.fixture(autouse=True)
 def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
                      tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Autouse: a helper's clone is a per-test folder, and the notebook's
@@ -444,7 +431,10 @@ def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
 def sandbox_config_root(monkeypatch: pytest.MonkeyPatch,
                         tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Autouse: a helper command that finds its project (ADR 0018) reads
-    and writes a per-test ``~/.config/tigerharness``, never the real one."""
+    and writes a per-test ``~/.config/tigerharness``, never the real one;
+    so does a lead's, which finds its list there (``lead.find_list``).
+    The drive feed follows the helpers after every check, and on a lead's
+    computer the real list would make the suite talk to GitHub."""
     from tigerharness.helpers import project
 
     root = tmp_path_factory.mktemp("config") / "tigerharness"
