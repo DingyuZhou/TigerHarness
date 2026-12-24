@@ -33,7 +33,9 @@ the commit to start from before it posts its mark, and the brief names it
 from __future__ import annotations
 
 import logging
+import os
 import re
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -200,6 +202,65 @@ UPDATE_LINE = ("stop the helper, then in a terminal in this clone run "
                "`tigerharness helper update`, and start the helper again")
 
 
+#: The most entries :func:`links_problem` looks at.
+LOOK_MAX = 200_000
+
+
+def links_problem(git_dir: Path) -> str:
+    """Why :func:`update` may not run git in the clone whose ``.git`` is
+    *git_dir* ("" when it may): a link anywhere in it, a FIFO or a device,
+    or, but in ``objects``, whose files a clone made from a folder shares,
+    a file with a second name. git never makes one there, and ``git
+    fsck`` does not look. git writes through them, outside the clone: a
+    reflog line, which holds a branch's name, added to a shell's start-up
+    file; a new file where a link points. And it reads through them: a
+    FIFO, or a link to ``/dev/zero``, would hold it, or fill memory."""
+    try:
+        mode = os.lstat(git_dir).st_mode
+    except OSError as exc:
+        return f"{git_dir} cannot be read ({type(exc).__name__})"
+    if not stat.S_ISDIR(mode):
+        return f"{git_dir} is a link, or not a folder"
+    folders, seen = [(git_dir, False)], 0
+    while folders:
+        folder, shared = folders.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > LOOK_MAX:
+                        return f"{git_dir} holds more than {LOOK_MAX} entries"
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append((Path(entry.path), shared or (
+                            folder == git_dir and entry.name == "objects")))
+                    elif stat.S_ISSOCK(info.st_mode):
+                        # git's file watcher listens on one on a Mac; no
+                        # read or write goes through a socket.
+                        continue
+                    elif (not stat.S_ISREG(info.st_mode)
+                          or (info.st_nlink > 1 and not shared)):
+                        rel = os.path.relpath(entry.path, git_dir)
+                        named = rel if _SHOWN.fullmatch(rel) else "an entry"
+                        return (f"{named} in {git_dir} is a link, a file "
+                                f"with a second name, or not a plain file")
+        except OSError as exc:
+            return f"{folder} cannot be read ({type(exc).__name__})"
+    return ""
+
+
+def _moved_away(why: str) -> str:
+    """What :func:`update` says when the clone's ``.git`` is not as git
+    leaves it: *why*, and what the Operator does."""
+    shown = "".join(c if c.isprintable() else "?" for c in why)
+    return (f"{shown}. git's files in this clone are not as git leaves "
+            f"them: a session may have written them, so that git, run here "
+            f"outside the sandbox, writes files of its choosing. Nothing was "
+            f"switched. Run no other git command in this clone: move its "
+            f"folder away, make a new clone and set it up again "
+            f"(docs/add-a-computer.md, steps 2 and 3)")
+
+
 def update(clone: Path, repo: str, base: str, run: Run = subprocess.run
            ) -> str:
     """Bring the clone to the project's *base* as GitHub has it now: what
@@ -215,23 +276,24 @@ def update(clone: Path, repo: str, base: str, run: Run = subprocess.run
     reads: a ``.claude/settings.json`` of the session's would be written
     outside the sandbox, and the next session would run its hooks. So the
     commit is the one the project's own address names, no replace ref,
-    graft or commit-graph is read (:func:`.helper._git`), and ``git
-    fsck`` checks every object against its id before the switch: a clone
-    that fails it is moved away, not mended."""
+    graft or commit-graph is read (:func:`.helper._git`), no git command
+    runs while a link is where git writes (:func:`links_problem`), and
+    ``git fsck`` checks every object against its id before the switch: a
+    clone that fails either is moved away, not mended."""
     from .helper import upstream_url
+    problem = links_problem(clone / ".git")
+    if problem:
+        raise SetupError(_moved_away(problem))
     tip = remote_tip(run, clone, upstream_url(repo), base)
     if not tip:
         raise Unknown(f"the project's {base} was not found on GitHub")
     try:
-        _git(run, clone, "fsck", "--no-dangling", "--no-progress")
+        # Every object is checked; the reflogs, which a session writes
+        # too, need not be read for that.
+        _git(run, clone, "fsck", "--no-dangling", "--no-reflogs",
+             "--no-progress")
     except SetupError as exc:
-        raise SetupError(
-            f"{exc}. git's files in this clone do not hold what their names "
-            f"say: a session may have written them, so that a switch run "
-            f"here, outside the sandbox, writes files of its choosing. "
-            f"Nothing was switched. Run no other git command in this clone: "
-            f"move its folder away, make a new clone and set it up again "
-            f"(docs/add-a-computer.md, steps 2 and 3)") from None
+        raise SetupError(_moved_away(str(exc))) from None
     # The name `git fetch upstream` moves, which the page's lines read.
     _git(run, clone, "update-ref", "--no-deref",
          f"refs/remotes/upstream/{base}", tip)

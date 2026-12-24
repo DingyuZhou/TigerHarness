@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import zlib
 from pathlib import Path
@@ -465,8 +466,8 @@ class TestUpdate:
         body = self.EVIL.encode()
         path.unlink()  # never in place: a local clone shares the file
         path.write_bytes(zlib.compress(b"blob %d\0" % len(body) + body))
-        with pytest.raises(SetupError, match=r"^`git fsck` failed.*do not "
-                                             r"hold what their names say"):
+        with pytest.raises(SetupError, match=r"^`git fsck` failed.*not as "
+                                             r"git leaves them"):
             base.update(proj.clone, PROJECT, "develop")
         assert git(proj.clone, "rev-parse", "HEAD") == proj.first
         assert self.on_disk(proj) == "{}\n"
@@ -495,6 +496,22 @@ class TestUpdate:
                    "refs/remotes/upstream/develop") == newest
         assert git(proj.clone, "rev-parse",
                    "refs/heads/upstream/develop") == crafted
+
+    def test_shared_object_files_are_no_link(self, proj):
+        """A clone made from a folder shares its object files with it
+        (a second name each), as this one does: that is no plant."""
+        objects = proj.clone / ".git" / "objects"
+        assert any(f.stat().st_nlink > 1 for f in objects.rglob("*")
+                   if f.is_file())
+        assert base.links_problem(proj.clone / ".git") == ""
+
+    def test_a_clone_with_no_reflogs_is_updated(self, proj):
+        newest = self.landed(proj)
+        for log in sorted((proj.clone / ".git" / "logs").rglob("*"),
+                          reverse=True):
+            log.unlink() if log.is_file() else log.rmdir()
+        (proj.clone / ".git" / "logs").rmdir()
+        assert base.update(proj.clone, PROJECT, "develop") == newest
 
     def test_no_base_on_github_switches_nothing(self, proj):
         git(proj.upstream, "branch", "-q", "-m", "develop", "trunk")
@@ -535,3 +552,137 @@ class TestUpdateCommand:
                            out=out, api=fake.url, terminal=lambda: True)
         assert code == helper.REFUSED
         assert "run it without --config" in out.getvalue()
+
+
+class TestLinksInGit:
+    """What ``git fsck`` does not look at: a link in the clone's ``.git``,
+    through which :func:`.base.update`'s git writes or reads. (Sakuragi's
+    round 3: a reflog linked to a shell's start-up file, and a branch
+    whose name is a shell line.)"""
+
+    PAYLOAD = "x;touch${IFS}/tmp/pwned"
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        rc = tmp_path / "outside" / ".zshrc"
+        rc.parent.mkdir()
+        rc.write_text("# the Operator's\n")
+        return rc
+
+    def refused(self, proj: Project, match: str) -> None:
+        newest = proj.land({".claude/settings.json": '{"new": 1}\n'})
+        with pytest.raises(SetupError, match=match):
+            base.update(proj.clone, PROJECT, "develop")
+        assert git(proj.clone, "rev-parse", "HEAD") != newest
+
+    def test_a_linked_reflog_is_not_written_through(self, proj, outside):
+        git(proj.clone, "switch", "-q", "-c", self.PAYLOAD)
+        head = proj.clone / ".git" / "logs" / "HEAD"
+        head.unlink()
+        head.symlink_to(outside)
+        self.refused(proj, r"^logs/HEAD in .* is a link.*Nothing was "
+                           r"switched")
+        assert outside.read_text() == "# the Operator's\n"
+
+    def test_a_link_to_nothing_makes_no_file(self, proj, outside):
+        made = outside.with_name("new")
+        log = proj.clone / ".git" / "logs" / "refs" / "remotes" / "upstream"
+        log.mkdir(parents=True)
+        (log / "develop").symlink_to(made)
+        self.refused(proj, "is a link")
+        assert not made.exists()
+
+    def test_a_linked_folder_is_not_walked_into(self, proj, outside):
+        logs = proj.clone / ".git" / "logs" / "refs"
+        os.rename(logs, outside.with_name("refs"))
+        logs.symlink_to(outside.with_name("refs"))
+        self.refused(proj, "^logs/refs in .* is a link")
+
+    def test_a_linked_top_folder(self, proj, outside):
+        logs = proj.clone / ".git" / "logs"
+        os.rename(logs, outside.with_name("logs"))
+        logs.symlink_to(outside.with_name("logs"))
+        self.refused(proj, "^logs in .* is a link")
+
+    @pytest.mark.parametrize("name", ["packed-refs", "info/attributes",
+                                      "shallow", "HEAD"])
+    def test_a_file_git_reads_linked_to_one_without_end(self, proj, name):
+        """git would read ``/dev/zero`` until memory runs out: nothing is
+        run."""
+        path = proj.clone / ".git" / name
+        path.parent.mkdir(exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.symlink_to("/dev/zero")
+        problem = base.links_problem(proj.clone / ".git")
+        assert problem.startswith(f"{name} in ") and "is a link" in problem
+
+    def test_a_linked_git_folder(self, proj, tmp_path):
+        link = tmp_path / "linked.git"
+        link.symlink_to(proj.clone / ".git")
+        assert base.links_problem(link) == (
+            f"{link} is a link, or not a folder")
+        assert base.links_problem(tmp_path / "none") == (
+            f"{tmp_path / 'none'} cannot be read (FileNotFoundError)")
+
+    def test_a_socket_is_no_plant(self, proj, monkeypatch):
+        """git's file watcher listens on one in ``.git`` on a Mac."""
+        import socket
+        monkeypatch.chdir(proj.clone / ".git")
+        with socket.socket(socket.AF_UNIX) as listening:
+            listening.bind("fsmonitor--daemon.ipc")
+            assert base.links_problem(proj.clone / ".git") == ""
+
+    def test_a_reflog_with_a_second_name(self, proj, outside):
+        head = proj.clone / ".git" / "logs" / "HEAD"
+        head.unlink()
+        os.link(outside, head)
+        self.refused(proj, "second name")
+        assert outside.read_text() == "# the Operator's\n"
+
+    def test_a_fifo_is_not_read(self, proj):
+        """git would wait on it for ever, unseen: fsck reads each file."""
+        os.mkfifo(proj.clone / ".git" / "objects" / "pack" / "x.pack")
+        self.refused(proj, "^objects/pack/x.pack in .* not a plain file")
+
+    def test_a_name_that_is_no_plain_text_is_not_shown(self, proj, outside):
+        (proj.clone / ".git" / "refs" / "\x1b[2Jx").symlink_to(outside)
+        self.refused(proj, "^an entry in .* is a link")
+
+    def test_too_many_entries(self, proj, monkeypatch):
+        monkeypatch.setattr(base, "LOOK_MAX", 3)
+        self.refused(proj, "holds more than 3 entries")
+
+    def test_a_folder_that_cannot_be_read(self, proj):
+        if os.geteuid() == 0:
+            pytest.skip("root reads a folder of mode 000")
+        refs = proj.clone / ".git" / "refs" / "tags"
+        refs.chmod(0)
+        try:
+            self.refused(proj, r"refs/tags cannot be read \(PermissionError")
+        finally:
+            refs.chmod(0o700)
+
+    def test_a_git_folder_that_cannot_be_searched(self, proj):
+        if os.geteuid() == 0:
+            pytest.skip("root reads a folder of mode 000")
+        proj.land({"src/a.py": "a\n"})
+        dot_git = proj.clone / ".git"
+        dot_git.chmod(0o600)
+        try:
+            assert base.links_problem(dot_git) == (
+                f"{dot_git} cannot be read (PermissionError)")
+        finally:
+            dot_git.chmod(0o700)
+
+    def test_gits_words_reach_the_terminal_as_plain_text(self, proj):
+        proj.land({"src/a.py": "a\n"})
+
+        def run(cmd, **kw):
+            if "fsck" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 3, b"", b"error: \x1b]0;owned\x07 refs/x")
+            return subprocess.run(cmd, **kw)
+        with pytest.raises(SetupError) as got:
+            base.update(proj.clone, PROJECT, "develop", run=run)
+        assert "\x1b" not in str(got.value) and "\x07" not in str(got.value)
+        assert "error: ?]0;owned? refs/x" in str(got.value)

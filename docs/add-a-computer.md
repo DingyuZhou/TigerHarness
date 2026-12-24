@@ -522,10 +522,11 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   too. Run no git command in this folder. Stop the loop (**To stop**), move the
   folder away (`mv TigerHarness TigerHarness.suspect`), tell the lead, and do
   step 2 and step 3 again.
-- **`update` says git's files in this clone do not hold what their names
-  say.** `git fsck` found an object that is not what its name says: a session
-  may have written it so that a switch writes a file of its choosing. Nothing
-  was switched. Do as for `.git/commondir`, just above.
+- **`update` says git's files in this clone are not as git leaves them.** A
+  link sits where git writes under `.git`, or `git fsck` found an object that
+  is not what its name says: a session may have put it there so that git, run
+  outside the sandbox, writes a file of its choosing. Nothing was switched. Do
+  as for `.git/commondir`, just above.
 - **"The notebook is not set up in this clone".** Run step 3's command again
   in this folder.
 - **"A project works one order at a time".** `wait` says it once, then goes on
