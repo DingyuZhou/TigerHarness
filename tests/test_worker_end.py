@@ -423,30 +423,30 @@ class TestEnd:
 
     def test_it_refuses_the_main_process(self, world):
         self.outside(world)
-        assert "main process" in self.end(world, SERVER, 10)
+        assert self.end(world, SERVER, 10) == we.IS_SERVER
         assert world.signals.opened == []
 
     def test_it_refuses_a_process_whose_parent_is_not_the_main_process(
             self, world):
         self.outside(world)
         world.add(5001, ppid=world.session, starttime=600, comm="claude")
-        assert "its parent is not the server" in self.end(world, 5001, 600)
+        assert self.end(world, 5001, 600) == we.NOT_A_CHILD
         assert world.signals.opened == []
 
     def test_it_refuses_a_process_outside_the_unit(self, world):
         self.outside(world)
         world.add(4242, ppid=SERVER, starttime=300, comm="claude", unit=False)
-        assert "does not run in" in self.end(world, 4242, 300)
+        assert self.end(world, 4242, 300) == we.NOT_IN_UNIT
         assert world.signals.opened == []
 
     def test_it_refuses_a_session_that_is_no_claude(self, world):
         self.outside(world)
         world.add(4242, ppid=SERVER, starttime=300, comm="bash")
-        assert "no claude session" in self.end(world, 4242, 300)
+        assert self.end(world, 4242, 300) == we.NOT_CLAUDE
 
     def test_it_refuses_to_run_inside_the_worker_unit(self, world):
         world.other_session(4242, starttime=300)
-        assert "a worker ends no worker" in self.end(world, 4242, 300)
+        assert self.end(world, 4242, 300) == we.INSIDE
         assert world.signals.opened == []
 
     def test_a_session_gone_already_is_ended(self, world):
@@ -479,7 +479,7 @@ class TestEnd:
         os.unlink(world.proc.root / str(SERVER) / "cwd")
         (world.proc.root / str(SERVER) / "cwd").symlink_to(
             world.team.parent / "other" / ".worker")
-        assert "does not serve this team" in self.end(world, 4242, 300)
+        assert self.end(world, 4242, 300) == we.NOT_SERVING
         assert world.signals.opened == []
 
     def test_one_that_cannot_be_stopped_or_still_runs_says_so(self, world):
@@ -608,14 +608,29 @@ class TestStopNow:
         assert self.journal(worker_task.team, "abort", TASK, "--now") == 1
         err = capsys.readouterr().err
         assert we.INSIDE in err
-        assert ("Run it from outside the worker server: a terminal, or a "
-                "chat you opened yourself.") in err
+        assert ("Run it from outside the worker server: a terminal, or "
+                "your own chat on the team's Remote Control server.") in err
         assert "retry" not in err and "again" not in err
         assert worker_task.signals.opened == []
 
     @pytest.mark.parametrize("why", sorted(we.FOR_GOOD))
     def test_every_answer_a_retry_never_changes_names_the_release(self, why):
         assert f"journal release {TASK} --force" in we.way_out(why, TASK)
+
+    def test_the_refusals_say_these_words(self):
+        """What the Operator reads (Akagi, T4c review round 2, L-a)."""
+        assert we.INSIDE == ("this runs inside the team's worker server, and "
+                             "a worker ends no worker")
+        assert we.FOR_GOOD == {
+            "its claim names the worker server's main process, which serves "
+            "every worker",
+            "the session that holds it does not run in the team's worker "
+            "server",
+            "the process that holds it is no session of the worker server "
+            "(its parent is not the server)",
+            "the process that holds it is no claude session",
+            "the worker server of that name does not serve this team's "
+            "folder"}
 
     def test_the_answers_that_may_pass_say_to_run_it_again(self):
         for why in ("systemd gave no answer in time", "it still runs",

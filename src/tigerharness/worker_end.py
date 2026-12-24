@@ -668,8 +668,8 @@ def way_out(why: str, task_id: str) -> str:
     worker server, release the task, or run it again (the rest may pass).
     *task_id* is the journal's id of the task."""
     if why == INSIDE:
-        return ("Run it from outside the worker server: a terminal, or a "
-                "chat you opened yourself")
+        return ("Run it from outside the worker server: a terminal, or "
+                "your own chat on the team's Remote Control server")
     if why in FOR_GOOD:
         return (f"Running this again gets the same answer: once that "
                 f"session is closed or busy with something else, "
