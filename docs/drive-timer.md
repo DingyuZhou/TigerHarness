@@ -740,9 +740,13 @@ request on `claude -p`'s input and no prompt, so it costs no tokens; it
 takes about a second. A check asks only when there is work to hold back, or
 a pause to end or a line to send (`drive-timer usage` asks too), and
 every team on the computer reuses the answer
-(`~/.local/state/tigerharness/plan-usage.json`) for five minutes. Claude
-Code does not promise the answer's shape, so a reading can fail (a Claude
-Code update, no login, an API key).
+(`~/.local/state/tigerharness/plan-usage.json`) for five minutes, at a line
+too. After a limit reset early (before its time), `tigerharness journal
+usage` asks again for a reading a minute old, so it shows the reset within
+two minutes (Claude Code keeps its own answer about a minute), and the
+team's next check goes on from that reading. Claude Code does not promise
+the answer's shape, so a reading can fail (a Claude Code update, no login,
+an API key).
 
 **A failed reading never stops work.** A pause already begun goes on for up
 to an hour after the last good reading, or until the limit it names has
