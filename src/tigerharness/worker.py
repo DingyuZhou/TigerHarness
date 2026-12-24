@@ -1131,6 +1131,13 @@ def unit_command(tigerharness_bin: Path, word: str, team_dir: Path,
                      "--claude", rc._exec_word(str(claude_bin))])
 
 
+def _runtime_units() -> Path:
+    """The user manager's runtime unit folder (``systemctl --user edit
+    --runtime`` writes there): by the user's id, not ``XDG_RUNTIME_DIR``,
+    which any session can change in the manager's environment."""
+    return Path(f"/run/user/{os.getuid()}/systemd/user")
+
+
 def _dropin_folders(unit: Path, runtime: Path | None) -> list[Path]:
     """The drop-in folders systemd reads for *unit* in its own folder and
     in the runtime one (``systemctl --user edit [--runtime]``): the
@@ -1168,10 +1175,8 @@ def unit_problem(team_dir: Path, claude_bin: Path, home: Path) -> str | None:
     lines = rc._unit_lines(unit)
     if not lines:
         return "its unit file cannot be read"
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    runtime_dir = Path(runtime) / "systemd" / "user" if runtime else None
     confs: list[Path] = []
-    for folder in _dropin_folders(unit, runtime_dir):
+    for folder in _dropin_folders(unit, _runtime_units()):
         try:
             with os.scandir(folder) as entries:
                 for count, entry in enumerate(entries):

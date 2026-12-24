@@ -88,7 +88,8 @@ def _throwaway_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     record, say) lands in a throwaway folder, never the Operator's; and
     no drop-in folder of the real runtime one is read."""
     monkeypatch.setenv("HOME", str(tmp_path / "test-home"))
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "test-run"))
+    monkeypatch.setattr(worker, "_runtime_units",
+                        lambda: tmp_path / "test-run" / "systemd" / "user")
 
 
 REAL_FLAGS_PROBLEM = worker._flags_problem
@@ -1442,6 +1443,13 @@ def test_a_unit_that_no_longer_runs_what_install_wrote_stays_down(
     (said,) = told.texts
     assert why in said and "systemctl --user cat claude-worker-shohoku" in said
     assert not worker.settings_path(team, home).exists()
+
+
+def test_the_runtime_folder_is_the_users_by_id(monkeypatch: pytest.MonkeyPatch,
+                                               tmp_path: Path) -> None:
+    monkeypatch.undo()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    assert worker._runtime_units() == Path(f"/run/user/{os.getuid()}/systemd/user")
 
 
 def test_drop_ins_that_leave_the_commands_alone_are_fine(
