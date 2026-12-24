@@ -647,6 +647,27 @@ def sandbox_worker_cgroup(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.fixture(autouse=True)
+def sandbox_worker_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: ``worker_end`` never signals a real process. Its tests list
+    processes from the suite's fake ``/proc``, whose pids may be real
+    processes of this computer; a test that ends processes passes a
+    signaller of its own (a fake one, or the real one for processes it
+    started itself)."""
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return
+    from tigerharness import worker_end
+
+    class Refused:
+        def open(self, pid: int) -> int:
+            raise AssertionError(f"a test would signal process {pid}")
+
+        send = close = open
+    monkeypatch.setattr(worker_end, "SIGNALLER", Refused())
+
+
+@pytest.fixture(autouse=True)
 def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: setup reads no real login's home folder; a test that
     wants some patches ``sandbox.open_homes`` itself."""

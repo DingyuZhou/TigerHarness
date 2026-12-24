@@ -1839,7 +1839,10 @@ def report(
     """``ExecStopPost=``, after every check and every drive: tell the
     Operator when it did not end cleanly (:func:`_report_failure`); after
     a check, pause the running drives if the Claude plan is nearly used up
-    (:func:`tigerharness.usage_guard.after_check`); and tell the team's log
+    (:func:`tigerharness.usage_guard.after_check`), and end what workers
+    left behind and a worker's session past its hard stop
+    (:func:`tigerharness.worker_end.check`: it runs even when the gate
+    skipped the check, as this does); and tell the team's log
     channel, and the Operator of a task out of tries
     (:func:`tigerharness.drive_feed.unit_ended`). Only the first changes
     the result."""
@@ -1856,6 +1859,9 @@ def report(
                 usage_guard.after_check(team_dir, now)
             except Exception as exc:  # the gate says what needs a person
                 log.warning("report: the usage guard could not run: %r", exc)
+            from . import worker_end
+
+            worker_end.check(team_dir, notifier=notifier)  # never raises
         drive_feed.unit_ended(team_dir, task, env, now)
     return result
 

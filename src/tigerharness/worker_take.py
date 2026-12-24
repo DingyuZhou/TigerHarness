@@ -44,7 +44,14 @@ with a fixed next action (:data:`LEFT_CLAIMED`), as work left: a stop
 makes it paused, and the next drive or worker resumes it otherwise. A
 counter, not a model, bounds the send-backs, and none is spent under a
 stop or past the usage line: the plan's idea 3, drives that do not stop
-halfway, inside the worker. When the journal, or any task entry in it,
+halfway, inside the worker.
+
+**Leftovers.** Both end, first, what a task left behind
+(:func:`tigerharness.worker_end.leftovers`): every process below this
+session but the session and the command's own chain, and the detached
+ones no other worker's session can own; ``take`` before it claims.
+
+When the journal, or any task entry in it,
 cannot be read, ``done`` cannot tell whether the task is still held and
 says to wait again: the wait hands out nothing meanwhile, asks again at
 each look, and names the task again once it can be read.
@@ -63,6 +70,7 @@ from pathlib import Path
 from typing import Callable, TextIO
 
 from . import stop_check, usage_guard, worker
+from . import worker_end as we
 from . import worker_session as ws
 from . import worker_wait as ww
 from .journal import owner as _owner
@@ -307,7 +315,9 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
          env: dict[str, str] | None = None,
          find: Callable[[Path], ws.Session] = ws.find,
          notifier: worker.Notifier | None = None,
-         epoch: Callable[[], float] = time.time) -> int:
+         epoch: Callable[[], float] = time.time,
+         leftovers: Callable[[Path, ws.Session], object] | None = None
+         ) -> int:
     """``worker take <task_id>`` (module docstring)."""
     env = dict(os.environ) if env is None else env
     team_dir = Path(team_dir).resolve()
@@ -323,6 +333,7 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
     except ws.Unknown:
         print(CANNOT_TELL, file=out)
         return REFUSED
+    (leftovers or we.leftovers)(team_dir, session)
     held = ww.held_by(paths, session)
     if held is not None and held != task_id:
         print(ww.HOLDS.format(id=held) if ww.is_task_id(held) else ww.HOLDS_ODD,
@@ -386,7 +397,9 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
 def done(team_dir: Path, task_id: str, *, out: TextIO,
          env: dict[str, str] | None = None,
          find: Callable[[Path], ws.Session] = ws.find,
-         epoch: Callable[[], float] = time.time) -> int:
+         epoch: Callable[[], float] = time.time,
+         leftovers: Callable[[Path, ws.Session], object] | None = None
+         ) -> int:
     """``worker done <task_id>`` (module docstring)."""
     env = dict(os.environ) if env is None else env
     team_dir = Path(team_dir).resolve()
@@ -402,6 +415,7 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
     except ws.Unknown:
         print(DONE_CANNOT_TELL.format(id=task_id), file=out)
         return REFUSED
+    (leftovers or we.leftovers)(team_dir, session)
     session_id = env.get(_owner.SESSION_ID_ENV, "").strip()
     try:
         held = ww.holding(paths, session)
