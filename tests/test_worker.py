@@ -851,8 +851,8 @@ def test_folders_too_deep_are_a_find_of_their_own(
 ) -> None:
     """Attack 1, L1: 996 nested empty folders gave a RecursionError, no
     word to anyone."""
-    _nest(team / ".worker", 998)
     try:
+        _nest(team / ".worker", 998)
         told = Told()
         for _ in range(2):
             code, look, _ = _in_time(lambda: _prepare(team, home, told=told))
