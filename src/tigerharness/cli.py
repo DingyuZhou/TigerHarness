@@ -4,6 +4,7 @@ Dispatches to sub-package CLIs:
     tigerharness journal <subcommand>
     tigerharness remote-control <subcommand>
     tigerharness drive-timer <subcommand>
+    tigerharness worker <subcommand>
     tigerharness units
     tigerharness ask <vendor> [PROMPT_FILE|-]
     tigerharness notify text|file ...
@@ -54,6 +55,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd in ("remote-control", "remote_control", "rc"):
         from .remote_control import main as rc_main
         return rc_main(rest)
+    elif cmd == "worker":
+        from .worker import main as worker_main
+        return worker_main(rest)
     elif cmd in ("drive-timer", "drive_timer", "dt"):
         from .drive_timer import main as dt_main
         return dt_main(rest)
@@ -97,6 +101,7 @@ def _usage() -> None:
     print("  journal (j)        The team's task queue")
     print("  remote-control (rc) Always-on Remote Control server per team")
     print("  drive-timer (dt)   Work the queue unattended (claude -p, systemd)")
+    print("  worker             The team's worker server (Remote Control, by hand)")
     print("  units              Every timer and service that works in a team's folder")
     print("  ask                One prompt to codex or claude; answer on stdout")
     print("  notify             A Slack message or file: a DM, or --log to the team's channel")
