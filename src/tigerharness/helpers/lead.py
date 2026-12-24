@@ -579,8 +579,11 @@ def find_list(journal: Path, conf: Path | None = None) -> Found:
                 f"{was.repo}: an older tigerharness wrote one of them. Keep "
                 f"one, and remove or move away the other: no `helpers` "
                 f"command runs until then.")
+    # By the path the list keeps, as `add` resolved it, not by following
+    # links now: another team's drive could make its own journal a link
+    # to this one's.
     mine = journal.resolve()
-    named = [(p, c) for p, c in lists if _resolved(c.journal) == mine]
+    named = [(p, c) for p, c in lists if Path(c.journal) == mine]
     if len(named) > 1:
         raise SetupError(
             f"{' and '.join(str(p) for p, _c in named)} all name the journal "
@@ -594,15 +597,6 @@ def find_list(journal: Path, conf: Path | None = None) -> Found:
                          f"folder is {project_.folder(cfg.repo, conf)}: "
                          f"move it there")
     return Found(path, cfg, old=path == old, half=path == half)
-
-
-def _resolved(journal: str) -> Path | None:
-    """The journal a list names, its links followed; None when they
-    cannot be (a loop, say): then it is no journal this team runs in."""
-    try:
-        return Path(journal).resolve()
-    except (OSError, RuntimeError):
-        return None
 
 
 def _there(path: Path) -> bool:
@@ -1985,7 +1979,7 @@ def _list_of(root: Path, conf: Path, notify: Notify, now: float,
         # A list that names the journal makes its team a lead; without
         # one, so does its record. (A list of another team's, which stops
         # every team's check, is told to that team.)
-        if kind == "move" or _leads(root):
+        if kind in ("move", "stop") or _leads(root):
             _tell_list(root, conf, notify, now, kind, text, until, ticks)
 
     cannot_find = ("The helpers check cannot find this team's list of "
@@ -2010,7 +2004,7 @@ def _list_of(root: Path, conf: Path, notify: Notify, now: float,
             log.info("helpers check: no time to move the list of helpers; "
                      "it is read where it is")
         except CannotMove as exc:
-            tell("move", f"{cannot_move}so it follows no helper: {exc}")
+            tell("stop", f"{cannot_move}so it follows no helper: {exc}")
             raise
         except BadRecord:
             raise
@@ -2055,7 +2049,7 @@ def list_told_path(root: Path, conf: Path) -> Path:
 
 
 #: What :func:`_tell_list` keeps of what it told: one of these words.
-LIST_TOLD = ("find", "move", "none")
+LIST_TOLD = ("find", "move", "none", "stop")
 
 
 def _tell_list(root: Path, conf: Path, notify: Notify, now: float, kind: str,
@@ -2645,8 +2639,10 @@ def _parser() -> argparse.ArgumentParser:
         description="The lead's side of ADR 0015: the helpers it knows, the "
                     "work orders it sends them, and what comes back.")
     parser.add_argument("--config", type=Path, default=None,
-                        help="the list of helpers (default: "
-                             "~/.config/tigerharness/helpers.json)")
+                        help="the list of helpers (default: the one that "
+                             "names the journal of the team folder this "
+                             "runs in, in ~/.config/tigerharness/projects/"
+                             "<owner>/<repo>/)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("add", help="add a helper to the list")
     p.add_argument("name")
@@ -2838,3 +2834,10 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
         print(f"tigerharness helpers: GitHub's answer is unknown ({exc}). "
               f"Try again in a few minutes.", file=out)
         return UNKNOWN
+    except OSError as exc:
+        # A folder of the list's that is a link or a file, say: nothing
+        # is written through it.
+        print(f"tigerharness helpers: {exc}. Put a folder of this user's "
+              f"there, not a link or a file. Nothing more was written.",
+              file=out)
+        return REFUSED

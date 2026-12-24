@@ -148,21 +148,16 @@ class TestFindList:
         with pytest.raises(SetupError, match="all name the journal"):
             lead.find_list(root, conf)
 
-    def test_a_journal_whose_links_loop_is_no_teams(self, root, conf,
-                                                    tmp_path, monkeypatch):
-        """Python 3.12 raises for a loop (3.13 and later do not)."""
-        loop = tmp_path / "loop"
-        loop.symlink_to(loop)
-        lead.write_lead(new_place(conf, "o/odd"),
-                        a_list(loop / "journal", "o/odd"))
-        real = Path.resolve
-
-        def resolve(self, strict=False):
-            if self == loop / "journal":
-                raise RuntimeError("Symlink loop")
-            return real(self, strict)
-        monkeypatch.setattr(Path, "resolve", resolve)
-        assert lead.find_list(root, conf) == lead.Found()
+    def test_a_journal_is_named_by_the_path_add_kept(self, root, conf,
+                                                     tmp_path):
+        """Another team's drive can make its own journal a link to this
+        one's: its list still names its own path, not this journal."""
+        lead.write_lead(new_place(conf), a_list(root))
+        theirs = a_journal(tmp_path, "theirs")
+        lead.write_lead(new_place(conf, "o/theirs"), a_list(theirs, "o/theirs"))
+        theirs.rmdir()
+        theirs.symlink_to(root)
+        assert lead.find_list(root, conf).path == new_place(conf)
 
     def test_a_list_in_another_projects_folder_is_refused(self, root, conf):
         lead.write_lead(new_place(conf, "o/else"), a_list(root))
@@ -367,22 +362,40 @@ class TestAdd:
         assert lead.load_lead(new_place(conf)) == other
         assert not (conf / "helpers.json").exists()
 
-    def test_it_waits_for_the_journals_lock(self, fake, here, root, conf):
+    def test_it_writes_under_the_journals_lock(self, fake, here, root, conf,
+                                               monkeypatch):
         """The drive's check holds it to move the list: ``add`` writes
         under it, so a helper added during a move is not lost."""
-        held = []
-        real = lead._locked
+        real, held = lead.write_lead, []
 
-        def locked(journal, *args, **kw):
-            held.append(journal)
-            return real(journal, *args, **kw)
-        lead._locked, saved = locked, lead._locked
-        try:
-            assert cli(fake, "add", "Sai", "--account", HELPER[1], "--repo",
-                       REPO)[0] == 0
-        finally:
-            lead._locked = saved
-        assert held == [root]
+        def write(path, cfg, base=None, *, new=False):
+            fd = os.open(root / ".helpers" / "lock", os.O_RDONLY)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            held.append(path)
+            return real(path, cfg, base, new=new)
+        monkeypatch.setattr(lead, "write_lead", write)
+        assert cli(fake, "add", "Sai", "--account", HELPER[1], "--repo",
+                   REPO)[0] == 0
+        assert cli(fake, "hours", "Sai", "--any-time", "--zone", "UTC")[0] == 0
+        assert cli(fake, "waiting", "P1", "60")[0] == 0
+        assert held == [new_place(conf)] * 3
+
+    def test_a_link_in_the_way_is_refused(self, fake, here, conf, tmp_path):
+        """A link where a folder of the list's should be: refused, and
+        nothing is written where it points."""
+        away = tmp_path / "away"
+        away.mkdir()
+        conf.mkdir(parents=True)
+        (conf / "projects").symlink_to(away)
+        code, out = cli(fake, "add", "Sai", "--account", HELPER[1], "--repo",
+                        REPO)
+        assert code == REFUSED and "not a link or a file" in out
+        assert list(away.iterdir()) == []
+        assert not (conf / "helpers.json").exists()
 
 
 # ------------------------------------------- the other commands find it
@@ -695,6 +708,27 @@ class TestDriveCheck:
         assert drive_check(root, slack) == ["ok"]
         assert seen[-1].list_path == new_place(conf)
         assert not lead.list_told_path(root, conf).exists()
+
+    def test_a_stop_after_a_failed_write_is_told_too(self, root, conf,
+                                                     monkeypatch):
+        """Each trouble is told once: the Operator's last word must not say
+        the check still follows its helpers once it has stopped."""
+        checked(monkeypatch)
+        slack, link = Slack(), os.link
+        lead.write_lead(conf / "helpers.json", a_list(root))
+
+        def broken(*args, **kw):
+            raise PermissionError(13, "Permission denied")
+        monkeypatch.setattr(lead.os, "link", broken)
+        assert drive_check(root, slack) == ["ok"]
+        monkeypatch.setattr(lead.os, "link", link)
+        github.write_config(project.folder(REPO, conf) / "helper.json",
+                            Config(REPO, "Sai", frozenset({1})))
+        with pytest.raises(lead.CannotMove):
+            drive_check(root, slack)
+        assert len(slack.said) == 2
+        assert "reads it where it is" in slack.said[0]
+        assert "follows no helper" in slack.said[1]
 
     def test_two_lists_are_told_once_to_a_lead(self, root, conf,
                                                monkeypatch):
