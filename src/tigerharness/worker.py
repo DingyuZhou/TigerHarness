@@ -120,8 +120,10 @@ START_TIMEOUT = "5min"
 #: The most bytes of one source of ``.worker/CLAUDE.md`` (the team lessons
 #: are kept under 12,000 characters).
 SOURCE_MAX = 256 * 1024
-#: The most entries ``prepare`` looks at in ``.worker``.
+#: The most entries ``prepare`` looks at in ``.worker``, and the most
+#: folders deep (its own files are two deep).
 ENTRIES_MAX = 1000
+DEPTH_MAX = 16
 #: How long ``prepare`` waits for the Operator's note to go.
 NOTE_WAIT_S = 20.0
 #: The team's bootstrap, and the one import put in place of its line.
@@ -140,6 +142,14 @@ SETTINGS = "settings.json"
 PREPARED = "prepared-settings.json"
 BINARY = "claude.json"
 TOLD = "told.json"
+#: A trouble is told again after this long while it lasts, as a drive's
+#: (a record written ahead, or dated ahead, silences it a day at most);
+#: the record keeps the last few troubles, at most this many bytes.
+TOLD_AGAIN_S = 24 * 3600.0
+TOLD_KEYS_MAX = 16
+TOLD_MAX = 8192
+#: The most files ``prepare`` reads in the unit's drop-in folder.
+DROPINS_MAX = 64
 
 #: What a worker is denied beyond a drive's
 #: (:data:`~tigerharness.guard_check.DRIVE_DENY`), each with why.
@@ -200,6 +210,11 @@ WORKER_TOOLS = {
     "MarkChapter": "marks a point in this session's own transcript for "
                    "the app's view (Remote Control only, T1); it reaches "
                    "nothing outside the session",
+    "SubagentHandback": "a helper hands its final report back to the "
+                        "session that started it (Claude Code's tools "
+                        "reference: given to helpers in auto mode, even "
+                        "when denied; T1 saw it in a Remote Control chat); "
+                        "it reaches nothing outside the session",
 }
 #: The deny a look judges a worker by: a drive's and the worker's own.
 #: (Claude Code's own web helper, :data:`~tigerharness.guard_check.WEB_DENY`,
@@ -268,15 +283,16 @@ def auto_memory(team_dir: Path) -> str | None:
     inside the team and outside its worker folder (a worker's memory
     written there would keep the server down at its next start); else
     None (logged). The file is read the safe way (:func:`_read_at`): a
-    drive can write it."""
+    drive can write it; and the path is walked the same way, so a link on
+    it (into ``.worker`` say) leaves it out too."""
     try:
         with _opened(team_dir) as team:
             data = _read_at(team, ".claude/settings.local.json", SOURCE_MAX)
     except FileNotFoundError:
         return None
-    except _Refused as exc:
+    except (_Refused, OSError) as exc:
         log.warning("worker: the team's settings.local.json is not read: %s",
-                    exc)
+                    _said(exc))
         return None
     try:
         value = json.loads(data.decode("utf-8")).get("autoMemoryDirectory")
@@ -295,6 +311,16 @@ def auto_memory(team_dir: Path) -> str | None:
             and os.path.normpath(value) == value.rstrip("/")):
         log.warning("worker: the team's autoMemoryDirectory is not a plain "
                     "path inside the team; the worker goes without it")
+        return None
+    try:
+        with _opened(team_dir, *Path(value).relative_to(team_dir).parts):
+            pass
+    except FileNotFoundError:
+        pass  # not made yet: Claude Code makes it
+    except (_Refused, OSError) as exc:
+        log.warning("worker: the team's autoMemoryDirectory cannot be walked "
+                    "to without a link (%s); the worker goes without it",
+                    _said(exc))
         return None
     return value
 
@@ -380,21 +406,26 @@ def web_reader_file() -> str:
 
 
 def bootstrap(team_dir: Path) -> str:
-    """``.worker/CLAUDE.md``: the team's :data:`BOOTSTRAP` with each line
-    that imports one of :data:`IMPORTS` replaced by that file's text,
-    under a first line that says so. Only those: any other ``@`` line
-    stays as it is (Claude Code does not follow it here either), so no
-    edit of the bootstrap can copy another team file, a secret say, into
-    every worker. Raises :class:`_Refused` for a source that is not a
-    regular file with one name of at most :data:`SOURCE_MAX` bytes of
+    """``.worker/CLAUDE.md``: the team's :data:`BOOTSTRAP` with the first
+    line that imports one of :data:`IMPORTS` replaced by that file's
+    text, under a first line that says so; a later line for the same
+    import is dropped, so the text is at most one :data:`SOURCE_MAX` per
+    source, however the bootstrap is edited. Only those: any other ``@``
+    line stays as it is (Claude Code does not follow it here either), so
+    no edit of the bootstrap can copy another team file, a secret say,
+    into every worker. Raises :class:`_Refused` for a source that is not
+    a regular file with one name of at most :data:`SOURCE_MAX` bytes of
     UTF-8, or that is missing."""
     with _opened(team_dir) as team:
         text = _source(team, BOOTSTRAP)
         lines = []
+        done: set[str] = set()
         for line in text.splitlines(keepends=True):
             name = line.strip().removeprefix("@")
             if line.strip().startswith("@") and name in IMPORTS:
-                lines.append(_source(team, name).rstrip("\n") + "\n")
+                if name not in done:
+                    done.add(name)
+                    lines.append(_source(team, name).rstrip("\n") + "\n")
             else:
                 lines.append(line)
     head = (f"<!-- Written by `tigerharness worker prepare` from {BOOTSTRAP} "
@@ -420,13 +451,18 @@ def planted(team_dir: Path, worker: int) -> list[str]:
     does not write, as paths inside it: a file or link off
     :data:`WRITTEN`, one of those names that is not a regular file, and
     the notebook link when it is not exactly ours. Empty folders are not
-    listed: nothing loads from one. More than :data:`ENTRIES_MAX` entries
-    are a find of their own."""
+    listed: nothing loads from one. More than :data:`ENTRIES_MAX` entries,
+    or folders more than :data:`DEPTH_MAX` deep, are a find of their own.
+    A temp file ``prepare`` left when it was killed while writing
+    (:func:`_write_at`: a regular file of that name, beside one of its
+    files) is deleted, not listed."""
     found: list[str] = []
     seen = [0]
     link = str(team_dir / NOTEBOOKS)
 
-    def walk(fd: int, where: str) -> None:
+    def walk(fd: int, where: str, depth: int) -> None:
+        if depth > DEPTH_MAX:
+            raise _Refused(f"it holds folders more than {DEPTH_MAX} deep")
         with os.scandir(fd) as entries:
             listed = sorted(entries, key=lambda e: e.name)
         for entry in listed:
@@ -440,14 +476,28 @@ def planted(team_dir: Path, worker: int) -> list[str]:
             elif entry.is_dir(follow_symlinks=False):
                 sub = _open_dir(fd, entry.name)
                 try:
-                    walk(sub, path + "/")
+                    walk(sub, path + "/", depth + 1)
                 finally:
                     os.close(sub)
-            elif not (path in WRITTEN and entry.is_file(follow_symlinks=False)):
+            elif path in WRITTEN and entry.is_file(follow_symlinks=False):
+                pass
+            elif _left_by_prepare(where, entry.name) and entry.is_file(
+                    follow_symlinks=False):
+                os.unlink(entry.name, dir_fd=fd)
+            else:
                 found.append(path)
 
-    walk(worker, "")
+    walk(worker, "", 0)
     return found
+
+
+def _left_by_prepare(where: str, name: str) -> bool:
+    """Whether *name* in the folder *where* is :func:`_write_at`'s temp
+    name for one of :data:`WRITTEN`: ``.<name>.<16 hex digits>.tmp``."""
+    stem, dot, tail = name.removesuffix(".tmp").rpartition(".")
+    return (name.endswith(".tmp") and name.startswith(".") and bool(dot)
+            and len(tail) == 16 and all(c in "0123456789abcdef" for c in tail)
+            and f"{where}{stem[1:]}" in WRITTEN)
 
 
 # ------------------------------------------------------------- safe files
@@ -577,8 +627,22 @@ def _write_folder(team_dir: Path, worker: int) -> None:
         finally:
             os.close(agents)
         name = NOTEBOOKS.rpartition("/")[2]
-        with contextlib.suppress(FileExistsError):  # ours: planted() said so
-            os.symlink(str(team_dir / NOTEBOOKS), name, dir_fd=claude)
+        target = str(team_dir / NOTEBOOKS)
+        try:
+            os.symlink(target, name, dir_fd=claude)
+        except FileExistsError:
+            # Ours (planted() said so), or an empty folder, which goes:
+            # Claude Code makes one when a helper starts without the link.
+            with contextlib.suppress(OSError):
+                os.rmdir(name, dir_fd=claude)
+                os.symlink(target, name, dir_fd=claude)
+        try:
+            made = os.readlink(name, dir_fd=claude) == target
+        except OSError:
+            made = False
+        if not made:
+            raise _Refused(f"{NOTEBOOKS} is not the link to the team's "
+                           f"notebooks")
     finally:
         os.close(claude)
 
@@ -611,8 +675,9 @@ def prepare(
     """The unit's ``ExecStartPre``: 0 lets the server start, 1 keeps it
     down (systemd tries again, backing off to a minute).
 
-    In order: the worker folder holds nothing ``prepare`` does not write
-    (:func:`planted`); the hard-limits guard is in force
+    In order: the unit still starts what ``install`` wrote
+    (:func:`unit_problem`); the worker folder holds nothing ``prepare``
+    does not write (:func:`planted`); the hard-limits guard is in force
     (:func:`tigerharness.guard_check.check`, as before every drive);
     ``prepare`` writes the folder (:func:`_write_folder`); the tool look
     (:func:`tigerharness.tool_check.check`, or *look*) runs in the worker
@@ -621,15 +686,17 @@ def prepare(
     with any tools it turned off denied, are written to the settings file
     and to the copy beside it, with the ``claude`` binary the look ran.
     The server starts only on that file: with tools turned off, the first
-    settings would offer one nobody reviewed. Tools turned off go to the
+    settings would offer one nobody reviewed. The folder is looked through
+    again after the look, which takes minutes. Tools turned off go to the
     drives' record, so the team hears of each once
     (:func:`tigerharness.drive_feed.tools_turned_off`).
 
-    Anything wrong, a ``claude`` that cannot be started too, keeps the
-    server down and tells the Operator once (:func:`_tell`) until it is
-    put right; a start that works clears the record, so the next trouble
-    is told again. Runs with the team root as its folder (the Slack
-    credentials are found from there); the look runs in ``.worker``."""
+    Anything wrong, a ``claude`` that cannot be started or a crash of
+    ``prepare`` too, keeps the server down and tells the Operator once a
+    day (:func:`_tell`) while it lasts; a start that works clears the
+    record, so the next trouble is told at once. Runs with the team root
+    as its folder (the Slack credentials are found from there); the look
+    runs in ``.worker``."""
     team_dir = Path(team_dir).resolve()
     home = home or Path.home()
     if not rc._is_team_root(team_dir):
@@ -637,7 +704,15 @@ def prepare(
               f"configs/personas.yaml)", file=sys.stderr)
         return 1
     os.chdir(team_dir)
-    trouble, verdict = _prepare(team_dir, Path(claude_bin), home, look, now)
+    try:
+        trouble, verdict = _prepare(team_dir, Path(claude_bin), home, look,
+                                    now)
+    except Exception as exc:  # a crash keeps it down too, and is told
+        log.error("worker: prepare failed: %s", type(exc).__name__,
+                  exc_info=True)
+        trouble, verdict = Trouble("worker-error", (
+            f"its start check itself failed ({type(exc).__name__}; the log of "
+            f"{unit_name(team_dir)} has the details)")), None
     if trouble is not None:
         print(f"worker prepare: the worker server stays down: {trouble.what}",
               file=sys.stderr)
@@ -662,6 +737,15 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
     verdict."""
     from . import guard_check, tool_check
 
+    changed = unit_problem(team_dir, claude_bin, home)
+    if changed:
+        name = unit_name(team_dir)
+        return Trouble("worker-unit", (
+            f"{name} does not start what `tigerharness worker install` wrote: "
+            f"{changed}. In a terminal, look at it (`systemctl --user cat "
+            f"{name}`), take out what changed it, and run `tigerharness worker "
+            f"install --team-dir {team_dir}`; the server starts by itself "
+            f"within a minute")), None
     try:
         with _opened(team_dir) as team:
             worker = _open_dir(team, FOLDER, make=True)
@@ -669,23 +753,9 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
         return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot be "
                        f"opened as a folder of its own ({_said(exc)})"), None
     try:
-        try:
-            found = planted(team_dir, worker)
-        except (_Refused, OSError) as exc:
-            return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot "
-                           f"be looked through ({_said(exc)})"), None
-        if found:
-            log.warning("worker: not written by prepare, in %s: %s",
-                        worker_dir(team_dir), json.dumps(found[:50]))
-            many = len(found)
-            return Trouble("worker-planted", (
-                f"{worker_dir(team_dir)} holds {many} "
-                f"{'thing' if many == 1 else 'things'} the worker did not put "
-                f"there (the names are in the log of {unit_name(team_dir)}). "
-                f"Claude Code loads files from that folder into every worker, "
-                f"so none opens until only the worker's own files are left: "
-                f"look at them, move them out, and the server starts by itself "
-                f"within a minute")), None
+        trouble = _planted_trouble(team_dir, worker)
+        if trouble:
+            return trouble, None
         problems = guard_check.check(team_dir)
         if problems:
             return Trouble(guard_check.key(problems),
@@ -707,12 +777,16 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
                 f"{claude_bin} cannot be started "
                 f"({type(exc.cause).__name__}), so the tools a worker would "
                 f"be offered cannot be looked at")), None
+        problems = getattr(verdict, "problems", None)
+        if problems:
+            return _look_trouble(team_dir, problems), verdict
+        # Again: the look takes up to LOOKS_S, and the server must not
+        # start on a folder this check would refuse.
+        trouble = _planted_trouble(team_dir, worker)
+        if trouble:
+            return trouble, verdict
     finally:
         os.close(worker)
-    problems = getattr(verdict, "problems", None)
-    if problems:
-        return Trouble(guard_check.key(problems),
-                       guard_check.describe(problems)), verdict
     try:
         _record(team_dir, home, claude_bin, verdict.argv[2], now())  # type: ignore[attr-defined]
     except (_Refused, OSError) as exc:
@@ -720,6 +794,65 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
             f"the worker's settings could not be written to "
             f"{config_dir(team_dir, home)} ({_said(exc)})")), verdict
     return None, verdict
+
+
+def _planted_trouble(team_dir: Path, worker: int) -> Trouble | None:
+    """The trouble of a worker folder (open as *worker*) that holds what
+    ``prepare`` does not write, or cannot be looked through; else None."""
+    try:
+        found = planted(team_dir, worker)
+    except (_Refused, OSError) as exc:
+        return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot "
+                       f"be looked through ({_said(exc)})")
+    if not found:
+        return None
+    log.warning("worker: not written by prepare, in %s: %s",
+                worker_dir(team_dir), json.dumps(found[:50]))
+    many = len(found)
+    return Trouble("worker-planted", (
+        f"{worker_dir(team_dir)} holds {many} "
+        f"{'thing' if many == 1 else 'things'} the worker did not put "
+        f"there (the names are in the log of {unit_name(team_dir)}). "
+        f"Claude Code loads files from that folder into every worker, "
+        f"so none opens until only the worker's own files are left: "
+        f"look at them, move them out, and the server starts by itself "
+        f"within a minute"))
+
+
+#: The Operator's words for each kind of problem the tool look finds
+#: (:data:`tigerharness.tool_check.KEYS`): the look's own words speak of
+#: drives, whose check it is, and these of the worker. The tools' names
+#: are in the log, with the look's own words.
+LOOK_WORDS = {
+    "tools-command": "the worker's look command was refused",
+    "tools-probe": "the look at the tools a worker is offered failed",
+    "tools-settings": "the worker's settings did not take effect, so its "
+                      "guard and its denied tools would be missing too",
+    "tools-denied": "a worker would be offered a tool its settings deny",
+    "tools-unreviewed": "a worker would be offered a tool nobody has "
+                        "reviewed for workers",
+    "tools-missing": "a worker would not be offered a tool the workers need",
+    "tools-still-offered": "a worker would still be offered a tool its "
+                           "settings deny, so a new tool cannot be turned off",
+}
+
+
+def _look_trouble(team_dir: Path, problems: list) -> Trouble:
+    """The trouble of the tool look's *problems*, in the worker's words
+    (:data:`LOOK_WORDS`), under the told-once key a drive's would have."""
+    from . import guard_check
+
+    log.warning("worker: the tool look: %s", guard_check.describe(problems))
+    said = dict.fromkeys(LOOK_WORDS.get(p.key, "the tool look found a problem")
+                         for p in problems)
+    name = unit_name(team_dir)
+    return Trouble(guard_check.key(problems), (
+        f"the tools a worker would be offered are not as reviewed: "
+        f"{'; '.join(said)} (the log of {name} names them). Drives are "
+        f"looked at on their own. In a session of your own, ask a teammate: "
+        f"\"the worker server's tool look stopped it: read its log "
+        f"(journalctl --user -u {name.removesuffix('.service')}), review "
+        f"what it names for workers, and land that change\""))
 
 
 def _said(exc: BaseException) -> str:
@@ -769,41 +902,63 @@ def _state(team_dir: Path, home: Path, *, make: bool) -> contextlib.AbstractCont
     return _opened(home.resolve(), *names, make=make)
 
 
-def _told_key(team_dir: Path, home: Path) -> str | None:
-    """The trouble last told, or None."""
+def _told(team_dir: Path, home: Path) -> dict[str, float]:
+    """The troubles told, each with when: empty when there is no record,
+    or none that can be read."""
     try:
         with _state(team_dir, home, make=False) as folder:
-            data = _read_at(folder, TOLD, 4096)
-        key = json.loads(data.decode("utf-8")).get("key")
+            data = _read_at(folder, TOLD, TOLD_MAX)
+        told = json.loads(data.decode("utf-8")).get("told")
     except (OSError, _Refused, ValueError, AttributeError):
-        return None
-    return key if isinstance(key, str) else None
+        return {}
+    if not isinstance(told, dict):
+        return {}
+    return {key: float(at) for key, at in told.items()
+            if isinstance(key, str) and isinstance(at, (int, float))
+            and not isinstance(at, bool)}
+
+
+def _keep_told(team_dir: Path, home: Path, told: dict[str, float]) -> None:
+    """Write *told*, the last :data:`TOLD_KEYS_MAX` of it, as the record."""
+    kept = dict(sorted(told.items(), key=lambda item: item[1])[-TOLD_KEYS_MAX:])
+    with _state(team_dir, home, make=True) as folder:
+        _write_at(folder, TOLD, json.dumps({"told": kept}).encode("utf-8"))
 
 
 def _tell(team_dir: Path, home: Path, trouble: Trouble,
           notifier: Notifier | None, now: Callable[[], float]) -> None:
-    """Send the Operator one DM for *trouble*, unless it is the one told
-    last: systemd starts ``prepare`` again every minute. Recorded before it
-    is sent (a record that cannot be kept would have it said every minute),
-    and taken back when Slack does not take it, to be tried at the next
-    start. Never raises."""
-    if _told_key(team_dir, home) == trouble.key:
+    """Send the Operator one DM for *trouble*, unless it was told less
+    than :data:`TOLD_AGAIN_S` ago: systemd starts ``prepare`` again every
+    minute. Recorded before it is sent, and taken back when Slack does not
+    take it, to be tried at the next start. A record that cannot be
+    written does not silence it: the DM goes anyway, and says it may come
+    again (a drive can make the record unwritable; team lessons: record
+    elsewhere, or send it anyway). Never raises."""
+    told = _told(team_dir, home)
+    at = now()
+    last = told.get(trouble.key)
+    if last is not None and 0 <= at - last < TOLD_AGAIN_S:
         log.info("worker: the Operator was told of this already (%s)",
                  trouble.key)
         return
-    record = json.dumps({"key": trouble.key, "at": now()}).encode("utf-8")
     try:
-        with _state(team_dir, home, make=True) as folder:
-            _write_at(folder, TOLD, record)
+        _keep_told(team_dir, home, {**told, trouble.key: at})
+        recorded = True
     except (OSError, _Refused) as exc:
-        log.warning("worker: not told, since it could not be recorded: %s",
-                    _said(exc))
-        return
+        log.warning("worker: the note could not be recorded (%s); it goes "
+                    "anyway", _said(exc))
+        recorded = False
+    again = ("you hear of this once a day while it lasts." if recorded else
+             f"its record of what it told you cannot be written "
+             f"({state_dir(team_dir, home)}), so you may hear this at every "
+             f"try until that is put right.")
     text = (f"{team_dir.name}: no worker can open, because the worker server "
-            f"stays down: {trouble.what} It tries again every minute; you "
-            f"hear of this once.")
-    if not _send(text, notifier):
-        _clear_told(team_dir, home)
+            f"stays down: {trouble.what.rstrip('.')}. It tries again every "
+            f"minute; "
+            f"{again}")
+    if not _send(text, notifier) and recorded:
+        with contextlib.suppress(OSError, _Refused):
+            _keep_told(team_dir, home, told)
 
 
 def _send(text: str, notifier: Notifier | None) -> bool:
@@ -861,18 +1016,70 @@ def unset_names() -> list[str]:
                   | guard_check.ROUTE_ENV)
 
 
+def exec_start(team_dir: Path, claude_bin: Path,
+               home: Path | None = None) -> str:
+    """The unit's ``ExecStart=`` value: the server, on the settings file
+    ``prepare`` writes. Raises ValueError for a path that cannot be
+    written into a unit."""
+    return (f"{rc._exec_path(str(claude_bin))} remote-control "
+            f"--spawn=same-dir --no-create-session-in-dir --no-chrome "
+            f"--remote-control-session-name-prefix "
+            f"{rc.unit_slug(team_dir)}-worker --settings "
+            f"{rc._exec_word(str(settings_path(team_dir, home)))} "
+            f"--permission-mode bypassPermissions")
+
+
+def unit_problem(team_dir: Path, claude_bin: Path, home: Path) -> str | None:
+    """How the team's unit file, and the drop-ins beside it
+    (``systemctl --user edit`` writes them), do not start exactly
+    :func:`exec_start`, in fixed words; None when they do. A drive's
+    wrapper checks its own command the same way, as an alarm for a
+    well-meant edit, not a lock (whoever can write the unit chooses the
+    program anyway). It also finds a home folder that moved since
+    ``install``: the server would read settings ``prepare`` no longer
+    writes."""
+    unit = rc.default_unit_dir(home) / unit_name(team_dir)
+    lines = rc._unit_lines(unit)
+    if not lines:
+        return "its unit file cannot be read"
+    dropins = unit.with_name(unit.name + ".d")
+    confs: list[Path] = []
+    try:
+        with os.scandir(dropins) as entries:
+            for entry in entries:
+                if len(confs) >= DROPINS_MAX:
+                    return f"it has more than {DROPINS_MAX} drop-in entries"
+                confs.append(dropins / entry.name)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return "its drop-in folder cannot be listed"
+    confs = sorted(p for p in confs if p.name.endswith(".conf"))
+    starts: list[str] = []
+    for part in (lines, *(rc._unit_lines(p) for p in confs)):
+        for line in part:
+            value = rc._value_of(line, "ExecStart")
+            if value is not None:
+                starts = [value] if value else []
+    try:
+        wanted = exec_start(team_dir, claude_bin, home)
+    except ValueError:
+        return "its claude cannot be written into a unit"
+    if starts != [wanted]:
+        return "its ExecStart was changed (by an edit, a drop-in or a move of the home folder)"
+    return None
+
+
 def render_unit(*, team_dir: Path, claude_bin: Path, tigerharness_bin: Path,
                 path_env: str, home: Path | None = None) -> str:
     """The unit's text, under its render stamp. Raises ValueError for a
     path that cannot be written into a unit."""
-    slug = rc.unit_slug(team_dir)
     name = unit_name(team_dir)
-    claude = rc._exec_path(str(claude_bin))
     prepare_cmd = " ".join([
         rc._exec_path(str(tigerharness_bin)), "worker", "prepare",
         "--team-dir", rc._exec_word(str(team_dir)),
         "--claude", rc._exec_word(str(claude_bin))])
-    settings = rc._exec_word(str(settings_path(team_dir, home)))
+    start = exec_start(team_dir, claude_bin, home)
     limits = "\n".join(f"{key}={value}" for key, value in LIMITS)
     return rc._stamped(f"""\
 [Unit]
@@ -892,15 +1099,16 @@ Environment="{JOURNAL_ENV}={rc._spec(str(team_dir / 'journal'))}"
 # What turns every hook off, runs something before the guard, or sends the
 # traffic elsewhere: never from the user manager's environment.
 UnsetEnvironment={' '.join(unset_names())}
-# Before every start: the folder holds only the worker's files, the guard
-# is in force, the tools are as reviewed; then the settings file is
-# written. Anything wrong keeps the server down and tells the Operator once.
+# Before every start: this unit starts what install wrote, the folder
+# holds only the worker's files, the guard is in force, the tools are as
+# reviewed; then the settings file is written. Anything wrong keeps the
+# server down and tells the Operator, once a day while it lasts.
 ExecStartPre={prepare_cmd}
 TimeoutStartSec={START_TIMEOUT}
 # --no-chrome: no worker gets this computer's Chrome. The settings are the
 # file prepare just wrote; bypassPermissions: nobody approves a worker's
 # tool calls.
-ExecStart={claude} remote-control --spawn=same-dir --no-create-session-in-dir --no-chrome --remote-control-session-name-prefix {slug}-worker --settings {settings} --permission-mode bypassPermissions
+ExecStart={start}
 Restart=always
 RestartSec=10
 RestartSteps=3
@@ -920,10 +1128,16 @@ WantedBy=default.target
 def owned_units(team_dir: Path, unit_dir: Path) -> list[Path]:
     """Every unit file in *unit_dir* that serves the worker folder of
     *team_dir* (its ``WorkingDirectory=``), whatever its name: one folder
-    has one server."""
-    folder = worker_dir(team_dir.resolve())
+    has one server. The unit of the team's own name counts too when the
+    folder has become a link (``read_working_directory`` resolves it), so
+    ``remove`` and ``dismiss`` still find it."""
+    team_dir = team_dir.resolve()
+    folder = worker_dir(team_dir)
+    moved = Path(os.path.realpath(folder))  # never raises, a loop too
+    own = unit_name(team_dir)
     return [p for p in sorted(unit_dir.glob("*.service"))
-            if rc.read_working_directory(p) == folder]
+            if rc.read_working_directory(p) == folder
+            or (p.name == own and rc.read_working_directory(p) == moved)]
 
 
 def _tigerharness_bin(team_dir: Path) -> Path | None:
@@ -1040,14 +1254,15 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
 
 
 def remove(team_dir: Path, *, unit_dir: Path | None = None,
-           runner: Runner | None = None) -> Result:
+           runner: Runner | None = None, home: Path | None = None) -> Result:
     """Stop, disable and delete every unit that serves the team's worker
     folder. Refuses from inside one: stopping it would end this command
     halfway. A unit that fails to stop keeps its file. The folder and the
-    settings stay: ``install`` uses them again."""
+    settings stay: ``install`` uses them again; the record of what the
+    Operator was told goes, so a server installed again tells anew."""
     team_dir = team_dir.resolve()
     runner = runner or rc._systemctl
-    unit_dir = unit_dir or rc.default_unit_dir()
+    unit_dir = unit_dir or rc.default_unit_dir(home)
     result = Result(ok=True)
     units = owned_units(team_dir, unit_dir)
     if not units:
@@ -1066,6 +1281,8 @@ def remove(team_dir: Path, *, unit_dir: Path | None = None,
         unit.unlink(missing_ok=True)
         result.changed = True
         result.messages.append(f"removed {unit}")
+    if result.changed:
+        _clear_told(team_dir, home or Path.home())
     rc._run(runner, ["daemon-reload"], result)
     return result
 

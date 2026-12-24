@@ -626,6 +626,31 @@ def test_a_new_tool_is_turned_off_and_looked_at_again(
     assert second["argv"][2:] == [*argv[3:], *tc.PROBE_FLAGS]
 
 
+def test_a_script_that_swaps_the_reviewed_list_and_wraps_judge_still_looks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The team's live look (its ``scripts/live_look.py``) swaps this
+    module's DRIVE_TOOLS for a copy without one tool (``--fake-new``) and
+    wraps judge as ``judge(init, started, off=())``: a drive's look must
+    reach both, so the rules are read when called and a drive's look
+    calls judge with three words, as before (attack 1 on workers T2)."""
+    real, seen = tc.judge, []
+
+    def judge(init, started, off=()):
+        seen.append(off)
+        return real(init, started, off)
+    monkeypatch.setattr(tc, "judge", judge)
+    monkeypatch.setattr(tc, "DRIVE_TOOLS", {
+        k: v for k, v in gc.DRIVE_TOOLS.items() if k != "NotebookEdit"})
+    tools = [*SHIM_TOOLS, "NotebookEdit"]
+    verdict = tc.check(_argv(_fake(tmp_path)), _env(
+        init={**INIT, "tools": tools}, deny_works=True))
+    assert verdict.problems == [] and verdict.off == ("NotebookEdit",)
+    assert seen == [(), ("NotebookEdit",)]
+    monkeypatch.setattr(tc, "DRIVE_DENY", (*gc.DRIVE_DENY, "Write"))
+    assert tc.denies("Write") and not tc.denies("Write", ())
+
+
 def test_a_tool_the_drives_already_deny_is_never_turned_off_again(
     tmp_path: Path,
 ) -> None:

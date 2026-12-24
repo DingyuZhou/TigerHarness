@@ -195,6 +195,9 @@ REPAIR = ("a Claude Code update may have changed what it takes; drives "
           "is undone")
 
 Setup = Callable[[], None]
+#: A look's rules (:func:`judge`'s *deny* and *reviewed*), None for either
+#: being a drive's.
+Rules = tuple["tuple[str, ...] | None", "Mapping[str, str] | None"]
 
 
 @dataclass(frozen=True)
@@ -226,8 +229,8 @@ def offers_no_tools(argv: list[str]) -> bool:
 
 def check(argv: list[str], env: Mapping[str, str], *,
           setup: Setup | None = None, deadline: float = DEADLINE_S,
-          total: float | None = None, deny: tuple[str, ...] = DRIVE_DENY,
-          reviewed: Mapping[str, str] = DRIVE_TOOLS) -> Verdict:
+          total: float | None = None, deny: tuple[str, ...] | None = None,
+          reviewed: Mapping[str, str] | None = None) -> Verdict:
     """Whether, and on what command, the drive's guarded command *argv*
     (:func:`~tigerharness.guard_check.guarded_argv`) may start, as looked
     at by starting it as a probe (module docstring), once, or twice when
@@ -236,13 +239,15 @@ def check(argv: list[str], env: Mapping[str, str], *,
     environment *env* the drive gets and *setup* as its ``preexec_fn``.
     Raises :class:`CannotStart` when the program cannot be started at
     all; any other failure is a problem itself. *deny* and *reviewed* are
-    the rules a tool offered is judged by (:func:`judge`): a drive's, or a
-    worker's, which denies more (:mod:`tigerharness.worker`)."""
+    the rules a tool offered is judged by (:func:`judge`): a drive's when
+    not given (read when called, so a script that swaps this module's
+    :data:`DRIVE_TOOLS` still reaches the look), or a worker's, which
+    denies more (:mod:`tigerharness.worker`)."""
     refused = _refused(argv)
     if refused:
         return Verdict(argv, [refused])
     begun = time.monotonic()
-    rules = (deny, reviewed)
+    rules = None if deny is None and reviewed is None else (deny, reviewed)
     found, new, offered = _look_once(argv, env, setup, deadline, (), rules)
     off = () if found else turn_off(new)
     if not off:
@@ -297,8 +302,7 @@ def denying(argv: list[str], names: tuple[str, ...]) -> list[str]:
 
 def _look_once(argv: list[str], env: Mapping[str, str], setup: Setup | None,
                deadline: float, off: tuple[str, ...] = (),
-               rules: tuple[tuple[str, ...], Mapping[str, str]] = (
-                   DRIVE_DENY, DRIVE_TOOLS),
+               rules: Rules | None = None,
                ) -> tuple[list[Problem], list[str], list[str]]:
     """One look at *argv* (:func:`_look`): what stops the drive, the
     tools offered that nobody reviewed, apart, and every tool offered
@@ -353,8 +357,7 @@ def probe_argv(argv: list[str], marker: Path) -> list[str]:
 
 def _look(argv: list[str], env: Mapping[str, str], marker: Path,
           setup: Setup | None, deadline: float, off: tuple[str, ...],
-          rules: tuple[tuple[str, ...], Mapping[str, str]] = (
-              DRIVE_DENY, DRIVE_TOOLS),
+          rules: Rules | None = None,
           ) -> tuple[list[Problem], list[str], list[str]]:
     try:
         words = probe_argv(argv, marker)
@@ -388,7 +391,9 @@ def _look(argv: list[str], env: Mapping[str, str], marker: Path,
                 return [failed(why)], [], []
     finally:
         signal.signal(signal.SIGCHLD, chld)
-    found, new = judge(init, started, off, *rules)
+    # A drive's look calls judge as it always has (scripts wrap it).
+    found, new = (judge(init, started, off) if rules is None else
+                  judge(init, started, off, deny=rules[0], reviewed=rules[1]))
     tools = init.get("tools") if isinstance(init, dict) else None
     offered = tools if isinstance(tools, list) else []
     return found, new, [t for t in offered if isinstance(t, str)]
@@ -580,15 +585,18 @@ def _is_file(path: Path) -> bool:
 
 
 def judge(init: dict | None, started: bool, off: tuple[str, ...] = (),
-          deny: tuple[str, ...] = DRIVE_DENY,
-          reviewed: Mapping[str, str] = DRIVE_TOOLS,
+          deny: tuple[str, ...] | None = None,
+          reviewed: Mapping[str, str] | None = None,
           ) -> tuple[list[Problem], list[str]]:
     """What the start line *init* says is wrong, *started* telling whether
     the probe's start hook ran, *off* the tools the command was to turn
     off (module docstring); and apart, the tools offered that nobody has
     reviewed (:func:`check` decides what they mean). A tool *deny* names
     (:func:`denies`) offered is a problem; one neither it nor *reviewed*
-    names is not reviewed."""
+    names is not reviewed. Either, not given, is a drive's, read when
+    called."""
+    deny = DRIVE_DENY if deny is None else deny
+    reviewed = DRIVE_TOOLS if reviewed is None else reviewed
     tools = init.get("tools") if isinstance(init, dict) else None
     if not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
         return [failed("claude's start line has no list of tool names")], []
@@ -635,11 +643,12 @@ def _unreviewed(names: list[str], why: str) -> Problem:
         f"or by a switch on Anthropic's side){why}", REVIEW)
 
 
-def denies(tool: str, deny: tuple[str, ...] = DRIVE_DENY) -> bool:
+def denies(tool: str, deny: tuple[str, ...] | None = None) -> bool:
     """Whether *deny* (:data:`~tigerharness.guard_check.DRIVE_DENY` unless
-    given) names *tool*: exactly, or by a prefix ending in ``*``."""
+    given, read when called) names *tool*: exactly, or by a prefix ending
+    in ``*``."""
     return any(tool.startswith(rule[:-1]) if rule.endswith("*") else tool == rule
-               for rule in deny)
+               for rule in (DRIVE_DENY if deny is None else deny))
 
 
 def _plain(name: str) -> bool:

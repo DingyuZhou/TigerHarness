@@ -203,15 +203,17 @@ the code that pauses and stops a worker is still being built: the team's
 plan for it is `knowledge/workers-plan.md` in the team folder. Until that
 plan says the trial has started, leave it uninstalled.
 
-Before every start, `tigerharness worker prepare` checks that `.worker`
-holds only the files it writes (Claude Code loads settings, skills and
-servers from there into every worker), that the hard-limits guard is in
-force, and that the tools a worker would be offered are the reviewed ones;
-then it writes the server's settings to
+Before every start, `tigerharness worker prepare` checks that the unit
+still starts what `install` wrote (an edit or a `systemctl --user edit`
+drop-in that changes its `ExecStart` keeps it down), that `.worker` holds
+only the files it writes (Claude Code loads settings, skills and servers
+from there into every worker), that the hard-limits guard is in force, and
+that the tools a worker would be offered are the reviewed ones; then it
+writes the server's settings to
 `~/.config/tigerharness/workers/<team>/settings.json`. Anything wrong keeps
-the server down and sends you one Slack message; it tries again every
-minute. `tigerharness worker show` prints the unit; `worker remove` and
-`dismiss` remove it.
+the server down and sends you one Slack message, and again once a day
+while it lasts; it tries again every minute. `tigerharness worker show`
+prints the unit; `worker remove` and `dismiss` remove it.
 
 ## Limits worth knowing
 

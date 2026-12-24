@@ -78,6 +78,13 @@ class Told:
         return self.ok
 
 
+@pytest.fixture(autouse=True)
+def _throwaway_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever a test leaves to ``Path.home()`` (``remove``'s told
+    record, say) lands in a throwaway folder, never the Operator's."""
+    monkeypatch.setenv("HOME", str(tmp_path / "test-home"))
+
+
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     home = tmp_path / "home"
@@ -91,11 +98,26 @@ def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return _team(tmp_path)
 
 
-def _prepare(team: Path, home: Path, look=None, told=None, claude=None):
+def _unit(team: Path, home: Path, claude: Path = Path("/bin/claude")) -> Path:
+    """The unit ``install`` would have written for *team* under *home*,
+    which ``prepare`` checks it runs for (made when missing)."""
+    unit = rc.default_unit_dir(home) / worker.unit_name(team)
+    if not unit.exists():
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(worker.render_unit(
+            team_dir=team, claude_bin=claude,
+            tigerharness_bin=Path("/opt/bin/tigerharness"),
+            path_env="/usr/bin", home=home))
+    return unit
+
+
+def _prepare(team: Path, home: Path, look=None, told=None, claude=None,
+             now: float = 1000.0):
     look = look if look is not None else Look()
     told = told if told is not None else Told()
+    _unit(team, home, claude or Path("/bin/claude"))
     code = worker.prepare(team, claude or Path("/bin/claude"), home=home,
-                          look=look, notifier=told, now=lambda: 1000.0)
+                          look=look, notifier=told, now=lambda: now)
     return code, look, told
 
 
@@ -170,7 +192,8 @@ def test_every_drive_tool_is_reviewed_again_for_a_worker() -> None:
         kept = name in worker.WORKER_TOOLS
         denied = tool_check.denies(name, worker.LOOK_DENY)
         assert kept != denied, name
-    for name in ("Agent", "MarkChapter", "EnterPlanMode", "FetchInboxMessage",
+    for name in ("Agent", "MarkChapter", "SubagentHandback", "EnterPlanMode",
+                 "FetchInboxMessage",
                  "SendToProject", "SendToProjectContext", "AskUserQuestion",
                  "ExitPlanMode", "mcp__claude-artifacts__publish_files",
                  "mcp__claude-code-remote__send_message",
@@ -202,6 +225,8 @@ def test_the_teams_memory_folder_is_copied_when_it_is_plainly_inside(
     assert worker.auto_memory(team) is None  # no file
     inside = str(team / ".claude" / "agent-memory" / "Anzai")
     _local(team, inside)
+    assert worker.auto_memory(team) == inside  # not made yet
+    Path(inside).mkdir(parents=True)
     assert worker.auto_memory(team) == inside
     assert json.loads(worker.worker_settings(team))["autoMemoryDirectory"] == inside
     _local(team, inside + "/")
@@ -222,6 +247,38 @@ def test_a_memory_folder_outside_the_team_is_left_out(
     assert worker.auto_memory(team) is None
     assert "autoMemoryDirectory" not in json.loads(worker.worker_settings(team))
     assert "not a plain path inside the team" in caplog.text
+
+
+def test_a_memory_folder_reached_through_a_link_is_left_out(
+    team: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Attack 1, L8: the path is walked without following a link, so a
+    link to the worker folder (or anywhere) is not taken."""
+    (team / ".worker" / ".claude" / "agents").mkdir(parents=True)
+    (team / "mem").symlink_to(team / ".worker" / ".claude" / "agents")
+    _local(team, str(team / "mem"))
+    assert worker.auto_memory(team) is None
+    assert "without a link" in caplog.text
+    (team / "notes").mkdir()
+    (team / "notes" / "deep").symlink_to(team / ".worker")
+    _local(team, str(team / "notes" / "deep" / "x"))
+    assert worker.auto_memory(team) is None
+    _local(team, str(team / "notes" / "later" / "x"))  # not made yet: fine
+    assert worker.auto_memory(team) == str(team / "notes" / "later" / "x")
+
+
+def test_a_settings_folder_that_cannot_be_listed_leaves_memory_out(
+    team: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Attack 1, L1: ``chmod 100`` on the team's ``.claude`` raised from
+    auto_memory, past every catch."""
+    _local(team, str(team / ".claude" / "agent-memory"))
+    (team / ".claude").chmod(0o100)
+    try:
+        assert worker.auto_memory(team) is None
+    finally:
+        (team / ".claude").chmod(0o700)
+    assert "settings.local.json is not read: Permission denied" in caplog.text
 
 
 def test_a_memory_setting_that_cannot_be_read_is_left_out(
@@ -356,6 +413,21 @@ def test_the_bootstrap_carries_the_lessons_in_place_of_their_line(
     assert "secret" not in text  # another @ line is never followed
 
 
+def test_each_import_is_inlined_once_and_the_text_is_bounded(
+    team: Path,
+) -> None:
+    """Attack 1, M1: every line of a drive-written AGENTS.md pasted the
+    lessons again (a 100 MiB CLAUDE.md from 400 lines, MemoryError at the
+    cap)."""
+    (team / "AGENTS.md").write_text("@knowledge/team-lessons.md\n" * 5000)
+    (team / "knowledge" / "team-lessons.md").write_text(
+        f"- {LESSON}\n" + "x" * (worker.SOURCE_MAX - 200) + "\n")
+    text = worker.bootstrap(team)
+    assert text.count(LESSON) == 1
+    assert "@knowledge/team-lessons.md" not in text.partition("\n")[2]
+    assert len(text.encode()) <= worker.SOURCE_MAX * (1 + len(worker.IMPORTS)) + 1024
+
+
 def _broken(team: Path, tmp_path: Path, kind: str, name: str) -> None:
     path = team / name
     if kind != "folder-link":
@@ -488,18 +560,32 @@ def test_tools_turned_off_are_in_the_file_the_server_starts_on(
 
 @pytest.mark.parametrize("key", sorted(tool_check.KEYS))
 def test_a_look_with_any_problem_keeps_the_server_down_and_tells_once(
-    team: Path, home: Path, key: str,
+    team: Path, home: Path, key: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    problem = guard_check.Problem(key, f"a {key} find", "the fix")
+    """In the worker's words (attack 1, L7): the look's own speak of
+    drives, which this check does not hold; those go to the log."""
+    assert set(worker.LOOK_WORDS) == tool_check.KEYS
+    problem = guard_check.Problem(key, f"a drive would be {key}", "drives stay off")
     told = Told()
     for _ in range(3):
         code, look, _ = _prepare(team, home, Look([problem]), told)
         assert code == 1 and len(look.calls) == 1
-    assert len(told.texts) == 1
-    assert told.texts[0].startswith("Shohoku: no worker can open, because "
-                                    "the worker server stays down: ")
-    assert f"a {key} find" in told.texts[0]
+    (text,) = told.texts
+    assert text.startswith("Shohoku: no worker can open, because the worker "
+                           "server stays down: the tools a worker would be "
+                           "offered are not as reviewed: ")
+    assert worker.LOOK_WORDS[key] in text and "journalctl --user -u " in text
+    assert "drive would" not in text and "drives stay off" not in text
+    assert f"a drive would be {key}" in caplog.text
     assert not worker.settings_path(team, home).exists()
+
+
+def test_a_look_problem_of_a_kind_it_does_not_know_is_said_plainly(
+    team: Path, home: Path,
+) -> None:
+    told = Told()
+    _prepare(team, home, Look([guard_check.Problem("tools-new", "x", "f")]), told)
+    assert "the tool look found a problem" in told.texts[0]
 
 
 def test_a_claude_that_cannot_start_keeps_it_down_and_tells_once(
@@ -521,14 +607,50 @@ def test_each_new_trouble_is_told_and_a_good_start_forgets_the_last(
     told = Told()
     first = guard_check.Problem("tools-probe", "one", "fix")
     second = guard_check.Problem("tools-missing", "two", "fix")
+    one, two = (worker.LOOK_WORDS[p.key] for p in (first, second))
     _prepare(team, home, Look([first]), told)
     _prepare(team, home, Look([second]), told)
     _prepare(team, home, Look([second]), told)
-    assert [("one" in t, "two" in t) for t in told.texts] == [
+    _prepare(team, home, Look([first]), told)  # alternating: each told once
+    assert [(one in t, two in t) for t in told.texts] == [
         (True, False), (False, True)]
     assert _prepare(team, home, Look(), told)[0] == 0
     _prepare(team, home, Look([second]), told)
     assert len(told.texts) == 3
+
+
+def test_a_trouble_that_lasts_is_told_again_a_day_later(
+    team: Path, home: Path,
+) -> None:
+    """Attack 1, L5: as a drive's, not once for good; a record dated
+    ahead, or written ahead by a drive's shell, silences a day at most."""
+    told = Told()
+    problem = [guard_check.Problem("tools-probe", "x", "f")]
+    day = worker.TOLD_AGAIN_S
+    for at in (1000.0, 1000.0 + day - 1, 1000.0 + day, 1000.0 + day + 5):
+        _prepare(team, home, Look(problem), told, now=at)
+    assert len(told.texts) == 2
+    state = worker.state_dir(team, home)
+    key = guard_check.key(problem)
+    (state / "told.json").write_text(json.dumps({"told": {key: 9e12}}))
+    _prepare(team, home, Look(problem), told, now=5e6)
+    assert len(told.texts) == 3  # dated ahead: not believed
+    (state / "told.json").write_text(json.dumps({"told": {key: 5e6 - 10}}))
+    _prepare(team, home, Look(problem), told, now=5e6)
+    _prepare(team, home, Look(problem), told, now=5e6 + day)
+    assert len(told.texts) == 4  # written ahead: a day of silence at most
+
+
+def test_the_told_record_keeps_the_last_few_troubles(
+    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(worker, "TOLD_KEYS_MAX", 2)
+    told = Told()
+    for at, key in enumerate(("tools-probe", "tools-missing", "tools-denied")):
+        _prepare(team, home, Look([guard_check.Problem(key, "x", "f")]), told,
+                 now=1000.0 + at)
+    record = json.loads((worker.state_dir(team, home) / "told.json").read_text())
+    assert sorted(record["told"]) == ["guard:tools-denied", "guard:tools-missing"]
 
 
 def test_a_note_slack_did_not_take_is_tried_again(
@@ -551,16 +673,25 @@ def test_a_note_slack_did_not_take_is_tried_again(
     assert len(told.texts) == 1
 
 
-def test_no_note_goes_when_it_cannot_be_recorded(
-    team: Path, home: Path, caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize("how", ["link-above", "record-folder"])
+def test_a_note_that_cannot_be_recorded_goes_anyway(
+    team: Path, home: Path, caplog: pytest.LogCaptureFixture, how: str,
 ) -> None:
-    (home / ".local").mkdir()
-    (home / ".local" / "state").symlink_to(home)
+    """Attack 1, L5: a drive's shell can make the record unwritable; that
+    must not silence the alarm (team lessons: send it anyway)."""
+    if how == "link-above":
+        (home / ".local").mkdir()
+        (home / ".local" / "state").symlink_to(home)
+    else:
+        (worker.state_dir(team, home) / "told.json").mkdir(parents=True)
     told = Told()
-    code, _, _ = _prepare(team, home, Look(
-        [guard_check.Problem("tools-probe", "one", "fix")]), told)
-    assert code == 1 and told.texts == []
-    assert "not told, since it could not be recorded" in caplog.text
+    for _ in range(2):
+        code, _, _ = _prepare(team, home, Look(
+            [guard_check.Problem("tools-probe", "one", "fix")]), told)
+        assert code == 1
+    assert len(told.texts) == 2
+    assert "you may hear this at every try" in told.texts[0]
+    assert "could not be recorded" in caplog.text
 
 
 def test_a_told_record_that_cannot_be_read_counts_as_none(
@@ -571,9 +702,12 @@ def test_a_told_record_that_cannot_be_read_counts_as_none(
     (state / "told.json").write_text("[1]")
     told = Told()
     _prepare(team, home, Look([guard_check.Problem("tools-probe", "x", "f")]), told)
-    (state / "told.json").write_text('{"key": 7}')
-    _prepare(team, home, Look([guard_check.Problem("tools-missing", "x", "f")]), told)
-    assert len(told.texts) == 2
+    (state / "told.json").write_text('{"told": 7}')
+    _prepare(team, home, Look([guard_check.Problem("tools-probe", "x", "f")]), told)
+    (state / "told.json").write_text(
+        '{"told": {"guard:tools-probe": true, "other": "x"}}')
+    _prepare(team, home, Look([guard_check.Problem("tools-probe", "x", "f")]), told)
+    assert len(told.texts) == 3
 
 
 def test_the_slack_credentials_are_the_teams(
@@ -648,6 +782,126 @@ def test_empty_folders_are_no_plant(team: Path, home: Path) -> None:
     (team / ".worker" / "a" / "b").mkdir(parents=True)
     (team / ".worker" / ".claude" / "skills").mkdir()
     assert _prepare(team, home)[0] == 0
+
+
+def test_folders_too_deep_are_a_find_of_their_own(
+    team: Path, home: Path,
+) -> None:
+    """Attack 1, L1: 996 nested empty folders gave a RecursionError, no
+    word to anyone."""
+    _nest(team / ".worker", 998)
+    told = Told()
+    for _ in range(2):
+        code, look, _ = _in_time(lambda: _prepare(team, home, told=told))
+        assert code == 1 and look.calls == []
+    (text,) = told.texts
+    assert f"folders more than {worker.DEPTH_MAX} deep" in text
+    shutil.rmtree(team / ".worker" / "a")
+    _nest(team / ".worker", worker.DEPTH_MAX)
+    assert _prepare(team, home)[0] == 0
+
+
+def _nest(folder: Path, depth: int) -> None:
+    """*depth* empty folders, one in the other, in *folder*."""
+    folder.mkdir(exist_ok=True)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    for _ in range(depth):
+        os.mkdir("a", dir_fd=fd)
+        sub = os.open("a", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        fd = sub
+    os.close(fd)
+
+
+def test_a_crash_of_prepare_keeps_it_down_and_is_told(
+    team: Path, home: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    told = Told()
+    for _ in range(2):
+        code, _, _ = _prepare(team, home, Look(raises=MemoryError()), told)
+        assert code == 1
+    (text,) = told.texts
+    assert "its start check itself failed (MemoryError" in text
+    assert "prepare failed: MemoryError" in caplog.text
+    assert not worker.settings_path(team, home).exists()
+
+
+class Planting(Look):
+    """A look during which something is put in the worker folder."""
+
+    def __init__(self, team: Path, name: str):
+        super().__init__()
+        self.path = team / ".worker" / name
+
+    def __call__(self, argv, env, **kwargs):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text("{}")
+        return super().__call__(argv, env, **kwargs)
+
+
+def test_what_is_planted_during_the_look_keeps_it_down(
+    team: Path, home: Path,
+) -> None:
+    """Attack 1, L3: the look takes minutes; the folder is looked through
+    again before the settings are written."""
+    code, look, told = _prepare(team, home, Planting(
+        team, ".claude/settings.local.json"))
+    assert code == 1 and len(look.calls) == 1
+    assert "holds 1 thing the worker did not put there" in told.texts[0]
+    assert not worker.settings_path(team, home).exists()
+
+
+def test_an_empty_folder_where_the_notebook_link_goes_is_replaced(
+    team: Path, home: Path,
+) -> None:
+    """Attack 1, L3: Claude Code makes that folder when a helper starts
+    without the link; the link was then never made."""
+    (team / ".worker" / ".claude" / "agent-memory").mkdir(parents=True)
+    assert _prepare(team, home)[0] == 0
+    assert os.readlink(team / ".worker" / ".claude" / "agent-memory") == str(
+        team / ".claude" / "agent-memory")
+    assert _prepare(team, home)[0] == 0  # its own link stays
+
+
+def test_a_notebook_folder_filled_after_the_look_through_is_refused(
+    team: Path, tmp_path: Path,
+) -> None:
+    notebook = team / ".worker" / ".claude" / "agent-memory"
+    notebook.mkdir(parents=True)
+    (notebook / "MEMORY.md").write_text("planted\n")
+    fd = os.open(team / ".worker", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(worker._Refused, match="not the link"):
+            worker._write_folder(team, fd)
+    finally:
+        os.close(fd)
+    assert (notebook / "MEMORY.md").read_text() == "planted\n"
+
+
+def test_a_temp_file_prepare_left_is_deleted_not_counted(
+    team: Path, home: Path,
+) -> None:
+    """Attack 1, N1: a start killed while writing left one, and the next
+    start called it planted."""
+    folder = team / ".worker"
+    assert _prepare(team, home)[0] == 0
+    left = [folder / ".CLAUDE.md.0123456789abcdef.tmp",
+            folder / ".claude" / "agents" / ".worker-task.md.fedcba9876543210.tmp"]
+    for path in left:
+        path.write_text("half\n")
+    assert _prepare(team, home)[0] == 0
+    assert not any(p.exists() for p in left)
+    for name in (".notes.txt.0123456789abcdef.tmp", ".CLAUDE.md.0123.tmp",
+                 ".CLAUDE.md.0123456789ABCDEF.tmp", "CLAUDE.md.0123456789abcdef.tmp",
+                 ".claude/.web-reader.md.0123456789abcdef.tmp"):
+        (folder / name).write_text("x")
+        code, _, _ = _prepare(team, home)
+        assert code == 1, name
+        (folder / name).unlink()
+    (folder / ".CLAUDE.md.0123456789abcdef.tmp").mkdir()
+    (folder / ".CLAUDE.md.0123456789abcdef.tmp" / "x").write_text("x")
+    assert _prepare(team, home)[0] == 1
+    assert (folder / ".CLAUDE.md.0123456789abcdef.tmp" / "x").exists()
 
 
 def test_too_many_entries_are_a_find_of_their_own(
@@ -747,8 +1001,12 @@ def test_a_worker_folder_that_cannot_be_opened_keeps_it_down(
 def test_a_folder_that_cannot_be_listed_keeps_it_down(
     team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    real = os.scandir
+
     def failing(fd):
-        raise PermissionError(13, "denied")
+        if isinstance(fd, int):
+            raise PermissionError(13, "denied")
+        return real(fd)
     monkeypatch.setattr(worker.os, "scandir", failing)
     code, _, told = _prepare(team, home)
     assert code == 1 and "cannot be looked through" in told.texts[0]
@@ -851,6 +1109,7 @@ def test_the_real_look_turns_a_new_tool_off_in_the_file(
 ) -> None:
     _offer(monkeypatch, "Teleport")
     told = Told()
+    _unit(team, home, shim)
     code = worker.prepare(team, shim, home=home, notifier=told)
     assert code == 0 and told.texts == []
     file = json.loads(worker.settings_path(team, home).read_text())
@@ -871,18 +1130,20 @@ def test_a_tool_only_a_worker_denies_keeps_it_down_and_a_drive_is_unchanged(
     _SHIM_MONITOR = ["Monitor", "MarkChapter"]
     real_judge = tool_check.judge
 
-    def judge(init, started, off=(), *rules):
+    def judge(init, started, off=(), **rules):
         init = dict(init, tools=[*BASE, *_SHIM_MONITOR])
-        return real_judge(init, started, off, *rules)
+        return real_judge(init, started, off, **rules)
     monkeypatch.setattr(tool_check, "judge", judge)
     told = Told()
+    _unit(team, home, shim)
     code = worker.prepare(team, shim, home=home, notifier=told)
     assert code == 1
-    assert "Monitor, which its --settings denies" in told.texts[0]
+    assert worker.LOOK_WORDS["tools-denied"] in told.texts[0]
     found, new = tool_check.judge({"tools": []}, True)
     assert found == [] and new == ["MarkChapter"]
     found, new = tool_check.judge({"tools": []}, True, (),
-                                  worker.LOOK_DENY, worker.WORKER_TOOLS)
+                                  deny=worker.LOOK_DENY,
+                                  reviewed=worker.WORKER_TOOLS)
     assert [p.key for p in found] == ["tools-denied"] and new == []
 
 
@@ -915,9 +1176,10 @@ Environment="TIGERHARNESS_JOURNAL_DIR=/t/Shohoku/journal"
 # What turns every hook off, runs something before the guard, or sends the
 # traffic elsewhere: never from the user manager's environment.
 UnsetEnvironment=UNSET
-# Before every start: the folder holds only the worker's files, the guard
-# is in force, the tools are as reviewed; then the settings file is
-# written. Anything wrong keeps the server down and tells the Operator once.
+# Before every start: this unit starts what install wrote, the folder
+# holds only the worker's files, the guard is in force, the tools are as
+# reviewed; then the settings file is written. Anything wrong keeps the
+# server down and tells the Operator, once a day while it lasts.
 ExecStartPre=/b/tigerharness worker prepare --team-dir /t/Shohoku --claude /b/claude
 TimeoutStartSec=5min
 # --no-chrome: no worker gets this computer's Chrome. The settings are the
@@ -942,6 +1204,126 @@ StandardError=journal
 [Install]
 WantedBy=default.target
 """
+
+
+@pytest.mark.parametrize("change, why", [
+    ("edit", "its ExecStart was changed"),
+    ("dropin", "its ExecStart was changed"),
+    ("two", "its ExecStart was changed"),
+    ("missing", "its unit file cannot be read"),
+    ("home", "its ExecStart was changed"),
+    ("many", "more than 64 drop-in entries"),
+    ("unlistable", "its drop-in folder cannot be listed"),
+    ("odd-claude", "its claude cannot be written into a unit"),
+])
+def test_a_unit_that_no_longer_starts_what_install_wrote_stays_down(
+    team: Path, home: Path, tmp_path: Path, change: str, why: str,
+) -> None:
+    """Attack 1, L9 and N2: a drive's wrapper checks its own command; the
+    server's start checks its unit's, and the settings path it names."""
+    unit = _unit(team, home)
+    dropins = unit.with_name(unit.name + ".d")
+    claude = Path("/bin/claude")
+    text = unit.read_text()
+    if change == "edit":
+        unit.write_text(text.replace("--settings ", "--append-system-prompt x --settings "))
+    elif change == "dropin":
+        dropins.mkdir()
+        (dropins / "override.conf").write_text(
+            "[Service]\nExecStart=\nExecStart=/bin/claude remote-control\n")
+    elif change == "two":
+        dropins.mkdir()
+        (dropins / "more.conf").write_text("[Service]\nExecStart=/bin/true\n")
+    elif change == "missing":
+        unit.unlink()
+    elif change == "home":
+        moved = tmp_path / "moved-home"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        moved_unit = rc.default_unit_dir(moved) / unit.name
+        moved_unit.parent.mkdir(parents=True)
+        moved_unit.write_text(text)  # the unit as install wrote it, HOME since moved
+        home = moved
+    elif change == "many":
+        dropins.mkdir()
+        for n in range(65):
+            (dropins / f"{n}.txt").write_text("")
+    elif change == "unlistable":
+        dropins.mkdir(mode=0o000)
+    else:
+        claude = Path("/bin/cla\nude")
+    told = Told()
+    try:
+        code = worker.prepare(team, claude, home=home, look=Look(), notifier=told,
+                              now=lambda: 1000.0)
+    finally:
+        if dropins.exists():
+            dropins.chmod(0o700)
+    assert code == 1
+    (said,) = told.texts
+    assert why in said and "systemctl --user cat claude-worker-shohoku" in said
+    assert not worker.settings_path(team, home).exists()
+
+
+def test_a_drop_in_that_leaves_exec_start_alone_is_fine(
+    team: Path, home: Path,
+) -> None:
+    unit = _unit(team, home)
+    dropins = unit.with_name(unit.name + ".d")
+    dropins.mkdir()
+    (dropins / "env.conf").write_text("[Service]\nEnvironment=X=1\n")
+    (dropins / "notes.txt").write_text("ExecStart=/bin/true\n")  # not a .conf
+    start = worker.exec_start(team, Path("/bin/claude"), home)
+    (dropins / "same.conf").write_text(f"[Service]\nExecStart=\nExecStart={start}\n")
+    assert _prepare(team, home)[0] == 0
+
+
+def test_remove_and_dismiss_find_the_unit_when_the_folder_became_a_link(
+    tmp_path: Path, home: Path,
+) -> None:
+    """Attack 1, L4: ``read_working_directory`` resolves the link, and the
+    unit was lost: still enabled, a ghost."""
+    from tigerharness import dismiss
+
+    teams = tmp_path / "teams"
+    team = _team(teams, "Shohoku")
+    unit_dir = rc.default_unit_dir(home)
+    unit_dir.mkdir(parents=True)
+    unit = unit_dir / worker.unit_name(team)
+    unit.write_text(f"[Service]\nWorkingDirectory={team / '.worker'}\n")
+    other = unit_dir / "claude-worker-else.service"
+    other.write_text(f"[Service]\nWorkingDirectory={tmp_path / 'elsewhere'}\n")
+    (tmp_path / "elsewhere").mkdir()
+    (team / ".worker").symlink_to(tmp_path / "elsewhere")
+    assert worker.owned_units(team, unit_dir) == [unit]
+    (team / ".worker").unlink()
+    (team / ".worker").symlink_to(team / ".worker")  # a loop: still ours
+    assert worker.owned_units(team, unit_dir) == [unit]
+    (team / ".worker").unlink()
+    (team / ".worker").symlink_to(tmp_path / "elsewhere")
+    plan = dismiss.build_team_plan(team="Shohoku", teams_root=teams, home=home)
+    assert any(a.target == str(unit) for a in plan.service_actions)
+    assert not any(a.target == str(other) for a in plan.service_actions)
+    result = worker.remove(team, unit_dir=unit_dir, runner=Recorder(), home=home)
+    assert result.changed and not unit.exists() and other.exists()
+
+
+def test_remove_forgets_what_the_operator_was_told(
+    team: Path, home: Path, installable,
+) -> None:
+    """Attack 1, L5: a server installed again that meets the same trouble
+    tells it."""
+    told = Told()
+    problem = [guard_check.Problem("tools-probe", "x", "f")]
+    _prepare(team, home, Look(problem), told)
+    record = worker.state_dir(team, home) / "told.json"
+    assert record.exists()
+    _install(team, installable)
+    units = installable[1]
+    kept = worker.remove(team, unit_dir=units, runner=Recorder({"stop": 1}),
+                         home=home)
+    assert not kept.changed and record.exists()  # still running: still told
+    assert worker.remove(team, unit_dir=units, runner=Recorder(), home=home).changed
+    assert not record.exists()
 
 
 def test_the_units_text_is_pinned() -> None:
