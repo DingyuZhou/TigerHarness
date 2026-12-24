@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import markers
 from .init import discover_teams, list_personas_in_team
 from .journal.scaffold import persona_file
 
@@ -667,7 +668,14 @@ def build_team_plan(
     The retired Slack bridge is detected, never torn down: its lane,
     state, env file and units for this root are named in one reminder
     (:func:`_bridge_leftovers`).
+
+    Refused, before anything is read, in a session that runs by itself (a
+    drive or a worker, :mod:`tigerharness.markers`): dismissing a team is
+    the Operator's, and its units may hold this very process.
     """
+    refused = markers.refused("dismissing a team")
+    if refused:
+        raise ValueError(refused)
     team = team.strip()
     if not _NAME_RE.fullmatch(team):
         raise ValueError(f"invalid team name {team!r}")
@@ -751,15 +759,9 @@ def build_team_plan(
     # The team's drive timer (ADR 0014), owned the same way: the service's
     # WorkingDirectory is this team root, and its timer goes with it.
     # Timer first, so it cannot start a drive while the service is removed.
+    # (A drive inside one of them was refused at the start, by its marker.)
     from . import drive_timer
     drive_units = drive_timer.owned_units(team_dir, unit_dir)
-    inside = drive_timer.unit_inside(
-        drive_timer.owned_services(team_dir, unit_dir))
-    if inside:
-        # A drive session runs inside one of the team's units: stopping it
-        # would kill this very process halfway, as for the Remote Control
-        # unit.
-        raise _runs_inside(inside, team)
     # What the team (or whoever worked in it) made itself.
     from . import units
     systemd = units.Systemd()

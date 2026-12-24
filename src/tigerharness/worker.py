@@ -47,11 +47,13 @@ plus the worker's own additions, all from this one function:
   (its ``.claude/settings.local.json`` does not load in ``.worker``);
 - ``env``: the worker marker and the team's journal.
 
-The team root reaches the hooks of the drive's settings from
-``CLAUDE_PROJECT_DIR``, which in a worker is ``.worker`` (T1): giving
-them ``--team-dir``, and making the markers one check, is the plan's T3,
-which changes the guard's files. Until it is live no worker server is
-installed (T6).
+The team root reaches the guard, the agent check and the stop check as
+``--team-dir <team>`` on their commands (the plan's T3), never from
+``CLAUDE_PROJECT_DIR``, which in a worker is ``.worker`` (T1); and every
+check that asks "does this run by itself?" reads the worker's marker as
+it does a drive's (:mod:`tigerharness.markers`). No worker server is
+installed by itself before the plan's T8 (T6 installs Shohoku's by
+hand).
 
 **The folder** ``.worker`` holds exactly what ``prepare`` writes
 (:data:`WRITTEN`): ``CLAUDE.md``, the team's ``AGENTS.md`` with the team
@@ -100,6 +102,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
 
+from . import markers
 from . import remote_control as rc
 from ._logging import ALSO_PRINTED
 from .guard_check import DRIVE_DENY
@@ -107,8 +110,21 @@ from .guard_check import DRIVE_DENY
 log = logging.getLogger("tigerharness.worker")
 
 UNIT_PREFIX = "claude-worker-"
-#: Set in the unit and in the settings' ``env``: every worker session has it.
-INSIDE_ENV = "TIGERHARNESS_WORKER_UNIT"
+#: Set in the unit and in the settings' ``env``: every worker session has it
+#: (:mod:`tigerharness.markers`, which reads it with the drive's).
+INSIDE_ENV = markers.WORKER_ENV
+#: Claude Code's switch that runs every helper in the background and stops
+#: offering ``run_in_background``, a value the model passes then counting as
+#: unset (2.1.346's own text): it would undo the agent check's rule that a
+#: worker's helpers run in the foreground. The server starts without it
+#: (:func:`unset_names`), and the settings set it to ``""``, off, over
+#: anything a session set for later units.
+FORKED_HELPERS_ENV = "CLAUDE_CODE_FORK_SUBAGENT"
+#: Claude Code's switch for agent teams (2.1.346 holds it: a team's
+#: teammates run on their own, beside the session, and would outlive its
+#: task as a background helper would; Akagi's review of T3, L2). Unset and
+#: turned off as :data:`FORKED_HELPERS_ENV` is.
+AGENT_TEAMS_ENV = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 #: Journal commands in a worker find the team's journal through it
 #: (:mod:`tigerharness.journal.paths`), from ``.worker``.
 JOURNAL_ENV = "TIGERHARNESS_JOURNAL_DIR"
@@ -274,8 +290,8 @@ def _python_command(module_file: str, *args: str) -> str:
         sys.executable, "-I", str(here), *args))
 
 
-def stop_check_command() -> str:
-    return _python_command("stop_check.py")
+def stop_check_command(team_dir: Path) -> str:
+    return _python_command("stop_check.py", "--team-dir", str(team_dir))
 
 
 def hook_text_command(event: str, team_dir: Path) -> str:
@@ -337,7 +353,7 @@ def worker_settings(team_dir: Path) -> str:
     from .guard_check import drive_settings
 
     team_dir = Path(team_dir)
-    settings = json.loads(drive_settings())
+    settings = json.loads(drive_settings(team_dir))
     settings["permissions"]["deny"].extend(WORKER_DENY)
     settings["enableAllProjectMcpServers"] = False
     settings["allowedMcpServers"] = []
@@ -346,12 +362,13 @@ def worker_settings(team_dir: Path) -> str:
     if memory:
         settings["autoMemoryDirectory"] = memory
     settings["env"].update({INSIDE_ENV: unit_name(team_dir),
-                            JOURNAL_ENV: str(team_dir / "journal")})
+                            JOURNAL_ENV: str(team_dir / "journal"),
+                            FORKED_HELPERS_ENV: "", AGENT_TEAMS_ENV: ""})
     hooks = settings["hooks"]
     hooks["PreToolUse"].append({"matcher": "mcp__.*", "hooks": [
         {"type": "command", "command": MCP_REFUSAL}]})
     hooks["PostToolUse"].append({"matcher": "*", "hooks": [
-        {"type": "command", "command": stop_check_command()}]})
+        {"type": "command", "command": stop_check_command(team_dir)}]})
     hooks.setdefault("SessionStart", []).append({"hooks": [
         {"type": "command",
          "command": hook_text_command("session-start", team_dir)}]})
@@ -1092,14 +1109,17 @@ LIMITS = (*rc.LIMITS, ("OOMScoreAdjust", "500"))
 
 def unset_names() -> list[str]:
     """What the unit takes out of the user manager's environment: what turns
-    every hook off, runs something before the guard, or sends the traffic
-    elsewhere. A drive's ``claude`` starts without them (``drive-timer
-    run``); the server's starts straight from systemd, whose environment
-    any session can change (``systemctl --user set-environment``)."""
+    every hook off, runs something before the guard, sends the traffic
+    elsewhere, or starts helpers that run on their own
+    (:data:`FORKED_HELPERS_ENV`, :data:`AGENT_TEAMS_ENV`). A drive's
+    ``claude`` starts without the first three (``drive-timer run``); the
+    server's starts straight from systemd, whose environment any session
+    can change (``systemctl --user set-environment``)."""
     from . import guard_check
 
     return sorted(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
-                  | guard_check.ROUTE_ENV)
+                  | guard_check.ROUTE_ENV
+                  | {FORKED_HELPERS_ENV, AGENT_TEAMS_ENV})
 
 
 #: The server's own flags (``claude remote-control``), each looked for in
@@ -1523,11 +1543,15 @@ def remove(team_dir: Path, *, unit_dir: Path | None = None,
     folder. Refuses from inside one: stopping it would end this command
     halfway. A unit that fails to stop keeps its file. The folder and the
     settings stay: ``install`` uses them again; the record of what the
-    Operator was told goes, so a server installed again tells anew."""
+    Operator was told goes, so a server installed again tells anew. Refused
+    in a session that runs by itself (:mod:`tigerharness.markers`)."""
     team_dir = team_dir.resolve()
     runner = runner or rc._systemctl
     unit_dir = unit_dir or rc.default_unit_dir(home)
     result = Result(ok=True)
+    refused = markers.refused("removing the worker server")
+    if refused:
+        return result.fail(refused)
     units = owned_units(team_dir, unit_dir)
     if not units:
         result.messages.append(f"no worker server serves {worker_dir(team_dir)}")

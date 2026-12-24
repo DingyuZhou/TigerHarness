@@ -1176,16 +1176,19 @@ class TestADrive:
     """What a drive hears from the journal's own commands, and what its
     release does."""
 
-    @pytest.fixture
-    def drive(self, paths, monkeypatch):
-        """This session is a drive, in a pause."""
-        monkeypatch.setenv(dt.INSIDE_ENV, UNIT)
+    @pytest.fixture(params=[dt.INSIDE_ENV, "TIGERHARNESS_WORKER_UNIT"],
+                    ids=["drive", "worker"])
+    def drive(self, paths, monkeypatch, request):
+        """This session is a drive, in a pause; or a worker (Akagi's
+        review of T3, L1: the pause and its give-back read both)."""
+        monkeypatch.setenv(request.param, UNIT)
         _seed(paths, "t1")
 
         def pause(for_s: float = 60) -> None:
             ug._save_pause(paths, ug.Pause(
                 paused=True, why="the plan is used up",
                 until=time.time() + for_s))
+        pause.marker = request.param
         return pause
 
     def _run(self, paths: JournalPaths, *argv: str) -> None:
@@ -1213,7 +1216,7 @@ class TestADrive:
         self, paths, drive, monkeypatch, capsys,
     ) -> None:
         drive()
-        monkeypatch.delenv(dt.INSIDE_ENV)
+        monkeypatch.delenv(drive.marker)
         self._run(paths, "claim", "t1")
         self._run(paths, "release", "t1")
         assert "STOP" not in capsys.readouterr().out

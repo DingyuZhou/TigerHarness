@@ -63,9 +63,9 @@ BY_PERSON = frozenset({"journal important", "journal new --important"})
 _READ_MAX = 4096
 
 #: What a drive is told when it tries to set or clear a mark.
-IN_DRIVE = ("a drive does not mark tasks important or clear the mark: which "
-            "task goes first is the Operator's call, made in a session they "
-            "opened. Nothing was changed.")
+IN_DRIVE = ("a drive or a worker does not mark tasks important or clear the "
+            "mark: which task goes first is the Operator's call, made in a "
+            "session they opened. Nothing was changed.")
 
 
 def marked(folder: Path) -> bool:

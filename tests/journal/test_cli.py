@@ -1445,14 +1445,17 @@ class TestCmdClaimRelease:
             assert "it gets one more" in capsys.readouterr().out
         assert main([*run, "claim", "t1"]) == 0
 
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_DRIVE_UNIT",
+                                        "TIGERHARNESS_WORKER_UNIT"])
     @pytest.mark.parametrize("state, held", [
         (State.BLOCKED, False), (State.IN_PROGRESS, False),
         (State.IN_PROGRESS, True)])
     def test_a_drive_never_refills_a_task(
         self, journal_dir, capsys, sandbox_proc, monkeypatch, state, held,
+        marker,
     ):
-        """Or the cap would stop nothing."""
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", "claude-drive-t@x.service")
+        """Or the cap would stop nothing; nor does a worker."""
+        monkeypatch.setenv(marker, "claude-x.service")
         paths = JournalPaths(root=journal_dir)
         crashed = (dict(owner=sandbox_proc.owner(99), session_ref="tok")
                    if held else {})

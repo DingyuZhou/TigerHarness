@@ -442,8 +442,10 @@ regular file and never opens it, so a FIFO or a link planted there cannot
 hang the check.
 
 **Who marks.** Which task goes first is the Operator's call, so `journal
-important` and `journal new --important` refuse inside a drive (by
-`TIGERHARNESS_DRIVE_UNIT`, as `journal parallel` does): a drive misled by
+important` and `journal new --important` refuse inside a drive or a
+worker (by `TIGERHARNESS_DRIVE_UNIT` or `TIGERHARNESS_WORKER_UNIT`, as
+`journal parallel` does; a worker's `--important-if` copies no mark yet):
+a drive misled by
 what it read, or keen on its own follow-ups, would put its own work first,
 and the mark would soon mean nothing. A seat belt, not a wall: a mark a
 drive wrote by hand still shows in `journal list`, since the list, the
@@ -812,8 +814,9 @@ on spending the plan could write 100 in either, and its drives would never
 pause. What stands in the way now is thin:
 
 - `journal usage` and `drive-timer usage` refuse to set a line when run as
-  typed in a drive (they look for the drive unit's
-  `TIGERHARNESS_DRIVE_UNIT`), and so do `journal parallel N` and
+  typed in a drive or a worker (they look for the drive unit's
+  `TIGERHARNESS_DRIVE_UNIT` and the worker server's
+  `TIGERHARNESS_WORKER_UNIT`), and so do `journal parallel N` and
   `drive-timer limit N`, which set how many drives run. That is a seat
   belt for a drive that runs the documented command by mistake, not a
   lock: a drive that means to get around it empties the variable first,
@@ -978,7 +981,7 @@ below is the task id:
 | `--permission-mode bypassPermissions` | Nobody is there to approve a tool call. The hard-limits guard (a `PreToolUse` hook), which `drive-timer run` adds to the command, still runs ([the guard check](#the-guard-check)). |
 | `--output-format json`, `--name drive-<team>-%i` | The session's result lands in the drive's log; the session is easy to find. |
 | No `--max-budget-usd` unless given | Drives run uncapped by design; give a cap at install if you want one. |
-| `Environment=TIGERHARNESS_DRIVE_UNIT=%n` | The drive's session and every command it runs know which unit they live inside. `remove` and `dismiss` refuse in any of the team's units, since stopping them would end the command halfway; run them from a terminal. |
+| `Environment=TIGERHARNESS_DRIVE_UNIT=%n` | The drive's session and every command it runs know which unit they live inside. `remove` (of the drive timer, the worker server or the Remote Control server) and `dismiss` refuse in any drive, and in any worker (`TIGERHARNESS_WORKER_UNIT`): removing the team's units is for you, from a terminal. A drive's settings set `TIGERHARNESS_WORKER_UNIT` empty, so nothing turns a drive into a worker. |
 
 Both carry `Environment="PATH=..."`, as for [Remote
 Control](remote-control.md): the install-time PATH minus `/nix/store` and
@@ -1080,14 +1083,17 @@ the team folder, its worktree and every folder above them,
 the check before every drive starts, which then starts no drive and
 tells you, as for a guard that is not in force; and by the check on
 every agent call, which refuses the call. Either refuses while a
-definition's front matter names an isolation other than a worktree or
-holds a backslash (a YAML escape can spell the key), or while a file
+definition's front matter names an isolation other than a worktree,
+holds a backslash (a YAML escape can spell the key) or a `*` (a YAML
+alias can repeat a key another line spelled), or while a file
 there is not a regular file, is too big, or cannot be read; the refusal
 names the folder, never the file's name or text, which a drive may have
 written. It reads words, not YAML, so an innocent line stops drives too:
-a description that says "in isolation", or a `\n` written out in one.
+a description that says "in isolation", a `\n` written out in one, or
+a `*` anywhere in the front matter (`*.py`, a `* item` list).
 Reword the line, and mind that every team's drives read
-`~/.claude/agents`. A plugin's agents are not read.
+`~/.claude/agents`; `init` says so in a note when an agent file it
+writes from the roster would be refused. A plugin's agents are not read.
 Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
 deny, the drive and a helper it started each listed the open sessions;
 with it, neither was offered any of these tools, and the connectors' tools
@@ -1447,8 +1453,9 @@ check could not be done rather than that the session would bill the API.
 Only names are ever printed, never values. Run `tigerharness journal due`
 in the team root to see what it found.
 
-`journal claim` makes the same check, but only inside the drive unit (when
-`TIGERHARNESS_DRIVE_UNIT` is set). If it finds anything it refuses with
+`journal claim` makes the same check, but only inside the drive unit or a
+worker server (when `TIGERHARNESS_DRIVE_UNIT` or `TIGERHARNESS_WORKER_UNIT`
+is set). If it finds anything it refuses with
 exit 2 and leaves the task as it was. The second check is needed because
 `due` runs as systemd's `ExecCondition`: it sees only the unit's
 environment and the settings files listed above. Claude Code exports the

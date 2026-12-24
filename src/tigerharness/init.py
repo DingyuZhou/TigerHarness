@@ -2117,8 +2117,10 @@ def add_persona(
     *,
     description: str = "",
     traits: str = "",
+    notes: list[str] | None = None,
 ) -> list[Path]:
-    """Add a persona to a team. Returns paths created or updated.
+    """Add a persona to a team. Returns paths created or updated; a note
+    on the agent file written (:func:`agent_check_note`) goes to *notes*.
 
     The persona is its agent file, ``.claude/agents/<persona>.md``
     (ADR 0014), written once from :data:`_AGENT_BODY_TEMPLATE` and never
@@ -2159,10 +2161,14 @@ def add_persona(
         body += _TRAITS_BLOCK_TEMPLATE.format(
             persona=persona, traits=traits.strip(),
         )
-    _write_new_file(agent_path, render_agent_file(
+    text = render_agent_file(
         persona, desc, body,
         is_default=team_default_persona(team_dir) == persona,
-    ))
+    )
+    _write_new_file(agent_path, text)
+    note = agent_check_note(persona, text)
+    if note and notes is not None:
+        notes.append(note)
     created: list[Path] = [agent_path]
 
     if yaml_changed:
@@ -2246,6 +2252,30 @@ def render_agent_file(
     head = _AGENT_FRONTMATTER.format(
         name=json.dumps(persona, ensure_ascii=False), description=description)
     return head + body if body.endswith("\n") else head + body + "\n"
+
+
+def agent_check_note(name: str, text: str) -> str | None:
+    """A note when the agent check would refuse *text*, the agent file
+    init wrote for *name*, or None (Sakuragi, T3 attack 5). Its
+    description may hold what the check takes for a way to spell a key: a
+    ``*``, a ``"`` (JSON writes it ``\\"``) or the word ``isolation``,
+    and in workers the word ``background`` (a persona or team of that
+    name too). The file is written all the same: only drives and workers
+    run the check, and a team may have neither."""
+    from . import agent_check
+    from .guard_check import LOCAL_ISOLATION
+
+    why = agent_check.definition_trouble(text, LOCAL_ISOLATION)
+    who = "drives and workers start"
+    if why is None:
+        why = agent_check.definition_trouble(text, LOCAL_ISOLATION, True)
+        who = "workers start"
+    if why is None:
+        return None
+    return (f"note: .claude/agents/{name}.md {why}; until that changes, "
+            f"{who} no agent (the agent check). Change those words there "
+            f"and in configs/personas.yaml: its description, or the "
+            f"persona's or the team's name it quotes.")
 
 
 def _write_new_file(path: Path, text: str) -> None:
@@ -2623,10 +2653,11 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
         description = entry.get("description")
         if not isinstance(description, str):
             description = f"{name} on team {team_dir.name}"
+        text = render_agent_file(name, description, body,
+                                 is_default=name == default,
+                                 aliases=entry.get("aliases"))
         try:
-            _write_new_file(agent, render_agent_file(
-                name, description, body, is_default=name == default,
-                aliases=entry.get("aliases")))
+            _write_new_file(agent, text)
         except FileExistsError:
             continue  # written meanwhile: never replace it
         except OSError as exc:
@@ -2635,6 +2666,9 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
             continue
         log.info("wrote %s from %s", agent, prompt)
         result.created.append(agent)
+        refused = agent_check_note(name, text)
+        if refused:
+            result.notes.append(refused)
         if dropped:
             trimmed.append(f"{name}.md {dropped}")
         if whole:
@@ -2869,12 +2903,16 @@ def init(
         if _write_if_missing(env_path, _ENV_TEMPLATE, ENV_FILE_MODE):
             created.append(env_path)
 
+    notes: list[str] = []
     for p in add_persona(
         final_team_dir, persona,
         traits=traits or "",
+        notes=notes,
     ):
         if p not in created:
             created.append(p)
+    for note in notes:
+        print(note, file=sys.stderr)
     vendor_note = _vendor_note(final_team_dir, persona)
     if vendor_note:
         print(vendor_note, file=sys.stderr)

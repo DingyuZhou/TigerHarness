@@ -129,7 +129,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Mapping
 
-from . import _version
+from . import _version, markers
 from ._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .journal.models import Status
@@ -142,8 +142,9 @@ log = logging.getLogger("tigerharness.drive_timer")
 
 UNIT_PREFIX = "claude-drive-"
 #: Set in each drive unit (to the instance's own name, ``%n``), so it
-#: reaches the drive's session and every command that session runs.
-INSIDE_ENV = "TIGERHARNESS_DRIVE_UNIT"
+#: reaches the drive's session and every command that session runs
+#: (:mod:`tigerharness.markers`, which reads it with the worker's).
+INSIDE_ENV = markers.DRIVE_ENV
 #: Set by systemd for ``ExecStopPost=`` (systemd.exec(5)).
 RESULT_ENV = "SERVICE_RESULT"
 EXIT_CODE_ENV = "EXIT_CODE"
@@ -809,21 +810,6 @@ def stop_target(unit: Path) -> str:
     return unit.name.replace("@.", "@*.")
 
 
-def unit_inside(services: list[Path]) -> str | None:
-    """The unit this process runs inside (:data:`INSIDE_ENV`) when it is
-    one of *services* or a drive of one, else None. ``remove`` and
-    ``dismiss`` refuse there: stopping the unit would end them halfway."""
-    inside = os.environ.get(INSIDE_ENV)
-    if not inside:
-        return None
-    for service in services:
-        stem = service.name.removesuffix(".service")
-        if inside == service.name or (inside.startswith(stem + "@")
-                                      and inside.endswith(".service")):
-            return inside
-    return None
-
-
 def current_settings(
     team_dir: Path, unit_dir: Path | None = None, *, allow_unknown: bool = False,
 ) -> DriveSettings:
@@ -1272,21 +1258,19 @@ def remove(
     start a drive halfway through; then every running drive of the team
     (:func:`stop_target`). A stopped drive's task stays resumable. A unit
     that fails to stop keeps every file, so a later ``remove`` can still
-    find it.
+    find it. Refused in a session that runs by itself (a drive, whose own
+    unit it would stop halfway, or a worker: :mod:`tigerharness.markers`).
     """
     team_dir = team_dir.resolve()
     runner = runner or rc._systemctl
     result = Result(ok=True)
+    refused = markers.refused("removing the drive timer")
+    if refused:
+        return result.fail(refused)
     services = owned_services(team_dir, unit_dir or rc.default_unit_dir())
     if not services:
         result.messages.append(f"no drive timer serves {team_dir}")
         return result
-    inside = unit_inside(services)
-    if inside:
-        return result.fail(
-            f"this session runs under {inside}; stopping it would end this "
-            f"command halfway. Run remove from a terminal."
-        )
     for service in services:
         units = _triggers_then(service)
         template = template_path(service)

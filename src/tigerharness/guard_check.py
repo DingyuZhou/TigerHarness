@@ -116,7 +116,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import billing, shipped
+from . import billing, markers, shipped
 from .init import (
     BOARD_WATCH_HOOK,
     GUARDED_TOOLS,
@@ -288,6 +288,12 @@ EMPTIED_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", *SHELL_ENV, "LD_PRELOAD",
 ROUTE_ENV = frozenset({"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy",
                        "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
                        "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED"})
+#: The markers a drive's settings blank (``""``, which every reader takes
+#: for unset: :mod:`tigerharness.markers`): the worker's, so that nothing
+#: turns a drive into a worker (a variable set for every later unit with
+#: ``systemctl --user set-environment``, say). A worker's settings set it
+#: again (:func:`tigerharness.worker.worker_settings`).
+BLANKED_MARKERS = frozenset({markers.WORKER_ENV})
 #: Tools a drive is never offered (``permissions.deny`` in its
 #: ``--settings``): the account's other sessions, on this computer and on
 #: others (``ListAgents`` lists them, the Operator's own among them, and
@@ -452,7 +458,7 @@ def entry_problem(team_dir: Path) -> Problem | None:
     return _entry_problem(settings)
 
 
-def drive_settings() -> str:
+def drive_settings(team_dir: Path | None = None) -> str:
     """The ``--settings`` JSON every drive gets (:func:`guarded_argv`):
     the installed package's ``hard_limits.py`` as a ``PreToolUse`` hook on
     every guarded tool, Monitor (whose command it reads as Bash's) and
@@ -486,11 +492,18 @@ def drive_settings() -> str:
     helper the web rule as it starts; Claude
     Code's own web helper is denied (:data:`WEB_DENY`). These are
     seatbelts, not a wall: a drive's shell can still start a ``claude`` of
-    its own, without them, or fetch a page itself."""
+    its own, without them, or fetch a page itself.
+
+    The ``env`` blanks the worker's marker too (:data:`BLANKED_MARKERS`).
+    With *team_dir* (a worker's settings, which build on these), the guard
+    and the agent check get ``--team-dir <team_dir>``: there
+    ``CLAUDE_PROJECT_DIR`` is the worker's own folder, not the team root.
+    A drive's have none: its ``CLAUDE_PROJECT_DIR`` is the team root."""
     from . import hard_limits, web_check
 
     command = " ".join(shlex.quote(part) for part in (
-        sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
+        sys.executable, "-I", str(Path(hard_limits.__file__).resolve()),
+        *team_flag(team_dir)))
     after = {"matcher": "|".join(web_check.WEB_TOOLS),
              "hooks": [{"type": "command",
                         "command": web_check_command("--after")}]}
@@ -499,14 +512,16 @@ def drive_settings() -> str:
         "permissions": {"deny": [*DRIVE_DENY, *WEB_DENY]},
         "disableClaudeAiConnectors": True,
         "crossSessionInbound": "refuse",
-        "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
+        "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV
+                                            | BLANKED_MARKERS)},
         "hooks": {"PreToolUse": [
             {"matcher": "|".join(GUARDED_TOOLS + MORE_SHELL_TOOLS
                                  + READ_TOOLS),
              "hooks": [{"type": "command", "command": command}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",
-                        "command": agent_check_command(LOCAL_ISOLATION)}]},
+                        "command": agent_check_command(
+                            LOCAL_ISOLATION, team_dir)}]},
             {"matcher": "*",
              "hooks": [{"type": "command",
                         "command": web_check_command()}]}],
@@ -517,16 +532,24 @@ def drive_settings() -> str:
                  "command": web_check_command("--start")}]}]}})
 
 
-def agent_check_command(allowed: tuple[str, ...]) -> str:
+def team_flag(team_dir: Path | None) -> list[str]:
+    """``--team-dir <team_dir>`` for a hook command, or nothing: how a
+    worker's hooks learn the team root (never from a variable)."""
+    return [] if team_dir is None else ["--team-dir", str(team_dir)]
+
+
+def agent_check_command(allowed: tuple[str, ...],
+                        team_dir: Path | None = None) -> str:
     """The hook command that runs :mod:`tigerharness.agent_check` with
-    *allowed* (:data:`LOCAL_ISOLATION`), quoted for the shell Claude Code
-    runs it in. Like the guard, the file of this very code, so an old
-    version the watchdog unpacked checks with its own."""
+    *allowed* (:data:`LOCAL_ISOLATION`), and ``--team-dir`` with
+    *team_dir*, quoted for the shell Claude Code runs it in. Like the
+    guard, the file of this very code, so an old version the watchdog
+    unpacked checks with its own."""
     from . import agent_check
 
     return " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(agent_check.__file__).resolve()),
-        *allowed))
+        *team_flag(team_dir), *allowed))
 
 
 def web_check_command(*mode: str) -> str:
@@ -916,7 +939,7 @@ def _agent_problem(team_dir: Path) -> Problem | None:
         return None
     return Problem("agent-definition", agent_check.said(found),
                    f"see who put it there, then fix or remove it: look for "
-                   f"'isolation' and backslashes in the front matter of the "
+                   f"{agent_check.LOOK_FOR} in the front matter of the "
                    f".md files under {str(found[0])!r}")
 
 

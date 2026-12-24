@@ -324,16 +324,20 @@ class TestDismiss:
         home, unit_dir, root = self._units(tmp_path)
         (unit_dir / "claude-drive-shohoku.service").write_text(
             f"[Service]\nWorkingDirectory={root / 'shohoku'}\n")
-        for inside in ("claude-drive-shohoku.service",
-                       "claude-drive-shohoku@20261209-x-1a2b3c4d.service"):
-            monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", inside)
+        # Since T3 a drive, or a worker, dismisses no team at all: not its
+        # own, whose unit would stop it halfway, nor another.
+        for marker, unit in (
+                ("TIGERHARNESS_DRIVE_UNIT", "claude-drive-shohoku.service"),
+                ("TIGERHARNESS_DRIVE_UNIT",
+                 "claude-drive-shohoku@20261209-x-1a2b3c4d.service"),
+                ("TIGERHARNESS_DRIVE_UNIT", "claude-drive-sai.service"),
+                ("TIGERHARNESS_WORKER_UNIT", "claude-worker-sai.service")):
+            monkeypatch.setenv(marker, unit)
             with pytest.raises(ValueError, match="from a terminal"):
                 build_team_plan(team="shohoku", teams_root=root, home=home)
-        for outside in ("claude-drive-sai.service",
-                        "claude-drive-sai@20261209-x-1a2b3c4d.service",
-                        "claude-drive-shohoku-b@t.service",
-                        "claude-drive-shohoku@t.timer"):
-            monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", outside)
+            monkeypatch.delenv(marker)
+        for blank in ("TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_WORKER_UNIT"):
+            monkeypatch.setenv(blank, "")  # a drive's settings blank one
             assert build_team_plan(team="shohoku", teams_root=root, home=home)
 
     def test_the_template_goes_last_and_stops_its_drives(self, tmp_path: Path) -> None:

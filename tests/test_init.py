@@ -4619,3 +4619,64 @@ class TestEnvFileMode:
         assert got.status == "left"
         assert got.line.startswith("note: configs/.env cannot be checked "
                                    "(NotADirectoryError: ")
+
+
+# ------------------------------------------- what the agent check refuses
+
+
+class TestAgentCheckNote:
+    """An agent file init writes may hold what the agent check refuses:
+    it is written all the same, and a note says so (Sakuragi, T3 attack
+    5). Only drives and workers run the check."""
+
+    @pytest.mark.parametrize("description, why, who", [
+        ("Reviews *.py files", "has a '*' (a YAML alias)", "drives and workers"),
+        ('Says "done" when done', "has a backslash", "drives and workers"),
+        ("Works in isolation", "names an isolation", "drives and workers"),
+        ("Runs reviews in the background", "holds the word 'background'",
+         "workers"),
+    ])
+    def test_recruiting_one_says_so(self, tmp_path: Path, description: str,
+                                    why: str, who: str) -> None:
+        team = tmp_path / "t"
+        add_persona(team, "lead")
+        notes: list[str] = []
+        add_persona(team, "scout", description=description, notes=notes)
+        assert (team / ".claude" / "agents" / "scout.md").exists()
+        assert len(notes) == 1
+        assert notes[0].startswith(f"note: .claude/agents/scout.md {why}")
+        assert notes[0].endswith(
+            f"; until that changes, {who} start no agent (the agent "
+            f"check). Change those words there and in configs/personas.yaml"
+            f": its description, or the persona's or the team's name it "
+            f"quotes.")
+
+    def test_a_plain_one_says_nothing(self, tmp_path: Path) -> None:
+        notes: list[str] = []
+        add_persona(tmp_path / "t", "scout", description="Reviews code",
+                    notes=notes)
+        add_persona(tmp_path / "t", "lead", description="Reviews *.py")
+        assert notes == []
+
+    def test_init_prints_it(self, tmp_path: Path, capsys) -> None:
+        """A persona's name is in its description: one named Isolation."""
+        init(persona="Isolation", team="tigers", include_slack=False,
+             search_root=tmp_path)
+        assert ("note: .claude/agents/Isolation.md names an isolation other "
+                "than a worktree; until that changes, drives and workers "
+                "start no agent") in capsys.readouterr().err
+
+    def test_the_old_teams_refresh_says_so(self, tmp_path: Path) -> None:
+        from tigerharness.init import write_missing_agent_files
+        team = _roster_team(tmp_path, "personas:\n  - name: Akagi\n"
+                                      "    description: Reviews *.py\n")
+        _prompt(team, "Akagi", "You are Akagi.\n")
+        result = write_missing_agent_files(team)
+        assert result.created == [team / ".claude" / "agents" / "Akagi.md"]
+        assert result.notes == [
+            "note: .claude/agents/Akagi.md has a '*' (a YAML alias) in its "
+            "front matter; until that changes, drives and workers start no "
+            "agent (the agent check). Change those words there and in "
+            "configs/personas.yaml: its description, or the persona's or "
+            "the team's name it quotes."]
+
