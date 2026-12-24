@@ -521,7 +521,9 @@ def test_prepare_writes_the_folder_and_the_settings_the_look_passed(
     assert "name: worker-task" in task and "`run_in_background: false`" in task
     assert "background:" not in task.split("---")[1]
     (call,) = look.calls
-    assert call["argv"] == worker.look_argv(Path("/bin/claude"),
+    # The look runs the binary the link leads to: /usr/bin/claude where
+    # /bin is a link to usr/bin (GitHub's Ubuntu), /bin/claude here.
+    assert call["argv"] == worker.look_argv(Path(os.path.realpath("/bin/claude")),
                                             worker.worker_settings(team))
     assert call["argv"][1:4] == ["--settings", worker.worker_settings(team),
                                  "--strict-mcp-config"]
@@ -849,14 +851,16 @@ def test_folders_too_deep_are_a_find_of_their_own(
 ) -> None:
     """Attack 1, L1: 996 nested empty folders gave a RecursionError, no
     word to anyone."""
-    _nest(team / ".worker", 998)
-    told = Told()
-    for _ in range(2):
-        code, look, _ = _in_time(lambda: _prepare(team, home, told=told))
-        assert code == 1 and look.calls == []
-    (text,) = told.texts
-    assert f"folders more than {worker.DEPTH_MAX} deep" in text
-    shutil.rmtree(team / ".worker" / "a")
+    try:
+        _nest(team / ".worker", 998)
+        told = Told()
+        for _ in range(2):
+            code, look, _ = _in_time(lambda: _prepare(team, home, told=told))
+            assert code == 1 and look.calls == []
+        (text,) = told.texts
+        assert f"folders more than {worker.DEPTH_MAX} deep" in text
+    finally:  # a failed run leaves no 998 levels for pytest's cleanup
+        _unnest(team / ".worker")
     _nest(team / ".worker", worker.DEPTH_MAX)
     assert _prepare(team, home)[0] == 0
 
@@ -871,6 +875,26 @@ def _nest(folder: Path, depth: int) -> None:
         os.close(fd)
         fd = sub
     os.close(fd)
+
+
+def _unnest(folder: Path) -> None:
+    """Take what ``_nest`` made out of *folder* again, a level at a time
+    through one folder handle: lift ``a/a`` up, remove the emptied ``a``,
+    give the lifted one its name. ``shutil.rmtree`` calls itself once a
+    level on 3.11, so 998 levels raised RecursionError there (and would in
+    pytest's cleanup of a run that left them)."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        while True:
+            try:
+                os.rename("a/a", "lifted", src_dir_fd=fd, dst_dir_fd=fd)
+            except FileNotFoundError:
+                os.rmdir("a", dir_fd=fd)
+                return
+            os.rmdir("a", dir_fd=fd)
+            os.rename("lifted", "a", src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        os.close(fd)
 
 
 def test_a_crash_of_prepare_keeps_it_down_and_is_told(
@@ -1675,8 +1699,9 @@ def test_serve_becomes_the_server_in_the_folder_it_entered(
     with pytest.raises(Became):
         worker.serve(team, Path("/bin/claude"), home)
     assert seen["cwd"] == str(team / ".worker")
-    assert seen["argv"] == worker.server_argv(team, Path("/bin/claude"), home)
-    assert seen["argv"][:2] == ["/bin/claude", "remote-control"]
+    binary = os.path.realpath("/bin/claude")  # /usr/bin/claude on Ubuntu
+    assert seen["argv"] == worker.server_argv(team, Path(binary), home)
+    assert seen["argv"][:2] == [binary, "remote-control"]
     assert "--no-chrome" in seen["argv"] and "bypassPermissions" in seen["argv"]
     assert seen["argv"][seen["argv"].index("--settings") + 1] == str(
         worker.settings_path(team, home))
