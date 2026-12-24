@@ -244,6 +244,23 @@ since a check that reads no YAML cannot tell the key from the word. No
 session edits
 `~/.config/tigerharness/workers/`.
 
+A worker chat waits with `tigerharness worker wait`, run in the background
+by the bundled `worker` skill: a script that looks at the journal every
+minute and spends no tokens, ending when a task is due for a worker or
+after 90 minutes (the chat then writes one line, "Waiting for work.", and
+starts it again). Each task goes to a fresh helper, so it starts with a
+fresh context. The wait finds its chat from its own processes, never from a
+variable, and refuses to run anywhere else. The first wait of a chat names
+every tool the chat can use; when one is not on the reviewed list, is one
+a worker is denied, or comes from an MCP server, that chat is refused for
+good (it writes "Stopped: a tool nobody reviewed was offered." and takes no
+task): a new chat would run the same Claude Code with the same settings, so
+reopening one does not help until the tool list is reviewed. That refusal
+is kept in the account's own state folder (found from the account, not
+from `$HOME`); while the folder cannot be read, no wait hands out a task.
+A task whose refused `worker take` says to skip it is left out of the
+chat's later waits (`--skip`), so it costs no turn a minute.
+
 ## Limits worth knowing
 
 These come from Claude Code and cannot be changed:

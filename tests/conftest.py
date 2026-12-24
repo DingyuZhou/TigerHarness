@@ -562,6 +562,22 @@ def sandbox_drive_slots(
 
 
 @pytest.fixture(autouse=True)
+def sandbox_worker_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: the records of refused worker sessions
+    (``worker_session``) live under a per-test home: it takes the home
+    from the passwd entry, never ``$HOME``, so nothing else would keep a
+    test off the real ``~/.local/state/tigerharness/workers``. Returns
+    that home."""
+    from tigerharness import worker_session
+
+    home = tmp_path_factory.mktemp("worker-home")
+    monkeypatch.setattr(worker_session, "passwd_home", lambda: home)
+    return home
+
+
+@pytest.fixture(autouse=True)
 def sandbox_claude_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> "Path":

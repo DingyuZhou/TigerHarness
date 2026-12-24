@@ -456,13 +456,34 @@ def command_errors(command: str, monkeypatch) -> list[str]:
     return errors
 
 
+#: Commands a skill teaches that the very next task of a plan builds, so
+#: that the skill lands whole: (skill, command). The worker's ``take`` and
+#: ``done`` come with the workers plan's T4b, which deletes these rows;
+#: :func:`test_what_comes_next_is_still_to_come` fails once a command exists,
+#: and nothing installs a worker before then (``worker install`` says "not
+#: in use yet").
+_BUILT_NEXT = frozenset({
+    ("worker", "tigerharness worker take <id>"),
+    ("worker", "tigerharness worker done <id>"),
+})
+
+
 @pytest.mark.parametrize("name", ("OPERATING.md",) + _ALL_SKILLS)
 def test_every_taught_command_exists(name, monkeypatch):
     text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
     commands = taught_commands(text)
     assert commands, "the extractor found no commands; it is broken"
-    bad = {c: e for c in commands if (e := command_errors(c, monkeypatch))}
+    bad = {c: e for c in commands if (e := command_errors(c, monkeypatch))
+           and (name, c) not in _BUILT_NEXT}
     assert bad == {}
+
+
+@pytest.mark.parametrize("name, command", sorted(_BUILT_NEXT))
+def test_what_comes_next_is_still_to_come(name, command, monkeypatch):
+    """Each row of :data:`_BUILT_NEXT` is still taught, and still names a
+    command that does not exist: once it does, delete the row."""
+    assert command in taught_commands(_skill(name))
+    assert command_errors(command, monkeypatch)
 
 
 def test_extractor_reads_every_form():
@@ -527,7 +548,7 @@ def test_guard_accepts_real_commands(command, monkeypatch):
 #: parser; their sub-parsers are walked from there.
 _ENTRY_POINTS = (
     ["init"], ["dismiss"], ["journal"], ["drive-timer"], ["remote-control"],
-    ["ask", "codex"], ["memory"], ["notify", "text"],
+    ["ask", "codex"], ["memory"], ["notify", "text"], ["worker"],
 )
 
 

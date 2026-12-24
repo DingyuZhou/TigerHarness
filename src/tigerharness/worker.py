@@ -22,7 +22,9 @@ from the files ``prepare`` writes into ``.worker``.
 - ``prepare`` is the unit's ``ExecStartPre``: before every start of the
   server (:func:`prepare`);
 - ``serve`` is its ``ExecStart``: it enters the worker folder and becomes
-  the server (:func:`serve`).
+  the server (:func:`serve`);
+- ``wait`` is run by a worker session, in the background, to wait for a
+  due task (:mod:`tigerharness.worker_wait`).
 
 **The settings** (:func:`worker_settings`): exactly a drive's
 (:func:`tigerharness.guard_check.drive_settings`: the hard-limits guard,
@@ -538,7 +540,7 @@ def _open_dir(parent: int, name: str, *, make: bool = False) -> int:
     """The folder *name* in *parent*, opened without following a link;
     made (mode 700) when missing and *make*. Raises :class:`_Refused` for a
     link or anything else that is not a folder, FileNotFoundError for a
-    missing one."""
+    missing one. A folder it makes is 700 whatever the umask."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
         return os.open(name, flags, dir_fd=parent)
@@ -549,9 +551,17 @@ def _open_dir(parent: int, name: str, *, make: bool = False) -> int:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise _Refused(f"{name} is a link or not a folder") from None
         raise
-    with contextlib.suppress(FileExistsError):
+    try:
         os.mkdir(name, 0o700, dir_fd=parent)
-    return _open_dir(parent, name)
+    except FileExistsError:
+        return _open_dir(parent, name)
+    fd = _open_dir(parent, name)
+    try:
+        os.fchmod(fd, 0o700)  # the umask may have taken a bit the owner needs
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 @contextlib.contextmanager
@@ -1603,8 +1613,23 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--claude", default=None, type=Path,
                            help="the claude binary (default: "
                                 "~/.local/bin/claude, else PATH)")
+    p = sub.add_parser(
+        "wait", help="a worker session waits for a due task, as a background "
+                     "command (exit 2: news; 3: refused for good)")
+    p.add_argument("--team-dir", default=".", type=Path,
+                   help="the team root (default: current directory)")
+    p.add_argument("--tools", default=None, metavar="NAMES",
+                   help="every tool this session can call or load, deferred "
+                        "ones too, separated by commas (the first wait of a "
+                        "session must give it)")
+    p.add_argument("--skip", action="append", default=[], metavar="TASK",
+                   help="leave this task out (again for each)")
     args = parser.parse_args(argv)
     team_dir = args.team_dir.resolve()
+    if args.cmd == "wait":
+        from . import worker_wait
+
+        return worker_wait.main(team_dir, args.tools, skip=args.skip)
     if args.cmd in ("show", "prepare", "serve"):
         claude_bin = args.claude or rc.find_claude()
         if claude_bin is None:
