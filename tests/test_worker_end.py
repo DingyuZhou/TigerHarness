@@ -214,16 +214,39 @@ class TestLeftoversAtDone:
         world.done()
         assert world.signals.killed() == {6001}
 
+    @pytest.mark.parametrize("why", ["its entry cannot be read",
+                                     "this pid namespace cannot be read"])
     def test_an_owner_whose_liveness_cannot_be_checked_keeps_what_started_after_it(
-            self, world):
-        other_ns = _owner.Owner(pid=4242, starttime=300,
-                                boot_id=world.proc.boot_id, pidns="pid:[1]",
-                                uid=os.getuid())
-        task(world.team, TASK2, state=State.IN_PROGRESS, owner=other_ns)
+            self, world, why):
+        world.other_session(4242, starttime=300)
+        held(world, TASK2, 4242, 300)
+        if why == "its entry cannot be read":
+            (world.proc.root / "4242" / "stat").chmod(0)
+        else:
+            (world.proc.root / "self" / "ns" / "pid").unlink()
         world.add(6001, ppid=MANAGER, starttime=800)
         world.add(6002, ppid=MANAGER, starttime=200)
-        world.done()
+        try:
+            world.done()
+        finally:
+            (world.proc.root / "4242" / "stat").chmod(0o600)
         assert world.signals.killed() == {6002}
+
+    @pytest.mark.parametrize("whose", ["another pid namespace",
+                                       "another user"])
+    def test_a_claim_of_another_pid_namespace_or_user_keeps_nothing(
+            self, world, whose):
+        """``unshare -rpf --mount-proc sh -c 'tigerharness journal claim
+        <id>'`` from a worker: its owner can never be checked from here
+        (Sakuragi, T4c attack 2)."""
+        ns = _owner.Owner(pid=1, starttime=0, boot_id=world.proc.boot_id,
+                          pidns=("pid:[4026532962]" if whose ==
+                                 "another pid namespace" else world.proc.pidns),
+                          uid=os.getuid() + (whose == "another user"))
+        task(world.team, TASK2, state=State.IN_PROGRESS, owner=ns)
+        world.add(6001, ppid=MANAGER, starttime=400)
+        world.done()
+        assert world.signals.killed() == {6001}
 
     def test_past_the_most_handles_one_is_killed_at_once(self, world,
                                                          monkeypatch):
@@ -638,7 +661,7 @@ class TestCheck:
         body = json.loads(path.read_text())
         assert body == {"boot_id": holding.proc.boot_id, "seen": [{
             "session": f"{holding.proc.boot_id}.4242.300", "task": TASK2,
-            "since": 1000.0}]}
+            "claims": 1, "since": 1000.0}]}
 
     @pytest.mark.parametrize("plant", [
         "another boot", "ahead", "not json", "a link", "a fifo"])
@@ -648,7 +671,7 @@ class TestCheck:
         state.mkdir(parents=True)
         path = state / we.HELD
         seen = [{"session": f"{holding.proc.boot_id}.4242.300",
-                 "task": TASK2, "since": 0.0}]
+                 "task": TASK2, "claims": 1, "since": 0.0}]
         if plant == "another boot":
             path.write_text(json.dumps({"boot_id": "x", "seen": seen}))
         elif plant == "ahead":
@@ -701,10 +724,11 @@ class TestCheck:
 
     def test_a_holder_that_is_no_session_is_never_counted_or_tried(
             self, holding, sandbox_worker_home, caplog):
-        other_ns = _owner.Owner(pid=4500, starttime=320,
-                                boot_id=holding.proc.boot_id, pidns="pid:[1]",
-                                uid=os.getuid())
-        task(holding.team, TASK, state=State.IN_PROGRESS, owner=other_ns)
+        # Its liveness cannot be told: its entry cannot be read.
+        unknown = holding.add(4500, ppid=4242, starttime=320)
+        (holding.proc.root / "4500" / "stat").chmod(0)
+        task(holding.team, TASK, state=State.IN_PROGRESS, owner=unknown)
+        assert _owner.is_alive(unknown) is _owner.Liveness.UNKNOWN
         holding.check(0.0)
         record = json.loads((worker.state_dir(holding.team, sandbox_worker_home)
                              / we.HELD).read_text())
@@ -1014,7 +1038,8 @@ class TestEdges:
                 {"session": "s", "task": TASK2, "since": float("nan")},
                 {"session": "s", "task": TASK2, "since": 5.0}]}))
         with worker._state(world.team, sandbox_worker_home, make=False) as fd:
-            assert we._read_held(fd, world.proc.boot_id) == {("s", TASK2): 5.0}
+            assert we._read_held(fd, world.proc.boot_id) == {
+                ("s", TASK2, None): 5.0}
 
     def test_a_journal_the_check_cannot_read_ends_nothing_and_says_so(
             self, world, monkeypatch):
@@ -1053,12 +1078,23 @@ ODD = "20261224-010205-c-task-2a1b2c3d"  # a task id's shape
 
 
 def took(world: World, pid: int, starttime: int, tid: str,
-         boottime: float) -> None:
+         boottime: float, claims: int = 1) -> None:
     """Session *pid*'s take record: it took *tid* at *boottime* (seconds
-    of ``CLOCK_BOOTTIME``)."""
+    of ``CLOCK_BOOTTIME``), in its claim number *claims* (a task the
+    suite's ``task`` helper marks held has 1)."""
     assert wt._record_take(world.team, ws.Session(pid, starttime,
                                                   world.proc.boot_id),
-                           tid, False, 1.0, boottime)
+                           tid, False, 1.0, boottime, claims)
+
+
+def claimed_again(team: Path, tid: str, owner) -> None:
+    """*tid* released and claimed again by *owner*: its claim count goes
+    up by one."""
+    path = team / "journal" / "active" / tid / "status.json"
+    s = status(team, tid)
+    s.sessions += 1
+    s.owner = owner
+    path.write_text(s.to_json())
 
 
 def a_call(world: World, sid: int = BASH) -> None:
@@ -1167,7 +1203,8 @@ class TestTheFloor:
         monkeypatch.setattr(wt, "_hands_out_nothing", lambda *a: False)
         assert world.done()[0] == wt.OK
         record = wt._take_record(world.team, me, TASK)
-        assert (record["sent_back"], record["boottime"]) == (True, 42.5)
+        assert (record["sent_back"], record["boottime"], record["claims"]) == (
+            True, 42.5, 1)
 
     def test_a_send_back_of_a_take_with_no_boot_time_keeps_none(self, world):
         me = ws.Session(world.session, START, world.proc.boot_id)
@@ -1274,7 +1311,7 @@ class TestTheCount:
         (state / we.HELD).write_text(json.dumps({
             "boot_id": holding.proc.boot_id, "seen": [
                 {}, [1], {"session": f"{holding.proc.boot_id}.4242.300",
-                          "task": TASK2, "since": 0.0}]}))
+                          "task": TASK2, "claims": 1, "since": 0.0}]}))
         holding.check(we.HARD_STOP_S)
         assert holding.signals.killed() == {4242, 4300}
 
@@ -1413,8 +1450,8 @@ class TestSkippedEntries:
 
     def test_the_look_stops_at_its_bound(self, world, monkeypatch, tmp_path):
         self.plant(world.team, "a fifo", tmp_path)
-        monkeypatch.setattr(we, "SCAN_MAX", 0)
-        assert we._skipped(ww.JournalPaths(world.team / "journal")) == []
+        monkeypatch.setattr(we, "SCAN_MAX", 0)  # the rest count as unread
+        assert we._skipped(ww.JournalPaths(world.team / "journal")) == [""]
 
 
 class TestSignalsHeldBack:
@@ -1435,12 +1472,20 @@ class TestSignalsHeldBack:
                 raise RuntimeError
         assert blocked() == before
 
-    @pytest.mark.parametrize("sig", sorted(we.DEFERRED))
+    def test_the_signals_held_back_are_these(self):
+        assert we.DEFERRED == {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+
+    @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP,
+                                     signal.SIGINT])
     def test_one_sent_between_the_stop_and_the_kill_comes_after_the_kill(
             self, tmp_path, sig):
         marker = tmp_path / "killed"
         code = SIGNALLED_IN_BETWEEN.format(sig=int(sig))
-        done = subprocess.run([sys.executable, "-I", "-c", code, str(marker)],
+        # The child imports the package this test runs on (a mutant's copy
+        # too), not whatever its own path finds.
+        package = Path(we.__file__).resolve().parents[1]
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(marker),
+                               str(package)],
                               capture_output=True, text=True, timeout=60)
         assert marker.read_text() == "killed", done.stderr
         assert done.returncode == -sig  # and it still ends this process
@@ -1449,7 +1494,9 @@ class TestSignalsHeldBack:
 SIGNALLED_IN_BETWEEN = """\
 import os, signal, sys
 from pathlib import Path
+sys.path.insert(0, sys.argv[2])
 from tigerharness import worker_end as we
+assert Path(we.__file__).resolve().is_relative_to(sys.argv[2])
 marker = Path(sys.argv[1])
 class Signals:
     def open(self, pid):
@@ -1486,6 +1533,126 @@ class TestAListingThatFails:
         assert we.end(world.team, world.proc.owner(4242, 300),
                       runner=world.runner, signaller=world.signals) == ""
         assert world.signals.killed() == {4242, 4300}
+
+
+class TestAttack2:
+    """Round 2's lows (Sakuragi, T4c attack 2)."""
+
+    @pytest.fixture
+    def holding(self, world):
+        (world.proc.root / str(os.getpid()) / "cgroup").write_text(
+            "0::/user.slice/session-2.scope\n")
+        world.other_session(4242, starttime=300)
+        world.add(4300, ppid=4242, starttime=310, comm="bash")
+        held(world, TASK2, 4242, 300)
+        return world
+
+    def test_a_take_record_of_an_earlier_claim_ends_no_fresh_hold(
+            self, holding):
+        took(holding, 4242, 300, TASK2, 1.0, claims=1)
+        claimed_again(holding.team, TASK2, holding.proc.owner(4242, 300))
+        holding.check(1.0 + we.HARD_STOP_S)  # the first look at claim 2
+        assert holding.signals.signalled() == set()
+        holding.check(2.0 + 2 * we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_nor_does_it_move_the_floor(self, world):
+        world.other_session(4242, starttime=300)
+        held(world, TASK2, 4242, 300)
+        took(world, 4242, 300, TASK2, 9.0, claims=1)
+        claimed_again(world.team, TASK2, world.proc.owner(4242, 300))
+        world.add(6001, ppid=MANAGER, starttime=8 * TICK)
+        world.done()
+        assert world.signals.signalled() == set()
+
+    def test_a_claim_by_hand_then_a_take_counts_from_the_first_sighting(
+            self, holding):
+        holding.check(0.0)  # held by a claim by hand: no take record
+        took(holding, 4242, 300, TASK2, 4 * HOUR)  # `worker take` at 4 h
+        holding.check(we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_a_new_claim_between_two_looks_starts_another_count(self,
+                                                                holding):
+        holding.check(0.0)
+        claimed_again(holding.team, TASK2, holding.proc.owner(4242, 300))
+        holding.check(1000.0)
+        holding.check(we.HARD_STOP_S)
+        assert holding.signals.signalled() == set()
+        holding.check(1000.0 + we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_a_take_of_a_task_held_already_by_hand_records_no_time(
+            self, world):
+        """When it was claimed is not known: the floor counts from the
+        session's start, so another worker's ``done`` keeps that claim's
+        work (Sakuragi, T4c attack 2, L4)."""
+        task(world.team, TASK, state=State.IN_PROGRESS,  # a claim by hand
+             owner=world.proc.owner(world.session, START, session_id=SID))
+        assert world.take(clock=lambda: 9.0)[0] == wt.OK
+        record = wt._take_record(world.team, world.me(), TASK)
+        assert "boottime" not in record and record["claims"] == 1
+        world.other_session(4242, starttime=300)  # its `done`, with ours
+        held(world, TASK2, 4242, 300)  # taken, for the other one
+        world.add(6001, ppid=MANAGER, starttime=8 * TICK)  # our claim's work
+        assert we.leftovers(world.team, ws.Session(4242, 300,
+                                                   world.proc.boot_id),
+                            runner=world.runner, signaller=world.signals,
+                            me=4242).detached == 0
+
+    def test_take_records_the_claim_it_took(self, world):
+        task(world.team, TASK)
+        assert world.take()[0] == wt.OK
+        record = wt._take_record(world.team, world.me(), TASK)
+        assert record["claims"] == status(world.team, TASK).sessions == 1
+        assert wt._claims({"claims": True}) is None
+        assert wt._claims_of(wt.JournalPaths(world.team / "journal"),
+                             "20261224-010205-none-2a1b2c3d") is None
+        (world.team / "journal" / "active" / TASK / "status.json"
+         ).write_text("{")
+        assert wt._claims_of(wt.JournalPaths(world.team / "journal"),
+                             TASK) is None
+
+    def test_a_lock_held_past_the_grace_no_longer_holds_the_hard_stop_off(
+            self, holding, monkeypatch, caplog):
+        from tigerharness.journal.lock import task_lock
+        from tigerharness.journal.paths import JournalPaths
+        monkeypatch.setattr(we, "CHECK_LOCK_WAIT_S", 0.05)
+        took(holding, 4242, 300, TASK2, 1.0)
+        with task_lock(JournalPaths(holding.team / "journal"), TASK2):
+            holding.check(1.0 + we.HARD_STOP_S + we.HARD_STOP_GRACE_S - 1)
+            assert holding.signals.signalled() == set()
+            holding.check(1.0 + we.HARD_STOP_S + we.HARD_STOP_GRACE_S)
+        assert holding.signals.killed() == {4242, 4300}
+        assert "ended without it" in caplog.text
+
+    def test_a_claim_changed_meanwhile_is_read_again_without_the_lock_too(
+            self, holding, monkeypatch, caplog):
+        from tigerharness.journal.lock import task_lock
+        from tigerharness.journal.paths import JournalPaths
+        caplog.set_level(logging.INFO, logger="tigerharness.worker_end")
+        monkeypatch.setattr(we, "CHECK_LOCK_WAIT_S", 0.05)
+        took(holding, 4242, 300, TASK2, 1.0)
+        real = we._hard_stops
+
+        def then(*args, **kwargs):
+            due = real(*args, **kwargs)
+            task(holding.team, TASK2, state=State.IN_PROGRESS)  # released
+            return due
+        monkeypatch.setattr(we, "_hard_stops", then)
+        with task_lock(JournalPaths(holding.team / "journal"), TASK2):
+            holding.check(1.0 + we.HARD_STOP_S + we.HARD_STOP_GRACE_S)
+        assert holding.signals.signalled() == set()
+        assert "not held as it was" in caplog.text
+
+    def test_a_process_of_the_takes_own_tick_is_kept(self, world):
+        world.other_session(4242, starttime=300)
+        held(world, TASK2, 4242, 300)
+        took(world, 4242, 300, TASK2, 9 + 0.5 / TICK)  # inside tick 900
+        world.add(6001, ppid=MANAGER, starttime=9 * TICK)
+        world.add(6002, ppid=MANAGER, starttime=9 * TICK - 1)
+        world.done()
+        assert world.signals.killed() == {6002}
 
 
 # ---------------------------------------------------------------- real ones

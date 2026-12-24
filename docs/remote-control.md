@@ -289,33 +289,35 @@ than four hours ago; the waiting chat hears, then and at a stop or the
 usage pause, to hand the task back with `worker done`.
 
 All of a team's workers share one unit, so nothing ends the whole unit as
-a drive's end does: each stop ends one chat's processes. `worker take`
-and `worker done` first end what a task left behind: every command still
+a drive's end does: each stop ends one chat's processes. `worker take` and
+`worker done` first end what a task left behind: every command still
 running below their own chat (but their own command line: the shells it
 runs in, and the rest of its pipe), and of the processes that detached
 themselves from it (`setsid`, a double fork), those that started before
 every task other workers hold now was taken (when `take` took it, or when
 the chat that holds it started), since none of those tasks could have
-started them; a claim no worker chat holds protects nothing. While a task
-entry cannot be read, they end no detached one. A process is ended only
-while it runs in the worker unit, by a pidfd (a pid reused since it was
-listed is never signalled), stopped before it is killed so it starts
-nothing new. `tigerharness worker end <id>` ends the chat that holds a
-task, as the journal's claim names it (it must be one of the server's
-chats, never the server itself), and everything below it; the task then
-reads as crashed, and the next worker resumes it. It never runs inside a
-worker, and `journal stop --now` and `abort --now` use it for a task a
-worker holds. After each of its runs, the [drive timer](drive-timer.md)'s
-check ends the detached leftovers the same way (all of them when no task
-is held), and ends a chat four and a half hours after it took its task
-(when `take` took it, else when the check first saw it hold it), by the
-computer's boot clock, kept in `~/.local/state/tigerharness/workers/<team>/`
-(no lease or claim a chat writes moves it; a release ends the count, and
-the next take starts another): the hard stop that a drive's four-hour cap
-was. It takes the task's lock and reads the claim again first. While a
-task entry cannot be read it ends no leftover, and tells you so once a
-day. Both run only in the drive timer's check: a team with workers and no
-drive timer has neither.
+started them; a claim no worker chat holds protects nothing (nor one made
+from another pid namespace or user, whose holder cannot be checked from
+here). While a task entry cannot be read, they end no detached one. A
+process is ended only while it runs in the worker unit, by a pidfd (a pid
+reused since it was listed is never signalled), stopped before it is
+killed so it starts nothing new. `tigerharness worker end <id>` ends the
+chat that holds a task, as the journal's claim names it (it must be one of
+the server's chats, never the server itself), and everything below it; the
+task then reads as crashed, and the next worker resumes it. It never runs
+inside a worker, and `journal stop --now` and `abort --now` use it for a
+task a worker holds. After each of its runs, the [drive
+timer](drive-timer.md)'s check ends the detached leftovers the same way
+(all of them when no task is held), and ends a chat four and a half hours
+after it claimed its task (the earlier of when `take` took it and when the
+check first saw that claim), by the computer's boot clock, kept in
+`~/.local/state/tigerharness/workers/<team>/` (no lease or claim a chat
+writes moves it; a new claim, after a release, starts another count): the
+hard stop that a drive's four-hour cap was. It takes the task's lock and
+reads the claim again first; half an hour past due, it no longer waits for
+the lock. While a task entry cannot be read it ends no leftover, and tells
+you so once a day. Both run only in the drive timer's check: a team with
+workers and no drive timer has neither.
 
 ## Limits worth knowing
 
