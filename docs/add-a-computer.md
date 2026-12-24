@@ -410,9 +410,12 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
 5-hour limit, or 60% of the weekly limit, unless you set others.
 
 - **How it knows.** `tigerharness helper start` reads the plan's usage every
-  few minutes, the same way the lead's team reads its own (`tigerharness
+  five minutes, the same way the lead's team reads its own (`tigerharness
   journal usage`), at no cost in tokens. The session cannot read it itself:
-  its sandbox reaches neither Anthropic nor Claude Code's sign-in.
+  its sandbox reaches neither Anthropic nor Claude Code's sign-in. At a line
+  it reads it each minute, so a limit you reset early, before its time,
+  shows within about 3 minutes and the helper goes on by itself: no need to
+  raise a line.
 - **At or past a line**, the helper takes no new order, and looks again once
   that limit resets. An order in hand stops at a safe point: the work finishes
   the git step it is on, pushes only whole commits and stops, never in the
