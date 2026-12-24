@@ -38,11 +38,11 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import json
 import logging
 import os
 import pwd
-import secrets
 import stat
 import time
 from dataclasses import dataclass
@@ -202,7 +202,15 @@ def _read_record(folder: int, name: str) -> bytes | None:
     none; raises :class:`worker._Refused` when what is there is no good
     record (a link, not a regular file, a second name, too big), and
     :class:`Unknown` for an error that says nothing of it (``EMFILE``,
-    ``EIO``)."""
+    ``EIO``, or a folder that opens but cannot be searched: the name is
+    looked up before it is opened, so an ``EACCES`` of the folder is told
+    from one of the file; Sakuragi, attack 2)."""
+    try:
+        os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Unknown(os.strerror(exc.errno or 0)) from None
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                      | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=folder)
@@ -285,12 +293,14 @@ def record(team_dir: Path, session: Session, verdict: str, *,
            home: Path | None = None, now: float | None = None) -> bool:
     """Record the seat belt's *verdict* on *session*, with when (epoch
     seconds; the check compares it with the main chat's review). True when
-    it was written. A pass is written only where no record is yet (a link
-    to the name, which refuses one that exists), so it never replaces a
-    refusal another wait of the session wrote meanwhile; a refusal replaces
-    whatever is there. A refusal that cannot be written takes away a pass
-    recorded before, so that no later wait trusts it; it is logged either
-    way."""
+    it was written. Both are written whole (:func:`worker._write_at`: a
+    temp file, then a rename, so the record never has two names), under a
+    lock on the folder: a pass only where no record is yet, so it never
+    replaces a refusal another wait of the session wrote meanwhile; a
+    refusal replaces whatever is there, and is written even when the lock
+    is not got within :data:`LOCK_WAIT_S`. A refusal that cannot be
+    written takes away a pass recorded before, so that no later wait
+    trusts it; it is logged either way."""
     assert verdict in (PASSED, REFUSED)
     home = home or passwd_home()
     body = json.dumps({"belt": verdict,
@@ -299,18 +309,22 @@ def record(team_dir: Path, session: Session, verdict: str, *,
         with worker._state(team_dir, home, make=True) as state:
             folder = worker._open_dir(state, SESSIONS, make=True)
             try:
-                if verdict == REFUSED:
-                    worker._write_at(folder, session.key,
-                                     body.encode("utf-8"))
-                else:
-                    _write_new(folder, session.key, body.encode("utf-8"))
+                locked = _lock(folder)
+                if verdict == PASSED:
+                    if not locked:
+                        raise OSError(errno.EWOULDBLOCK, "the folder is "
+                                      "locked by another wait")
+                    if _there(folder, session.key):
+                        log.info("worker session: a record of this session "
+                                 "is there already; the pass is not written")
+                        return False
+                elif not locked:
+                    log.warning("worker session: the folder stayed locked; "
+                                "the refusal is written anyway")
+                worker._write_at(folder, session.key, body.encode("utf-8"))
             finally:
-                os.close(folder)
+                os.close(folder)  # which also lets the lock go
         return True
-    except FileExistsError:
-        log.info("worker session: a record of this session is there "
-                 "already; the pass is not written")
-        return False
     except (OSError, worker._Refused) as exc:
         log.error("worker session: the seat belt's %s could not be recorded "
                   "(%s)", verdict, worker._said(exc))
@@ -325,24 +339,32 @@ def record(team_dir: Path, session: Session, verdict: str, *,
     return False
 
 
-def _write_new(folder: int, name: str, data: bytes) -> None:
-    """*data* as the file *name* in *folder*, only where nothing has that
-    name: written whole under a temp name, then linked to *name*
-    (``FileExistsError`` when something is there), the temp name taken
-    away either way."""
-    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-                 | os.O_CLOEXEC, 0o600, dir_fd=folder)
-    try:
+#: How long a record waits for another wait's lock on the folder, and
+#: between tries (seconds): a write holds it for a moment.
+LOCK_WAIT_S = 5.0
+LOCK_NAP_S = 0.05
+
+
+def _lock(folder: int) -> bool:
+    """Take the lock on *folder* (``flock`` on its descriptor; closing it
+    lets it go): True when got within :data:`LOCK_WAIT_S`. A wait stopped
+    while it holds the lock cannot hang the others."""
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
         try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.link(tmp, name, src_dir_fd=folder, dst_dir_fd=folder,
-                follow_symlinks=False)
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp, dir_fd=folder)
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(LOCK_NAP_S)
+
+
+def _there(folder: int, name: str) -> bool:
+    """Whether anything has the name *name* in *folder* (a link counts);
+    raises OSError when that cannot be told."""
+    try:
+        os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True

@@ -25,8 +25,8 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    too: each tool in your tool list, and each one only named for
    ToolSearch to load, exactly as named, separated by commas
    (`Bash,Read,Edit,...`). Give it at every wait, before you have read any
-   task. Give `--skip <id>` for every task `take` refused in this session
-   (step 3). Then end your turn with exactly one line: `Waiting for work.`
+   task. Give `--skip <id>` for every task step 3 said to skip in this
+   session. Then end your turn with exactly one line: `Waiting for work.`
    Never start a second wait while one runs.
 2. **When it ends**, its last line says what comes next:
    - "Task `<id>` is due: claim it with `tigerharness worker take <id>`.":
@@ -45,9 +45,10 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    - "Not a worker: ...", or anything else: stop, and end the turn with
      what it printed. Start no wait.
 3. **Take:** `tigerharness worker take <id>`. It claims the task for this
-   session. If it refuses (another worker or a drive took it first, or the
-   journal says no), go back to step 1, adding `--skip <id>` for it from
-   now on: taking it again and again would only spend turns.
+   session. If it refuses, go back to step 1; when its last line says to
+   skip that task, add `--skip <id>` for it from now on (taking it again
+   would only spend turns). Skip no other: a task another worker or a
+   drive took first is not named again while it is taken.
 4. **Hand it over** to one helper, the Agent tool with `subagent_type:
    "worker-task"` and `run_in_background: false` (a check refuses an Agent
    call in a worker without it: left out, the helper runs in the

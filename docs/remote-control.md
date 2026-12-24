@@ -258,8 +258,8 @@ task): a new chat would run the same Claude Code with the same settings, so
 reopening one does not help until the tool list is reviewed. That refusal
 is kept in the account's own state folder (found from the account, not
 from `$HOME`); while the folder cannot be read, no wait hands out a task.
-A task that `worker take` refuses is left out of the chat's later waits
-(`--skip`), so it costs no turn a minute.
+A task whose refused `worker take` says to skip it is left out of the
+chat's later waits (`--skip`), so it costs no turn a minute.
 
 ## Limits worth knowing
 

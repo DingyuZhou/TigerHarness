@@ -540,7 +540,7 @@ def _open_dir(parent: int, name: str, *, make: bool = False) -> int:
     """The folder *name* in *parent*, opened without following a link;
     made (mode 700) when missing and *make*. Raises :class:`_Refused` for a
     link or anything else that is not a folder, FileNotFoundError for a
-    missing one."""
+    missing one. A folder it makes is 700 whatever the umask."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
         return os.open(name, flags, dir_fd=parent)
@@ -551,9 +551,13 @@ def _open_dir(parent: int, name: str, *, make: bool = False) -> int:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise _Refused(f"{name} is a link or not a folder") from None
         raise
-    with contextlib.suppress(FileExistsError):
+    try:
         os.mkdir(name, 0o700, dir_fd=parent)
-    return _open_dir(parent, name)
+    except FileExistsError:
+        return _open_dir(parent, name)
+    fd = _open_dir(parent, name)
+    os.fchmod(fd, 0o700)  # the umask may have taken a bit the owner needs
+    return fd
 
 
 @contextlib.contextmanager

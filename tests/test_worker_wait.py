@@ -6,6 +6,7 @@ systemd: ``/proc`` is the suite's fake tree, systemd a stand-in."""
 from __future__ import annotations
 
 import errno
+import fcntl
 import io
 import json
 import os
@@ -433,10 +434,109 @@ class TestTheRecord:
 
     def test_a_pass_that_cannot_be_written_is_only_logged(
             self, team, home, monkeypatch, caplog):
-        monkeypatch.setattr(ws, "_write_new",
+        monkeypatch.setattr(worker, "_write_at",
                             lambda *a, **k: (_ for _ in ()).throw(OSError(28, "full")))
         assert not ws.record(team, session(), ws.PASSED, home=home)
         assert "could not be recorded" in caplog.text
+
+    def test_a_folder_that_cannot_be_searched_is_unknown(self, team, home):
+        folder = self.write(team, home, session().key, b'{"belt": "passed"}')
+        for mode in (0o600, 0o400):
+            folder.chmod(mode)
+            try:
+                with pytest.raises(ws.Unknown):
+                    ws.refused(team, session(), home=home)
+                assert not ws.record(team, session(9), ws.PASSED, home=home)
+                code, out, _ = run(team, home, tools="Bash,NotReviewed")
+                assert (code, out.strip()) == (ww.WAKE, ww.STILL)
+            finally:
+                folder.chmod(0o700)
+        assert ws.belt(team, session(), home=home) == ws.PASSED
+        assert ws.belt(team, session(9), home=home) is None
+
+    def test_a_umask_cannot_make_a_record_refuse(self, team, home):
+        old = os.umask(0o177)  # takes the owner's x from every new folder
+        try:
+            assert ws.record(team, session(), ws.PASSED, home=home)
+        finally:
+            os.umask(old)
+        folder = worker.state_dir(team, home) / ws.SESSIONS
+        assert folder.stat().st_mode & 0o777 == 0o700
+        assert folder.parent.stat().st_mode & 0o777 == 0o700
+        assert ws.belt(team, session(), home=home) == ws.PASSED
+        old = os.umask(0o477)  # and the owner's r from every new file
+        try:
+            assert ws.record(team, session(9), ws.PASSED, home=home)
+        finally:
+            os.umask(old)
+        assert (folder / session(9).key).stat().st_mode & 0o777 == 0o600
+        assert ws.refused(team, session(9), home=home) == ""
+
+    def test_a_record_never_has_two_names(self, team, home, monkeypatch):
+        seen = []
+        for name in ("unlink", "replace", "link"):
+            real = getattr(os, name)
+
+            def hooked(*a, _real=real, **k):
+                seen.append(ws.belt(team, session(), home=home))
+                return _real(*a, **k)
+            monkeypatch.setattr(os, name, hooked)
+        assert ws.record(team, session(), ws.PASSED, home=home)
+        monkeypatch.undo()
+        assert seen and "" not in seen
+        assert ws.belt(team, session(), home=home) == ws.PASSED
+
+    def test_a_record_waits_for_the_lock(self, team, home, monkeypatch,
+                                         caplog):
+        folder = self.write(team, home, "x")
+        monkeypatch.setattr(ws, "LOCK_WAIT_S", 0.3)
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            assert not ws.record(team, session(), ws.PASSED, home=home)
+            assert ws.belt(team, session(), home=home) is None
+            assert ws.record(team, session(), ws.REFUSED, home=home)
+            assert "written anyway" in caplog.text
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            assert ws.record(team, session(9), ws.PASSED, home=home)
+        finally:
+            os.close(fd)
+        assert ws.refused(team, session(), home=home) == ws.SEAT_BELT
+        assert ws.belt(team, session(9), home=home) == ws.PASSED
+
+    def test_a_record_takes_the_lock(self, team, home, monkeypatch):
+        held = []
+        real = worker._write_at
+
+        def writing(folder, *a, **k):
+            other = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=folder)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(1)
+            finally:
+                os.close(other)
+            return real(folder, *a, **k)
+        monkeypatch.setattr(worker, "_write_at", writing)
+        assert ws.record(team, session(), ws.PASSED, home=home)
+        assert ws.record(team, session(9), ws.REFUSED, home=home)
+        assert held == [1, 1]
+
+    def test_a_folder_made_meanwhile_keeps_its_mode(self, tmp_path,
+                                                    monkeypatch):
+        real = os.mkdir
+
+        def racing(name, mode=0o777, *, dir_fd=None):
+            real(name, 0o750, dir_fd=dir_fd)
+            os.chmod(tmp_path / name, 0o750)
+            raise FileExistsError(name)
+        monkeypatch.setattr(worker.os, "mkdir", racing)
+        parent = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.close(worker._open_dir(parent, "made", make=True))
+        finally:
+            os.close(parent)
+        assert (tmp_path / "made").stat().st_mode & 0o777 == 0o750
 
 
     def test_the_home_is_the_passwd_entrys_never_HOME(
@@ -492,7 +592,8 @@ class TestTheRecord:
 
     @pytest.mark.parametrize("error, answer", [
         (errno.EMFILE, "unknown"), (errno.EIO, "unknown"),
-        (errno.EACCES, ""), (errno.ELOOP, ""), (errno.ENXIO, "")])
+        (errno.EACCES, ""), (errno.ELOOP, ""), (errno.ENXIO, ""),
+        (errno.ENOENT, None)])  # gone since it was looked up
     def test_what_an_open_error_says(self, team, home, monkeypatch, error,
                                      answer):
         self.write(team, home, session().key, b'{"belt": "passed"}')
@@ -866,6 +967,15 @@ class TestTheLook:
     def test_the_id_shape(self, text, ok):
         assert ww.is_task_id(text) is ok
 
+    def test_a_skipped_task_that_comes_back_hides_no_other(self, team):
+        p = self.paths(team)
+        _task(p, TASK)
+        _task(p, TASK2, state=State.IN_PROGRESS)  # resumable: it came back
+        assert ww.due_task(p, NOW) == TASK2
+        assert ww.due_task(p, NOW, skip=frozenset({TASK2})) == TASK
+        assert ww.due_task(p, NOW, skip=frozenset({TASK})) == TASK2
+        assert ww.due_task(p, NOW, skip=frozenset({TASK, TASK2})) is None
+
     def test_a_skipped_task_is_left_out(self, team, home):
         p = self.paths(team)
         _task(p, TASK)
@@ -1050,7 +1160,9 @@ class TestTheSkill:
     def test_a_refused_take_is_skipped_after(self):
         text = " ".join(self.text().split())
         take = text.split("**Take:**", 1)[1].split("**Hand it over**", 1)[0]
-        assert "adding `--skip <id>` for it from now on" in take
+        assert ("when its last line says to skip that task, add `--skip "
+                "<id>` for it from now on") in take
+        assert "Skip no other" in take
         assert "--skip <id> ..." in text
 
     def test_the_operator_never_restarts_a_refused_wait(self):

@@ -45,9 +45,10 @@ time and ends with the same words and code, so a refused session takes no
 turn in between. The names are never printed or logged: they are the
 model's text (only how many failed, and by which rule).
 
-``--skip <id>`` (again for each) leaves a task out: the skill names each
-task ``take`` refused in the session, so a refusal that lasts cannot make
-the session take a turn a minute (Sakuragi, attack 1). When the records
+``--skip <id>`` (again for each) leaves a task out of both lists, the
+resumable and the pending: the skill names each task whose refused
+``take`` said to skip it, so a refusal that lasts cannot make the session
+take a turn a minute (Sakuragi, attacks 1 and 2). When the records
 of refused sessions cannot be looked at (:class:`~tigerharness.worker_session.Unknown`),
 the wait hands out nothing and ends after its time with "Still nothing
 due".
@@ -183,8 +184,10 @@ def due_task(paths: JournalPaths, now: float, *,
         log.info("worker wait: %d task entries cannot be read; nothing is "
                  "handed out", len(result.malformed))
         return None
-    tasks = [s for s in result.resumable() or result.startable()
-             if s.id not in skip]
+    # Left out of each list before choosing: a skipped task that comes back
+    # (resumable) must not hide the pending ones (Sakuragi, attack 2).
+    tasks = ([s for s in result.resumable() if s.id not in skip]
+             or [s for s in result.startable() if s.id not in skip])
     if not tasks:
         return None
     if _billing_refused(paths, now):
