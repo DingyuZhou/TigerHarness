@@ -113,6 +113,13 @@ UNIT_PREFIX = "claude-worker-"
 #: Set in the unit and in the settings' ``env``: every worker session has it
 #: (:mod:`tigerharness.markers`, which reads it with the drive's).
 INSIDE_ENV = markers.WORKER_ENV
+#: Claude Code's switch that runs every helper in the background and stops
+#: offering ``run_in_background``, a value the model passes then counting as
+#: unset (2.1.346's own text): it would undo the agent check's rule that a
+#: worker's helpers run in the foreground. The server starts without it
+#: (:func:`unset_names`), and the settings set it to ``""``, off, over
+#: anything a session set for later units.
+FORKED_HELPERS_ENV = "CLAUDE_CODE_FORK_SUBAGENT"
 #: Journal commands in a worker find the team's journal through it
 #: (:mod:`tigerharness.journal.paths`), from ``.worker``.
 JOURNAL_ENV = "TIGERHARNESS_JOURNAL_DIR"
@@ -350,7 +357,8 @@ def worker_settings(team_dir: Path) -> str:
     if memory:
         settings["autoMemoryDirectory"] = memory
     settings["env"].update({INSIDE_ENV: unit_name(team_dir),
-                            JOURNAL_ENV: str(team_dir / "journal")})
+                            JOURNAL_ENV: str(team_dir / "journal"),
+                            FORKED_HELPERS_ENV: ""})
     hooks = settings["hooks"]
     hooks["PreToolUse"].append({"matcher": "mcp__.*", "hooks": [
         {"type": "command", "command": MCP_REFUSAL}]})
@@ -1096,14 +1104,15 @@ LIMITS = (*rc.LIMITS, ("OOMScoreAdjust", "500"))
 
 def unset_names() -> list[str]:
     """What the unit takes out of the user manager's environment: what turns
-    every hook off, runs something before the guard, or sends the traffic
-    elsewhere. A drive's ``claude`` starts without them (``drive-timer
+    every hook off, runs something before the guard, sends the traffic
+    elsewhere, or sends every helper to the background
+    (:data:`FORKED_HELPERS_ENV`). A drive's ``claude`` starts without them (``drive-timer
     run``); the server's starts straight from systemd, whose environment
     any session can change (``systemctl --user set-environment``)."""
     from . import guard_check
 
     return sorted(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
-                  | guard_check.ROUTE_ENV)
+                  | guard_check.ROUTE_ENV | {FORKED_HELPERS_ENV})
 
 
 #: The server's own flags (``claude remote-control``), each looked for in

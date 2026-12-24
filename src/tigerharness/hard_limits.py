@@ -4191,9 +4191,11 @@ def write_zones(team_root: Path, home: Path) -> list[Path]:
     session can name or plant, one that holds the home directory (``/``,
     the home directory itself, ``/home``) would make all of it a zone, so
     it is left out: the team root (:func:`team_zone`, and then its
-    ``repos.yaml`` too), a ``repos.yaml`` value naming one, or a zone root
-    under ``~/.claude`` that a session made a link to one. (The temp
-    directories come from the environment.) A zone whose links cannot be
+    ``repos.yaml`` too), a ``repos.yaml`` value naming one, a zone root
+    under ``~/.claude`` that a session made a link to one, or a temp
+    directory other than ``/tmp`` (``TMPDIR``, ``TEMP`` or ``TMP``: they
+    come from the environment, which any session can set for later units,
+    a worker server's too). A zone whose links cannot be
     followed (:func:`_resolved`) is left out too; when the home
     directory's cannot be, there is no zone at all, since a zone holding
     it could not be told from the others."""
@@ -4206,9 +4208,13 @@ def write_zones(team_root: Path, home: Path) -> list[Path]:
               for d in ("projects", "plans", "agent-memory")]
     zones = [root]
     zones += [z for z in named if z is not None and not _inside(mine, z)]
-    for tmp in {"/tmp", _temp_dir(), os.environ.get("TMPDIR", "")}:
-        if tmp:
-            zones.append(_resolved(Path(tmp)))
+    zones.append(_resolved(Path("/tmp")))
+    homes = _homes(home)
+    for tmp in {_temp_dir(), os.environ.get("TMPDIR", "")} - {"", "/tmp"}:
+        zone = _resolved(Path(tmp))
+        if zone is not None and not any(h is None or _inside(h, zone)
+                                        for h in homes):
+            zones.append(zone)
     return [zone for zone in zones if zone is not None]
 
 
@@ -4273,27 +4279,51 @@ def _judged_paths(target: str, cwd: Path) -> tuple[Path | None, Path | None]:
     return (None if parent is None else parent / p.name), full
 
 
+def _edit_readings(target: str, cwd: Path, home: Path) -> list[str]:
+    """*target* in every reading an edit tool may make of it, as
+    :func:`_at_lead_gh` lists them: as written and trimmed as JavaScript
+    trims; ``~`` and ``~/`` as *home*, ``~user`` as a plain name and as
+    that user's home; relative from *cwd*; and with ``..`` taken out
+    before links are followed (as the tools do) as well as after."""
+    found = []
+    for text in dict.fromkeys((target, target.strip(_JS_SPACE))):
+        if text == "~" or text.startswith("~/"):
+            starts = [Path(str(home) + text[1:])]
+        else:
+            starts = [Path(text), _expand(text)]
+        for start in starts:
+            path = str(start if start.is_absolute() else cwd / start)
+            found += [path, os.path.normpath(path)]
+    return list(dict.fromkeys(found))
+
+
 def _edit_refusal(target: str, cwd: Path, home: Path, env) -> str | None:
     """Why an edit of *target* is refused whoever asks, or, in a session
-    that runs by itself, there (the module docstring), else None."""
-    last, full = _judged_paths(target, cwd)
-    found = [p for p in (last, full) if p is not None]
-    settings = [_resolved(h / WORKER_SETTINGS) for h in _homes(home)
-                if h is not None]
-    if any(_inside(p, z) for p in found for z in settings if z is not None):
+    that runs by itself, there (the module docstring), else None. Each
+    reading a tool may make of it (:func:`_edit_readings`) is judged, its
+    names compared in any case and Unicode form (:func:`_folded`), as a
+    Mac's file system compares them."""
+    judged = [_judged_paths(each, cwd)
+              for each in _edit_readings(target, cwd, home)]
+    found = [_folded(p) for pair in judged for p in pair if p is not None]
+    settings = [_folded(z) for z in (_resolved(h / WORKER_SETTINGS)
+                                     for h in _homes(home) if h is not None)
+                if z is not None]
+    if any(_inside(p, z) for p in found for z in settings):
         return _SETTINGS_REASON
     if not by_itself(env):
         return None
     if any(WORKER_FOLDER in p.parts for p in found):
         return _WORKER_FOLDER_REASON
-    if full is None:  # (in no zone: refused as one outside them all)
-        return None
-    try:
-        info = os.stat(full)
-    except (OSError, ValueError):  # not there yet (or not to be looked at)
-        return None
-    if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-        return _TWO_NAMES_REASON
+    for _, full in judged:
+        if full is None:  # (in no zone: refused as one outside them all)
+            continue
+        try:
+            info = os.stat(full)
+        except (OSError, ValueError):  # not there yet (or not to be looked at)
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+            return _TWO_NAMES_REASON
     return None
 
 

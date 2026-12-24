@@ -119,34 +119,57 @@ _BREAKS = ("\r", "\x85", "\u2028", "\u2029")
 
 
 def _keys_background(lines: list[str]) -> bool:
-    """Whether *lines* may give the key ``background`` a value other than
-    false. Read with string tests, on lines split again at every other
-    line break (:data:`_BREAKS`), a line that is exactly
-    :data:`FOREGROUND` passing: one where the word (in any case) is
-    followed by a colon once quotes and blanks are passed, a flow mapping
-    too (``{background: true}``); one that opens an explicit key (``?``);
-    one with the word, followed by a line that opens with a colon; and one
-    with the word after an ``&``, an anchor a later alias may use as the
-    key."""
+    """Whether the front matter *lines* may give the key ``background`` a
+    value other than false. Read with string tests, on lines split again
+    at every other line break (:data:`_BREAKS`). The lines as indented as
+    the first that holds anything, the top-level keys, must each be a
+    plain ``key: value`` (:func:`_plain_key`), and the one named
+    ``background`` (in any case) exactly :data:`FOREGROUND`: anything else
+    there may set it (an alias or a merge key, which bring in a key
+    written elsewhere; a tag, quotes, an explicit ``?`` key or a flow
+    mapping, which may spell one; a line with no colon, which may be a
+    key's first half). A line indented deeper is inside a value, where a
+    key sets nothing; one that starts with the key as Claude Code spells
+    it (``background:``, in lower case) counts all the same, for a reader
+    more lenient than YAML, while prose there (``Background: none.``)
+    does not."""
     parts = []
     for line in lines:
         for mark in _BREAKS:
             line = line.replace(mark, "\n")
-        parts += [part.strip() for part in line.split("\n")]
-    folded = [part.casefold() for part in parts]
-    for n, line in enumerate(folded):
-        if line.startswith("?"):  # an explicit key, its name on any line
-            return True
-        if parts[n] == FOREGROUND or "background" not in line:
+        parts += line.split("\n")
+    top = None
+    for part in parts:
+        text = part.strip()
+        if not text or text.startswith("#"):
             continue
-        if "&" in line.partition("background")[0]:
-            return True
-        if any(rest.lstrip(" \t\"'").startswith(":")
-               for rest in line.split("background")[1:]):
-            return True
-        if n + 1 < len(folded) and folded[n + 1].startswith(":"):
+        depth = len(part) - len(part.lstrip(" "))
+        top = depth if top is None else top
+        if depth > top:
+            word = text.lstrip("-? \t\"'")
+            if (text != FOREGROUND and word.startswith("background")
+                    and word[len("background"):].lstrip(" \t\"'")
+                    .startswith(":")):
+                return True
+            continue
+        key = _plain_key(text)
+        if key is None or key == "background" and text != FOREGROUND:
             return True
     return False
+
+
+def _plain_key(text: str) -> str | None:
+    """The key of the line *text*, folded and without blanks at its ends,
+    when it is a plain ``key: value`` whose key holds only ASCII letters,
+    digits, ``_``, ``-`` and blanks, a letter, digit or ``_`` first; else
+    None."""
+    key, colon, _ = text.partition(":")
+    if not colon or not key[:1].isascii() or not (key[:1].isalnum()
+                                                  or key[:1] == "_"):
+        return None
+    if not all(c.isascii() and (c.isalnum() or c in "_- ") for c in key):
+        return None
+    return key.strip().casefold()
 
 
 def definition_trouble(text: str, allowed: Iterable[str],
@@ -163,9 +186,26 @@ def definition_trouble(text: str, allowed: Iterable[str],
             return NAMES_ISOLATION
     if any("\\" in line for line in lines):
         return BACKSLASH
-    if foreground and _keys_background(lines):
+    if foreground and _keys_background(_key_lines(text, head)):
         return SETS_BACKGROUND
     return None
+
+
+def _key_lines(text: str, head: list[str] | None) -> list[str]:
+    """The lines the ``background`` check reads: the front matter *head*;
+    or, where the text opens none for :func:`front_matter` but may for a
+    more lenient reader (its first line that holds anything starts with
+    ``---``), the lines after that one up to the next that is exactly
+    ``---``, or to the end; none when the text opens with anything else
+    (no front matter, so no keys)."""
+    if head is not None:
+        return head
+    lines = text.removeprefix("\ufeff").split("\n")
+    filled = [n for n, line in enumerate(lines) if line.strip()]
+    if not filled or not lines[filled[0]].strip().startswith("---"):
+        return []
+    rest = [line.removesuffix("\r") for line in lines[filled[0] + 1:]]
+    return rest[:rest.index("---")] if "---" in rest else rest
 
 
 def agent_folders(project: Path, cwd: Path, home: Path,

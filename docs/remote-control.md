@@ -233,8 +233,12 @@ guard refuses what it would otherwise ask you (nobody can tap yes for a
 worker), any edit into `.worker` (a persona's notebook through
 `.worker/.claude/agent-memory` is the team's own, and passes) and of a file
 with a second name, and a helper's command in the background; every Agent
-call must say `run_in_background: false`, and no agent file may give
-`background` any value but `false`. No session edits
+call must say `run_in_background: false` (the server starts without
+`CLAUDE_CODE_FORK_SUBAGENT`, and its settings turn it off: it would send
+every helper to the background whatever the call says), and no agent file
+may give `background` any value but `false`: its front matter's top-level
+lines must be plain `key: value` ones (no alias, merge key, tag, quoted key
+or flow mapping, which could spell the key another way). No session edits
 `~/.config/tigerharness/workers/`.
 
 ## Limits worth knowing

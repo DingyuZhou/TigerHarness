@@ -183,7 +183,8 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
     assert set(settings["permissions"]) == {"deny"}
     assert settings["env"] == {**drive["env"],
                                "TIGERHARNESS_WORKER_UNIT": "claude-worker-shohoku.service",
-                               "TIGERHARNESS_JOURNAL_DIR": str(team / "journal")}
+                               "TIGERHARNESS_JOURNAL_DIR": str(team / "journal"),
+                               "CLAUDE_CODE_FORK_SUBAGENT": ""}
     for event, entries in drive["hooks"].items():
         assert settings["hooks"][event][:len(entries)] == entries, event
     added = {event: entries[len(drive["hooks"].get(event, [])):]
@@ -1803,7 +1804,7 @@ def test_the_units_text_is_pinned() -> None:
     assert {"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "LD_PRELOAD",
             "BASH_ENV", "ANTHROPIC_BASE_URL", "HTTPS_PROXY"} <= unset
     assert unset == set(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
-                        | guard_check.ROUTE_ENV)
+                        | guard_check.ROUTE_ENV) | {"CLAUDE_CODE_FORK_SUBAGENT"}
     assert dict(worker.LIMITS) == {"MemoryMax": "75%", "MemorySwapMax": "0",
                                    "TasksMax": "512", "OOMPolicy": "continue",
                                    "OOMScoreAdjust": "500"}

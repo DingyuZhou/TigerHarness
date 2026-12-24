@@ -741,3 +741,128 @@ def test_the_guard_reads_the_team_from_its_flag_through_the_registration(
     push = {"command": "git push origin work/x"}
     assert registered("Bash", push, cwd=str(project)) == "allow"
     assert registered("Bash", push, cwd=str(repo("elsewhere"))) == "deny"
+
+
+
+# ------------------------------------------------ attack 1 (Sakuragi) and on
+
+
+@pytest.mark.parametrize("front", [
+    "x: &a |-\n  background\n*a : true",  # the anchor a line above
+    "x: &a\n  background\n*a : true",
+    "x: &a {background: true}\n<<: *a",  # a merge key
+    "!!str background: true",  # a tag
+    "  name: p\n  x: &a background\n  *a : true",  # all of it indented
+    "name: p\n{background: true}",
+    "name: p\n\"back\" : 1",
+    "name: p\n- background: true",
+    "name: p\n\tbackground: true",
+    "name: p\nbackground\N{NO-BREAK SPACE}: true",
+    "name: p\nback\N{ZERO WIDTH SPACE}ground: true",
+    "name: p\n\uff42\uff41\uff43\uff4b\uff47\uff52\uff4f\uff55\uff4e\uff44: true",  # NFKC makes it the key
+    "name: p\nb\uff41ckground: true",  # and this one
+    "name: p\nnotes: x\n    background: true",  # deeper, for a lenient reader
+])
+def test_a_key_written_any_other_way_counts(front: str) -> None:
+    head = front if front.startswith(" ") else f"name: p\n{front}"
+    text = f"---\n{head}\n---\nbody\n"
+    assert agent_check.definition_trouble(text, ("worktree",), True) \
+        == agent_check.SETS_BACKGROUND, front
+    assert agent_check.definition_trouble(text, ("worktree",)) is None
+
+
+@pytest.mark.parametrize("front", [
+    "description: R&D work, run in the background",
+    "description: \"Background: reviews\"",
+    "description: Reviews: the background ones",
+    "tools: Read, Grep\nmodel: inherit\ncolor: red",
+    "description: |\n  Runs reviews.\n  Background: none.\n\n  More.",
+    "# a comment\nname_2: x\nmy-key: y\nallowed tools: z",
+    "background: false",
+])
+def test_plain_keys_and_any_value_pass(front: str) -> None:
+    text = f"---\n{front}\n---\nbackground: true is only body text\n"
+    assert agent_check.definition_trouble(text, ("worktree",), True) is None
+
+
+def test_with_no_front_matter_there_are_no_keys() -> None:
+    for text in ("# Notes\n\nbackground: true\n", "", "\n\n"):
+        assert agent_check.definition_trouble(text, ("worktree",), True) \
+            is None, text
+    # A first line a more lenient reader may take for an opening.
+    for text in ("--- \nbackground: true\n---\n", "\n---\nbackground: true\n",
+                 "BOM---x\nname: p\n*a : 1\n"):
+        text = text.replace("BOM", "\ufeff")
+        assert agent_check.definition_trouble(text, ("worktree",), True) \
+            == agent_check.SETS_BACKGROUND, repr(text)
+    assert agent_check.definition_trouble(
+        "\n---\nname: p\n---\nbackground: true\n", ("worktree",), True) is None
+
+
+def test_dotdot_through_the_notebook_link_is_judged_as_the_tools_write(
+        team: Path, home: Path) -> None:
+    """Claude Code's tools take ``..`` out before links are followed
+    (``hard_limits._at_lead_gh``): these land in ``.worker/.claude/`` and
+    ``.worker/CLAUDE.md``, not in the team's ``.claude/``."""
+    for marker in (DRIVE, WORKER):
+        env = {marker: UNIT}
+        w = team / ".worker"
+        assert _write(team, home, f"{w}/.claude/agent-memory/../settings."
+                                  "local.json", env) == "deny"
+        assert _write(team, home, ".claude/agent-memory/../../CLAUDE.md",
+                      env) == "deny"
+        assert _write(team, home, f"{w}/.claude/agent-memory/x/../Miyagi/"
+                                  "n.md", env) == "allow"
+        assert _write(team, home, f"{w}/.WORKER/x", env) == "deny"  # a Mac's
+    assert _write(team, home, f"{team}/.worker/.claude/agent-memory/../x",
+                  {}) == "allow"  # the Operator's chat
+
+
+@pytest.mark.parametrize("lead", [" ", "\xa0", "\ufeff", "\n", "\u3000"])
+def test_the_settings_refusal_reads_the_path_as_the_tools_trim_it(
+        team: Path, home: Path, lead: str) -> None:
+    folder = worker.config_dir(team, home)
+    folder.mkdir(parents=True)
+    for target in (lead + str(folder / worker.SETTINGS),
+                   f"{lead}~/{folder.relative_to(home)}/x{lead}",
+                   str(folder).upper() + "/x"):
+        out = hl.decide({"tool_name": "Write", "cwd": str(team),
+                         "tool_input": {"file_path": target}},
+                        team_root=team, home=home, env={})
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", \
+            repr(target)
+
+
+@pytest.mark.parametrize("name", ["TEMP", "TMP", "TMPDIR"])
+def test_a_temp_variable_holding_home_adds_no_zone(
+        team: Path, home: Path, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Any session can set these for later units (a worker server too):
+    one that holds a home folder is no zone, as a root holding it is not."""
+    import tempfile
+
+    for each in ("TEMP", "TMP", "TMPDIR"):
+        monkeypatch.delenv(each, raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    for value in (home, home.parent, Path("/")):
+        monkeypatch.setenv(name, str(value))
+        tempfile.tempdir = None
+        zones = hl.write_zones(team, home)
+        assert not any(z == value.resolve() for z in zones), (name, value)
+        assert Path("/tmp").resolve() in zones  # /tmp itself stays
+    # The control: one that holds none is a zone, as before.
+    monkeypatch.setenv(name, str(tmp_path / "t"))
+    (tmp_path / "t").mkdir()
+    tempfile.tempdir = None
+    assert (tmp_path / "t").resolve() in hl.write_zones(team, home)
+
+
+def test_no_worker_s_helper_is_forced_into_the_background(
+        team: Path) -> None:
+    """Claude Code's fork switch would send every helper to the background
+    whatever ``run_in_background`` says: a worker starts without it and its
+    settings turn it off."""
+    name = "CLAUDE_CODE_FORK_SUBAGENT"
+    assert worker.FORKED_HELPERS_ENV == name
+    assert name in worker.unset_names()
+    assert json.loads(worker.worker_settings(team))["env"][name] == ""
