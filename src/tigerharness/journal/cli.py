@@ -2320,9 +2320,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             f"{status.id} --say '<answer>'` at their word (questions.md "
             f"keeps that command). Without Slack, the needs_input/ tray is "
             f"the signal."
-            + (f" For a yes to landing that commit it is `tigerharness "
-               f"journal answer {status.id} --ok {tips[0]}`, with no "
-               f"words." if len(tips) == 1 else
+            + (f" For a yes to landing that commit, their chat runs "
+               f"`tigerharness journal answer {status.id} --ok {tips[0]}`, "
+               f"with no words (questions.md keeps it; the DM names no "
+               f"command)." if len(tips) == 1 else
                f" This question names {len(tips)} commits, so no --ok can "
                f"answer it: if you need a yes to landing one, ask again with "
                f"one `tip:` line." if tips else "")

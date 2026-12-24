@@ -226,7 +226,14 @@ def test_a_question_file_is_not_read(team, slack, no_hang, make):
     ("Version 0.7.1 is out.", 1), ("Run `x.py`. Then y.", 2),
     ('"Done." Next', 2), ("*Stop it.* Now", 2), ("(Really?) Yes", 2),
     ("one\ntwo", 2), ("one\n\n\ntwo\nthree", 3), ("...", 0), (". . .", 0),
-    ("Wait... ok", 2), ("a b", 2), ("e.g. this", 2), ("No.Space", 1),
+    ("Wait... ok", 2), ("a b", 2), ("No.Space", 1),
+    # A dot that shortens a word ends nothing (Haruko, 2026-12-24).
+    ("e.g. this", 1), ("Use one, i.e. this. Then go.", 2),
+    ("At 3 p.m. today. Then land it.", 2), ("The U.S. team. Yes", 2),
+    ("Ask Mr. Kim. Then Dr. Lee.", 2), ("1. Yes: land it.\n2. No: drop it.", 2),
+    ("10. Yes. No.", 2), ("Step 1. Then 2.", 2), ("Land 0.7.1. Then go.", 2),
+    ("A list, etc. Then go.", 2), ("Plan B. Then C.", 1), ("x. y", 1),
+    ("(Dr. Kim) went. Now", 3), ("1234. Then", 2), ("Yes.\n1. Two.", 2),
 ])
 def test_sentences_are_counted_by_their_ends_and_lines(words, sentences):
     assert notify._sentences(words) == sentences
@@ -268,7 +275,7 @@ def test_the_dm_takes_280_characters_and_not_one_more(team, slack, capsys):
     slack.clear()
     assert main(["text", words + "x", "--kind", "broken", "--task", TASK]) == 2
     assert slack == []
-    assert "1 sentences and 281 characters" in capsys.readouterr().err
+    assert "are 1 sentence and 281 characters" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("where", [["--log"], ["--channel", "C0X"]])

@@ -1882,10 +1882,11 @@ def _report_failure(
     is wrong instead (:func:`_guard_failure`). Each key sends one Slack
     message through the ``notify`` helpers at most once a day, recorded in
     ``journal/.drive-timer.json``: a DM, but for a drive whose failure
-    stops no later drive (out of memory too), which goes to the team's log
-    channel (*log_notifier*; a team with none gets the DM): its task goes
-    on by itself, or its own state reaches the Operator (out of tries has
-    a DM of its own, :func:`tigerharness.drive_feed.unit_ended`). A note
+    stops no later drive (out of memory too) and whose task waits for
+    nobody (:func:`_goes_on`), which goes to the team's log channel
+    (*log_notifier*; a team with none gets the DM): its task goes on by
+    itself (out of tries has a DM of its own,
+    :func:`tigerharness.drive_feed.unit_ended`). A note
     that could not be sent is not recorded, so the next failure tries
     again.
     """
@@ -1967,7 +1968,7 @@ def _report_failure(
             text += f" {limits}"
         text += stuck
         text += f"\n{logs}"
-        routine = not stuck
+        routine = not stuck and _goes_on(team_dir, task)
     from .journal.lock import report_lock
     from .journal.paths import JournalPathError, JournalPaths
 
@@ -1988,6 +1989,25 @@ def _report_failure(
         log.warning("report: sending without the record's lock: %s", exc)
         return _note_once(team_dir, key, text, now, notifier, result,
                           log_notifier)
+
+
+def _goes_on(team_dir: Path, task: str | None) -> bool:
+    """Whether *task* waits for nobody: pending or in progress, for a later
+    drive, or done. False when it is blocked, parked or paused (only the
+    Operator moves it on), or there is no task or it cannot be read: a
+    failed drive's note of such a task goes to the Operator."""
+    from .journal import deps
+    from .journal.models import JournalModelError, State
+    from .journal.paths import JournalPaths
+
+    if task is None:
+        return False
+    try:
+        status = deps.load(JournalPaths(root=team_dir / "journal"), task)
+    except (JournalModelError, OSError):
+        return False
+    return status is not None and status.state in (
+        State.PENDING, State.IN_PROGRESS, State.DONE)
 
 
 def _was_stopped(team_dir: Path, env: Mapping[str, str]) -> bool:

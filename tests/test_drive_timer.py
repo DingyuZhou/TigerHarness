@@ -1840,8 +1840,7 @@ def test_one_tasks_failure_does_not_hide_anothers(tmp_path: Path) -> None:
 # to the team's log channel, and a team with none keeps the DM.
 
 
-@pytest.mark.parametrize("state", ["in_progress", "pending", "blocked",
-                                   "done"])
+@pytest.mark.parametrize("state", ["in_progress", "pending", "done"])
 @pytest.mark.parametrize("env", [
     {}, {"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed",
          "EXIT_STATUS": "KILL"},
@@ -1861,6 +1860,40 @@ def test_a_failed_drive_that_stops_no_later_one_goes_to_the_log_channel(
     dt.report(team, env=_drive_end("t1", **env), now=2.0,
               notifier=lambda: dm, log_notifier=lambda: logged)
     assert dm.sent == [] and len(logged.sent) == 1
+
+
+@pytest.mark.parametrize("state", ["blocked", "needs_input", "paused",
+                                   None])
+@pytest.mark.parametrize("env", [
+    {}, {"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed",
+         "EXIT_STATUS": "KILL"}])
+def test_a_failed_drive_whose_task_waits_for_the_operator_goes_to_them(
+    tmp_path: Path, state: str | None, env: dict[str, str],
+) -> None:
+    """A drive that parked its question or ended blocked, then died before
+    its own message: the failure's note is the only word they get."""
+    team = _team(tmp_path)
+    if state is None:  # no task to be read: nobody knows it goes on
+        _task(team, state="no such state")
+    else:
+        _task(team, state=state)
+    dm, logged = FakeSlack(), FakeSlack()
+    res = dt.report(team, env=_drive_end("t1", **env), now=1.0,
+                    notifier=lambda: dm, log_notifier=lambda: logged)
+    assert logged.sent == [] and len(dm.sent) == 1
+    assert res.messages[-1].endswith("; the Operator was told")
+
+
+def test_a_failed_drive_of_no_task_goes_to_the_operator(
+    tmp_path: Path,
+) -> None:
+    team = _team(tmp_path)
+    env = {k: v for k, v in _drive_end("t1").items()
+           if k != "TIGERHARNESS_DRIVE_UNIT"}
+    dm, logged = FakeSlack(), FakeSlack()
+    dt.report(team, env=env, now=1.0, notifier=lambda: dm,
+              log_notifier=lambda: logged)
+    assert logged.sent == [] and len(dm.sent) == 1
 
 
 @pytest.mark.parametrize("cause", ["billing", "slots", "127"])

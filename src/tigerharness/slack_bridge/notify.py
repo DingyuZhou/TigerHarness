@@ -728,6 +728,8 @@ DM_CHARS = 280
 #: and the space after it: a closing quote or bracket, or Slack markup.
 _ENDS = ".!?…"
 _CLOSERS = "\"')]}”’»*_~`"
+#: Words whose dot ends no sentence (:func:`_sentences`).
+_TITLES = frozenset({"Mr", "Mrs", "Ms", "Dr", "St", "vs"})
 #: A persona's name is shown when it is on the team's roster and is one
 #: word as ``tigerharness init`` takes a persona's name (ASCII letters,
 #: digits, ``-`` and ``_``, not starting with ``-`` or ``_``), at most this
@@ -911,23 +913,48 @@ def find_task(task_id: str) -> tuple[Any, str, str]:
 def _sentences(text: str) -> int:
     """How many sentences *text* holds: each ends with a line, or with
     ``.``, ``!``, ``?`` or ``…`` (closing quotes, brackets or markup may
-    follow) before a space. "0.7.1" ends none, and "e.g. this" ends one too
-    many: a DM refused for that is sent again in other words."""
+    follow) before a space. "0.7.1" ends none, nor does the dot of a
+    single letter ("e.g.", "U.S.", "3 p.m."), of a title (:data:`_TITLES`)
+    or of a list's number at a line's start ("1. Yes"); "etc." ends one,
+    as it often does: a DM refused for that is sent again in other words.
+    Linear in *text*: each dot looks back at most four characters."""
     count = 0
     for line in text.splitlines():
         said, i, n = False, 0, len(line)
+        start, first = -1, True  # where the word began; the line's first?
         while i < n:
             c = line[i]
             i += 1
+            if c.isspace():
+                first = first and start < 0
+                start = -1
+                continue
+            at = i - 1
+            if start < 0:
+                start = at
             if c in _ENDS:
                 while i < n and line[i] in _ENDS + _CLOSERS:
                     i += 1
-                if said and (i == n or line[i].isspace()):
+                if said and (i == n or line[i].isspace()) and not (
+                        c == "." and _no_end(line, start, at, first)):
                     count, said = count + 1, False
-            elif not c.isspace():
+            else:
                 said = True
         count += said
     return count
+
+
+def _no_end(line: str, start: int, at: int, first: bool) -> bool:
+    """Whether the dot at *at*, in the word of *line* that begins at
+    *start* (the line's first word when *first*), shortens a word rather
+    than ending a sentence (:func:`_sentences`)."""
+    letter = at - 1 >= start and line[at - 1].isalpha()
+    if letter and (at - 1 == start or line[at - 2] == "."):
+        return True  # "e.g.", "U.S.", "p.m.", "a."
+    if at - start > 3:
+        return False
+    stem = line[start:at]
+    return stem in _TITLES or (first and stem.isdigit())
 
 
 def _too_long(words: str) -> str:
@@ -939,7 +966,8 @@ def _too_long(words: str) -> str:
         return ""
     return (f"a DM to the Operator carries at most {DM_SENTENCES} short "
             f"sentences of your words ({DM_CHARS} characters), and these "
-            f"are {sentences} sentences and {chars} characters. Keep what it "
+            f"are {sentences} sentence{'' if sentences == 1 else 's'} and "
+            f"{chars} characters. Keep what it "
             f"means for them and what they must do")
 
 

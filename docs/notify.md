@@ -43,14 +43,14 @@ package is still named `slack_bridge`.
 **A DM, or the log channel.** A DM goes to the Operator only when
 something waits for them: `tigerharness notify text '<two short
 sentences>' --kind <kind> --task <id>`, the kind `question` (parked
-first), `blocked`, `broken`, `paused` (waiting for their `journal
-resume`) or `risk` (say what they must do); tigerharness adds the task's
-title. Anything else, done and news too, goes to the team's log channel:
-`tigerharness notify text "<what happened>" --log`. In a drive or a
-worker the tool holds to this: done and news go to the log channel, and
-a message with neither `--kind` nor `--log` sends nothing. The Operator
-asked for this on 2026-12-24 ("too detailed ... I normally don't read
-them"); the [`slack-notify`
+first), `blocked` (only they can clear it), `broken`, `paused` (waiting
+for their `journal resume`) or `risk` (say what they must do);
+tigerharness adds the task's title. Anything else, done and news too,
+goes to the team's log channel: `tigerharness notify text "<what
+happened>" --log`. In a drive or a worker the tool holds to this: done
+and news go to the log channel, and a message with neither `--kind` nor
+`--log` sends nothing. The Operator asked for this on 2026-12-24 ("too
+detailed ... I normally don't read them"); the [`slack-notify`
 skill](../src/tigerharness/_bundled_skills/slack-notify/SKILL.md) says
 it in the same words.
 

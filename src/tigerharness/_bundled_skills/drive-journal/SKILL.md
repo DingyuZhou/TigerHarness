@@ -191,12 +191,13 @@ own), say how the drive ended in one Slack message.
 
 A DM goes to the Operator only when something waits for them:
 `tigerharness notify text '<two short sentences>' --kind <kind> --task <id>`,
-the kind `question` (parked first), `blocked`, `broken`, `paused` (waiting
-for their `journal resume`) or `risk` (say what they must do); tigerharness
-adds the task's title. Anything else, done and news too, goes to the team's
-log channel: `tigerharness notify text "<what happened>" --log`. In a drive
-or a worker the tool holds to this: done and news go to the log channel, and
-a message with neither `--kind` nor `--log` sends nothing.
+the kind `question` (parked first), `blocked` (only they can clear it),
+`broken`, `paused` (waiting for their `journal resume`) or `risk` (say what
+they must do); tigerharness adds the task's title. Anything else, done and
+news too, goes to the team's log channel:
+`tigerharness notify text "<what happened>" --log`. In a drive or a worker
+the tool holds to this: done and news go to the log channel, and a message
+with neither `--kind` nor `--log` sends nothing.
 
 Write for a phone: what it means for them, then what they do; no ids,
 hashes, branch names or test counts. The question itself lives in
