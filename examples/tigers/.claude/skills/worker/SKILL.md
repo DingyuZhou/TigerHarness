@@ -56,8 +56,10 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
      `--skip <id>` for that task from now on (taking it again would only
      spend turns). Skip no other: a task another worker or a drive took
      first is not named again while it is taken.
-   - A line that begins with "Refused", or "This session still holds
-     task": as step 2 says for that line.
+   - A line that begins with "Refused", "This session still holds
+     task" or "Not a worker": as step 2 says for that line.
+   - "Stopped: ...": stop, and end the turn, and every later one, with
+     that line. Start no wait.
 4. **Hand it over** to one helper, the Agent tool with `subagent_type:
    "worker-task"` and `run_in_background: false` (a check refuses an Agent
    call in a worker without it: left out, the helper runs in the
@@ -76,6 +78,8 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
      one fresh helper as in step 4, with exactly the prompt that line
      gives, then step 5 again.
    - "Not done: ...": do what it says.
+   - "This session still holds task `<id>`: ...", or "Not a worker:
+     ...": as step 2 says for that line.
    - "Stopped: ...": stop, and end the turn, and every later one, with
      that line. Start no wait.
 6. Step 1.

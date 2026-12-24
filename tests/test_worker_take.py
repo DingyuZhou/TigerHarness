@@ -265,7 +265,50 @@ class TestTake:
     def test_billing(self, team, sandbox_proc, worker_env, monkeypatch):
         task(team, TASK)
         monkeypatch.setattr(wt, "_journal", lambda team, argv: 2)
+        assert lines(take(team, sandbox_proc)[1]) == [wt.ONCE]  # no record
+        (team / "journal" / ".billing-refused").write_text("{}")
         assert lines(take(team, sandbox_proc)[1]) == [wt.BILLING]
+
+    def test_a_default_persona_off_the_roster_still_takes_and_releases(
+            self, team, sandbox_proc, worker_env):
+        """An unknown --driver is an exit 2, which read as billing and came
+        back at every task; done could not release (Akagi, T4b review)."""
+        (team / "configs" / "personas.yaml").write_text(
+            "default_persona: Nobody\npersonas:\n  - name: Anzai\n")
+        task(team, TASK)
+        assert take(team, sandbox_proc)[0] == wt.OK
+        assert done(team, sandbox_proc)[1].startswith("Task `")  # sent back
+        assert lines(done(team, sandbox_proc)[1]) == [wt.RELEASED]
+        assert status(team, TASK).state is State.IN_PROGRESS
+        assert status(team, TASK).owner is None
+
+    def test_the_driver_is_the_rosters_name(self, team, sandbox_proc,
+                                            worker_env, monkeypatch):
+        seen = []
+        monkeypatch.setattr(wt, "_journal", lambda team_dir, argv: (
+            seen.append(argv) or 1))
+        task(team, TASK)
+        take(team, sandbox_proc)
+        assert seen[0] == ["claim", TASK, "--driver", "Anzai"]
+        def broken(*a, **kw):
+            raise OSError(5, "EIO")
+        monkeypatch.setattr(journal_cli, "_resolve_persona", broken)
+        assert wt._driver(team) == []
+
+    def test_a_refused_session_hands_back_its_own_task_first(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home):
+        """Refused for good while it holds the task (a take again after a
+        compaction): `done` releases it before the session stops (Akagi,
+        T4b review: the task was stranded)."""
+        task(team, TASK)
+        assert take(team, sandbox_proc)[0] == wt.OK
+        state = worker.state_dir(team, sandbox_worker_home)
+        (state / ws.WINDOWS).write_text(json.dumps(
+            {"boot_id": sandbox_proc.boot_id,
+             "windows": [{"from": 1, "to": None}]}))
+        assert lines(take(team, sandbox_proc)[1]) == [ww.HOLDS.format(id=TASK)]
+        assert lines(done(team, sandbox_proc)[1]) == [wt.RELEASED]
+        assert take(team, sandbox_proc)[0] == wt.FOR_GOOD
 
     def test_a_journal_command_that_breaks_refuses(self, team, sandbox_proc,
                                                    worker_env, monkeypatch):

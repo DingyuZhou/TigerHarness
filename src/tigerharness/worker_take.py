@@ -87,8 +87,9 @@ CANNOT_TELL = ("Not taken: whether this session may take a task cannot be "
                "told now. Start the wait again.")
 HELD_BACK = ("Not taken: no worker takes a task now ({why}). Start the wait "
              "again.")
-NOT_ITS_OWN = ("Not taken: the claim would not be recorded as this session's "
-               "(CLAUDE_PID names another process?). Start the wait again.")
+NOT_ITS_OWN = ("Stopped: a claim from this session would be recorded as "
+               "another process's (CLAUDE_PID names another?), for every "
+               "task. Start no wait.")
 SKIP = ("Not taken: the claim was refused, and would be again while the task "
         "stays due. Start the wait again with `--skip {id}`.")
 ONCE = ("Not taken: the claim was refused, perhaps for a moment. Start the "
@@ -137,10 +138,27 @@ def _journal(team_dir: Path, argv: list[str]) -> int:
             return 1
 
 
-def _persona(team_dir: Path) -> str:
+def _driver(team_dir: Path) -> list[str]:
+    """``--driver`` and the team's default persona, as the roster names
+    it; nothing when the roster does not know that name (a typo, a
+    renamed persona, an edit a drive can make): ``journal claim`` and
+    ``release`` refuse an unknown driver with exit 2, which would read as
+    a billing refusal and come back at every task (Akagi, T4b review)."""
     from .init import team_default_persona
+    from .journal import cli as journal_cli
 
-    return team_default_persona(team_dir) or ""
+    given = team_default_persona(team_dir) or ""
+    with ww.quiet():
+        try:
+            name, _ = journal_cli._resolve_persona(
+                JournalPaths(team_dir / "journal"), given, "--driver")
+        except Exception:
+            name = None
+    if not name:
+        log.warning("worker: the team's default persona is not on its "
+                    "roster; the journal records no driver")
+        return []
+    return ["--driver", name]
 
 
 def _still_due(paths: JournalPaths, task_id: str) -> bool:
@@ -305,6 +323,11 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
     except ws.Unknown:
         print(CANNOT_TELL, file=out)
         return REFUSED
+    held = ww.held_by(paths, session)
+    if held is not None and held != task_id:
+        print(ww.HOLDS.format(id=held) if ww.is_task_id(held) else ww.HOLDS_ODD,
+              file=out)
+        return REFUSED
     try:
         why = ws.refused(team_dir, session)
     except ws.Unknown:
@@ -312,13 +335,12 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
         return REFUSED
     if why:
         log.info("worker take: this session is refused for good (%s)", why)
+        if held == task_id:  # its own task first: `done` releases it
+            # (no send-back to a refused session; Akagi, T4b review)
+            print(ww.HOLDS.format(id=held), file=out)
+            return REFUSED
         print(FOR_GOOD_LINES.get(why, ww.FOR_GOOD_WORDS), file=out)
         return FOR_GOOD
-    held = ww.held_by(paths, session)
-    if held is not None and held != task_id:
-        print(ww.HOLDS.format(id=held) if ww.is_task_id(held) else ww.HOLDS_ODD,
-              file=out)
-        return REFUSED
     back = ws.held_back(team_dir)
     if back:
         log.warning("worker take: held back: %s", back)
@@ -331,9 +353,8 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
             session.pid, session.starttime, session.boot_id):
         print(NOT_ITS_OWN, file=out)
         return REFUSED
-    code = _journal(team_dir, ["claim", task_id, "--driver",
-                               _persona(team_dir)])
-    if code == 2:
+    code = _journal(team_dir, ["claim", task_id, *_driver(team_dir)])
+    if code == 2 and ww._billing_refused(paths, epoch()):
         print(BILLING, file=out)
         return REFUSED
     if code != 0:
@@ -405,7 +426,7 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
                 id=task_id)), file=out)
             return OK
     log.warning("worker done: task %s was left claimed; released", task_id)
-    _journal(team_dir, ["release", task_id, "--driver", _persona(team_dir),
+    _journal(team_dir, ["release", task_id, *_driver(team_dir),
                         "--next-action", LEFT_CLAIMED])
     try:
         still = ww.holding(paths, session)

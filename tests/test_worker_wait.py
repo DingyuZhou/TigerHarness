@@ -309,11 +309,15 @@ class TestTheSeatBelt:
         for tools in (None, GOOD):
             code, out, clock = run(team, home, tools=tools,
                                    look=lambda: looked.append(1) or TASK,
-                                   holds=lambda: TASK)
+                                   holds=lambda: None)
             assert code == ww.FOR_GOOD
             assert out.strip() == ww.FOR_GOOD_WORDS
             assert clock.now == 90 * 60
         assert looked == []
+        # One that still holds a task hands it back with `done` first
+        # (Akagi, T4b review: a refused session stranded its task).
+        code, out, _ = run(team, home, holds=lambda: TASK)
+        assert (code, out.strip()) == (ww.REFUSED, ww.HOLDS.format(id=TASK))
 
     def test_a_refused_session_gone_ends_in_silence(self, team, home):
         run(team, home, tools="Bash,NotReviewed")
