@@ -756,23 +756,27 @@ def test_the_end_of_a_drive_for_the_log_and_the_note(
     assert df.drive_end(team, None, timed_out, 1600.0) == ("", "Timed out.")
 
 
-@pytest.mark.parametrize("status, record", [
-    ({"title": 5}, "{}"),
-    ({"state": "done", "next_action": 5}, "{}"),
-    ({}, '{"invocation": "inv1", "started": NaN}'),
+@pytest.mark.parametrize("status, record, said", [
+    # Refused by the journal's reader since task 151b043b (text fields
+    # must be text): no task, as for one that is gone.
+    ({"title": 5}, "{}", f"cannot read task {TASK}: title must be a string"),
+    ({"state": "done", "next_action": 5}, "{}",
+     f"cannot read task {TASK}: next_action must be a string"),
+    ({}, '{"invocation": "inv1", "started": NaN}', f"at the end of {TASK}: "),
 ])
 def test_files_edited_by_hand_never_stop_a_report(
     team: Path, paths: JournalPaths, caplog: pytest.LogCaptureFixture,
-    status: dict, record: str,
+    status: dict, record: str, said: str,
 ) -> None:
     """The Operator's note and the usage pause come after it."""
+    caplog.set_level("INFO", logger=df.log.name)
     data = json.loads(_task(paths, TASK).to_json())
     paths.status_json(TASK).write_text(json.dumps({**data, **status}))
     (paths.root / ".drive-feed").mkdir()
     (paths.root / ".drive-feed" / f"{TASK}.json").write_text(record)
     timed_out = {**CLEAN, "SERVICE_RESULT": "timeout"}
     assert df.drive_end(team, TASK, timed_out, 1600.0) == ("", "Timed out.")
-    assert f"at the end of {TASK}: " in caplog.text
+    assert said in caplog.text
 
 
 @pytest.mark.parametrize("damage", ["", "[]", "{}", '{"invocation": "inv1"}'])
