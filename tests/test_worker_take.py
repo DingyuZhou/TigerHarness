@@ -773,6 +773,19 @@ class TestDone:
         assert ws.belt(team, session(sandbox_proc),
                        home=sandbox_worker_home) != ws.PASSED
 
+    def test_a_refused_unsure_wait_mended_hands_out_nothing(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home):
+        state = worker.state_dir(team, sandbox_worker_home)
+        state.mkdir(parents=True, exist_ok=True)
+        (state / ws.WINDOWS).write_text(json.dumps(
+            {"boot_id": sandbox_proc.boot_id,
+             "windows": [{"from": 1, "to": None}]}))
+        task(team, TASK)
+        code, said, minute = self._unsure_wait(
+            team, sandbox_proc, sandbox_worker_home, mend=lambda: None)
+        assert (code, said) == (ww.FOR_GOOD, [ww.FOR_GOOD_WINDOW])
+        assert minute >= 90
+
     def test_an_unsure_wait_still_tells_of_the_binary(
             self, team, sandbox_proc, worker_env, sandbox_worker_home,
             monkeypatch):
