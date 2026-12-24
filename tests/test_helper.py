@@ -4961,6 +4961,14 @@ class TestSandbox:
         files = mac["sandbox"]["filesystem"]
         assert files["denyRead"] == ["~/", "/Users"]
         files["denyRead"] = got["sandbox"]["filesystem"]["denyRead"]
+        # Claude Code's shell snapshots are read on Linux only: a Mac's
+        # commands ran without them.
+        reads = got["sandbox"]["filesystem"]["allowRead"]
+        snapshots = str(claude / "shell-snapshots")
+        assert snapshots in reads and snapshots not in files["allowRead"]
+        assert files["allowRead"] == [read for read in reads
+                                      if read != snapshots]
+        files["allowRead"] = reads
         assert mac == got
 
     def test_setup_writes_them_and_keeps_what_was_there(self, fake,
@@ -5492,6 +5500,41 @@ class TestSandbox:
         with pytest.raises(github.SetupError, match="cannot be read"):
             helper.clone_root(lambda cmd, **kw: subprocess.CompletedProcess(
                 cmd, 0, f"{broken}\n".encode(), b""))
+
+    @pytest.mark.parametrize("how", ["names a clone", "a dangling link"])
+    def test_a_commondir_in_the_clones_own_git_folder_is_refused(
+            self, tmp_path, how):
+        """A session can write ``.git/commondir`` (the sandbox keeps only
+        ``.git/config`` and ``.git/hooks``): git would then read settings
+        and hooks from the folder it names, also outside the sandbox. No
+        command takes such a clone, from the clone or a worktree."""
+        repo = tmp_path / "repo"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, "-C", str(repo), "commit", "-q",
+                        "--allow-empty", "-m", "base"], check=True)
+        tree = repo / ".claude" / "worktrees" / "a"
+        subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q",
+                        str(tree)], check=True)
+        elsewhere = tmp_path / "elsewhere"
+        subprocess.run([*git, "init", "-q", str(elsewhere)], check=True)
+        planted = repo / ".git" / "commondir"
+        if how == "names a clone":
+            planted.write_text(f"{elsewhere / '.git'}\n")
+        else:
+            planted.symlink_to(tmp_path / "nowhere")
+        for where in (repo, tree):
+            with pytest.raises(github.SetupError) as caught:
+                helper.clone_root(
+                    lambda cmd, **kw: subprocess.run(cmd, cwd=where, **kw))
+            said = str(caught.value)
+            if where == repo and how == "a dangling link":
+                # git itself fails on it there.
+                assert "`git rev-parse` failed" in said
+            else:
+                assert said.startswith(f"{planted.parent.resolve()}/commondir"
+                                       " is there, which git never")
+                assert "Run no git command in this clone" in said
 
 
 # ------------------------------------------------------- the usage lines

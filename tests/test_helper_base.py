@@ -295,6 +295,39 @@ class TestAContinuedOrder:
                                              r".*helper return"):
             proj.choose(self.BRANCH)
 
+    def test_the_skills_merge_writes_no_kept_path_the_choice_did_not_see(
+            self, proj, tmp_path):
+        """The project moved a file the branch edits into a kept folder:
+        git's rename finding would carry the edit there, a write the
+        sandbox refuses, though the branch itself changes no kept path.
+        The skill's merge finds no renames (``-X no-renames``), as
+        :func:`.base.changed` does: the two then conflict on the old
+        name, and nothing kept is written. (Sakuragi's.)"""
+        tip = self.started(proj, {"README.md": "one\ntwo\n"})
+        git(proj.work, "switch", "-q", "develop")
+        (proj.work / ".claude" / "skills" / "r").mkdir(parents=True)
+        git(proj.work, "mv", "README.md", ".claude/skills/r/SKILL.md")
+        git(proj.work, "commit", "-q", "-m", "moved")
+        git(proj.work, "push", "-q", str(proj.upstream), "develop")
+        git(proj.clone, "fetch", "-q", str(proj.upstream), "develop")
+        git(proj.clone, "merge", "-q", "--ff-only", "FETCH_HEAD")
+        start = proj.choose(self.BRANCH)
+        assert start.tip == tip and start.commit == start.newest
+        kept_written = {}
+        for how in ("-Xno-renames", "-Xfind-renames"):
+            tree = tmp_path / how
+            git(proj.clone, "worktree", "add", "-q", "--detach", str(tree),
+                start.commit)
+            merged = subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge",
+                 "--no-edit", how, tip], cwd=tree, capture_output=True)
+            written = git(tree, "diff", "--name-only", start.commit).split()
+            kept_written[how] = (merged.returncode,
+                                 [p for p in written if base.kept(p)])
+        assert kept_written == {
+            "-Xno-renames": (1, []),  # a conflict on README.md, to resolve
+            "-Xfind-renames": (0, [".claude/skills/r/SKILL.md"])}
+
     def test_a_branch_of_another_history_is_not_continued(self, proj):
         git(proj.clone, "switch", "-q", "--orphan", self.BRANCH)
         commit(proj.clone, {"other.txt": "x\n"})
@@ -357,3 +390,34 @@ class TestTakeSaysWhere:
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert (f"start it again from the commit {here.first} and merge its "
                 f"last commit, {tip}, into it" in out)
+
+    def test_a_continue_that_cannot_go_on_notes_no_lease(
+            self, fake, cfg_path, here):
+        """A continued order refused (its branch changes a kept file)
+        leaves no lease: else this session would hold the project, and
+        every later take or wait be held up by it. (Sakuragi's.)"""
+        self.order(fake)
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        git(here.clone, "switch", "-q", "-c", "helper/issue-4")
+        commit(here.clone, {"CLAUDE.md": "x\n"})
+        git(here.clone, "switch", "-q", "develop")
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "helper return" in out
+        assert not helper.lease_path(cfg_path.with_name("working"),
+                                     4).exists()
+
+    def test_a_command_lines_git_settings_do_not_reach_the_choice(
+            self, fake, cfg_path, here, monkeypatch):
+        """The choice asks in :func:`.helper.asking_env`: a ``GIT_*`` a
+        session's command line sets (here ``GIT_DIR``) reaches no git
+        command of it. (Sakuragi's.)"""
+        monkeypatch.setenv("GIT_DIR", "/nonexistent")
+        self.order(fake)
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and "Taken: issue #4" in out, out
+
+    def test_a_failed_git_command_is_named(self, proj):
+        git(proj.clone, "update-ref", "-d", "HEAD")
+        git(proj.clone, "symbolic-ref", "HEAD", "refs/heads/none")
+        with pytest.raises(SetupError, match="^`git rev-parse` failed"):
+            proj.choose()

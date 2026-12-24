@@ -3189,19 +3189,38 @@ def clone_root(run: Callable[..., subprocess.CompletedProcess]
             raise  # no git, or git failed in a clone: said as it is
         raise SetupError(f"{str(exc).rstrip('.')}. Run it in the project's "
                          f"clone.") from None
+    link = own / "commondir"
+    if own.name == ".git" and os.path.lexists(link):
+        raise SetupError(planted_commondir(link))
     try:
-        common = (own / (own / "commondir").read_text(
-            encoding="utf-8").strip()).resolve()
+        common = (own / link.read_text(encoding="utf-8").strip()).resolve()
     except FileNotFoundError:
         common = own.resolve()  # the clone's own
     except (OSError, UnicodeDecodeError) as exc:
-        raise SetupError(f"{own / 'commondir'} cannot be read "
+        raise SetupError(f"{link} cannot be read "
                          f"({type(exc).__name__})") from None
     if common.name != ".git":
         raise SetupError(f"git keeps this clone's history in {common}, not "
                          f"in a .git folder of the clone: run setup in a "
                          f"clone `git clone` made")
+    if os.path.lexists(common / "commondir"):  # read from a worktree
+        raise SetupError(planted_commondir(common / "commondir"))
     return common.parent
+
+
+def planted_commondir(path: Path) -> str:
+    """What a command says of a ``commondir`` file *path* in a clone's
+    own ``.git``. git writes one only in a worktree's own folder; in the
+    clone's, it makes git read its settings, hooks included, from the
+    folder it names, also when the Operator runs git there, outside the
+    sandbox, which keeps a session from writing ``.git/config`` and
+    ``.git/hooks`` but not that file."""
+    return (f"{path} is there, which git never writes in a clone's own "
+            f".git: a session may have written it, to make git run a program "
+            f"of its choosing outside the sandbox. Nothing was done. Run no "
+            f"git command in this clone. Tell the Operator in a line: move "
+            f"this clone's folder away, and make a new clone and set it up "
+            f"again (docs/add-a-computer.md, steps 2 and 3)")
 
 
 #: What ``wait`` says on a login setup was not told is the helper's own.

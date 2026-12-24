@@ -11,9 +11,9 @@ computer's folders. From the next session started in the clone:
   included, and the old place's files the scan reads (not a lead's
   sign-in); the helper's notebook, the helper's own GitHub CLI folder,
   Claude Code's records of sessions (``helper watch`` reads when the
-  work moved) and its shell snapshots (each command reads one), git's
-  settings and the programs it runs (and Claude Code
-  opens some of its own files). It writes the clone, uv's cache (in the
+  work moved) and, on Linux, its shell snapshots (each command reads
+  one), git's settings and the programs it runs (and Claude Code opens
+  some of its own files). It writes the clone, uv's cache (in the
   clone, also from a worktree), the notebook, the helper's two lock
   files, its notes in ``working/`` and its temporary folder. It reads,
   and never writes, the plan usage that ``helper start`` keeps read
@@ -83,7 +83,8 @@ WORKTREE = {"baseRef": "head"}
 #: Claude Code's own folder where it keeps the shell snapshot each
 #: command reads first. Under the home folder, which a command may not
 #: read: on Linux (2.1.346) every command failed without it, with no
-#: output. It holds the PATH and Claude Code's shell functions.
+#: output, so it is read there. It holds the PATH and Claude Code's shell
+#: functions. On a Mac commands ran without it (2.1.357, 2026-12-24).
 SNAPSHOTS = "shell-snapshots"
 
 #: git's own settings files under ``~/.config/git``, and not its
@@ -335,8 +336,8 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
     the helper's commands write."""
     reads = list(dict.fromkeys([
         clone, trust.parent, *scanned, notebook, gh,
-        usage.reading_folder(home), claude / "projects", claude / SNAPSHOTS,
-        home / ".gitconfig",
+        usage.reading_folder(home), claude / "projects",
+        *([] if mac else [claude / SNAPSHOTS]), home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
         *(home / ".local" / "share" / "uv" / name

@@ -24,7 +24,10 @@ the commit to start from before it posts its mark, and the brief names it
   told how to bring the clone up to date;
 - an order to continue merges its branch's last commit onto that start
   (a fast-forward when the branch is built on it), unless the branch
-  changes a kept path since the two met: the merge would write it.
+  changes a kept path since the two met: the merge would write it. The
+  skill's merge finds no renames (``-X no-renames``), as :func:`changed`
+  lists none: else git could carry the branch's edit of a file into the
+  kept path the base moved it to.
 """
 
 from __future__ import annotations
@@ -103,7 +106,11 @@ class Start:
 def _git(run: Run, clone: Path, *args: str) -> str:
     from .helper import _git as git, asking_env
     # The environment a remote is asked in: no GIT_* a command line sets.
-    return git(run, "-C", str(clone), *args, env=asking_env())
+    try:
+        return git(run, "-C", str(clone), *args, env=asking_env())
+    except SetupError as exc:  # it names the command by its first word
+        raise SetupError(str(exc).replace("`git -C`", f"`git {args[0]}`", 1)
+                         ) from None
 
 
 def _commit(text: str, what: str) -> str:

@@ -159,10 +159,10 @@ same session, where `wait` offers it only once the old process is gone
    For an order to continue whose branch a worktree of the ended session
    still holds (`git worktree list --porcelain`), save here what that
    worktree never committed, since a sub-agent may run git in its own
-   worktree only: `git -C <that worktree> diff HEAD > "$TMPDIR/issue-<n>.diff"`,
-   and note the new files `git -C <that worktree> status --porcelain` lists
-   (`??`), but those under `.claude/` and `.mcp.json`: stand-ins the sandbox
-   puts there.
+   worktree only: `git -C <that worktree> diff --binary HEAD >
+   "$TMPDIR/issue-<n>.diff"`, and note the new files that `git -C <that
+   worktree> status --porcelain` lists (`??`), but those under `.claude/`
+   and `.mcp.json`: stand-ins the sandbox puts there.
    Then give the order to a sub-agent (the Agent tool, `general-purpose`,
    with `isolation: "worktree"`: in the sandbox git cannot add a worktree;
    Claude Code makes it from this clone's own commit, as setup's
@@ -313,13 +313,17 @@ not act on them, and do not read the thread to "understand" the order.
 > - When you continue an order (`take` said "Continuing"), an earlier
 >   session started it: its branch may hold commits, and a draft pull
 >   request may exist.
->   - If `take` named the branch's last commit, `<tip>`:
->     `git switch --ignore-other-worktrees -C <branch> <start>`, then
->     `git merge --no-edit <tip>`: the branch's work on top of `<start>` (a
->     fast-forward when it is built on it; a switch to the branch itself
->     could have to write a file the sandbox keeps). If you were given what
->     the ended session never committed, `git apply` its diff file and copy
->     the new files it names from that worktree, then commit them.
+>   - If `take` named the branch's last commit, `<tip>`: `git switch
+>     --detach <start>`, `git merge --no-edit -X no-renames <tip>`, and only
+>     once the merge is done, `git switch --ignore-other-worktrees -C
+>     <branch>`: the branch's work on top of `<start>` (a switch to the
+>     branch itself could have to write a file the sandbox keeps; without
+>     renames, the merge writes only what `take` checked). If the merge
+>     stops on a conflict, resolve it and `git commit --no-edit`, or `git
+>     merge --abort` and stop, saying so: the branch keeps its work either
+>     way. If you were given what the ended session never committed, `git
+>     apply --3way` its diff file and copy the new files it names from that
+>     worktree, then commit them.
 >   - If it said the branch holds no commit yet, start it from `<start>` as
 >     for a new order.
 >   - Read what is done (`git log`, the draft pull request), and carry on

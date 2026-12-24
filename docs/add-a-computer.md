@@ -106,9 +106,10 @@ a branch checked out here never changes the program the helper runs
 ([ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md)). If the shell
 cannot find `tigerharness`, run the `export PATH=...` line that `uv` printed,
 and `uv tool update-shell` for later terminals. To update later, stop the loop
-(**To stop**, at the end), run the last three lines again, then step 3's
-command again (in a terminal where step 1's `export` line ran): a newer version
-may change what setup writes.
+(**To stop**, at the end), check that `ls .git/commondir` finds no such file
+(else see **When something goes wrong**), run the last three lines again, then
+step 3's command again (in a terminal where step 1's `export` line ran): a
+newer version may change what setup writes.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
 `DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup` and
@@ -510,6 +511,12 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
 - **`take` says the settings do not start an order's worktree from this
   clone's commit.** The clone was set up before setup wrote that: run step 3
   again in this folder.
+- **A command says `.git/commondir` is there.** git never writes that file in
+  a clone's own `.git`; it would make every git command here read its settings
+  from another folder, and a setting can run a program, outside the sandbox
+  too. Run no git command in this folder. Stop the loop (**To stop**), move the
+  folder away (`mv TigerHarness TigerHarness.suspect`), tell the lead, and do
+  step 2 and step 3 again.
 - **"The notebook is not set up in this clone".** Run step 3's command again
   in this folder.
 - **"A project works one order at a time".** `wait` says it once, then goes on
@@ -552,8 +559,9 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
 A setup from before left Claude Code to start each order's worktree from the
 fork's `main` (step 3's check shows no `"baseRef": "head"`), and `take` now
 refuses every order there, saying so.
-Stop the loop (**To stop**), run the last three lines of step 2 in the
-`TigerHarness` folder (they update `tigerharness` too), then step 3's setup
+Stop the loop (**To stop**), check that `ls .git/commondir` finds no such
+file, run the last three lines of step 2 in the `TigerHarness` folder (they
+update `tigerharness` too), then step 3's setup
 again, with the options you gave before, and check that `cat
 .claude/settings.local.json` shows `"baseRef": "head"`. Then start the loop
 again (step 8). Nothing else changes.
