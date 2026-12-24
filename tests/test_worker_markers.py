@@ -1108,6 +1108,15 @@ def test_an_opening_behind_byte_order_marks_is_read(opening: str) -> None:
         == agent_check.SETS_BACKGROUND
 
 
+def test_an_alias_refusal_names_both_dangers() -> None:
+    """In a worker the alias may be the ``background`` trick (attack 5,
+    N1)."""
+    assert agent_check.said((Path("/t"), agent_check.ALIAS)) == (
+        "an agent definition under '/t' has a '*' (a YAML alias) in its "
+        "front matter, so it may start its agent outside this computer or, "
+        "in a worker, in the background")
+
+
 def test_the_workers_own_definitions_pass_the_worker_rule() -> None:
     """A description of either saying "background", or holding a ``*``,
     would stop every Agent call in every worker (attack 4, N2)."""

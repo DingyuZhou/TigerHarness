@@ -283,8 +283,10 @@ def said(found: tuple[Path, str]) -> str:
     """*found* in words: the folder and the reason, nothing a drive wrote
     but the folder's own path."""
     folder, why = found
-    where = ("in the background, where it would outlive its task"
-             if why == SETS_BACKGROUND else "outside this computer")
+    where = {SETS_BACKGROUND: "in the background, where it would outlive "
+                              "its task",
+             ALIAS: "outside this computer or, in a worker, in the "
+                    "background"}.get(why, "outside this computer")
     return (f"an agent definition under {str(folder)!r} {why}, so it may "
             f"start its agent {where}")
 

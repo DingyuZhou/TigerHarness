@@ -1092,7 +1092,8 @@ written. It reads words, not YAML, so an innocent line stops drives too:
 a description that says "in isolation", a `\n` written out in one, or
 a `*` anywhere in the front matter (`*.py`, a `* item` list).
 Reword the line, and mind that every team's drives read
-`~/.claude/agents`. A plugin's agents are not read.
+`~/.claude/agents`; `init` says so in a note when an agent file it
+writes from the roster would be refused. A plugin's agents are not read.
 Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
 deny, the drive and a helper it started each listed the open sessions;
 with it, neither was offered any of these tools, and the connectors' tools
