@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from unittest import mock
 from pathlib import Path
 
@@ -30,7 +31,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from tigerharness import usage_guard
-from tigerharness.helpers import github, helper, hours, sandbox, usage
+from tigerharness.helpers import (
+    github, helper, hours, notebook, sandbox, usage)
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub,
@@ -123,9 +125,12 @@ REAL_OTHER_SOURCE = helper.other_source
 
 
 @pytest.fixture
-def cfg_path(tmp_path, cfg) -> Path:
+def cfg_path(tmp_path, cfg, sandbox_notebook) -> Path:
+    """The trust file, with a notebook the clone's settings name."""
     path = tmp_path / "config" / "helper.json"
-    write_config(path, cfg)
+    book = tmp_path / "notebook"
+    write_config(path, replace(cfg, notebook=str(book)))
+    notebook.write_setting(notebook.settings_path(sandbox_notebook), book)
     return path
 
 
@@ -135,13 +140,16 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     answering "y" when setup asks."""
     kw.setdefault("terminal", lambda: True)
     kw.setdefault("ask", lambda question: "y")
-    # Setup writes the sandbox into a clone of the test's own, never this
+    # Setup writes the sandbox and the notebook setting into a clone of
+    # the test's own (conftest's sandbox_notebook), never this
     # repository's.
-    kw.setdefault("clone", lambda: git_init(cfg_path.parent / "clone"))
+    # The test's own clone, a git repository: setup names the program in
+    # its config.
+    kw.setdefault("clone", lambda: git_init(notebook.clone_root()))
     kw.setdefault("mac", False)
     out = io.StringIO()
-    if argv[:1] == ("wait",):
-        # wait takes no --config: its trust file is the login's own.
+    if argv[:1] in (("wait",), ("notebook",)):
+        # These take no --config: their trust file is the login's own.
         with mock.patch.object(helper, "config_path", lambda: cfg_path):
             code = helper.main(list(argv), env=env or {}, out=out,
                                api=fake.url, token=token, **kw)
@@ -421,9 +429,11 @@ class TestText:
 # --------------------------------------------------------- the trust file
 
 class TestTrustFile:
-    def test_written_for_this_user_only_and_read_back(self, cfg, cfg_path):
+    def test_written_for_this_user_only_and_read_back(self, cfg, cfg_path,
+                                                      tmp_path):
         assert cfg_path.stat().st_mode & 0o777 == 0o600
-        assert load_config(cfg_path) == cfg
+        assert load_config(cfg_path) == replace(
+            cfg, notebook=str(tmp_path / "notebook"))
         assert not list(cfg_path.parent.glob(".helper-*"))
 
     def test_private_words_may_be_left_out(self, tmp_path):
@@ -2967,20 +2977,23 @@ class TestSetup:
         return ["setup", "--repo", "owner/project", "--name", "Sai",
                 "--trust", OPERATOR[1], *extra]
 
-    def test_it_shows_the_accounts_then_writes(self, fake, tmp_path):
+    def test_it_shows_the_accounts_then_writes(self, fake, tmp_path,
+                                               sandbox_notebook):
         path = tmp_path / "c" / "helper.json"
+        settings = notebook.settings_path(sandbox_notebook)
         asked = []
         code, out = run(fake, path, *self.args("--private-word", " Acme "),
                         ask=lambda q: asked.append(q) or "y")
         assert code == 0
         assert f"acts on GitHub as {HELPER[1]} (account {HELPER[0]})" in out
         assert f"{OPERATOR[1]} (account {OPERATOR[0]})" in out
-        settings = path.parent / "clone" / ".claude" / "settings.local.json"
         assert asked == [LOGIN_QUESTION, f"Write this to {path}, and Claude "
-                         f"Code's sandbox to {settings}? [y/N] "]
+                         f"Code's sandbox and memory to {settings}? [y/N] "]
+        book = str(notebook.default_folder("owner/project").resolve())
         assert load_config(path) == Config("owner/project", "Sai",
                                            frozenset({OPERATOR[0]}),
                                            ("Acme",), HELPER[0],
+                                           notebook=book,
                                            fork="helper-bot/project",
                                            login="own")
         code, out = run(fake, path, *self.args("--private-word",
@@ -2990,7 +3003,7 @@ class TestSetup:
 
     def test_setup_names_the_program_in_the_clones_git_config(self, fake,
                                                               tmp_path):
-        clone = tmp_path / "clone"
+        clone = notebook.clone_root()
         code, out = run(fake, tmp_path / "helper.json", *self.args())
         assert code == 0, out
         named = subprocess.run(
@@ -3019,7 +3032,7 @@ class TestSetup:
                                                        monkeypatch):
         """The hook and the skill run it: a session must not be able to
         change its code (ADR 0015, rule 9)."""
-        path, clone = tmp_path / "helper.json", tmp_path / "clone"
+        path, clone = tmp_path / "helper.json", notebook.clone_root()
         monkeypatch.setattr(helper, "editable", lambda: True)
         code, out = run(fake, path, *self.args())
         assert code == helper.REFUSED and "is an editable install" in out
@@ -3131,8 +3144,8 @@ class TestSetup:
         assert not path.exists()
         # Nor the sandbox, the lock files, uv's cache, git's exclude or
         # the program's line in the clone's git config.
-        clone = tmp_path / "clone"
-        assert list(tmp_path.iterdir()) == [clone]
+        clone = notebook.clone_root()
+        assert list(tmp_path.iterdir()) == []
         assert os.listdir(clone) == [".git"]
         assert subprocess.run(["git", "-C", str(clone), "config", "--get",
                                helper.PROGRAM_KEY]).returncode == 1
@@ -4797,13 +4810,20 @@ class TestSandbox:
     """Rule 9: setup walls the helper's sessions in with Claude Code's
     sandbox, and ``wait`` works unattended only behind a wall."""
 
+    @pytest.fixture(autouse=True)
+    def clone_here(self, monkeypatch, tmp_path):
+        """Setup's clone is the test's ``clone`` folder."""
+        monkeypatch.setattr(notebook, "clone_root",
+                            lambda run=None: tmp_path / "clone")
+
     #: Where the tests' own program is, as setup finds it.
     INSTALLS = (Path(sys.prefix), helper.PACKAGE, Path(sys.base_prefix))
 
     def expected(self, clone, trust, home, gh, programs=(), claude=None,
-                 installs=INSTALLS):
+                 book=None, installs=INSTALLS):
         """The settings setup writes off a Mac, in full."""
         claude = claude or home / ".claude"
+        book = book or home / "notebook"
         return {
             "sandbox": {
                 "enabled": True, "failIfUnavailable": True,
@@ -4814,7 +4834,7 @@ class TestSandbox:
                 "filesystem": {
                     "denyRead": ["~/", "/home"],
                     "allowRead": [str(p) for p in [
-                        clone, trust.parent, gh,
+                        clone, trust.parent, book, gh,
                         # The plan usage `helper start` keeps read.
                         home / ".local/state/tigerharness",
                         claude / "projects", home / ".gitconfig",
@@ -4826,7 +4846,8 @@ class TestSandbox:
                     "allowWrite": [str(trust.parent / "helper.lock"),
                                    str(trust.parent / "helper-take.lock"),
                                    str(trust.parent / "working"),
-                                   str(clone / ".uv-cache")]}},
+                                   str(clone / ".uv-cache"),
+                                   str(book)]}},
             "permissions": {"blockReadsOutsideWorkingDirectories": True},
             # What a session started in the clone loads or runs, and the
             # program the hook runs: a session may change none of them.
@@ -4888,11 +4909,12 @@ class TestSandbox:
         trust = home / ".config" / "tigerharness" / "helper.json"
         gh = home / "gh-helper"
         claude = tmp_path / "claude-config"
+        book = tmp_path / "book"
         tool = home / ".local" / "share" / "uv" / "tools" / "tigerharness"
         got = sandbox.block(clone, trust, home, gh, False, [home / "bin"],
-                            claude, installs=[tool])
+                            claude, book, installs=[tool])
         assert got == self.expected(clone, trust, home, gh, [home / "bin"],
-                                    claude, installs=[tool])
+                                    claude, book, installs=[tool])
         # Nothing of setup's may be written, and no rule starts from the
         # session's own folder, which may be a worktree.
         writes = got["sandbox"]["filesystem"]["allowWrite"]
@@ -4904,7 +4926,7 @@ class TestSandbox:
                                 f"Edit(/{home}/**)")
                     or rule.startswith(f"Edit(/{home}/.claude/projects")]
         mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
-                            claude, installs=[tool])
+                            claude, book, installs=[tool])
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
         # Every login's home folder is closed, the helper's own paths
         # opened again: a Mac keeps them in /Users.
@@ -4920,7 +4942,7 @@ class TestSandbox:
         settings = clone / ".claude" / "settings.local.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({
-            "autoMemoryDirectory": "/notes",
+            "autoMemoryDirectory": "/notes", "model": "opus",
             "env": {"GH_CONFIG_DIR": "/gh-helper", "UV_CACHE_DIR": "/old"},
             "sandbox": {"enabled": False, "autoAllowBashIfSandboxed": True,
                         "filesystem": {"denyWrite": ["/x"],
@@ -4934,7 +4956,9 @@ class TestSandbox:
             code, out = run(fake, path, *SETUP, clone=lambda: clone)
             assert code == 0 and f"Written: {settings}" in out
             data = json.loads(settings.read_text())
-            assert data["autoMemoryDirectory"] == "/notes"
+            assert data["model"] == "opus"
+            # The notebook is setup's (test_helper_notebook.py).
+            assert data["autoMemoryDirectory"] == load_config(path).notebook
             assert data["env"] == {"GH_CONFIG_DIR": "/gh-helper",
                                    "UV_CACHE_DIR": str(clone / ".uv-cache")}
             perms = data["permissions"]
@@ -4950,7 +4974,7 @@ class TestSandbox:
                 "# git's own", "/.claude/worktrees/",
                 "/.claude/settings.local.json", "/.uv-cache/"]
         # The helper's GitHub CLI folder is the one the settings name.
-        assert data["sandbox"]["filesystem"]["allowRead"][2] == "/gh-helper"
+        assert data["sandbox"]["filesystem"]["allowRead"][3] == "/gh-helper"
         # Setup's keys are setup's; the file's others stay, also within
         # filesystem and network.
         walls = data["sandbox"]
@@ -4962,7 +4986,8 @@ class TestSandbox:
             clone, path, github.real_home(), Path("/gh-helper"),
             sandbox.program_folders(github.real_home(), shutil.which,
                                     Path(sys.base_prefix), *self.INSTALLS,
-                                    top=Path("/home")))["sandbox"]
+                                    top=Path("/home")),
+            book=Path(load_config(path).notebook))["sandbox"]
         assert (path.parent / "helper.lock").exists()
         assert (path.parent / "helper-take.lock").exists()
         assert (clone / ".uv-cache").is_dir()
@@ -5279,7 +5304,7 @@ class TestSandbox:
     def test_the_files_right_in_claude_s_folder_are_kept(
             self, tmp_path, monkeypatch):
         """A status line's script, say: the next session runs it. Not
-        its folders: a session writes its memory in one."""
+        its folders: Claude Code writes its records in one."""
         home = tmp_path / "home"
         (home / ".claude" / "projects").mkdir(parents=True)
         (home / ".claude" / "statusline.sh").write_text("")
@@ -5290,7 +5315,7 @@ class TestSandbox:
             (home / ".claude" / odd).write_text("")
         deny = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json", home,
                              Path("/gh"), False, [], home / ".claude",
-                             installs=[])["deny"]
+                             tmp_path / "book", installs=[])["deny"]
         assert f"Edit(/{home}/.claude/statusline.sh)" in deny
         assert f"Edit(/{home}/.claude/link)" in deny
         assert deny.count(f"Edit(/{home}/.claude/settings.json)") == 1
@@ -5304,7 +5329,7 @@ class TestSandbox:
         (other / "statusline.sh").write_text("")
         moved = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json",
                               home, Path("/gh"), False, [], other,
-                              installs=[])["deny"]
+                              tmp_path / "book", installs=[])["deny"]
         for name in ("settings.json", "skills/**", "hooks/**", "plugins/**",
                      ".claude.json", "statusline.sh"):
             assert f"Edit(/{other}/{name})" in moved
@@ -5329,6 +5354,9 @@ class TestSandbox:
 
     def test_wait_waits_only_on_a_login_of_its_own(self, fake, cfg_path):
         fake.issue(9, OPERATOR[0], order())
+        notebook.write_setting(  # this class's clone
+            notebook.settings_path(notebook.clone_root()),
+            Path(load_config(cfg_path).notebook))
         write_config(cfg_path, dataclasses.replace(load_config(cfg_path),
                                                    login=""))
         for mac in (False, True):
