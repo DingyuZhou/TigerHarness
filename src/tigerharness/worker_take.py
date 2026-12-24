@@ -22,7 +22,9 @@ the Operator once a day; or a loadable name in ``.worker`` differs from
 the task (``--skip <id>`` on the next wait) only when the task is still due
 by the wait's rules, so it would be named, and refused, again; a task
 another worker or a drive took first is busy, so the wait does not name it,
-and is not skipped. Taken: the lease (``journal/.workers/<session
+and is not skipped; and only when the same task was refused so the time
+before too, a claim refused for a moment (a lock held past its wait) is
+no reason to leave a task out for days (Sakuragi, T4b attack 2). Taken: the lease (``journal/.workers/<session
 id>.json``, :func:`tigerharness.worker_wait.write_lease`) records the task
 and the time, for the stop check's four-hour request, and the take record
 in the worker's state folder (outside every write zone; never a lease)
@@ -72,8 +74,11 @@ OK = 0
 REFUSED = 1
 FOR_GOOD = ww.FOR_GOOD
 
-#: The folder of take records in the worker's state folder.
+#: The folder of take records in the worker's state folder, and the
+#: ending of the record, beside a session's take record, of the last task
+#: its claim was refused while it stayed due.
 TAKES = "takes"
+REFUSED_AFTER = ".refused"
 
 NOT_AN_ID = "Not taken: that is not a task id. Start the wait again."
 CANNOT_TELL = ("Not taken: whether this session may take a task cannot be "
@@ -84,6 +89,8 @@ NOT_ITS_OWN = ("Not taken: the claim would not be recorded as this session's "
                "(CLAUDE_PID names another process?). Start the wait again.")
 SKIP = ("Not taken: the claim was refused, and would be again while the task "
         "stays due. Start the wait again with `--skip {id}`.")
+ONCE = ("Not taken: the claim was refused, perhaps for a moment. Start the "
+        "wait again.")
 NOT_FREE = ("Not taken: the task cannot be claimed now (another worker or a "
             "drive took it first, or it was stopped, blocked or answered "
             "for). Start the wait again.")
@@ -197,6 +204,45 @@ def _sent_back_yet(team_dir: Path, session: ws.Session, task_id: str) -> bool:
     return record is None or record.get("sent_back") is not False
 
 
+def _refused_twice(team_dir: Path, session: ws.Session,
+                   task_id: str) -> bool:
+    """Whether this session's claim of *task_id* (still due) was refused
+    the time before too: its last refusal record names it. Records this
+    one; True when that cannot be done (say skip, as before: no turn a
+    minute)."""
+    name = f"{session.key}{REFUSED_AFTER}"
+    try:
+        with worker._state(team_dir, ws.passwd_home(), make=True) as state:
+            folder = worker._open_dir(state, TAKES, make=True)
+            try:
+                try:
+                    before = ws._read_record(folder, name) == task_id.encode()
+                except (worker._Refused, ws.Unknown):
+                    before = False
+                worker._write_at(folder, name, task_id.encode("utf-8"))
+            finally:
+                os.close(folder)
+    except (OSError, worker._Refused) as exc:
+        log.warning("worker: the refusal record cannot be written (%s)",
+                    worker._said(exc))
+        return True
+    return before
+
+
+def _forget_refusal(team_dir: Path, session: ws.Session) -> None:
+    """Remove this session's refusal record (a take that went through):
+    the next refusal is the first again."""
+    try:
+        with worker._state(team_dir, ws.passwd_home(), make=False) as state:
+            folder = worker._open_dir(state, TAKES)
+            try:
+                os.unlink(f"{session.key}{REFUSED_AFTER}", dir_fd=folder)
+            finally:
+                os.close(folder)
+    except (OSError, worker._Refused):
+        pass
+
+
 def _stop_or_pause(paths: JournalPaths, task_id: str, session_id: str,
                    now: float) -> bool:
     """Whether a stop was asked of the task, the plan's usage pause is on,
@@ -277,10 +323,13 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
         print(BILLING, file=out)
         return REFUSED
     if code != 0:
-        print(SKIP.format(id=task_id) if _still_due(paths, task_id)
-              else NOT_FREE, file=out)
+        due = _still_due(paths, task_id)
+        print(NOT_FREE if not due else SKIP.format(id=task_id)
+              if _refused_twice(team_dir, session, task_id) else ONCE,
+              file=out)
         return REFUSED
     now = epoch()
+    _forget_refusal(team_dir, session)
     record = _take_record(team_dir, session, task_id)
     if held != task_id or record is None:
         _record_take(team_dir, session, task_id, False, now)

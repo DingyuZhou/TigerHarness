@@ -624,7 +624,14 @@ def _differences(team_dir: Path, worker: int,
                                                     dir_fd=fd) != link:
                     odd += 1
             elif entry.is_dir(follow_symlinks=False):
-                sub = _open_dir(fd, entry.name)
+                try:
+                    sub = _open_dir(fd, entry.name)
+                except (FileNotFoundError, _Refused):
+                    # Swapped or gone since it was listed: a difference,
+                    # never said by its name, which anyone who can write
+                    # in the folder picks (Sakuragi, T4b attack 2).
+                    odd += 1
+                    continue
                 try:
                     walk(sub, path + "/", depth + 1)
                 finally:

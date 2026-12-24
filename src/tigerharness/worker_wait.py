@@ -362,13 +362,13 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
     """Wait for a task for *session* of the team at *team_dir*, with the
     seat belt on *tools* (``--tools``; None when not given); see the module
     docstring. *alive*, *look*, *holds* and *held_back* are for tests
-    (default: the session's process, :func:`due_task` and :func:`held_by`
+    (default: the session's process, :func:`due_task` and :func:`holding`
     on the team's journal, and
     :func:`tigerharness.worker_session.held_back`), as are *reviewed* and *deny* (the belt's lists)."""
     paths = JournalPaths(team_dir / "journal")
     alive = alive or (lambda: ws.alive(session))
     look = look or (lambda: due_task(paths, epoch(), skip=skip))
-    holds = holds or (lambda: held_by(paths, session))
+    holds = holds or (lambda: holding(paths, session))
     held_back = held_back or (lambda: ws.held_back(team_dir, home=home))
     start = clock()
     why, verdict, unknown = "", None, False
@@ -380,15 +380,24 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
     if not (unknown or why):
         # Before the belt judges a list: a session that holds a task has
         # read one, and a list given now may come from its text (Akagi,
-        # review: a first pass that was never written).
-        held = holds()
+        # review: a first pass that was never written). Whether it holds
+        # one cannot be told (a task entry that cannot be read): it may,
+        # so no list is judged and nothing is handed out in this wait;
+        # nor is it sent to `done` at once, which cannot tell either
+        # (Sakuragi, T4b attack 2: the two sent the session back and
+        # forth, a turn each time).
+        try:
+            held = holds()
+        except ws.Unknown:
+            held, unknown = None, True
         if held is not None:
             print(HOLDS.format(id=held) if is_task_id(held) else HOLDS_ODD,
                   file=out)
             return REFUSED
     if unknown:
-        log.warning("worker wait: the records of refused sessions cannot be "
-                    "looked at; nothing is handed out in this wait")
+        log.warning("worker wait: the records of refused sessions, or the "
+                    "journal's claims, cannot be looked at; nothing is "
+                    "handed out in this wait")
     elif why:
         log.info("worker wait: this session is refused for good (%s); it "
                  "waits out its time", why)
