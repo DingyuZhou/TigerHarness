@@ -98,9 +98,10 @@ drive) parks the task. The question is the ticket: with no file, or an
 empty one, it refuses (exit 1) and changes nothing. The journal sends
 nothing itself: it prints the command the driver tells the Operator with,
 `tigerharness notify text '<words>' --kind question --task <id>`, whose
-first lines say who asks, about what, and how to answer: for a question
-that names one commit to land, the `--ok` command for a yes first
-([notify.md](notify.md#send)).
+DM says who asks, about what, and where to answer: in the Operator's
+chat with the team's default persona, which runs `journal answer` at
+their word (`--ok <tip>` for a yes to landing a commit). The commands
+stay in `questions.md`; the DM names none ([notify.md](notify.md#send)).
 
 **`journal answer <id> --asked <digits> --say '<text>' [--note "<text>"]`**
 (the Operator) records the answer, then puts the task back. `--say` is

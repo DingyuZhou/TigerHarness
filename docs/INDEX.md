@@ -51,8 +51,9 @@ Remote Control server per team, Slack notify, and a notebook per persona
   exits 255, and `journal claim` inside the timer's unit exits 2, when
   `claude auth status` does not show the claude.ai login, when an API key,
   profile or cloud-provider switch would override it, or when that cannot
-  be checked. Every failure DMs the Operator, at most once a day per kind
-  (a failed drive: per kind and task);
+  be checked. Every failure is told, at most once a day per kind (a
+  failed drive: per kind and task): a DM, or the log channel for a failed
+  drive that stops no later one;
   exit 10 (nothing due, no drive slot free, the plan used to the team's
   usage line) is a
   quiet skip. See
