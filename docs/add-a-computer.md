@@ -98,16 +98,21 @@ git switch -C develop upstream/develop
 uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
 ```
 
-The helper's commands are on `develop`, not on `main`. The helper runs the
-program the last line installs from the project, not the code in this folder:
-a session can change the folder, so setup refuses a program installed from it.
-To update later, stop the loop (**To stop**, at the end), run the last three
-lines again, then step 3's command again (in a terminal where step 1's
-`export` line ran): a newer version may change what setup writes. If uv says the folder it puts programs in is not on your PATH, run
-`uv tool update-shell` and open a new terminal.
+The helper's commands are on `develop`, not on `main`. The last line installs the
+`tigerharness` command from the project, not from this clone, into a folder of
+its own (`uv tool dir --bin` prints it), with no uv settings from this folder: a
+session can change the clone, so setup refuses a program installed from it, and
+a branch checked out here never changes the program the helper runs
+([ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md)). If the shell
+cannot find `tigerharness`, run the `export PATH=...` line that `uv` printed,
+and `uv tool update-shell` for later terminals. To update later, stop the loop
+(**To stop**, at the end), run the last three lines again, then step 3's
+command again (in a terminal where step 1's `export` line ran): a newer version
+may change what setup writes.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
-`DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup`.
+`DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup` and
+`where`.
 
 Then set this folder's git sign-in and name to the helper's own. The email is
 the address GitHub keeps for the account, so that no name of yours, nor of your
@@ -134,19 +139,23 @@ yourself, and keep the rest. The file stays on this computer: git ignores it.
 **Check:** `git config user.email` prints `<number>+kim-helper@users.noreply.github.com`,
 with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 
-## 3. Write the trust file
+## 3. Set up the helper
+
+In the `TigerHarness` folder:
 
 ```sh
-tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust DingyuZhou
+tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust DingyuZhou --base develop
 ```
 
-It shows the account this computer acts as, and the accounts whose orders count,
-then asks two questions. To the first, type `y` only if this computer login is
-the helper's alone: no person's own work, GitHub sign-in, passwords or company
-files are on it. Without that `y`, the helper will not wait for work. To the
-second, type `y` if the accounts are right: it writes the trust file,
-and Claude Code's sandbox into this folder's `.claude/settings.local.json`. It
-asks only in a terminal, so a Claude Code session cannot answer for you. It also finds the helper's fork of the project,
+It shows the account this computer acts as, the accounts whose orders count, and
+the branch its pull requests go to (`--base`; without it, the project's default
+branch on GitHub, which is `main` here), then asks two questions. To the first,
+type `y` only if this computer login is the helper's alone: no person's own
+work, GitHub sign-in, passwords or company files are on it. Without that `y`,
+the helper will not wait for work. To the second, type `y` if the rest is
+right: it writes the trust file, and Claude Code's sandbox into this folder's
+`.claude/settings.local.json`. It asks only in a terminal, so a Claude Code
+session cannot answer for you. It also finds the helper's fork of the project,
 where its pushes may go. Add `--private-word WORD` for each word that must
 never appear in a post or a push, such as a client's name. Add
 `--private-word "$HOME"` too: a full path in a pull request would show your
@@ -154,10 +163,23 @@ login on this computer. A private word matches inside longer words, case
 ignored, so give your full name or surname only if it is not short or common
 (`ken` is in `token`). Leave out any part of the helper's name, its account or
 `DingyuZhou/TigerHarness`. To take a word back, delete it from `private_words`
-in `~/.config/tigerharness/helper.json`, then check, in the `TigerHarness`
-folder, that `tigerharness helper schedule` still reads the file:
-while it cannot, every push is refused. Add `--five-hour 40 --weekly 70` to
+in `helper.json`, in the folder `tigerharness helper where` prints, then check,
+in the `TigerHarness` folder, that `tigerharness helper schedule` still reads the
+file: while it cannot, every push is refused. Add `--five-hour 40 --weekly 70` to
 set the helper's usage lines (**Usage lines**, below) at other than 50 and 60.
+
+Setup writes into a folder for the project,
+`~/.config/tigerharness/projects/dingyuzhou/tigerharness/`: its trust file
+`helper.json`, and later the notes on orders in progress. It names the project
+and the program in this clone's git config (`tigerharness.project`,
+`tigerharness.program`), so that each command run in this clone or its worktrees
+finds that folder: `tigerharness helper where` prints it. It adds
+`/.claude/settings.local.json`, `/.claude/worktrees/`, `/.uv-cache/` and
+`/.worktrees/` to the clone's exclude file, and writes the pre-push hook (step
+5). One project has one helper on a computer's
+user: setup refuses another name or account for it, unless `--replace`. That
+too is refused while an order of the helper it replaces is in progress: run it
+again once the order has ended.
 
 Setup also makes the helper's **notebook**
 ([ADR 0017](adr/0017-a-helpers-notebook-and-roles-per-project.md)): the folder
@@ -185,11 +207,12 @@ not set up in this clone, as in a new clone: it keeps the notebook it set up
 before.
 
 **Check:** it prints `Written:` and the path of `.claude/settings.local.json`,
-then `Written:` and a path in `~/.config/tigerharness/`. `cat
-.claude/settings.local.json` shows `sandbox`, and `autoMemoryDirectory` with
-the notebook's folder. If it notes another login's home folder, step 4 closes
-it. If it notes settings that weaken the sandbox, the helper still works: they
-weaken the second layer.
+`Written:` and a path in `~/.config/tigerharness/projects/`, and `Written:
+.git/hooks/pre-push`; `tigerharness helper where` prints the project's folder.
+`cat .claude/settings.local.json` shows `sandbox`, and `autoMemoryDirectory`
+with the notebook's folder. If it notes another login's home folder, step 4
+closes it. If it notes settings that weaken the sandbox, the helper still works:
+they weaken the second layer.
 If it says the account can write to the project,
 start over, whichever account it names: the sign-in, the fork and the clone's
 email may all have come from it. Close every private window, then, in a new
@@ -238,15 +261,56 @@ folder`.
 
 ## 5. Guard every push
 
-```sh
-tigerharness helper hook
-```
+Setup wrote a git pre-push hook: from now on, before each push from this folder
+or its worktrees, git tells the hook which branches the push updates, the scan
+reads the commits of this repository that the push adds to them, and the hook
+refuses the push when those hold a token, a private word of this project, or one
+of another project set up on this computer's user. Setup then checks the hook git
+runs in every worktree of the clone, as `wait` and `check` do.
 
-**Check:** it prints `Written: .git/hooks/pre-push`. From now on, git refuses a
-push from this folder that holds a token or a private word, or that goes
-anywhere but a `helper/...` branch of the helper's fork. If it says
-`core.hooksPath is set`, git runs hooks from another folder: do what the message
-says, and add that line to the pre-push hook there by hand.
+**Check:** `cat .git/hooks/pre-push` shows `helper scan --pre-push "$@"`,
+after a full path that ends in `tigerharness/bin/tigerharness`: the program
+step 2 installed. From now on, git refuses a push from this clone that holds a
+token or a private word, or that goes anywhere but a `helper/...` branch of
+the helper's fork.
+
+If another tool keeps the pre-push hook, setup leaves it to you, and prints the
+line to add to it:
+
+- `core.hooksPath is set in the global git config` (or the system's): git runs
+  the hooks in that folder for every repository, where the helper's hook would
+  refuse their pushes. Setup refuses it, and a clone setting to the same folder.
+  The helper's own computer user should need none: remove it with `git config
+  --global --unset core.hooksPath` (a system one is in the file `git config
+  --system --list --show-origin` names).
+- `core.hooksPath is given in the worktree git config`: remove it, as the
+  message says; it outranks this clone's own config.
+- `core.hooksPath names <a folder>, but git runs the hooks from <another>`:
+  git skips a last `:(optional)` value whose folder is missing. Leave one value,
+  a folder that is there. In the folder the message names (the clone, or the
+  worktree it names), `git config --show-scope --show-origin --get-all
+  core.hooksPath` lists each value and the file it comes from.
+- `in the worktree <folder>: ...`: a worktree of the clone runs another hook,
+  or git cannot read it. Mend it as the rest of the message says, or remove the
+  worktree if it is no longer used.
+- `The pushes are not scanned yet: ...`: setup wrote everything else, then
+  found the hook git runs is still not the scan. Mend what the message says,
+  then run step 3 again.
+- `core.hooksPath is set`, or `is another hook`: add the line setup printed to
+  that pre-push hook by hand, after its comments, as its first command, and
+  make the hook executable (`chmod +x <the hook>`): git skips a hook it may not
+  execute. Its first line must be `#!/bin/sh` or `#!/usr/bin/env sh`, or it
+  has no `#!` line (git then runs it with `/bin/sh`): another interpreter, or
+  options, could skip the scan. Setup reads the hook's lines, not its shell,
+  and takes one of three forms, word for word, `<the line>` being the scan
+  command in the line setup printed, up to and including its `"$@"`:
+  - `<the line> || exit 1`, so that a push the scan refuses stops there;
+  - `exec <the line>`, when the hook should do nothing else;
+  - when the rest of the hook reads what git sends on standard input too, as
+    the scan does: `refs=$(cat)` on one line, then `printf '%s\n' "$refs" |
+    <the line> || exit 1`, and give `"$refs"` to the rest the same way.
+
+Then run step 3 again: it finds the line and writes no hook.
 
 ## 6. Choose when to look for work (optional)
 
@@ -272,7 +336,11 @@ on the lead's computer, in the team's folder, and answer `y`:
 tigerharness helpers add Kim --account kim-helper
 ```
 
-The first time, it also needs `--repo DingyuZhou/TigerHarness`.
+The first time, it also needs `--repo DingyuZhou/TigerHarness`. The lead's
+list goes into the project's folder,
+`~/.config/tigerharness/projects/dingyuzhou/tigerharness/helpers.json`, and
+names the team: every `tigerharness helpers` command finds it from the team's
+folder it runs in, so run them there.
 
 If you gave the helper hours in step 6, send them too, with this computer's time
 zone, so that the lead gives it orders for any helper only then:
@@ -422,9 +490,20 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   session continues the order from its branch.
 - **"The notebook is not set up in this clone".** Run step 3's command again
   in this folder.
+- **"A project works one order at a time".** `wait` says it once, then goes on
+  waiting: another order of the project is in progress on this computer, which
+  it names. It ends with its pull request ready or closed, or when it is returned
+  (`tigerharness helper return <issue> --why "..."`), withdrawn, or its issue
+  closes.
+- **"Does not run `... helper scan --pre-push "$@"`", "names the program",
+  "another hook" or "core.hooksPath".** `wait` and `check` refuse while the
+  pre-push hook git would run is not the scan, or this clone's git config names
+  another program, as after a project's tool changed the hooks, or a second
+  install. Run step 3 again in this folder; when another tool keeps the hook,
+  do what step 5 says first.
 - **"The notebook changed after its copy was saved".** The helper has
-  put it back. What changed is in
-  `~/.config/tigerharness/working/notebook-<issue>.changed/`: read it, tell the
+  put it back. What changed is in `working/notebook-<issue>.changed/`, in the
+  folder `tigerharness helper where` prints: read it, tell the
   helper's session which notes to keep, in its own words, and delete the folder.
 - **`wait` or `notebook before` refuses: a copy of the notebook stays.** No
   order is taken meanwhile. If another session holds it, wait for that order to
@@ -432,7 +511,7 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   may still run): `tigerharness helper notebook after --holder-gone
   <session id>`, with the id it printed. For a copy that cannot be read:
   `tigerharness helper notebook after --set-aside`, then compare the
-  folder in `~/.config/tigerharness/working/notebook-unread/` with the notebook
+  folder `working/notebook-unread/`, in the project's folder, with the notebook
   by hand. If it says the notebook holds more than its check reads, move out
   of the notebook by hand what is not notes, then ask the helper's session to
   go on: it runs `tigerharness helper notebook after` itself (run in a
@@ -445,6 +524,40 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   while the work moves, ends by itself after a day with nothing moved;
   `tigerharness helper watch <issue> --stop` ends it within a minute, once a
   look in progress is done.
+
+## A computer set up before each project had a folder
+
+Before [ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md), a helper
+kept its trust file and notes in `~/.config/tigerharness/` itself. To move them
+into the project's folder:
+
+1. Stop the loop: end its Claude Code session. Let an order in progress end
+   first: its pull request ready, or the order returned.
+2. In the `TigerHarness` folder, run the last three lines of step 2. Setup
+   refuses to run from a checkout's `.venv`, whose code changes with the branch
+   checked out.
+3. Run step 3's setup, with the name, accounts and words you gave before. It
+   says what it moves, and moves it once you type `y`: `working/`,
+   `roll-call.json` and the trust file, which keeps its words, schedule and
+   notebook, and the base `develop`. A plain file named `working` stays in the
+   old place, so that an older tigerharness cannot use it.
+
+It moves nothing, and says why, while a wait or a take runs, an order is in
+progress (its session runs, or cannot be told, and GitHub does not show the
+order ended), a watcher runs, or a copy of the notebook is saved. `--move-anyway` moves an order in progress along: the
+Operator's choice, once no session works it. Stopped halfway, every command says
+so; setup run again finishes the move.
+
+If the old place's trust file is for another project, setup for this one
+refuses until it is moved: run setup in a clone of that project first (a fresh
+clone will do). If that repository can no longer be reached, setup with
+`--forget-old` moves its files aside instead, into
+`~/.config/tigerharness/forgotten/`, where the scan still reads its private
+words.
+
+**Check:** `tigerharness helper where` prints a path that ends in
+`.config/tigerharness/projects/dingyuzhou/tigerharness`, and the loop starts as
+in step 8.
 
 ## When the helper becomes a team
 

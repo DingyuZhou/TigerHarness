@@ -433,8 +433,8 @@ def _unfit_post(ck: Check, task_id: str, task: dict[str, Any],
     if copied:
         return f"its order holds words of its files ({copied})"
     for what, text, words in posts:
-        hits = leaks(text, ck.cfg.private_words, (ck.gh.token,)) \
-            + _names_this_computer(words, ck.cfg)
+        hits = leaks(text, ck.cfg.private_words, (ck.gh.token,),
+                     ck.others()) + _names_this_computer(words, ck.cfg)
         if hits:
             return f"its {what} would leak (" + "; ".join(hits) + ")"
     return None

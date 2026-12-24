@@ -1,6 +1,7 @@
 # ADR 0017 — A helper's notebook, and a team that leads or helps per project
 
-- Status: part 1 accepted by the Operator (2026-12-19); parts 2 to 4 proposed;
+- Status: part 1 accepted by the Operator (2026-12-19); parts 2 to 4 designed in
+  [ADR 0018](0018-several-projects-and-a-team-that-helps.md);
   builds on [ADR 0015](0015-several-computers-through-github.md) and
   [ADR 0016](0016-orders-for-any-helper.md)
 - Date: 2026-12-17
@@ -112,7 +113,9 @@ The rest sets a direction, and names the questions each later step must answer f
      sub-agent read `MEMORY.md` from disk first, and the notes it names that fit the
      order.
    - The brief also says not to write the notebook. That is a request to a model, so
-     a check brackets each run of the sub-agent, with one saved copy per computer:
+     a check brackets each run of the sub-agent, with one saved copy per computer
+     (one per project since
+     [ADR 0018](0018-several-projects-and-a-team-that-helps.md), section 1):
      - at step 4, right before the sub-agent starts (a continued order too),
        `tigerharness helper notebook before <n>` saves a copy of the trust file's
        notebook folder in one file, `working/notebook-copy.json`, with the issue,
@@ -243,6 +246,8 @@ The rest sets a direction, and names the questions each later step must answer f
    `AGENTS.md`, which every session in the clone loads and Claude does not rewrite,
    and in the skill. Kept only in the skill, they would not reach the notes written
    in other sessions.
+   Changed by [ADR 0018](0018-several-projects-and-a-team-that-helps.md),
+   section 4, to the plugin's rules, which its hooks load and each brief carries.
 6. **Into a team:**
    - Run `tigerharness helper scan` over its files first.
    - Then copy the note files and the index lines into
@@ -268,6 +273,9 @@ What is built, on top of the branch that brings the page for adding a computer
 
 ### 2. One computer, several projects (later)
 
+[ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
+questions, in its sections 1 to 4.
+
 - Everything a computer keeps for a project moves into a folder of its own:
   `~/.config/tigerharness/projects/<owner>/<repo>/`, in lower case, since GitHub
   names ignore case. That covers a helper's trust file, its two locks and `working/`,
@@ -286,6 +294,9 @@ What is built, on top of the branch that brings the page for adding a computer
     helper's loop and its rules come from there?
 
 ### 3. A team as a helper (later; amends ADR 0015)
+
+[ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
+questions, in its section 5, and lists what is still open before it is built.
 
 The direction: a team takes another project's orders, the order becomes a task on its
 own board, and the team's personas work it. The answer is still a pull request that
@@ -308,6 +319,10 @@ ADR 0015:
   Does the team answer as one helper, or each persona as a helper of its own?
 
 ### 4. Lead or helper, per project (later)
+
+[ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
+questions, in its section 6, and makes "leads" below mean a folder and its
+project, not a team.
 
 - A role belongs to a team and a project together.
   - A team **leads** a project when its board holds that project's tasks and its

@@ -1,11 +1,15 @@
 """The lead's side of ADR 0015: ``tigerharness helpers ...``.
 
-The lead is the computer, and the one team on it, that holds the board.
-It knows its helpers by their GitHub account numbers, in a file of its
-own (``~/.config/tigerharness/helpers.json``) that also names that team's
-journal, and talks to them only through the project's issues and pull
-requests, signed in with a fine-grained token for that repository alone,
-in a file of a folder of its own (:func:`lead_token`).
+The lead is the computer, and the team on it, that holds the board. It
+knows its helpers by their GitHub account numbers, in a list of its own
+that also names that team's journal: in the project's folder,
+``~/.config/tigerharness/projects/<owner>/<repo>/helpers.json`` (ADR
+0018), found by the journal it names (:func:`find_list`); a list from
+before that, in ``~/.config/tigerharness/helpers.json``, is read there
+until the drive's check moves it (:func:`check_if_lead`). It talks to
+the helpers only through the project's issues and pull requests, signed
+in with a fine-grained token for that repository alone, in a file of a
+folder of its own (:func:`lead_token`).
 
 - ``add`` puts a helper in that list, after it has shown the account it
   looked up; ``list`` shows the list.
@@ -58,6 +62,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import github as github_
 from . import hours as hours_
+from . import project as project_
 
 from .github import (
     NAME_MAX, ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX,
@@ -156,8 +161,22 @@ class Slow(Unknown):
 
 # ------------------------------------------------------------ the list
 
-def lead_path() -> Path:
-    return Path.home() / ".config" / "tigerharness" / "helpers.json"
+#: The key of the small file left in the old place, ``helpers.json`` in
+#: the config root, once a list has moved into its project's folder, or
+#: when a first list is written there (ADR 0018, section 3, item 7): it
+#: names where the list went, for a person to read. It has no ``repo``,
+#: so no version reads it as a list: an older check refuses it, and the
+#: refusal goes to the report's log. No version follows the path in it.
+MOVED = "moved"
+MOVED_NOTE = ("The lead's list of helpers is no longer here: each project "
+              "keeps its own, in projects/<owner>/<repo>/helpers.json "
+              "beside this file (ADR 0018). A tigerharness from before "
+              "that cannot read it there: to go back to one, move the "
+              "list back here by hand.")
+#: When the Operator was told that a team's check cannot find or move
+#: its list (:func:`_tell_list`): one file per journal, in the config
+#: root, out of the journal.
+LIST_TOLD_PREFIX = "helpers-list-told-"
 
 
 #: The longest list read. One with a hundred helpers and a hundred private
@@ -347,14 +366,50 @@ def load_lead(path: Path) -> LeadConfig:
     """The lead's list at *path*; :class:`SetupError` saying what is wrong
     when it is missing or not as ``helpers add`` writes it: a link, not a
     plain file, or longer than :data:`LEAD_MAX` too, never read."""
+    return _parse_lead(path, _load_json(path))
+
+
+def old_list(path: Path) -> LeadConfig | None:
+    """The list in the old place, *path*: None when nothing is there (a
+    folder above it a file too), or only the small file that says the
+    list moved (:data:`MOVED`); raises as :func:`load_lead` otherwise."""
     try:
-        data = json.loads(_read_list(path).decode("utf-8"))
+        data = _load_json(path)
+    except SetupError:
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            pass  # _load_json said why
+        raise
+    if is_pointer(data):
+        return None
+    return _parse_lead(path, data)
+
+
+def is_pointer(data: Any) -> bool:
+    """Is *data*, a file's JSON, the small file left in the old place
+    (:data:`MOVED`)?"""
+    return (isinstance(data, dict) and "repo" not in data
+            and isinstance(data.get(MOVED), str))
+
+
+def _load_json(path: Path) -> Any:
+    """The JSON of the list at *path*, read as :func:`_read_list` reads."""
+    try:
+        return json.loads(_read_list(path).decode("utf-8"))
     except FileNotFoundError:
         raise SetupError(f"{path} does not exist: run `tigerharness helpers "
                          f"add` first") from None
     except (OSError, ValueError, RecursionError) as exc:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
             from None
+
+
+def _parse_lead(path: Path, data: Any) -> LeadConfig:
+    """The list at *path*, from its JSON *data*: :class:`SetupError` when
+    it is not as ``helpers add`` writes it."""
     if not isinstance(data, dict):
         raise SetupError(f"{path} is not a JSON object")
     repo, journal = data.get("repo"), data.get("journal")
@@ -425,26 +480,231 @@ def _read_list(path: Path) -> bytes:
     return raw
 
 
-def write_lead(path: Path, cfg: LeadConfig) -> None:
-    """Write the list, readable by this user only: aside, then in place."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".helpers-")
+def write_lead(path: Path, cfg: LeadConfig, base: Path | None = None, *,
+               new: bool = False) -> None:
+    """Write the list, readable by this user only: aside, then in place;
+    with *new*, only where nothing is (:class:`FileExistsError`
+    otherwise). The folders below *base* (default: the list's own) are
+    made when missing and opened one by one, never through a link
+    (:func:`_walk`)."""
+    text = json.dumps(cfg.as_json(), indent=1) + "\n"
+    base = base or path.parent
+    with _walk(base, path.parent.relative_to(base).parts) as folder:
+        if new:
+            _write_new(folder, path.name, text)
+        else:
+            _write_own(folder, path.name, text)
+
+
+@contextlib.contextmanager
+def _walk(base: Path, parts: tuple[str, ...]) -> Iterator[int]:
+    """The folder *parts* below *base*, open as a descriptor: *base* (this
+    user's own folder, made when missing), then each name in turn, made
+    when missing, readable by this user only, and never opened through a
+    link (:class:`OSError`, ``ELOOP`` or ``ENOTDIR``, for one)."""
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fds = [os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
+    try:
+        for part in parts:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=fds[-1])
+            fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY
+                               | os.O_NOFOLLOW | os.O_CLOEXEC,
+                               dir_fd=fds[-1]))
+        yield fds[-1]
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _write_new(folder: int, name: str, text: str) -> None:
+    """Write file *name* in *folder*, where no file of that name is (one
+    that is: :class:`FileExistsError`): a new file of a random name,
+    readable by this user only, then linked to *name*, which never takes
+    the place of another file."""
+    tmp = f".{name}.{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600, dir_fd=folder)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(cfg.as_json(), indent=1) + "\n")
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+            fh.write(text)
+        os.link(tmp, name, src_dir_fd=folder, dst_dir_fd=folder,
+                follow_symlinks=False)
+    finally:
+        os.unlink(tmp, dir_fd=folder)
 
 
-def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
+@dataclass(frozen=True)
+class Found:
+    """The lead's list that names a journal (:func:`find_list`): where it
+    is read (None: no list names it), whether that is still the old
+    place, and whether its move stopped halfway, both names one file."""
+
+    path: Path | None = None
+    cfg: LeadConfig | None = None
+    old: bool = False
+    half: bool = False
+
+
+def find_list(journal: Path, conf: Path | None = None) -> Found:
+    """The lead's list that names the journal at *journal* (ADR 0018,
+    section 2, item 4): in its project's folder under the config root
+    *conf*, or still in the old place, *conf*'s own ``helpers.json``,
+    until the drive's check moves it (:func:`check_if_lead`). Every list
+    is read, and :class:`SetupError` names them when one cannot be read,
+    when two name the journal, when one is not in its project's folder,
+    and while the old place holds a list and its project's folder another
+    one (ADR 0018, section 3, item 7: every ``helpers`` command refuses
+    then)."""
+    conf = conf or project_.config_root()
+    try:
+        folders = project_._projects(conf)
+    except SetupError:
+        raise SetupError(f"the project folders in {conf / 'projects'} "
+                         f"cannot all be listed") from None
+    lists = [(p / project_.LEAD, load_lead(p / project_.LEAD))
+             for p in folders if _there(p / project_.LEAD)]
+    old = conf / project_.LEAD
+    was = old_list(old)
+    half = None
+    if was is not None:
+        new = project_.folder(was.repo, conf) / project_.LEAD
+        if not _there(new):
+            lists.append((old, was))
+        elif _same_file(old, new):
+            half = new  # the move stopped between its two steps
+        else:
+            raise SetupError(
+                f"{old} and {new} are two different lists of helpers for "
+                f"{was.repo}: an older tigerharness wrote one of them. Keep "
+                f"one, and remove or move away the other: no `helpers` "
+                f"command runs until then.")
+    # By the path the list keeps, as `add` resolved it, not by following
+    # links now: another team's drive could make its own journal a link
+    # to this one's.
+    mine = journal.resolve()
+    named = [(p, c) for p, c in lists if Path(c.journal) == mine]
+    if len(named) > 1:
+        raise SetupError(
+            f"{' and '.join(str(p) for p, _c in named)} all name the journal "
+            f"{mine}, and a team has one list of helpers: keep one, and "
+            f"remove or move away the others.")
+    if not named:
+        return Found()
+    path, cfg = named[0]
+    if path != old and path.parent != project_.folder(cfg.repo, conf):
+        raise SetupError(f"{path} names the project {cfg.repo}, whose "
+                         f"folder is {project_.folder(cfg.repo, conf)}: "
+                         f"move it there")
+    return Found(path, cfg, old=path == old, half=path == half)
+
+
+def _there(path: Path) -> bool:
+    """Is something at *path*? :class:`SetupError` when that cannot be
+    told."""
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise SetupError(f"{path} cannot be read "
+                         f"({exc.strerror or type(exc).__name__})") from None
+    return True
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """Are *a* and *b* two names of one file (neither followed if a
+    link)?"""
+    try:
+        one, two = a.lstat(), b.lstat()
+    except OSError as exc:
+        raise SetupError(f"{a} or {b} cannot be read "
+                         f"({exc.strerror or type(exc).__name__})") from None
+    return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
+
+
+def _helps(conf: Path, repo: str) -> str:
+    """Why this user may not lead *repo*, in words: it helps it, from its
+    project's folder or the old place (ADR 0018, section 6, item 2); ""
+    when it does not."""
+    trust = project_.folder(repo, conf) / project_.TRUST
+    if not _there(trust) and project_.old_repo(conf).lower() != repo.lower():
+        return ""
+    where = trust if _there(trust) else conf / project_.TRUST
+    return (f"{where} makes this user a helper of {repo}, and one user never "
+            f"leads and helps one project (ADR 0018, section 6)")
+
+
+def _leave_pointer(conf: Path, where: Path, instead: bool) -> None:
+    """Put in the old place the small file that says the list is at
+    *where* (:data:`MOVED`): *instead* of the list there, or only where
+    nothing is."""
+    text = json.dumps({MOVED: str(where), "note": MOVED_NOTE},
+                      indent=1) + "\n"
+    with _walk(conf, ()) as folder:
+        if instead:
+            _write_own(folder, project_.LEAD, text)
+        else:
+            with contextlib.suppress(FileExistsError):
+                _write_new(folder, project_.LEAD, text)
+
+
+class CannotMove(SetupError):
+    """The old place's list cannot move into its project's folder: this
+    user helps that project, or another list is there."""
+
+
+def _move(conf: Path, cfg: LeadConfig) -> Path:
+    """Move the old place's list, *cfg*, into its project's folder (ADR
+    0018, section 3, item 7), under the journal's lock: linked to the new
+    name first, never over another file, then the small file put in the
+    old place. A move that stopped between the two (both names one file)
+    is finished. The new path. :class:`CannotMove` when this user helps
+    the project, or another file has the new name; :class:`OSError` when
+    a step fails."""
+    helps = _helps(conf, cfg.repo)
+    if helps:
+        raise CannotMove(f"{helps}. Nothing was moved.")
+    new = project_.folder(cfg.repo, conf) / project_.LEAD
+    with _walk(conf, ()) as top, \
+            _walk(conf, new.parent.relative_to(conf).parts) as into:
+        try:
+            os.link(project_.LEAD, project_.LEAD, src_dir_fd=top,
+                    dst_dir_fd=into, follow_symlinks=False)
+        except FileExistsError:
+            one = os.stat(project_.LEAD, dir_fd=top, follow_symlinks=False)
+            two = os.stat(project_.LEAD, dir_fd=into, follow_symlinks=False)
+            if (one.st_dev, one.st_ino) != (two.st_dev, two.st_ino):
+                raise CannotMove(f"{new} is there already, and is not the "
+                                 f"list in {conf / project_.LEAD}. Nothing "
+                                 f"was moved.") from None
+    _leave_pointer(conf, new, instead=True)
+    return new
+
+
+def add(gh: GitHub, path: Path | None, name: str, login: str,
+        repo: str | None,
         journal: Path, words: list[str], out: TextIO,
         ask: Callable[[str], str] | None) -> int:
     """Look up *login*, show it, and put it in the list as helper *name*
     once the person confirms (*ask* None: confirmed on the command line).
-    The first helper names the project and the lead team's *journal*."""
-    cfg = load_lead(path) if path.exists() else None
+    The first helper names the project and the lead team's *journal*.
+    The list is the one at *path*, else the one that names *journal*
+    (:func:`find_list`), else a first one in the project's folder; it is
+    written under the journal's lock, which the drive's check holds to
+    move it (ADR 0018, section 3, item 7)."""
+    conf = project_.config_root()
+    if path is not None:
+        cfg = load_lead(path) if path.exists() else None
+        plan = (path, cfg, False)
+    elif not journal.is_dir():
+        print(f"No journal at {journal}: run this in the team's folder, or "
+              f"give --journal-dir. Nothing was written.", file=out)
+        return REFUSED
+    else:
+        journal = journal.resolve()
+        plan = _add_plan(conf, journal, repo)
+    target, cfg, new = plan
     repo = repo or (cfg.repo if cfg else "")
     if not (is_repo(repo) and is_name(name) and is_login(login)):
         print("Give a --repo owner/name (the first time), a name of letters, "
@@ -453,6 +713,10 @@ def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
     if name.lower() in RESERVED:
         print(f"{name!r} is kept for ADR 0016 and names no helper. Nothing "
               f"was written.", file=out)
+        return REFUSED
+    helps = _helps(conf, repo)
+    if helps:
+        print(f"{helps}. Nothing was written.", file=out)
         return REFUSED
     number, found = account(gh, f"/users/{login}")
     if cfg and (cfg.named(name) or cfg.by_account(number)):
@@ -467,17 +731,78 @@ def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
           f"{len(kept)} private word(s) are kept from every order.", file=out)
     if ask is not None:
         try:
-            answer = ask(f"Add it to {path}? [y/N] ")
+            answer = ask(f"Add it to {target}? [y/N] ")
         except EOFError:
             answer = ""  # no terminal to ask in
         if answer.strip().lower() != "y":
             print("Nothing was written.", file=out)
             return REFUSED
     known = (cfg.helpers if cfg else ()) + (Known(name, number, found),)
-    write_lead(path, LeadConfig(repo, journal_s, known, kept,
-                                cfg.waiting if cfg else dict(WAITING)))
-    print(f"Written: {path}", file=out)
+    written = LeadConfig(repo, journal_s, known, kept,
+                         cfg.waiting if cfg else dict(WAITING))
+    if path is not None:
+        write_lead(path, written)
+    else:
+        # Not while the person was asked: the drive's check would wait.
+        with _locked(journal):
+            if _add_plan(conf, journal, repo) != plan:
+                print(f"The list changed while you were asked (the drive's "
+                      f"check may have moved it): run `helpers add` again. "
+                      f"Nothing was written.", file=out)
+                return REFUSED
+            try:
+                write_lead(target, written, conf, new=new)
+            except FileExistsError:
+                print(f"{target} was written meanwhile, by another team's "
+                      f"`helpers add`: run it again. Nothing was written.",
+                      file=out)
+                return REFUSED
+            if new:
+                _leave_pointer(conf, target, instead=False)
+    print(f"Written: {target}", file=out)
     return 0
+
+
+def _add_plan(conf: Path, journal: Path, repo: str | None
+              ) -> tuple[Path | None, LeadConfig | None, bool]:
+    """Where ``helpers add`` writes for the team whose journal is
+    *journal*: its list, wherever it is (:func:`find_list`), or a new one
+    in the folder of the project *repo* names, and whether it is new.
+    :class:`SetupError` when it may not: its move stopped halfway, *repo*
+    is another project than its list's, or, for a first list, the
+    project's folder holds another team's list, or the old place one not
+    moved yet (ADR 0018, section 3, item 7: it never writes over a list).
+    With no list and no project, the caller asks for one."""
+    found = find_list(journal, conf)
+    if found.half:
+        raise SetupError(
+            f"moving {found.path} from {conf / project_.LEAD} stopped "
+            f"halfway. The team's next drive check finishes it: add the "
+            f"helper then. Nothing was written.")
+    if found.path is not None and found.cfg is not None:
+        if repo and repo.lower() != found.cfg.repo.lower():
+            raise SetupError(
+                f"the list of the team whose journal is {journal} is for "
+                f"{found.cfg.repo} ({found.path}), and a team leads one "
+                f"project. Nothing was written.")
+        return found.path, found.cfg, False
+    if not (repo and is_repo(repo)):
+        return None, None, True  # the caller asks for the project
+    target = project_.folder(repo, conf) / project_.LEAD
+    if _there(target):
+        raise SetupError(
+            f"{target} is the list of helpers of the team whose journal is "
+            f"{load_lead(target).journal}, and one team leads a project on "
+            f"this computer. Nothing was written.")
+    was = old_list(conf / project_.LEAD)
+    if was is not None:
+        raise SetupError(
+            f"{conf / project_.LEAD} is the list of helpers of the team whose "
+            f"journal is {was.journal}, from before each project had a "
+            f"folder of its own. It moves into its project's folder at that "
+            f"team's next drive check: add this team's first helper once it "
+            f"has. Nothing was written.")
+    return target, None, True
 
 
 def describe(h: Known) -> str:
@@ -488,10 +813,11 @@ def describe(h: Known) -> str:
 
 
 def set_hours(path: Path, name: str, zone: str | None, spans: list[str],
-              any_time: bool, out: TextIO) -> int:
+              any_time: bool, out: TextIO, base: Path | None = None) -> int:
     """Show when helper *name* looks for work, after setting what is
     given: its time *zone*, its hours *spans* (they replace the ones
-    before), or *any_time*. Keep them as its ``helper schedule`` says."""
+    before), or *any_time*. Keep them as its ``helper schedule`` says.
+    The list is written below *base* (:func:`write_lead`)."""
     cfg = load_lead(path)
     h = cfg.named(name)
     if h is None:
@@ -514,16 +840,17 @@ def set_hours(path: Path, name: str, zone: str | None, spans: list[str],
                   hours=() if any_time else windows or h.hours)
     if new != h:
         write_lead(path, replace(cfg, helpers=tuple(
-            new if k is h else k for k in cfg.helpers)))
+            new if k is h else k for k in cfg.helpers)), base)
         print(f"Written: {path}", file=out)
     print(describe(new), file=out)
     return 0
 
 
 def set_waiting(path: Path, priority: str | None, minutes: int | None,
-                out: TextIO) -> int:
+                out: TextIO, base: Path | None = None) -> int:
     """Show the waiting time of each priority, after setting *priority*'s
-    to *minutes* (ADR 0016)."""
+    to *minutes* (ADR 0016). The list is written below *base*
+    (:func:`write_lead`)."""
     cfg = load_lead(path)
     if priority is not None:
         if minutes is None or not WAITING_MIN <= minutes <= WAITING_MAX:
@@ -531,7 +858,7 @@ def set_waiting(path: Path, priority: str | None, minutes: int | None,
                   f"Nothing was written.", file=out)
             return REFUSED
         cfg = replace(cfg, waiting={**cfg.waiting, priority: minutes})
-        write_lead(path, cfg)
+        write_lead(path, cfg, base)
         print(f"Written: {path}", file=out)
     print("Waiting times, in minutes (half to be quiet before the lead "
           "asks, half to answer): " + ", ".join(
@@ -1124,10 +1451,12 @@ def _names_this_computer(text: str, cfg: LeadConfig) -> list[str]:
 
 def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
          order_file: Path, title: str, issue: int | None, out: TextIO,
-         journal: Journal, now: float, priority: str = "P2") -> int:
+         journal: Journal, now: float, priority: str = "P2",
+         others: tuple[str, ...] = ()) -> int:
     """Post a work order for helper *name* about task *task_id* of the
     lead team's board: in a new issue titled *title*, or under issue
-    *issue*. The task is paused first, so that no drive of the lead's
+    *issue*. Neither may hold a private word of the list's, nor *others*,
+    those of the other projects of this user (ADR 0018). The task is paused first, so that no drive of the lead's
     works it meanwhile, and the order goes out only once it is. For
     *name* ``any``, nothing is posted: the task becomes one for any
     helper, of *priority*, which each check gives to a helper it picks
@@ -1175,8 +1504,8 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                   f"the new issue, or --issue to post under one. Nothing "
                   f"was sent.", file=out)
             return REFUSED
-        hits = leaks(f"{title}\n{text}", cfg.private_words, (gh.token,)) \
-            + _names_this_computer(f"{title}\n{text}", cfg)
+        hits = leaks(f"{title}\n{text}", cfg.private_words, (gh.token,),
+                     others) + _names_this_computer(f"{title}\n{text}", cfg)
         if hits:
             print("Not sent, it would leak: " + "; ".join(hits), file=out)
             return REFUSED
@@ -1341,6 +1670,22 @@ class Check:
     #: Whether this sign-in still reads the project, asked once a check
     #: and only when needed (:func:`repo_readable`).
     repo_ok: bool | None = None
+    #: The list's path, and the private words of every other project of
+    #: this user (ADR 0018, section 2, item 3), read once a check, when a
+    #: post first needs them (:meth:`others`).
+    list_path: Path | None = None
+    other: tuple[str, ...] | None = None
+
+    def others(self) -> tuple[str, ...]:
+        """The private words of the other projects, which no post of this
+        check may hold: :class:`Unknown` when one cannot be read, so the
+        post waits for a later check."""
+        if self.other is None:
+            try:
+                self.other = project_.other_words(self.list_path)
+            except SetupError as exc:
+                raise Unknown(str(exc)) from None
+        return self.other
 
     def go(self) -> None:
         """Raise :class:`Late` when too little time is left for an action:
@@ -1551,12 +1896,14 @@ def check_if_lead(root: Path, path: Path | None = None, *,
                   notify: Notify | None = None, journal: Journal | None = None,
                   now: float | None = None, started: float | None = None,
                   ticks: Callable[[], float] = time.monotonic) -> list[str]:
-    """:func:`check`, when this computer has a list of helpers and *root*
-    is the journal it names; nothing when there is no list (none, or a
-    folder above it is a file) or it names another journal: another team
-    on this computer works with no helpers. A list that cannot be read
-    or is not as ``helpers add`` writes it (not a plain file, out of
-    reach, of a wrong shape) raises :class:`SetupError`, as
+    """:func:`check`, when this computer has a list of helpers that names
+    the journal at *root* (*path*, else the one :func:`find_list` finds,
+    moved first into its project's folder when it is still in the old
+    place: :func:`_list_of`); nothing when there is none (*path* not
+    there, or a folder above it a file) or it names another journal:
+    another team on this computer works with no helpers. A list that
+    cannot be read or is not as ``helpers add`` writes it (not a plain
+    file, out of reach, of a wrong shape) raises :class:`SetupError`, as
     :func:`load_lead` says why; so do a failed sign-in and a bad record,
     whether the Operator is told of them this time or not. What the drive
     timer's report calls.
@@ -1569,7 +1916,20 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     deadline = begin + CHECK_S
     if started is not None:
         deadline = min(deadline, started + REPORT_S)
-    path = path or lead_path()
+    notify = notify or _slack()
+    when = time.time() if now is None else now
+    if path is None:
+        conf = project_.config_root()
+        try:
+            found = _list_of(root, conf, notify, when, deadline - ACTION_S,
+                             ticks)
+        except BadRecord as exc:  # the record's lock, held for the move
+            _bad_record(root, told_path(root, conf), notify, when, exc,
+                        deadline - ACTION_S, ticks)
+            raise
+        if found is None:
+            return []
+        path = found
     # Only a list that is not there is no list: anything else there (a
     # link, one that names nothing too, a pipe, a folder) or a folder that
     # cannot be read, load_lead refuses.
@@ -1587,13 +1947,11 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     if ticks() >= deadline - ACTION_S:
         log.info("helpers check: no time left in this report")
         return []
-    notify = notify or _slack()
-    when = time.time() if now is None else now
     told = told_path(root, path.parent)
     try:
         gh = GitHub((token or lead_token)(), call_s=CHECK_CALL_S)
         return check(Check(cfg, gh, root, notify, journal or _board, when,
-                           deadline, ticks))
+                           deadline, ticks, list_path=path))
     except SignIn as exc:
         _cannot_sign_in(root, told, notify, when, exc, deadline - ACTION_S,
                         ticks)
@@ -1602,6 +1960,155 @@ def check_if_lead(root: Path, path: Path | None = None, *,
         _bad_record(root, told, notify, when, exc, deadline - ACTION_S,
                     ticks)
         raise
+
+
+def _list_of(root: Path, conf: Path, notify: Notify, now: float,
+             until: float, ticks: Callable[[], float]) -> Path | None:
+    """The list of the team whose journal is *root* (:func:`find_list`),
+    for the drive's check; None when it has none. One still in the old
+    place moves into its project's folder first, under the journal's lock
+    (:func:`_move`), and a move that stopped halfway is finished (ADR
+    0018, section 3, item 7). The Operator hears once (:func:`_tell_list`)
+    when a team that leads (its journal holds the lead's record) has no
+    list, or its list cannot be found or moved, so that a lead never
+    stops following its helpers in silence: a list that cannot be found,
+    or moved because this user helps its project or another list is in
+    its place, raises; one that cannot be moved for another reason (a
+    failed write, no time left) is read where it is."""
+    def tell(kind: str, text: str) -> None:
+        # A list that names the journal makes its team a lead; without
+        # one, so does its record. (A list of another team's, which stops
+        # every team's check, is told to that team.)
+        if kind in ("move", "stop") or _leads(root):
+            _tell_list(root, conf, notify, now, kind, text, until, ticks)
+
+    cannot_find = ("The helpers check cannot find this team's list of "
+                   "helpers, so it follows no helper: ")
+    cannot_move = ("The helpers check cannot move this team's list of "
+                   "helpers into its project's folder (ADR 0018), ")
+    try:
+        found = find_list(root, conf)
+    except SetupError as exc:
+        tell("find", f"{cannot_find}{exc}")
+        raise
+    if found.path is not None and (found.old or found.half):
+        try:
+            with _locked(root, until, ticks):
+                found = find_list(root, conf)  # as it is under the lock
+                if found.cfg is not None and (found.old or found.half):
+                    new = _move(conf, found.cfg)
+                    log.info("helpers check: moved the list of helpers into "
+                             "%s", new.parent)
+                    found = Found(new, found.cfg)
+        except Late:
+            log.info("helpers check: no time to move the list of helpers; "
+                     "it is read where it is")
+        except CannotMove as exc:
+            tell("stop", f"{cannot_move}so it follows no helper: {exc}")
+            raise
+        except BadRecord:
+            raise
+        except SetupError as exc:
+            tell("find", f"{cannot_find}{exc}")
+            raise
+        except OSError as exc:
+            log.warning("helpers check: the list of helpers cannot move into "
+                        "its project's folder; it is read where it is: %s",
+                        exc)
+            tell("move", f"{cannot_move}and reads it where it is: {exc}")
+    if found.path is None:
+        tell("none", f"The helpers check finds the lead's record in "
+                     f"{root / STATE_DIR}, but no list of helpers that names "
+                     f"this team's journal, so it follows no helper. If the "
+                     f"team still leads, put the list back, or run "
+                     f"`tigerharness helpers add` in its folder.")
+        return None
+    if not (found.old or found.half):
+        _clear_list_told(root, conf)
+    return found.path
+
+
+def _leads(root: Path) -> bool:
+    """Does the journal at *root* hold the lead's record (or something
+    in its place that cannot be told apart)?"""
+    try:
+        state_path(root).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def list_told_path(root: Path, conf: Path) -> Path:
+    """The file in the config root *conf* that keeps what the Operator was
+    last told about the list of the team whose journal is *root*
+    (:func:`_tell_list`): one per journal, as :func:`told_path`."""
+    key = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+    return conf / f"{LIST_TOLD_PREFIX}{key[:16]}"
+
+
+#: What :func:`_tell_list` keeps of what it told: one of these words.
+LIST_TOLD = ("find", "move", "none", "stop")
+
+
+def _tell_list(root: Path, conf: Path, notify: Notify, now: float, kind: str,
+               text: str, until: float, ticks: Callable[[], float]) -> None:
+    """Tell the Operator *text*, once for each *kind* of trouble with the
+    list of the team whose journal is *root* (:data:`LIST_TOLD`), and only
+    with time left before *until*. What was told is noted first, in
+    :func:`list_told_path`, out of the journal, which a drive can write,
+    and the note is cleared once the check reads its list in its
+    project's folder (:func:`_clear_list_told`). When it cannot be read
+    or written, nothing is said and a warning is logged, so the message
+    never comes at every check. One that did not go out is tried again
+    at the next check; one whose fate is not known counts as told."""
+    told = list_told_path(root, conf)
+    try:
+        if _told_kind(told) == kind:
+            return
+        if ticks() >= until:
+            log.info("helpers check: no time left to tell that %s", text)
+            return
+        conf.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _write_told(told, kind)
+        sent = False
+        try:
+            sent = notify(_slack_safe(text))
+        finally:
+            if sent is False:  # not sent: told at the next check
+                _put_back(lambda: told.unlink(missing_ok=True),
+                          "its list cannot be found or moved")
+    except OSError as why:
+        log.warning("helpers check: not told that %s: %s", text, why)
+
+
+def _told_kind(path: Path) -> str:
+    """The word :func:`_tell_list` kept in *path*: "" when it is missing,
+    holds no such word, or is a link or a pipe (written over then)."""
+    try:
+        fd = _open_own(None, path, os.O_RDONLY)
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EINVAL):
+            return ""
+        raise
+    with open(fd, "rb") as fh:
+        text = fh.read(64).decode("ascii", "replace").strip()
+    return text if text in LIST_TOLD else ""
+
+
+def _clear_list_told(root: Path, conf: Path) -> None:
+    """Forget what the Operator was told about the team's list: it is
+    found and in its project's folder, so the next trouble is told."""
+    try:
+        list_told_path(root, conf).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as why:
+        log.warning("helpers check: cannot forget what was told about its "
+                    "list: %s", why)
 
 
 def told_path(root: Path, folder: Path) -> Path:
@@ -1732,13 +2239,14 @@ def _told_at(path: Path) -> float | None:
     return _seconds(text) if _is_stamp(text) else None
 
 
-def _write_told(path: Path, now: float) -> None:
-    """Note *now* in *path*: in a new file beside it, readable by this
-    user only, then put in place."""
+def _write_told(path: Path, what: float | str) -> None:
+    """Note *what*, a time or a word, in *path*: in a new file beside it,
+    readable by this user only, then put in place."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
-            fh.write(_stamp(now) + "\n")
+            fh.write((what if isinstance(what, str) else _stamp(what))
+                     + "\n")
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -2131,8 +2639,10 @@ def _parser() -> argparse.ArgumentParser:
         description="The lead's side of ADR 0015: the helpers it knows, the "
                     "work orders it sends them, and what comes back.")
     parser.add_argument("--config", type=Path, default=None,
-                        help="the list of helpers (default: "
-                             "~/.config/tigerharness/helpers.json)")
+                        help="the list of helpers (default: the one that "
+                             "names the journal of the team folder this "
+                             "runs in, in ~/.config/tigerharness/projects/"
+                             "<owner>/<repo>/)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("add", help="add a helper to the list")
     p.add_argument("name")
@@ -2213,6 +2723,47 @@ def _slack() -> Notify:
     return tell
 
 
+def _list_path(given: Path | None) -> Path:
+    """The list a command reads: the one *given* (``--config``), else the
+    one that names the journal of the team folder it runs in
+    (:func:`find_list`); :class:`SetupError` when there is none."""
+    if given is not None:
+        return given
+    journal = _root(None)
+    found = find_list(journal)
+    if found.path is None:
+        raise SetupError(
+            f"no list of helpers names the journal {journal.resolve()}: run "
+            f"this in the team's folder, or `tigerharness helpers add` "
+            f"first")
+    return found.path
+
+
+@contextlib.contextmanager
+def _held_list(given: Path | None) -> Iterator[tuple[Path, Path | None]]:
+    """The list a command writes, and the folder it is written below
+    (:func:`write_lead`'s *base*): the one *given*, as it is; else the
+    one that names the team's journal, under that journal's lock, which
+    the drive's check holds to move it, and not while its move stopped
+    halfway."""
+    if given is not None:
+        yield given, None
+        return
+    _list_path(None)  # none: refused before the lock makes `.helpers`
+    journal = _root(None).resolve()
+    with _locked(journal):
+        found = find_list(journal)
+        if found.path is None:
+            raise SetupError(f"the list of helpers that named the journal "
+                             f"{journal} is gone")
+        if found.half:
+            raise SetupError(
+                f"moving {found.path} stopped halfway. The team's next "
+                f"drive check finishes it: run this again then. Nothing was "
+                f"written.")
+        yield found.path, project_.config_root()
+
+
 def main(argv: list[str] | None = None, *, out: TextIO | None = None,
          api: str | None = None, token: Callable[[], str] | None = None,
          ask: Callable[[str], str] = input, journal: Journal = _board,
@@ -2225,42 +2776,51 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
     except SystemExit as exc:
         return 0 if exc.code == 0 else REFUSED
     out = sys.stdout if out is None else out
-    path = args.config or lead_path()
     try:
-        if args.cmd == "list":
+        if args.cmd == "list" or args.cmd == "waiting" and not args.priority:
+            path = _list_path(args.config)
             cfg = load_lead(path)
-            print(f"{cfg.repo}, with the team whose journal is "
-                  f"{cfg.journal}:", file=out)
-            for h in cfg.helpers:
-                print(f"  {describe(h)}", file=out)
+            if args.cmd == "list":
+                print(f"{cfg.repo}, with the team whose journal is "
+                      f"{cfg.journal}:", file=out)
+                for h in cfg.helpers:
+                    print(f"  {describe(h)}", file=out)
             return set_waiting(path, None, None, out)
-        if args.cmd == "hours":
-            return set_hours(path, args.name, args.zone, args.hours,
-                             args.any_time, out)
-        if args.cmd == "waiting":
-            return set_waiting(path, args.priority, args.minutes, out)
+        if args.cmd in ("hours", "waiting"):
+            with _held_list(args.config) as (path, base):
+                if args.cmd == "hours":
+                    return set_hours(path, args.name, args.zone, args.hours,
+                                     args.any_time, out, base)
+                return set_waiting(path, args.priority, args.minutes, out,
+                                   base)
         token = token or lead_token
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "add":
-            return add(gh, path, args.name, args.account, args.repo,
+            return add(gh, args.config, args.name, args.account, args.repo,
                        _root(args.journal_dir), args.private_word, out,
                        None if args.yes else ask)
+        path = _list_path(args.config)
         cfg = load_lead(path)
+        # Every other project's private words too (ADR 0018, section 2,
+        # item 3): a team's session could read them, so its posts must
+        # not hold them either. One that cannot be read refuses (the
+        # check reads them when a post needs them: Check.others).
+        others = () if args.cmd == "check" else project_.other_words(path)
         if args.cmd == "send":
             return send(gh, cfg, args.task_id, args.to, args.order,
                         args.title, args.issue, out, journal, clock(),
-                        args.priority)
+                        args.priority, others)
         if args.cmd == "sort":
             from .sort import sort
             return sort(gh, cfg, args.issue,
                         sorter(Path(cfg.journal).parent, args.model), out,
-                        clock(), notify or _slack())
+                        clock(), notify or _slack(), others)
         if args.cmd == "close":
             from .sort import close
-            return close(gh, cfg, args.issue, out, clock())
+            return close(gh, cfg, args.issue, out, clock(), others)
         ck = Check(cfg, GitHub(gh.token, gh.api, CHECK_CALL_S),
                    Path(cfg.journal), notify or _slack(), journal, clock(),
-                   time.monotonic() + CHECK_S)
+                   time.monotonic() + CHECK_S, list_path=path)
         for line in check(ck):
             print(line, file=out)
         if ck.late:
@@ -2274,3 +2834,10 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
         print(f"tigerharness helpers: GitHub's answer is unknown ({exc}). "
               f"Try again in a few minutes.", file=out)
         return UNKNOWN
+    except OSError as exc:
+        # A folder of the list's that is a link or a file, say: nothing
+        # is written through it.
+        print(f"tigerharness helpers: {exc}. Put a folder of this user's "
+              f"there, not a link or a file. Nothing more was written.",
+              file=out)
+        return REFUSED

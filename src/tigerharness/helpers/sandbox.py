@@ -6,20 +6,25 @@ computer's folders. From the next session started in the clone:
 
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
   not be run outside it. Of the logins' home folders (all of ``/Users``
-  on a Mac, ``/home`` elsewhere) it reads only the clone, TigerHarness's
-  folder, the helper's notebook, the helper's own GitHub CLI folder,
-  Claude Code's records of sessions (``helper watch`` reads when the work
-  moved), git's settings and the programs it runs (and Claude Code opens
-  some of its own files). It writes the clone, uv's cache (in the clone,
-  also from a worktree), the notebook, the helper's two lock files, its
-  notes in ``working/`` and its temporary folder. It reads, and never
-  writes, the plan usage that ``helper start`` keeps read beside the
-  session (:mod:`.usage`). Its hosts are GitHub's and PyPI's;
+  on a Mac, ``/home`` elsewhere) it reads only the clone; of
+  TigerHarness's folder the project folders, every project's notes
+  included, and the old place's files the scan reads (not a lead's
+  sign-in); the helper's notebook, the helper's own GitHub CLI folder,
+  Claude Code's records of sessions (``helper watch`` reads when the
+  work moved), git's settings and the programs it runs (and Claude Code
+  opens some of its own files). It writes the clone, uv's cache (in the
+  clone, also from a worktree), the notebook, the helper's two lock
+  files, its notes in ``working/`` and its temporary folder. It reads,
+  and never writes, the plan usage that ``helper start`` keeps read
+  beside the session (:mod:`.usage`). Its hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone;
 - deny rules keep Bash commands, and the Edit and Write tools, which the
-  sandbox does not bind, off the trust file, the program the hook runs
-  and the Python it runs on, and what a session started in the clone
-  loads or runs (:data:`KEPT`, :data:`HOME_KEPT`).
+  sandbox does not bind, off what decides trust and sign-in in
+  TigerHarness's folder (every project's trust file, lead's list and
+  move marker, other projects' folders, the lead's sign-in:
+  :func:`.project.closed_places`), the program the hook runs and the
+  Python it runs on, and what a session started in the clone loads or
+  runs (:data:`KEPT`, :data:`HOME_KEPT`).
 
 It is a second layer, not the wall: Claude Code's documentation calls
 its sandbox no security boundary. Git data written inside it can make git
@@ -29,12 +34,14 @@ keychain in reach. The wall is a computer login of the helper's own.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import plistlib
 import re
 import pwd
-import tempfile
+import secrets
+import stat
 from pathlib import Path
 from typing import Any, Callable
 
@@ -155,13 +162,64 @@ def settings_path(clone: Path) -> Path:
     return clone / ".claude" / "settings.local.json"
 
 
+#: The most of the clone's settings file setup reads (as the notebook).
+SETTINGS_MAX = 1 << 20
+
+
+def _folder(path: Path, make: bool = False) -> int:
+    """The clone's ``.claude`` folder at *path*, opened once, never
+    through a link: a session writes the clone, and setup, outside the
+    sandbox, would read and write another project's settings through
+    it. Made when missing with *make*; else FileNotFoundError then."""
+    if make:
+        with contextlib.suppress(FileExistsError):
+            path.mkdir()
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                       | os.O_CLOEXEC)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not make:
+            raise
+        raise SetupError(f"{path} is not a folder of the clone's own "
+                         f"({type(exc).__name__}: a link, say): make it "
+                         f"one, then run setup again") from None
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    """The bytes of the settings file *path*, None when there is none:
+    never through a link (its folder's too), a pipe or a device, nor of
+    a file with a second name, nor past :data:`SETTINGS_MAX`."""
+    try:
+        folder = _folder(path.parent)
+    except FileNotFoundError:
+        return None
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(folder)
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise SetupError(f"{path} is not a plain file with one name: "
+                             f"make it one (or move it), then run setup "
+                             f"again")
+        raw = fh.read(SETTINGS_MAX + 1)
+    if len(raw) > SETTINGS_MAX:
+        raise SetupError(f"{path} is longer than {SETTINGS_MAX >> 20} MiB: "
+                         f"mend or move it, then run setup again")
+    return raw
+
+
 def read(path: Path) -> dict[str, Any]:
     """The settings file at *path*, empty when there is none:
     :class:`SetupError` when it is there but not as Claude Code reads
-    it."""
+    it, or not a plain file (:func:`_read_bytes`)."""
     try:
-        data = (json.loads(path.read_text(encoding="utf-8"))
-                if path.exists() else {})
+        raw = _read_bytes(path)
+        data = json.loads(raw.decode("utf-8")) if raw is not None else {}
     except (OSError, ValueError, RecursionError) as exc:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__}): "
                          f"mend or move it, then run setup again") from None
@@ -242,15 +300,23 @@ def open_homes(own: Path, top: Path, programs: tuple[Path, ...] = (),
 
 
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path], claude: Path, notebook: Path, *,
+          programs: list[Path], claude: Path, notebook: Path,
+          closed: list[str], scanned: list[Path], *,
           installs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
-    Edit and Write in the clone: it takes away the EnterWorktree tool.)"""
+    Edit and Write in the clone: it takes away the EnterWorktree tool.)
+    Of TigerHarness's folder, a command reads the project's folder and
+    the *scanned* places, whose private words the scan reads: not the
+    rest, such as a lead's sign-in. Edit and Write may change neither
+    the trust file nor the *closed* places (:func:`.project.closed_places`).
+    Claude Code makes each Edit deny rule a write deny of the sandbox
+    as well, which wins over ``allowWrite``: so no rule may cover a place
+    the helper's commands write."""
     reads = list(dict.fromkeys([
-        clone, trust.parent, notebook, gh, usage.reading_folder(home),
-        claude / "projects", home / ".gitconfig",
+        clone, trust.parent, *scanned, notebook, gh,
+        usage.reading_folder(home), claude / "projects", home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
         *(home / ".local" / "share" / "uv" / name
@@ -283,7 +349,7 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
         "deny": list(dict.fromkeys([
-            f"Edit(/{trust})",
+            f"Edit(/{trust})", *(f"Edit(/{place})" for place in closed),
             *(f"Edit(/{clone}/{name})" for name in KEPT),
             *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
             # Claude Code's folder, wherever CLAUDE_CONFIG_DIR puts it: the
@@ -320,38 +386,40 @@ def merged(data: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def _replace(path: Path, text: str) -> None:
-    """Write *text* to *path* aside first, then put it in place."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    """Write *text* to *path* aside first, under a name nobody can know
+    before, then put it in place: all in its folder opened once
+    (:func:`_folder`), so never through a link a session planted."""
+    folder = _folder(path.parent, make=True)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+        tmp = f".{path.name}-{secrets.token_hex(8)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=folder)
+            raise
+    finally:
+        os.close(folder)
 
 
 def write(clone: Path, trust: Path, data: dict[str, Any]) -> Path:
     """Write *data* (:func:`merged`) as the clone's settings file; make
-    the lock files and the folder the sandbox lets a command write (they
-    must exist for it to), the plan usage's folder (the same) and uv's
-    cache; and keep the files git must not commit out of its sight."""
+    the folder the sandbox lets a command write (it must exist for it
+    to), the plan usage's folder (the same) and uv's cache. The lock
+    files are :func:`.helper.make_locks`'s and the exclude file
+    :func:`.project.add_lines`'s, both made first: a session may write
+    where they are, so only those open them."""
     path = settings_path(clone)
     _replace(path, json.dumps(data, indent=2) + "\n")
-    trust.parent.mkdir(parents=True, exist_ok=True)
-    for name in LOCKS:
-        (trust.parent / name).touch()
+    trust.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     (trust.parent / WORKING).mkdir(exist_ok=True)
     usage.reading_folder(github.real_home()).mkdir(parents=True,
                                                    exist_ok=True)
     (clone / UV_CACHE).mkdir(exist_ok=True)
-    exclude = clone / ".git" / "info" / "exclude"
-    had = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-    new = [line for line in IGNORED if line not in had.splitlines()]
-    if new:
-        _replace(exclude, had + ("\n" if had and not had.endswith("\n")
-                                 else "") + "\n".join(new) + "\n")
     return path
 
 

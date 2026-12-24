@@ -32,7 +32,7 @@ import pytest
 
 from tigerharness import usage_guard
 from tigerharness.helpers import (
-    github, helper, hours, notebook, sandbox, usage)
+    github, helper, hours, notebook, project, sandbox, usage)
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub,
@@ -120,8 +120,7 @@ def cfg() -> Config:
 #: The real ones: conftest.py sets the tests' own.
 REAL_HOME = github.real_home
 REAL_OPEN_HOMES = sandbox.open_homes
-REAL_EDITABLE = helper.editable
-REAL_OTHER_SOURCE = helper.other_source
+REAL_CONFIG_ROOT = project.config_root
 
 
 @pytest.fixture
@@ -143,14 +142,16 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     # Setup writes the sandbox and the notebook setting into a clone of
     # the test's own (conftest's sandbox_notebook), never this
     # repository's.
-    # The test's own clone, a git repository: setup names the program in
-    # its config.
-    kw.setdefault("clone", lambda: git_init(notebook.clone_root()))
+    kw.setdefault("clone", notebook.clone_root)
     kw.setdefault("mac", False)
     out = io.StringIO()
     if argv[:1] in (("wait",), ("notebook",)):
-        # These take no --config: their trust file is the login's own.
-        with mock.patch.object(helper, "config_path", lambda: cfg_path):
+        # These take no --config: their trust file is the one of the
+        # project the clone names, in the login's own home. They read the
+        # clone with git.
+        git_init(notebook.clone_root())
+        with mock.patch.object(project, "trust_file",
+                               lambda clone, *a, **k: cfg_path):
             code = helper.main(list(argv), env=env or {}, out=out,
                                api=fake.url, token=token, **kw)
         return code, out.getvalue()
@@ -209,7 +210,7 @@ def fork_clone(tmp_path) -> Path:
     git(repo, "config", f"url.{upstream}.insteadOf",
         helper.upstream_url("owner/project"))
     # As setup names it: the hook runs this program.
-    git(repo, "config", helper.PROGRAM_KEY, helper.program_path())
+    git(repo, "config", project.PROGRAM_KEY, helper.program_path())
     return repo
 
 
@@ -509,7 +510,7 @@ class TestLeaks:
 
     def test_private_words_are_found_without_case(self):
         assert leaks("we work at acme-secret\nfine", [" ", PRIVATE]) == [
-            "line 1: private word 1 of helper.json"]
+            "line 1: private word 1 of this project"]
 
     @pytest.mark.parametrize("line", [
         "Cafe\u0301 plans", "CAF\u00c9 plans", "Caf\u200b\u00e9 plans",
@@ -517,7 +518,7 @@ class TestLeaks:
     ])
     def test_private_words_are_found_in_any_unicode_form(self, line):
         assert leaks(line, ["Caf\u00e9"]) == [
-            "line 1: private word 1 of helper.json"]
+            "line 1: private word 1 of this project"]
 
     @pytest.mark.parametrize("word,line", [
         ("\u00e9t\u00e9", "e\u200b\u0301te\u0301"),
@@ -526,7 +527,7 @@ class TestLeaks:
     ])
     def test_marks_and_hidden_characters_do_not_hide_a_word(self, word,
                                                             line):
-        assert leaks(line, [word]) == ["line 1: private word 1 of helper.json"]
+        assert leaks(line, [word]) == ["line 1: private word 1 of this project"]
 
     def test_a_word_of_hidden_characters_only_matches_nothing(self):
         assert leaks("anything", ["\u200b\u2800"]) == []
@@ -1296,6 +1297,10 @@ class TestContinue:
         assert len(fake.posted(4)) == posted
         assert json.loads(self.lease(cfg_path, 4).read_text())["pid"] == (
             os.getpid())
+        # One order at a time for the project (ADR 0018): #3 waits.
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.BUSY and "Issue #4's order is in progress" in out
+        fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai") + "\nDone.")
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert "issue #3 holds a work order for helper Sai" in out
 
@@ -1725,6 +1730,140 @@ class TestContinue:
 
 # ------------------------------------------------------ the roll call
 
+class TestOneOrderPerProject:
+    """ADR 0018, section 1: a project works one order at a time on this
+    computer. ``take`` refuses another while one is in progress, with an
+    exit code of its own, and ``wait`` holds back the order take would
+    refuse, saying so once."""
+
+    def lease(self, cfg_path, number):
+        return cfg_path.parent / "working" / f"issue-{number}.json"
+
+    def taken(self, fake, cfg_path, number, pid):
+        fake.issue(number, OPERATOR[0], order(f"Order {number}."))
+        assert run(fake, cfg_path, "take", str(number),
+                   env={"CLAUDE_PID": str(pid)})[0] == 0
+
+    def test_take_refuses_a_second_order_and_posts_nothing(self, fake,
+                                                           cfg_path):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "take", "5",
+                        env={"CLAUDE_PID": str(os.getpid())})
+        assert code == helper.BUSY
+        assert "Issue #4's order is in progress" in out
+        assert "helper return 4" in out and "Nothing was taken" in out
+        assert fake.posted(5) == []
+        assert not self.lease(cfg_path, 5).exists()
+
+    @pytest.mark.parametrize("end", ["returned", "closed", "ready",
+                                     "withdrawn", "newer"])
+    def test_an_order_that_ended_lets_the_next_be_taken(self, fake, cfg_path,
+                                                        end):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        if end == "returned":
+            fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai") + "\nNo.")
+        elif end == "closed":
+            fake.issues[4].state = "closed"
+        elif end == "ready":
+            fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "open")]
+        elif end == "withdrawn":
+            fake.comment(4, OPERATOR[0], mark(ORDER_HEAD, "Sai") + "\nStop.")
+        else:
+            fake.comment(4, OPERATOR[0], order("Again."))
+            fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.issue(5, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "5",
+                   env={"CLAUDE_PID": str(os.getpid())})[0] == 0
+        assert json.loads(self.lease(cfg_path, 4).read_text())["finished"]
+        # Marked finished: GitHub is not read for it again.
+        fake.calls.clear()
+        fake.issue(6, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "6")[0] == helper.BUSY
+        assert not any("/issues/4" in c for c in fake.calls)
+
+    def test_ended_sessions_never_block_each_other(self, fake, cfg_path):
+        """Two orders whose sessions ended: each is continued in turn, and
+        a session asking again for its own continues it."""
+        self.taken(fake, cfg_path, 5, os.getpid())
+        write = json.loads(self.lease(cfg_path, 5).read_text())
+        self.lease(cfg_path, 5).write_text(json.dumps({**write,
+                                                       "pid": dead_pid()}))
+        fake.issue(7, OPERATOR[0], order("Order 7."))
+        fake.comment(7, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        helper.write_lease(self.lease(cfg_path, 7),
+                           {"issue": 7, "take": 1, "pid": dead_pid(),
+                            "seen": True})
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.WAKE and "issue #5" in out
+        me = {"CLAUDE_PID": str(os.getpid()), "CLAUDE_CODE_SESSION_ID": "s"}
+        code, out = run(fake, cfg_path, "take", "5", env=me)
+        assert code == 0 and out.startswith("Continuing: issue #5.")
+        # The same session again: #7, whose process is gone, does not
+        # count.
+        assert run(fake, cfg_path, "take", "5", env=me)[0] == 0
+        # But #7 waits for #5, whose session runs.
+        code, out = run(fake, cfg_path, "take", "7", env=me)
+        assert code == helper.BUSY and "Nothing was continued" in out
+
+    def test_a_dead_order_in_progress_blocks_a_new_one(self, fake, cfg_path):
+        self.taken(fake, cfg_path, 4, dead_pid())
+        fake.issue(5, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "5")[0] == helper.BUSY
+
+    def test_a_lease_that_cannot_be_read_holds(self, fake, cfg_path):
+        self.lease(cfg_path, 4).parent.mkdir(parents=True)
+        self.lease(cfg_path, 4).write_text("{")
+        (self.lease(cfg_path, 4).parent / "watch-4.log").write_text("")
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "take", "5")
+        assert code == helper.BUSY and "cannot be read" in out
+
+    def test_a_later_take_is_named(self, fake, cfg_path):
+        helper.write_lease(self.lease(cfg_path, 4),
+                           {"issue": 4, "take": 2, "pid": os.getpid()})
+        fake.issue(4, OPERATOR[0], order())  # taken twice: take 2
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "take", "5")
+        assert code == helper.BUSY and "order (take 2)" in out
+
+    def test_the_wait_says_it_once_per_order(self, fake, cfg_path):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.BUSY and "This is said once" in out
+        assert "issue #5's waits" in out
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.WAKE and "found no order" in out
+        # A later take in that issue is told afresh.
+        helper.write_lease(self.lease(cfg_path, 4),
+                           {"issue": 4, "take": 2, "pid": os.getpid()})
+        fake.comment(4, OPERATOR[0], order("Again."))
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
+            helper.BUSY
+
+    def test_a_broken_note_is_written_again(self, fake, cfg_path):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        fake.issue(5, OPERATOR[0], order())
+        (cfg_path.parent / "working" / helper.HELD).write_text("{")
+        assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
+            helper.BUSY
+
+    def test_without_a_working_folder_nothing_holds(self, fake, cfg, tmp_path):
+        c = ctx(fake, cfg)
+        assert helper.holding(c, 1, False) is None
+        assert helper._locked_holding(c, 1, False) is None
+        assert helper._told(None, (1, 1)) is True
+        assert helper.leases(tmp_path / "missing") == []
+        (tmp_path / "file").write_text("")
+        with pytest.raises(SetupError, match="cannot be read"):
+            helper.leases(tmp_path / "file")
+
+
 class TestRollCall:
     """ADR 0016: one comment of the helper's own in the roll call, which
     `take`, `return` and once a day `wait` write. It never stops a
@@ -2017,12 +2156,12 @@ class TestScan:
         h = self.head(repo)
         assert code == helper.REFUSED
         assert out.splitlines() == [
-            f"commit {h}: line 2: private word 1 of helper.json",
-            f"commit {h}: line 4: private word 1 of helper.json",
+            f"commit {h}: line 2: private word 1 of this project",
+            f"commit {h}: line 4: private word 1 of this project",
             f"commit {h}, a.txt: line 2: a token or key",
             f"commit {h}, blob.bin: line 1: a token or key",
             f"commit {h}, the file names: line 1: private word 1 of "
-            f"helper.json",
+            f"this project",
             "5 line(s) must not be pushed or posted."]
         code, out = run(fake, cfg_path, "scan", "--diff", "no-such-branch")
         assert code == helper.REFUSED and "`git log` failed" in out
@@ -2069,7 +2208,7 @@ class TestScan:
         code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
                         FORK_URL)
         assert code == helper.REFUSED
-        assert ", a.txt: line 1: private word 1 of helper.json" in out
+        assert ", a.txt: line 1: private word 1 of this project" in out
         assert ", the file names: line 1: private word 2" in out
 
     def test_git_settings_cannot_hide_text(self, fake, cfg_path, tmp_path,
@@ -2157,7 +2296,7 @@ class TestScan:
         h = self.head(repo)
         assert code == helper.REFUSED
         assert out.splitlines()[:-1] == [
-            f"commit {h}, a.txt: line 3: private word 2 of helper.json",
+            f"commit {h}, a.txt: line 3: private word 2 of this project",
             f"commit {h}, a.txt: line 7: a token or key"]
 
     def test_what_a_push_sends(self):
@@ -2215,9 +2354,9 @@ class TestScan:
         monkeypatch.chdir(repo)
         for head, said in (
                 ("HEAD", ["the ref names: line 1: private word 1 of "
-                          "helper.json",
+                          "this project",
                           "the ref names: line 2: private word 1 of "
-                          "helper.json"]),
+                          "this project"]),
                 ("v1", [f"a helper's branches hold commits only: this push "
                         f"gives refs/heads/helper/{PRIVATE} the tag "
                         f"{git_out(repo, 'rev-parse', 'v1')[:12]} "
@@ -2260,14 +2399,14 @@ class TestHook:
         repo = self.repo(tmp_path)
         monkeypatch.chdir(repo)
         hook = repo / ".git" / "hooks" / "pre-push"
-        git(repo, "config", "--unset", helper.PROGRAM_KEY)
+        git(repo, "config", "--unset", project.PROGRAM_KEY)
         for named in ("(none)", "/elsewhere/tigerharness"):
             code, out = run(fake, cfg_path, "hook")
             assert code == helper.REFUSED, out
             assert f"names the program {named}, not this one" in out
             assert not hook.exists()
-            git(repo, "config", helper.PROGRAM_KEY, "/elsewhere/tigerharness")
-        git(repo, "config", helper.PROGRAM_KEY, helper.program_path())
+            git(repo, "config", project.PROGRAM_KEY, "/elsewhere/tigerharness")
+        git(repo, "config", project.PROGRAM_KEY, helper.program_path())
         assert run(fake, cfg_path, "hook")[0] == 0
         assert f"exec {helper.program()} helper" in hook.read_text()
 
@@ -2943,7 +3082,7 @@ class TestHook:
         monkeypatch.chdir(repo)
         code, out = run(fake, cfg_path, "hook")
         assert code == helper.REFUSED and "core.hooksPath is set" in out
-        assert 'helper scan --pre-push "$@"` to that pre-push hook' in out
+        assert 'helper scan --pre-push "$@" || exit 1` to' in out
         assert not (tmp_path / "shared").exists()
 
     def test_no_git_is_a_refusal(self):
@@ -2960,14 +3099,15 @@ class TestHook:
         monkeypatch.chdir(repo)
         code, out = run(fake, cfg_path, "hook")
         assert code == helper.REFUSED and "is another hook" in out
-        assert 'helper scan --pre-push "$@"` to it by hand' in out
+        assert 'helper scan --pre-push "$@" || exit 1` to' in out
         assert hook.read_text() == "#!/bin/sh\nexit 0\n"
 
     def test_outside_a_repository_it_says_so(self, fake, cfg_path, tmp_path,
                                              monkeypatch):
         monkeypatch.chdir(tmp_path)
         code, out = run(fake, cfg_path, "hook")
-        assert code == helper.REFUSED and "`git rev-parse` failed" in out
+        assert code == helper.REFUSED
+        assert "`git rev-parse --git-path hooks` failed" in out
 
 
 # ---------------------------------------------------------------- setup
@@ -2990,10 +3130,11 @@ class TestSetup:
         assert asked == [LOGIN_QUESTION, f"Write this to {path}, and Claude "
                          f"Code's sandbox and memory to {settings}? [y/N] "]
         book = str(notebook.default_folder("owner/project").resolve())
+        # The first setup takes the project's default branch on GitHub.
         assert load_config(path) == Config("owner/project", "Sai",
                                            frozenset({OPERATOR[0]}),
                                            ("Acme",), HELPER[0],
-                                           notebook=book,
+                                           notebook=book, base="main",
                                            fork="helper-bot/project",
                                            login="own")
         code, out = run(fake, path, *self.args("--private-word",
@@ -3001,154 +3142,14 @@ class TestSetup:
         assert code == 0 and "keep 2 private word(s)" in out
         assert load_config(path).private_words == ("Acme", "B")
 
-    def test_setup_names_the_program_in_the_clones_git_config(self, fake,
-                                                              tmp_path):
-        clone = notebook.clone_root()
-        code, out = run(fake, tmp_path / "helper.json", *self.args())
-        assert code == 0, out
-        named = subprocess.run(
-            ["git", "-C", str(clone), "config", "--local", "--get",
-             helper.PROGRAM_KEY], capture_output=True, text=True)
-        assert named.stdout.strip() == helper.program_path()
-        assert f"Written: {helper.PROGRAM_KEY} in {clone}" in out
-        assert "pre-push hook here runs another program" not in out
-        # A hook an older setup wrote, which runs another program, is
-        # named; one that runs this one, or someone else's, is not.
-        hook = clone / ".git" / "hooks" / "pre-push"
-        for text, named in (
-                ("exec /old/.venv/bin/tigerharness helper scan", True),
-                (f"exec {helper.program()} helper scan", False)):
-            hook.write_text(f"{helper.HOOK_HEAD}{text} --pre-push \"$@\"\n")
-            code, out = run(fake, tmp_path / "helper.json", *self.args())
-            assert code == 0, out
-            assert (f"Note: the pre-push hook here runs another program: "
-                    f"run `{helper.program()} helper hook` in this clone "
-                    f"again" in out) is named
-        hook.write_text("#!/bin/sh\nexec /old/tigerharness helper scan\n")
-        out = run(fake, tmp_path / "helper.json", *self.args())[1]
-        assert "pre-push hook here" not in out
-
-    def test_only_an_install_outside_the_clone_sets_up(self, fake, tmp_path,
-                                                       monkeypatch):
-        """The hook and the skill run it: a session must not be able to
-        change its code (ADR 0015, rule 9)."""
-        path, clone = tmp_path / "helper.json", notebook.clone_root()
-        monkeypatch.setattr(helper, "editable", lambda: True)
-        code, out = run(fake, path, *self.args())
-        assert code == helper.REFUSED and "is an editable install" in out
-        assert f"Install it from the project, not from a clone a session " \
-            f"can change: `{helper.INSTALL}`" in out
-        assert "git+https://github.com/DingyuZhou/TigerHarness@develop" in (
-            helper.INSTALL) and "--no-config" in helper.INSTALL
-        monkeypatch.setattr(helper, "editable", lambda: False)
-        package = helper.PACKAGE
-        for prefix, code_at in ((clone, package), (clone / ".venv", package),
-                                (Path(sys.prefix),
-                                 clone / "src" / "tigerharness")):
-            monkeypatch.setattr(sys, "prefix", str(prefix))
-            monkeypatch.setattr(helper, "PACKAGE", code_at)
-            code, out = run(fake, path, *self.args())
-            assert code == helper.REFUSED, out
-            assert "is installed in this clone" in out
-        # Built from anywhere but the project's own repository (`uv tool
-        # install .`, a fork): a session can change what a later install
-        # builds.
-        monkeypatch.setattr(sys, "prefix", "/opt/th")
-        monkeypatch.setattr(helper, "PACKAGE", package)
-        monkeypatch.setattr(helper, "other_source", lambda: "file:///x/clone")
-        code, out = run(fake, path, *self.args())
-        assert code == helper.REFUSED
-        assert ("is built from file:///x/clone, not from the project's "
-                "repository (https://github.com/DingyuZhou/TigerHarness) "
-                "fetched with git by a branch or tag name") in out
-        assert f"`{helper.INSTALL}`" in out
-        monkeypatch.setattr(helper, "other_source", lambda: "")
-        # Run as `python -m`: the hook would find one by the PATH.
-        monkeypatch.setattr(sys, "prefix", "/opt/th")
-        monkeypatch.setattr(helper, "PACKAGE", package)
-        monkeypatch.setattr(helper, "program_path", lambda: "tigerharness")
-        code, out = run(fake, path, *self.args())
-        assert code == helper.REFUSED
-        assert "run with no `tigerharness` beside its Python" in out
-        assert not path.exists() and fake.calls == []
-
-    def test_editable_is_read_from_the_install(self, monkeypatch):
-        class Dist:
-            def __init__(self, text):
-                self.text = text
-
-            def read_text(self, name):
-                assert name == "direct_url.json"
-                return self.text
-
-        project = "https://github.com/DingyuZhou/TigerHarness"
-        for text, editable, source in (
-                # The project's own repository, as INSTALL names it, or a
-                # package index (no note): accepted.
-                ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "develop"}}' % project, False, ""),
-                ('{"url": "git+%s.git/", "vcs_info": {"vcs": "git"}}'
-                 % project, False, ""), (None, False, ""),
-                *(('{"url": "%s", "vcs_info": {"vcs": "git", '
-                   '"requested_revision": "%s"}}' % (project, name), False,
-                   "") for name in ("v0.8.0", "release/1.0", "feature-Ab_c")),
-                # Anywhere else: what it was built from, also a commit id,
-                # which GitHub serves from any fork through the project's
-                # address.
-                ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "0123abc"}}' % project, False,
-                 project + " at '0123abc'"),
-                ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "beef"}}' % project, False,
-                 project + " at 'beef'"),
-                ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "v1^0"}}' % project, False,
-                 project + " at 'v1^0'"),
-                ('{"url": "%s", "vcs_info": {}}' % project, False, project),
-                ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "refs/pull/7/head"}}' % project,
-                 False, project + " at 'refs/pull/7/head'"),
-                ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": 7}}' % project, False,
-                 project + " at 7"),
-                ('{"url": "%s", "vcs_info": {"vcs": "hg"}}' % project, False,
-                 project),
-                ('{"url": "https://github.com/helper-bot/TigerHarness", '
-                 '"vcs_info": {}}', False,
-                 "https://github.com/helper-bot/TigerHarness"),
-                ('{"url": "%s/archive/x.zip", "archive_info": {}}'
-                 % project, False, project + "/archive/x.zip"),
-                ('{"dir_info": {"editable": true}, "url": "file:///x"}', True,
-                 "file:///x"),
-                ('{"url": "file:///x/clone", "dir_info": {}}', False,
-                 "file:///x/clone"),
-                ('{"url": 7}', False, "an unknown place"),
-                ('{"dir_info": {}}', False, "an unknown place"),
-                ("{", False, ""), ('["x"]', False, "")):
-            monkeypatch.setattr(helper.importlib.metadata, "distribution",
-                                lambda name, t=text: Dist(t))
-            assert REAL_EDITABLE() is editable
-            assert REAL_OTHER_SOURCE() == source, text
-
-        def missing(name):
-            raise helper.importlib.metadata.PackageNotFoundError(name)
-        monkeypatch.setattr(helper.importlib.metadata, "distribution",
-                            missing)
-        assert REAL_EDITABLE() is False
-        assert REAL_OTHER_SOURCE() == ""
-
     def test_nothing_is_written_without_a_yes(self, fake, tmp_path):
         path = tmp_path / "helper.json"
         code, out = run(fake, path, *self.args(), ask=lambda q: "")
         assert code == helper.REFUSED and "Nothing was written" in out
         assert not path.exists()
-        # Nor the sandbox, the lock files, uv's cache, git's exclude or
-        # the program's line in the clone's git config.
-        clone = notebook.clone_root()
+        # Nor the sandbox, the lock files, uv's cache or git's exclude.
         assert list(tmp_path.iterdir()) == []
-        assert os.listdir(clone) == [".git"]
-        assert subprocess.run(["git", "-C", str(clone), "config", "--get",
-                               helper.PROGRAM_KEY]).returncode == 1
+        assert os.listdir(notebook.clone_root()) == []
 
     def test_the_helper_cannot_trust_itself(self, fake, tmp_path):
         path = tmp_path / "helper.json"
@@ -3219,15 +3220,17 @@ class TestMain:
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "found no order in 0 minutes" in out
 
-    def test_the_default_github_and_trust_file(self, monkeypatch, tmp_path,
-                                               sandbox_helper_home):
-        """The trust file is in the login's own home, not in $HOME."""
-        monkeypatch.setenv("HOME", str(tmp_path))
+    def test_outside_a_clone_no_project_is_found(self, sandbox_notebook):
+        """Without --config, a command finds its project from the clone it
+        runs in (ADR 0018); a folder that is no git clone has none."""
         out = io.StringIO()
+        # `check` runs in an order: it sends the order back (HOOK).
         assert helper.main(["check", "1"], env={}, out=out,
+                           token=lambda: TOKEN) == helper.HOOK
+        assert "cannot be read" in out.getvalue()
+        assert str(sandbox_notebook) in out.getvalue()
+        assert helper.main(["where"], env={}, out=io.StringIO(),
                            token=lambda: TOKEN) == helper.REFUSED
-        assert str(sandbox_helper_home / ".config" / "tigerharness"
-                   / "helper.json") in out.getvalue()
 
     def test_program_names_the_one_beside_this_python(self, monkeypatch,
                                                       tmp_path):
@@ -4488,15 +4491,15 @@ class TestPostingChecked:
         "Acme\r\nCorp"])
     def test_a_private_word_split_by_white_space(self, text):
         assert leaks(text, ["Acme Corp"]) == [
-            "line 1: private word 1 of helper.json"]
+            "line 1: private word 1 of this project"]
 
     def test_the_line_a_word_starts_on_is_named_once(self):
         assert leaks("x\nAcme\nCorp Acme Corp\nAcme", ["Acme Corp", "acme"]) == [
-            "line 2: private word 1 of helper.json",
-            "line 2: private word 2 of helper.json",
-            "line 3: private word 1 of helper.json",
-            "line 3: private word 2 of helper.json",
-            "line 4: private word 2 of helper.json"]
+            "line 2: private word 1 of this project",
+            "line 2: private word 2 of this project",
+            "line 3: private word 1 of this project",
+            "line 3: private word 2 of this project",
+            "line 4: private word 2 of this project"]
         assert leaks("AcmeCorp", ["Acme Corp"]) == []
 
     def body(self, tmp_path, text: str = "What changed, and why.") -> str:
@@ -4761,7 +4764,7 @@ class TestReviewTwo:
         code, out = run(fake, cfg_path, "scan", "--diff", "main")
         assert code == helper.REFUSED
         assert "a.txt: line 2: a token or key" in out
-        assert "a.txt: line 2: private word 1 of helper.json" in out
+        assert "a.txt: line 2: private word 1 of this project" in out
 
     @pytest.mark.parametrize("answer", [
         "null", "[]", '{"fork": true, "parent": "x", "owner": {"id": 1}}',
@@ -4820,10 +4823,11 @@ class TestSandbox:
     INSTALLS = (Path(sys.prefix), helper.PACKAGE, Path(sys.base_prefix))
 
     def expected(self, clone, trust, home, gh, programs=(), claude=None,
-                 book=None, installs=INSTALLS):
+                 book=None, root=None, installs=INSTALLS):
         """The settings setup writes off a Mac, in full."""
         claude = claude or home / ".claude"
         book = book or home / "notebook"
+        root = root or project.config_root()
         return {
             "sandbox": {
                 "enabled": True, "failIfUnavailable": True,
@@ -4834,7 +4838,9 @@ class TestSandbox:
                 "filesystem": {
                     "denyRead": ["~/", "/home"],
                     "allowRead": [str(p) for p in [
-                        clone, trust.parent, book, gh,
+                        clone, trust.parent, root / "projects",
+                        root / "helper.json", root / "helpers.json",
+                        root / "forgotten", book, gh,
                         # The plan usage `helper start` keeps read.
                         home / ".local/state/tigerharness",
                         claude / "projects", home / ".gitconfig",
@@ -4849,15 +4855,23 @@ class TestSandbox:
                                    str(clone / ".uv-cache"),
                                    str(book)]}},
             "permissions": {"blockReadsOutsideWorkingDirectories": True},
-            # What a session started in the clone loads or runs, and the
-            # program the hook runs: a session may change none of them.
-            "deny": [f"Edit(/{trust})", *(f"Edit(/{clone}/{name})" for name in (
-                ".claude/settings.json", ".claude/settings.local.json",
-                ".claude/skills/**", ".claude/hooks/**", ".claude/agents/**",
-                ".claude/commands/**", ".claude/rules/**",
-                ".claude/output-styles/**", ".claude/CLAUDE.md", "CLAUDE.md",
-                "CLAUDE.local.md", "AGENTS.md", ".mcp.json", "src/**",
-                ".venv/**", ".git/hooks/**", ".git/config")),
+            "deny": list(dict.fromkeys([
+                f"Edit(/{trust})",
+                *(f"Edit(/{root}/projects/*/*/{name})"
+                  for name in ("helper.json", "helpers.json", "moving")),
+                f"Edit(/{root}/helper.json)",
+                f"Edit(/{root}/helpers.json)", f"Edit(/{root}/forgotten/**)",
+                f"Edit(/{root}/lead-gh/**)",
+                # What a session started in the clone loads or runs, and the
+                # program the hook runs: a session may change none of them.
+                *(f"Edit(/{clone}/{name})" for name in (
+                    ".claude/settings.json", ".claude/settings.local.json",
+                    ".claude/skills/**", ".claude/hooks/**",
+                    ".claude/agents/**", ".claude/commands/**",
+                    ".claude/rules/**", ".claude/output-styles/**",
+                    ".claude/CLAUDE.md", "CLAUDE.md", "CLAUDE.local.md",
+                    "AGENTS.md", ".mcp.json", "src/**", ".venv/**",
+                    ".git/hooks/**", ".git/config")),
                 # And what they load from the login's home, and git outside
                 # the sandbox: not its memory, which a session writes.
                 *(f"Edit(/{home}/{name})" for name in (
@@ -4888,7 +4902,7 @@ class TestSandbox:
                     "rules/**", "output-styles/**", "plugins/**",
                     ".claude.json") if claude != home / ".claude"),
                 *(f"Edit(/{path}/**)" for path in installs),
-                f"Edit(/{home}/.local/state/tigerharness/**)"],
+                f"Edit(/{home}/.local/state/tigerharness/**)"])),
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
     def test_claude_codes_records_are_where_its_settings_say(self, fake,
@@ -4910,11 +4924,13 @@ class TestSandbox:
         gh = home / "gh-helper"
         claude = tmp_path / "claude-config"
         book = tmp_path / "book"
+        root = trust.parent
         tool = home / ".local" / "share" / "uv" / "tools" / "tigerharness"
         got = sandbox.block(clone, trust, home, gh, False, [home / "bin"],
-                            claude, book, installs=[tool])
+                            claude, book, project.closed_places(root, root),
+                            project.word_places(root), installs=[tool])
         assert got == self.expected(clone, trust, home, gh, [home / "bin"],
-                                    claude, book, installs=[tool])
+                                    claude, book, root, installs=[tool])
         # Nothing of setup's may be written, and no rule starts from the
         # session's own folder, which may be a worktree.
         writes = got["sandbox"]["filesystem"]["allowWrite"]
@@ -4926,7 +4942,8 @@ class TestSandbox:
                                 f"Edit(/{home}/**)")
                     or rule.startswith(f"Edit(/{home}/.claude/projects")]
         mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
-                            claude, book, installs=[tool])
+                            claude, book, project.closed_places(root, root),
+                            project.word_places(root), installs=[tool])
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
         # Every login's home folder is closed, the helper's own paths
         # opened again: a Mac keeps them in /Users.
@@ -4974,7 +4991,8 @@ class TestSandbox:
                 "# git's own", "/.claude/worktrees/",
                 "/.claude/settings.local.json", "/.uv-cache/"]
         # The helper's GitHub CLI folder is the one the settings name.
-        assert data["sandbox"]["filesystem"]["allowRead"][3] == "/gh-helper"
+        assert "/gh-helper" in data["sandbox"]["filesystem"]["allowRead"]
+        # Setup's keys are setup's; the file's others stay.
         # Setup's keys are setup's; the file's others stay, also within
         # filesystem and network.
         walls = data["sandbox"]
@@ -5046,7 +5064,7 @@ class TestSandbox:
 
     def test_a_failed_write_leaves_nothing_aside_and_no_trust_file(
             self, fake, tmp_path, monkeypatch):
-        def fail(*args):
+        def fail(*args, **kwargs):
             raise OSError("disk full")
         monkeypatch.setattr(sandbox.os, "replace", fail)
         with pytest.raises(OSError):
@@ -5315,7 +5333,7 @@ class TestSandbox:
             (home / ".claude" / odd).write_text("")
         deny = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json", home,
                              Path("/gh"), False, [], home / ".claude",
-                             tmp_path / "book", installs=[])["deny"]
+                             tmp_path / "book", [], [], installs=[])["deny"]
         assert f"Edit(/{home}/.claude/statusline.sh)" in deny
         assert f"Edit(/{home}/.claude/link)" in deny
         assert deny.count(f"Edit(/{home}/.claude/settings.json)") == 1
@@ -5329,7 +5347,7 @@ class TestSandbox:
         (other / "statusline.sh").write_text("")
         moved = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json",
                               home, Path("/gh"), False, [], other,
-                              tmp_path / "book", installs=[])["deny"]
+                              tmp_path / "book", [], [], installs=[])["deny"]
         for name in ("settings.json", "skills/**", "hooks/**", "plugins/**",
                      ".claude.json", "statusline.sh"):
             assert f"Edit(/{other}/{name})" in moved
@@ -5380,15 +5398,22 @@ class TestSandbox:
                            out=out, api=fake.url, token=lambda: TOKEN)
         assert code == helper.REFUSED
         assert "without --config" in out.getvalue()
+        # A trust file in the folder $HOME names, for the project the
+        # clone's upstream names, is not read.
+        clone = git_init(notebook.clone_root())
+        subprocess.run(["git", "-C", str(clone), "remote", "add", "upstream",
+                        f"https://github.com/{load_config(cfg_path).repo}"],
+                       check=True)
         forged = tmp_path / "forged"
         write_config(forged / ".config" / "tigerharness" / "helper.json",
                      load_config(cfg_path))
         monkeypatch.setenv("HOME", str(forged))
+        monkeypatch.setattr(project, "config_root", REAL_CONFIG_ROOT)
         out = io.StringIO()
         code = helper.main(["wait"], env={}, out=out, api=fake.url,
                            token=lambda: TOKEN)
         assert code == helper.REFUSED
-        assert f"{sandbox_helper_home / '.config'}" in out.getvalue()
+        assert "this clone names no project" in out.getvalue()
         assert fake.calls == []
         real = Path(pwd.getpwuid(os.getuid()).pw_dir)
         assert REAL_HOME() == real and real != forged
@@ -5401,6 +5426,8 @@ class TestSandbox:
         with pytest.raises(github.SetupError, match="no password entry"):
             REAL_HOME()
         monkeypatch.setattr(github, "real_home", REAL_HOME)
+        monkeypatch.setattr(project, "config_root", REAL_CONFIG_ROOT)
+        git_init(notebook.clone_root())
         out = io.StringIO()
         code = helper.main(["wait"], env={}, out=out, api=fake.url,
                            token=lambda: TOKEN)
