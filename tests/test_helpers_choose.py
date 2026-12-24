@@ -691,7 +691,7 @@ class TestPostsInDoubt:
                                               cfg.helpers, ("drops",)))
         assert check(fake, path, root) == [
             f"task {task}: goes to the Operator: its order would leak (line "
-            f"2: private word 1 of helper.json)"]
+            f"2: private word 1 of this project)"]
         assert ISSUE not in fake.issues
 
     def test_a_task_marked_private_after_the_send_goes_to_the_operator(
@@ -784,7 +784,7 @@ class TestPostsInDoubt:
                                               cfg.helpers, ("sai",)))
         assert check(fake, path, root) == [
             f"task {task}: goes to the Operator: its order would leak (line "
-            f"1: private word 1 of helper.json)"]
+            f"1: private word 1 of this project)"]
         assert ISSUE not in fake.issues
 
     def test_a_task_file_it_cannot_read_waits_for_the_next_check(

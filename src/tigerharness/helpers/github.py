@@ -30,7 +30,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar
 
@@ -305,6 +305,18 @@ def is_repo(text: str) -> bool:
             and set(name) <= _NAME_CHARS | {"."} and name not in (".", ".."))
 
 
+_BRANCH_CHARS = _NAME_CHARS | {".", "/"}
+
+
+def is_branch(text: str) -> bool:
+    """Is *text* a plain branch name, such as ``develop`` or
+    ``release/1.2``? Git allows more; a helper needs no more."""
+    return (0 < len(text) <= 200 and set(text) <= _BRANCH_CHARS
+            and not text.startswith(("-", "/", "."))
+            and not text.endswith(("/", ".", ".lock"))
+            and ".." not in text and "//" not in text)
+
+
 def same_name(a: str, b: str) -> bool:
     return a.lower() == b.lower()
 
@@ -492,11 +504,6 @@ def real_home() -> Path:
                          f"the trust file is") from None
 
 
-def config_path() -> Path:
-    """The trust file, in this login's own home folder."""
-    return real_home() / ".config" / "tigerharness" / "helper.json"
-
-
 #: How many minutes apart ``helper wait`` looks at GitHub, unless the
 #: trust file says otherwise, and how far apart it may be told to.
 EVERY_MINUTES = 10
@@ -527,6 +534,9 @@ class Config:
     #: The helper's notebook, a full path; "" before setup made one
     #: (ADR 0017).
     notebook: str = ""
+    #: The branch the project's pull requests go to (ADR 0018); a trust
+    #: file written before there was one keeps ``develop``.
+    base: str = "develop"
     #: The helper's fork of the project, owner/name, as setup found it on
     #: GitHub: the one repository its pushes go to. "" in a trust file
     #: from before: the project's name under the helper's own account.
@@ -537,6 +547,10 @@ class Config:
     #: The usage lines (:data:`USAGE_LINES`), as ``(name, percent)`` in
     #: its order. A trust file from before has none: the defaults count.
     usage_lines: tuple[tuple[str, int], ...] = tuple(USAGE_LINES.items())
+    #: The private words of the other projects this user works with,
+    #: which no post or push may hold either (ADR 0018). Read with the
+    #: trust file, never written into it.
+    other_words: tuple[str, ...] = field(default=(), compare=False)
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
@@ -544,7 +558,8 @@ class Config:
                 "private_words": list(self.private_words),
                 "account": self.account,
                 "every_minutes": self.every_minutes,
-                "hours": list(self.hours), "notebook": self.notebook,
+                "hours": list(self.hours),
+                "notebook": self.notebook, "base": self.base,
                 "fork": self.fork, "login": self.login,
                 "usage_lines": dict(self.usage_lines)}
 
@@ -582,6 +597,7 @@ def load_config(path: Path) -> Config:
     own = data.get("account", 0)
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
     notebook = data.get("notebook", "")
+    base = data.get("base", "develop")
     fork, login = data.get("fork", ""), data.get("login", "")
     try:
         lines = usage_lines(data.get("usage_lines", {}))
@@ -618,19 +634,40 @@ def load_config(path: Path) -> Config:
     if not (isinstance(notebook, str)
             and (not notebook or Path(notebook).is_absolute())):
         raise SetupError(f"{path}: \"notebook\" is not a full path")
+    if not (isinstance(base, str) and is_branch(base)):
+        raise SetupError(f"{path}: \"base\" is not a branch name")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  notebook, fork, login, lines)
+                  notebook, base, fork, login, lines)
+
+
+def _kept_keys(path: Path, known: dict[str, Any]) -> dict[str, Any]:
+    """The keys of the trust file at *path* that this version does not
+    know, which a newer one wrote: kept, so that an older version run
+    after a newer one drops nothing (ADR 0018)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+            from None
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if k not in known}
 
 
 def write_config(path: Path, config: Config) -> None:
     """Write *config* to *path*, readable by this user only: aside first,
-    then put in place."""
+    then put in place. Keys of the file there that this version does not
+    know are kept."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    known = config.as_json()
+    record = {**known, **_kept_keys(path, known)}
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".helper-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(config.as_json(), indent=1) + "\n")
+            fh.write(json.dumps(record, indent=1) + "\n")
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -679,13 +716,18 @@ def _spaced(text: str) -> str:
 
 
 def leaks(text: str, private_words: Iterable[str] = (),
-          secrets: Iterable[str] = (), first: int = 1) -> list[str]:
+          secrets: Iterable[str] = (),
+          other_words: Iterable[str] = (), first: int = 1) -> list[str]:
     """What in *text* must not be posted or pushed, one note per line that
-    holds it. A note names the kind and the line (*text*'s first line is
-    line *first*), never the text: it may be shown where the text must
-    not go. A private word is looked for with white space ignored in kind
-    and length, across line ends too: the line it starts on is named."""
+    holds it: a token, one of this project's *private_words* (by its
+    number in the trust file), or one of *other_words*, those of the
+    other projects this user works with (ADR 0018). A note names the kind
+    and the line (*text*'s first line is line *first*), never the text,
+    nor which other project: it may be shown where the text must not go.
+    A private word is looked for with white space ignored in kind and
+    length, across line ends too: the line it starts on is named."""
     words = [w for w in map(_spaced, private_words) if w]
+    others = [w for w in map(_spaced, other_words) if w and w not in words]
     exact = [s for s in secrets if s]
     lines = str(text).split("\n")
     joined, starts = "", []
@@ -701,11 +743,19 @@ def leaks(text: str, private_words: Iterable[str] = (),
             if i not in hits.setdefault(n, []):
                 hits[n].append(i)
             at = joined.find(word, at + 1)
+    other: set[int] = set()
+    for word in others:
+        at = joined.find(word)
+        while at >= 0:
+            other.add(bisect.bisect_right(starts, at))
+            at = joined.find(word, at + 1)
     notes = []
     for n, line in enumerate(lines, start=1):
         at = n + first - 1
         if _has_token(line) or any(s in line for s in exact):
             notes.append(f"line {at}: a token or key")
-        notes += [f"line {at}: private word {i} of helper.json"
+        notes += [f"line {at}: private word {i} of this project"
                   for i in sorted(hits.get(n, []))]
+        if n in other:
+            notes.append(f"line {at}: a private word of another project")
     return notes

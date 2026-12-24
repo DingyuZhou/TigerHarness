@@ -83,6 +83,8 @@ class FakeGitHub:
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
     times: dict[tuple[int, int], str] = field(default_factory=dict)
+    #: The repository's default branch, as GitHub names it.
+    default_branch: str = "main"
     #: What the helper's account may do in the repository.
     rights: dict[str, bool] = field(default_factory=lambda: {
         "admin": False, "maintain": False, "push": False, "triage": False,
@@ -172,6 +174,13 @@ class FakeGitHub:
             if path.startswith(base) else []
         if method == "GET" and path == "/user":
             return 200, {"id": self.me[0], "login": self.me[1]}
+        if method == "GET" and path.startswith("/user/"):
+            number = int(path[len("/user/"):])
+            known = {**self.users, self.me[1]: self.me[0]}
+            for login, account in known.items():
+                if account == number:
+                    return 200, {"id": number, "login": login}
+            return 404, {"message": "Not Found"}
         if method == "GET" and path.startswith("/users/"):
             login = path[len("/users/"):]
             if login not in self.users:
@@ -179,6 +188,7 @@ class FakeGitHub:
             return 200, {"id": self.users[login], "login": login}
         if method == "GET" and path == base:
             return 200, {"full_name": self.repo, "has_issues": True,
+                         "default_branch": self.default_branch,
                          "permissions": self.rights}
         if method == "GET" and parts == ["pulls"]:
             head = query.get("head", [None])[0]

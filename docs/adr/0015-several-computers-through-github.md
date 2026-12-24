@@ -341,11 +341,13 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      computer's folders. Each Bash command of a session started in the clone, a
      sub-agent's too, runs inside it, and none may run outside it. Such a command:
      - reads, of all the logins' home folders (`/Users` on a Mac, `/home`
-       elsewhere), only the clone, `~/.config/tigerharness/`, the helper's
-       notebook (ADR 0017), the helper's own GitHub CLI folder, Claude Code's
-       records of sessions (its `projects` folder: `helper watch` reads when
-       the work moved), git's settings (not
-       its `credentials` file), the folder of the plan usage's last reading
+       elsewhere), only the clone; of `~/.config/tigerharness/` the project's
+       folder and what the scan reads (`projects/`, `helper.json`,
+       `helpers.json` and `forgotten/`; not a lead's sign-in, `lead-gh/`); the
+       helper's notebook (ADR 0017), the helper's own GitHub CLI folder,
+       Claude Code's records of sessions (its `projects` folder: `helper
+       watch` reads when the work moved), git's settings (not its
+       `credentials` file), the folder of the plan usage's last reading
        (`~/.local/state/tigerharness/`, read only: a deny rule keeps Edit off
        it), and the folders of git, gh, uv, uv's Pythons and tools, and the
        Python setup ran on (Claude Code opens some of its own files too). The
@@ -353,11 +355,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        start` starts before it becomes Claude Code: inside, Claude Code's own
        sign-in cannot be read;
      - writes the clone but for what the deny rules below keep, its temporary
-       folder, the two lock files, the notes in `working/` and the notebook
-       (ADR 0017), never the trust file nor the reading. uv's cache is in the
-       clone (`.uv-cache`), and may be written also from a worktree a session
-       moved into: one in the home folder is shared with programs that run
-       outside the sandbox;
+       folder, and in the project's folder the two lock files and the notes in
+       `working/`, and the notebook (ADR 0017), never a trust file nor the
+       reading. uv's cache is in the clone (`.uv-cache`), and may be written
+       also from a worktree a session moved into: one in the home folder is
+       shared with programs that run outside the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
        another host for Claude Code's checks to allow; only the login's own
        settings can forbid that (`sandbox.network.strictAllowlist`). On a Mac
@@ -383,14 +385,13 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
-     runs in (`uv tool install --no-config --reinstall 'tigerharness[all] @
-     git+https://github.com/DingyuZhou/TigerHarness@develop'`). The hook
-     refuses to be written from another program, and setup names a hook an
-     older setup wrote that runs another one. A wheel installed by name from
-     a folder (`--find-links`) notes nothing, so setup cannot tell it from one
-     from an index. Deny rules keep Bash commands, Edit and Write off
-     that copy and the Python it runs on, and off what a session started in the
-     clone loads or runs: its `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, its
+     runs in (docs/add-a-computer.md). The hook refuses to be written from
+     another program; setup writes it again, so that it runs this one. A
+     wheel installed by name from a folder (`--find-links`) notes nothing, so
+     setup cannot tell it from one from an index. Deny rules keep Bash
+     commands, Edit and Write off that copy and the Python it runs on, and off
+     what a session started in the clone loads or runs: its `AGENTS.md`,
+     `CLAUDE.md` and `CLAUDE.local.md`, its
      Claude Code settings, skills, hooks, agents, commands, rules, output styles
      and MCP servers, its `src/` and `.venv/`, git hooks and git settings; and,
      in the login's home, Claude Code's own settings, memory file, skills,
@@ -409,8 +410,17 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      elsewhere is not kept. Work happens in an order's worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
-     (`blockReadsOutsideWorkingDirectories`), and the deny rules above and one
-     for the trust file keep Edit and Write off them. The setting that keeps
+     (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
+     off what decides trust and sign-in in `~/.config/tigerharness/`: every
+     project's trust file, lead's list and move marker (as patterns, so a
+     project set up later's too), each other project's folder as setup runs,
+     the old place's files, `forgotten/` and the lead's sign-in. They also
+     keep them off what a later session runs (below). Not off that folder
+     whole: Claude Code makes each Edit deny rule a write deny of the sandbox
+     too, which wins over the places a command may write, and the helper's
+     commands write their lock files and `working/` there. On Linux the
+     sandbox takes no `*` inside a path, so `/sandbox` warns of the three
+     patterns; commands may not write there anyway. The setting that keeps
      Edit and Write in the clone is left off: it takes away the EnterWorktree
      tool.
    - **What else setup says.** It notes settings that weaken the sandbox: an

@@ -324,6 +324,14 @@ NOT_A_SETTING = {
     "it names": ("GH_CONFIG_DIR",),
     "git's own: the push scan sets it or leaves it out for the git it "
     "runs": ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE"),
+    "git's own (it says which repository to use): helpers/project.py "
+    "leaves it out for the git it runs in a clone": (
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_DIR",
+        "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
+    ),
     "uv or a virtual environment sets it": (
         "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV",
     ),
