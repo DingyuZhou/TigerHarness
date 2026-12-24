@@ -580,8 +580,50 @@ class TestStopNow:
             assert self.journal(worker_task.team, "stop", TASK, "--now") == 1
         err = capsys.readouterr().err
         assert "its worker session could not be ended: it still runs" in err
+        assert "Run this again to retry" in err
         s = status(worker_task.team, TASK)
         assert s.state is State.IN_PROGRESS and s.stop_asked
+
+    def test_a_claim_naming_the_server_names_the_way_out_not_a_retry(
+            self, worker_task, capsys):
+        """A retry never ends the server (Akagi, T4c review, L2)."""
+        task(worker_task.team, TASK, state=State.IN_PROGRESS,
+             owner=worker_task.proc.owner(SERVER, 10))
+        assert self.journal(worker_task.team, "stop", TASK, "--now") == 1
+        err = capsys.readouterr().err
+        assert we.IS_SERVER in err
+        assert (f"Running this again gets the same answer: once that "
+                f"session is closed or busy with something else, "
+                f"`tigerharness journal release {TASK} --force` pauses the "
+                f"task.") in err
+        assert "retry" not in err
+        assert worker_task.signals.opened == []
+        assert status(worker_task.team, TASK).stop_asked
+
+    def test_from_inside_the_worker_it_says_to_run_it_from_outside(
+            self, worker_task, capsys):
+        (worker_task.proc.root / str(os.getpid()) / "cgroup").write_text(
+            f"0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+            f"{worker_task.unit}\n")
+        assert self.journal(worker_task.team, "abort", TASK, "--now") == 1
+        err = capsys.readouterr().err
+        assert we.INSIDE in err
+        assert ("Run it from outside the worker server: a terminal, or a "
+                "chat you opened yourself.") in err
+        assert "retry" not in err and "again" not in err
+        assert worker_task.signals.opened == []
+
+    @pytest.mark.parametrize("why", sorted(we.FOR_GOOD))
+    def test_every_answer_a_retry_never_changes_names_the_release(self, why):
+        assert f"journal release {TASK} --force" in we.way_out(why, TASK)
+
+    def test_the_answers_that_may_pass_say_to_run_it_again(self):
+        for why in ("systemd gave no answer in time", "it still runs",
+                    "the processes cannot be listed (EIO)",
+                    "the session that holds it cannot be read",
+                    "the team's worker server has no main process"):
+            assert we.way_out(why, TASK) == "Run this again to retry"
+        assert len(we.FOR_GOOD) == 5
 
     def test_one_that_reads_as_gone_but_still_runs_is_not_paused(
             self, worker_task, monkeypatch, capsys):
@@ -1516,6 +1558,18 @@ with we._Ending("unit", Path("/proc"), set(), Signals()) as ending:
 
 
 class TestAListingThatFails:
+    def test_the_check_says_what_could_not_be_listed(self, world,
+                                                      monkeypatch, caplog):
+        """Not only the error's type (Akagi, T4c review, N1)."""
+        def broken(root, unit):
+            raise ws.Unknown("Input/output error")
+        monkeypatch.setattr(we, "_list", broken)
+        world.add(6001, ppid=MANAGER, starttime=200)
+        assert world.check().detached == 0
+        assert world.signals.signalled() == set()
+        assert ("worker check: the processes cannot be listed (Input/output "
+                "error); nothing looked at") in caplog.text
+
     def test_end_ends_what_it_found_when_a_later_listing_fails(
             self, world, monkeypatch):
         (world.proc.root / str(os.getpid()) / "cgroup").write_text(

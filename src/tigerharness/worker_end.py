@@ -79,6 +79,11 @@ ends the detached processes that started before every task held now was
 taken (all of them when none is held). A task
 entry that cannot be read ends no detached one, and the Operator hears so
 once a day, the task named by its id only.
+
+None of these ends a runaway that keeps replacing itself (a fork bomb:
+each of its processes is younger than every take, and one forked after
+the listing lives on; Akagi, T4c review, M1): a later part of the workers
+plan does.
 """
 from __future__ import annotations
 
@@ -638,23 +643,56 @@ def _serves(team_dir: Path, server: int, root: Path) -> bool:
     return serves == str(worker.worker_dir(team_dir))
 
 
+#: What :func:`end` says when it runs inside the worker server.
+INSIDE = ("this runs inside the team's worker server, and a worker ends no "
+          "worker")
+#: What :func:`end` says of a claim's owner it may never end.
+IS_SERVER = ("its claim names the worker server's main process, which serves "
+             "every worker")
+NOT_IN_UNIT = ("the session that holds it does not run in the team's worker "
+               "server")
+NOT_A_CHILD = ("the process that holds it is no session of the worker server "
+               "(its parent is not the server)")
+NOT_CLAUDE = "the process that holds it is no claude session"
+NOT_SERVING = ("the worker server of that name does not serve this team's "
+               "folder")
+#: The answers of :func:`end` that a retry never changes (Akagi, T4c
+#: review, L2: ``stop --now`` said to run it again).
+FOR_GOOD = frozenset({IS_SERVER, NOT_IN_UNIT, NOT_A_CHILD, NOT_CLAUDE,
+                      NOT_SERVING})
+
+
+def way_out(why: str, task_id: str) -> str:
+    """What the Operator can do when :func:`end` said *why*, as a sentence
+    for ``journal stop --now`` and ``abort --now``: run it from outside the
+    worker server, release the task, or run it again (the rest may pass).
+    *task_id* is the journal's id of the task."""
+    if why == INSIDE:
+        return ("Run it from outside the worker server: a terminal, or a "
+                "chat you opened yourself")
+    if why in FOR_GOOD:
+        return (f"Running this again gets the same answer: once that "
+                f"session is closed or busy with something else, "
+                f"`tigerharness journal release {task_id} --force` pauses "
+                f"the task")
+    return "Run this again to retry"
+
+
 def _session_problem(owner: _owner.Owner, unit: str, server: int,
                      root: Path) -> str:
     """Why the claim's *owner* is no session of the worker server that
     ``end`` may end, in fixed words, or ""."""
     if owner.pid == server:
-        return ("its claim names the worker server's main process, which "
-                "serves every worker")
+        return IS_SERVER
     if not _owner.runs_in_unit(owner, unit, root):
-        return "the session that holds it does not run in the team's worker server"
+        return NOT_IN_UNIT
     stat = _owner.read_stat(owner.pid, root)
     if stat is None or stat.starttime != owner.starttime:
         return "the session that holds it cannot be read"
     if stat.ppid != server:
-        return ("the process that holds it is no session of the worker "
-                "server (its parent is not the server)")
+        return NOT_A_CHILD
     if _owner.agent_name(stat, root) != "claude":
-        return "the process that holds it is no claude session"
+        return NOT_CLAUDE
     return ""
 
 
@@ -669,7 +707,7 @@ def end(team_dir: Path, owner: _owner.Owner, *,
     unit = worker.unit_name(team_dir)
     root = _owner._root(proc_root)
     if ws._in_unit(root, os.getpid(), unit):
-        return "this runs inside the team's worker server, and a worker ends no worker"
+        return INSIDE
     if _owner.is_alive(owner, root) is _owner.Liveness.DEAD:
         return ""
     try:
@@ -679,7 +717,7 @@ def end(team_dir: Path, owner: _owner.Owner, *,
     if server <= 1:
         return "the team's worker server has no main process"
     if not _serves(team_dir, server, root):
-        return "the worker server of that name does not serve this team's folder"
+        return NOT_SERVING
     why = _session_problem(owner, unit, server, root)
     if why:
         return why
@@ -981,7 +1019,12 @@ def _check(team_dir: Path, ended: Ended, proc_root: Path | None,
                  "folder; nothing looked at")
         return
     boot = _owner.boot_id(root) or ""
-    first = _list(root, unit)  # before the claims are read
+    try:
+        first = _list(root, unit)  # before the claims are read
+    except ws.Unknown as exc:
+        log.warning("worker check: the processes cannot be listed (%s); "
+                    "nothing looked at", exc)
+        return
     paths = JournalPaths(team_dir / "journal")
     now = clock()
     try:

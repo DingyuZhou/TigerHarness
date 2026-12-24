@@ -2621,8 +2621,8 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
                         extra=ALSO_PRINTED)
             return (f"its worker session could not be ended: {why}. The "
                     f"stop stays asked for: the task is paused as soon as "
-                    f"that session ends, and nothing else takes it. Run this "
-                    f"again to retry")
+                    f"that session ends, and nothing else takes it. "
+                    f"{worker_end.way_out(why, status.id)}")
         log.info("stop --now: ended the worker session that worked on %s",
                  status.id)
         return ""

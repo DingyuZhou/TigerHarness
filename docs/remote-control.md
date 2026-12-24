@@ -318,7 +318,12 @@ a drive's four-hour cap was. It takes the task's lock and
 reads the claim again first; half an hour past due, it no longer waits for
 the lock. While a task entry cannot be read it ends no leftover, and tells
 you so once a day. Both run only in the drive timer's check: a team with
-workers and no drive timer has neither.
+workers and no drive timer has neither. Nothing here ends a runaway that
+keeps replacing itself (a fork bomb): each of its processes is younger
+than every task held, and one forked after the listing lives on. End it
+as a phone session's, under [Memory and process
+limits](#memory-and-process-limits), with `claude-worker-<team>` for the
+unit; a later part of the workers plan makes the check end it.
 
 ## Limits worth knowing
 
