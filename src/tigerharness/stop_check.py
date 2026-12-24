@@ -303,10 +303,9 @@ def taken_long_ago(journal: Path, session: str, task: str,
     except (OSError, ValueError):
         return False
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > LEASE_MAX:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             return False
-        data = os.read(fd, LEASE_MAX + 1)
+        data = os.read(fd, LEASE_MAX + 1)  # a sparse file: no more read
         if len(data) > LEASE_MAX:
             return False
         lease = json.loads(data.decode("utf-8"))
@@ -317,10 +316,7 @@ def taken_long_ago(journal: Path, session: str, task: str,
     except Exception:  # anything else is no lease
         return False
     finally:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        os.close(fd)
 
 
 def by_itself(env) -> bool:

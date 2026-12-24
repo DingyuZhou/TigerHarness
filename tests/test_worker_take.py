@@ -1165,3 +1165,96 @@ class TestSkillsAndPersonas:
         said = self.text(team, None, "Anzai")
         assert worker_hook.SKILLS_UNTOLD.format(team=team) in said
         assert "Your agent file" in said
+
+
+def test_the_binary_note_finds_the_teams_credentials(team, monkeypatch,
+                                                     sandbox_worker_home):
+    """From `.worker` (a worker's folder) the note loads the team root's
+    Slack credentials, never a `.env` a session put in `.worker`."""
+    from tigerharness.slack_bridge import notify
+
+    bases = []
+    monkeypatch.setattr(notify.SlackNotifier, "try_load",
+                        classmethod(lambda cls, **kw: bases.append(
+                            kw.get("base")) or None))
+    monkeypatch.chdir(team / ".worker")
+    worker.tell_binary(team, sandbox_worker_home)
+    assert bases == [team]
+
+
+def test_try_load_reads_from_the_base_it_is_given(tmp_path, monkeypatch):
+    from tigerharness.slack_bridge import notify
+
+    for name in ("SLACK_BOT_TOKEN", "SLACK_ALLOWED_USER_IDS",
+                 "ALLOWED_SLACK_USER_IDS", "TIGERHARNESS_SLACK_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "team" / "configs").mkdir(parents=True)
+    (tmp_path / "team" / "configs" / ".env").write_text(
+        "SLACK_BOT_TOKEN=xoxb-team\nSLACK_ALLOWED_USER_IDS=U0TEAM\n")
+    (tmp_path / "team" / ".worker").mkdir()
+    (tmp_path / "team" / ".worker" / ".env").write_text(
+        "SLACK_BOT_TOKEN=xoxb-planted\nSLACK_ALLOWED_USER_IDS=U0BAD\n")
+    monkeypatch.chdir(tmp_path / "team" / ".worker")
+    loaded = notify.SlackNotifier.try_load(base=tmp_path / "team")
+    assert loaded is not None
+    assert (loaded._creds.bot_token, loaded._creds.target_user_id) == (
+        "xoxb-team", "U0TEAM")
+
+
+class TestEdges:
+    def test_quiet_mutes_the_log_and_puts_it_back(self, capsys):
+        import logging
+        handler = logging.StreamHandler(io.StringIO())
+        logging.getLogger().addHandler(handler)
+        try:
+            before = handler.stream
+            with wt._quiet():
+                logging.getLogger("tigerharness.x").error("a task's title")
+                print("printed")
+            assert handler.stream is before
+            assert "a task's title" not in before.getvalue()
+            assert capsys.readouterr().out == ""
+        finally:
+            logging.getLogger().removeHandler(handler)
+
+    def test_a_journal_that_cannot_be_read(self, team, monkeypatch):
+        def broken(*a, **kw):
+            raise OSError(5, "EIO")
+        monkeypatch.setattr(wt, "sweep", broken)
+        assert wt._still_due(JournalPaths(team / "journal"), TASK) is False
+        monkeypatch.setattr(journal_cli, "sweep", broken)
+        me = journal_cli._owner.Owner(pid=1, starttime=1, boot_id="b",
+                                      pidns="p", uid=0)
+        assert journal_cli._held_by(JournalPaths(team / "journal"), me) is None
+
+    def test_a_task_that_cannot_be_loaded_is_no_send_back(self, team,
+                                                          monkeypatch):
+        def broken(*a, **kw):
+            raise OSError(5, "EIO")
+        monkeypatch.setattr(journal_cli, "_load_task", broken)
+        assert wt._stop_or_pause(JournalPaths(team / "journal"), TASK)
+
+    def test_a_session_id_that_is_not_text(self, team):
+        assert not stop_check.taken_long_ago(team / "journal", 5, TASK, 0)
+
+    def test_session_started_gives_up_on_a_loop(self, tmp_path):
+        proc = tmp_path / "proc"
+        (proc / str(os.getppid())).mkdir(parents=True)
+        (proc / "stat").write_text("btime 1000\n")
+        fields = ["S", str(os.getppid())] + ["0"] * 48
+        (proc / str(os.getppid()) / "stat").write_text(
+            f"{os.getppid()} (bash) {' '.join(fields)}\n")
+        assert worker_hook.session_started(proc) is None
+
+    def test_a_skill_folder_without_its_file(self, team):
+        (team / ".claude" / "skills" / "half").mkdir(parents=True)
+        assert worker_hook.changed_since(str(team), 0) == []
+
+    def test_a_skills_folder_that_cannot_be_listed(self, team, monkeypatch):
+        (team / ".claude" / "skills" / "a").mkdir(parents=True)
+        (team / ".claude" / "skills" / "a" / "SKILL.md").write_text("")
+
+        def broken(fd):
+            raise OSError(5, "EIO")
+        monkeypatch.setattr(worker_hook.os, "scandir", broken)
+        assert worker_hook.changed_since(str(team), 0) == []

@@ -1249,7 +1249,9 @@ def tell_binary(team_dir: Path, home: Path | None = None,
                 f"the old one. Restart it from a terminal: systemctl --user "
                 f"restart {name} (its start looks at the new one; open "
                 f"worker chats close, so open them again after).")
-        if not _send(text, notifier) and recorded:
+        # From the team root, never the current folder: a worker's is
+        # `.worker`, where a session could put a `.env` of its own.
+        if not _send(text, notifier, base=team_dir) and recorded:
             with contextlib.suppress(OSError, _Refused):
                 _keep_told(team_dir, home, told)
     except Exception as exc:
@@ -1257,18 +1259,22 @@ def tell_binary(team_dir: Path, home: Path | None = None,
                   type(exc).__name__)
 
 
-def _send(text: str, notifier: Notifier | None) -> bool:
+def _send(text: str, notifier: Notifier | None,
+          base: Path | None = None) -> bool:
     """Send *text* as a DM, in a thread waited for :data:`NOTE_WAIT_S`
     (a socket's timeout bounds each read, not the call), with Slack's
     markup characters escaped here, where it is sent (a path in it is a
-    team's). True when it went."""
+    team's). The credentials are the team's, found from *base* (its root;
+    default: the current folder, which is the team root in ``prepare``).
+    True when it went."""
     sent: list[bool] = []
 
     def send() -> None:
         try:
             from .slack_bridge.notify import SlackNotifier, slack_escape
 
-            backend = SlackNotifier.try_load() if notifier is None else notifier()
+            backend = (SlackNotifier.try_load(base=base) if notifier is None
+                       else notifier())
             sent.append(bool(backend is not None and backend.dm_text(  # type: ignore[attr-defined]
                 slack_escape(text))))
         except Exception as exc:  # not its repr, which can hold the .env

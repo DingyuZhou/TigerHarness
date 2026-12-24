@@ -113,15 +113,16 @@ def _quiet() -> Iterator[None]:
     to a sink meanwhile."""
     handlers = [h for h in logging.getLogger().handlers
                 if isinstance(h, logging.StreamHandler)]
-    streams = [h.setStream(io.StringIO()) for h in handlers]
+    streams = [h.stream for h in handlers]
+    for handler in handlers:
+        handler.setStream(io.StringIO())
     try:
         with contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
             yield
     finally:
         for handler, stream in zip(handlers, streams):
-            if stream is not None:
-                handler.setStream(stream)
+            handler.setStream(stream)
 
 
 def _journal(team_dir: Path, argv: list[str]) -> int:
