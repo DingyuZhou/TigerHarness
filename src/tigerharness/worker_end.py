@@ -68,9 +68,11 @@ session :data:`HARD_STOP_S` after it took its task: the earlier of
 ``take``'s record of that claim and the check's first sighting of the
 claim (:data:`HELD`), by the boot's clock (``CLOCK_BOOTTIME``, which a
 session cannot set), both kept in the worker's state folder outside every
-write zone; no lease, claim time or other file a session writes moves it,
-and a look that cannot read the journal keeps the count. A new claim (a
-release and a take) starts another count. Each hard stop holds the task's
+write zone; no lease, claim time, claim count or other file a session
+writes moves it, and a look that cannot read the journal keeps the count.
+A count starts again only with ``take``'s record of a new claim, or after
+a release a look saw; a claim count that changes without one (a claim by
+hand, an edit) goes on counting. Each hard stop holds the task's
 lock and reads the claim again first; past due by
 :data:`HARD_STOP_GRACE_S` it no longer waits for the lock. Then the sweep
 ends the detached processes that started before every task held now was
@@ -116,8 +118,12 @@ UNREAD_KEY = "worker-leftovers-unread"
 #: the unit's ``TasksMax`` is 512): past it, one is killed at once.
 ROUNDS = 16
 HOLD_MAX = 600
-#: How many ``/proc`` entries one listing looks at.
+#: How many ``/proc`` entries one listing looks at, and ``active/``
+#: entries the journal's own look does.
 SCAN_MAX = 1 << 20
+#: Stands in the unread tasks for the ``active/`` entries past
+#: :data:`SCAN_MAX` (no task id has its shape).
+PAST_CAP = "..."
 #: How long :func:`end` waits for the session to be gone, and between looks.
 END_WAIT_S = 10.0
 END_NAP_S = 0.05
@@ -129,7 +135,10 @@ CHECK_END_WAIT_S = 3.0
 CHECK_LOCK_WAIT_S = 5.0
 #: Past its due time by this much, a hard stop no longer waits for the
 #: task's lock: no journal command holds one that long, and a session must
-#: not put its hard stop off by holding it (Sakuragi, T4c attack 2).
+#: not put its hard stop off by holding it (Sakuragi, T4c attack 2). It
+#: counts from the due time, not from the first look that missed the lock:
+#: a first look that late (after a suspend, or a stopped timer) waits
+#: :data:`CHECK_LOCK_WAIT_S` only (Sakuragi, T4c attack 3).
 HARD_STOP_GRACE_S = 1800.0
 #: Held back from the first stop to the last kill: ended in between, this
 #: process would leave a session stopped, still holding its task
@@ -182,7 +191,7 @@ class Ended:
     """What one ending did, in counts: below the session, detached; and
     whether detached ones were left alone because a task entry cannot be
     read (*unread*: the ids that can be named, ``""`` for one that has no
-    task id's shape)."""
+    task id's shape, :data:`PAST_CAP` for those past the look's bound)."""
 
     below: int = 0
     detached: int = 0
@@ -416,7 +425,7 @@ def _skipped(paths: JournalPaths) -> list[str]:
             if n >= SCAN_MAX:
                 log.warning("worker end: the journal has more than %d "
                             "entries; the rest count as unread", SCAN_MAX)
-                out.append("")
+                out.append(PAST_CAP)
                 break
             if not is_safe_task_id(entry.name):
                 continue
@@ -443,8 +452,8 @@ def _holders(paths: JournalPaths, root: Path, unit: str
              ) -> tuple[list[Holder], list[str]]:
     """The live holders in *unit* by the journal's claims, and the tasks
     whose entries cannot be read (their ids where they have a task id's
-    shape, else ``""``). Raises :class:`ws.Unknown` when the journal cannot
-    be read at all."""
+    shape, :data:`PAST_CAP` for those past the look's bound, else ``""``).
+    Raises :class:`ws.Unknown` when the journal cannot be read at all."""
     from . import worker_wait as ww
 
     try:
@@ -453,7 +462,7 @@ def _holders(paths: JournalPaths, root: Path, unit: str
         log.warning("worker end: the journal cannot be read: %s",
                     type(exc).__name__)
         raise ws.Unknown("the journal cannot be read") from None
-    unread = [tid if ww.is_task_id(tid) else ""
+    unread = [tid if ww.is_task_id(tid) or tid == PAST_CAP else ""
               for tid in (*(m.task_id for m in result.malformed),
                           *_skipped(paths))]
     holders = []
@@ -801,11 +810,14 @@ def _hard_stops(team_dir: Path, holders: list[Holder],
     """The holders whose session has held its task :data:`HARD_STOP_S` or
     longer, each with that session (the one at or above the claim's
     owner) and since when: the earlier of ``take``'s record of that claim
-    and this record's first sighting of it (the boot's clock, *now*). A
-    pair this look does not see is let go (a new claim starts another
-    count), but one of a task whose entry cannot be read now while its
-    session runs. A record that cannot be written ends nobody this
-    time."""
+    and this record's first sighting of it (the boot's clock, *now*); with
+    no take record of that claim, the session's earliest count the last
+    look kept, whatever its task and claim count (only ``worker take``
+    writes those records: a count edited, or a claim by hand, goes on
+    counting; Sakuragi, T4c attack 3). A pair this look does not see is
+    let go (a release ends its count), but one of a task whose entry
+    cannot be read now while its session runs. A record that cannot be
+    written ends nobody this time."""
     held = [(h, s) for h in holders
             if (s := _session_of(h, procs, server)) is not None]
     live = {f"{boot}.{p.pid}.{p.starttime}" for p in procs.values()
@@ -822,6 +834,9 @@ def _hard_stops(team_dir: Path, holders: list[Holder],
                                                          boot),
                               h.task, h.claims, now)
                 first = old.get(key(h, s))
+                if first is None and at is None:  # no take of this claim
+                    first = min((since for (ks, _, _), since in old.items()
+                                 if ks == key(h, s)[0]), default=None)
                 seen[key(h, s)] = min(
                     (t for t in (at, first) if t is not None and t <= now),
                     default=now)
@@ -908,13 +923,20 @@ def _tell_unread(team_dir: Path, unread: list[str], home: Path, epoch: float,
             log.warning("worker check: the note could not be recorded (%s); "
                         "it goes anyway", worker._said(exc))
             recorded = False
-        named = next((tid for tid in unread if tid), "")
-        what = f"task {named} cannot be read" if named else (
-            "a task entry cannot be read")
+        named = next((tid for tid in unread if tid and tid != PAST_CAP), "")
+        until = ("it can be read again (`tigerharness journal list` names "
+                 "it)")
+        if named:
+            what = f"task {named} cannot be read"
+        elif PAST_CAP in unread:
+            what = (f"the journal holds more task entries than the check "
+                    f"reads ({SCAN_MAX})")
+            until = "there are fewer"
+        else:
+            what = "a task entry cannot be read"
         text = (f"{team_dir.name}: leftovers not ended: {what}. Processes a "
-                f"worker's task left behind are not cleaned up until it can "
-                f"be read again (`tigerharness journal list` names it). You "
-                f"hear of this once a day while it lasts.")
+                f"worker's task left behind are not cleaned up until "
+                f"{until}. You hear of this once a day while it lasts.")
         if not worker._send(text, notifier, base=team_dir) and recorded:
             worker._keep_told(team_dir, home, told)
     except Exception as exc:

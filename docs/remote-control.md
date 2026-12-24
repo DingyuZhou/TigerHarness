@@ -311,9 +311,10 @@ timer](drive-timer.md)'s check ends the detached leftovers the same way
 (all of them when no task is held), and ends a chat four and a half hours
 after it claimed its task (the earlier of when `take` took it and when the
 check first saw that claim), by the computer's boot clock, kept in
-`~/.local/state/tigerharness/workers/<team>/` (no lease or claim a chat
-writes moves it; a new claim, after a release, starts another count): the
-hard stop that a drive's four-hour cap was. It takes the task's lock and
+`~/.local/state/tigerharness/workers/<team>/` (no lease, claim or claim
+count a chat writes moves it: a count starts again only when `worker take`
+takes the task anew, or after a release the check saw): the hard stop that
+a drive's four-hour cap was. It takes the task's lock and
 reads the claim again first; half an hour past due, it no longer waits for
 the lock. While a task entry cannot be read it ends no leftover, and tells
 you so once a day. Both run only in the drive timer's check: a team with

@@ -1451,7 +1451,8 @@ class TestSkippedEntries:
     def test_the_look_stops_at_its_bound(self, world, monkeypatch, tmp_path):
         self.plant(world.team, "a fifo", tmp_path)
         monkeypatch.setattr(we, "SCAN_MAX", 0)  # the rest count as unread
-        assert we._skipped(ww.JournalPaths(world.team / "journal")) == [""]
+        assert we._skipped(ww.JournalPaths(world.team / "journal")) == [
+            we.PAST_CAP]
 
 
 class TestSignalsHeldBack:
@@ -1572,14 +1573,26 @@ class TestAttack2:
         holding.check(we.HARD_STOP_S)
         assert holding.signals.killed() == {4242, 4300}
 
-    def test_a_new_claim_between_two_looks_starts_another_count(self,
-                                                                holding):
+    def test_a_fresh_take_between_two_looks_starts_another_count(self,
+                                                                 holding):
         holding.check(0.0)
         claimed_again(holding.team, TASK2, holding.proc.owner(4242, 300))
+        took(holding, 4242, 300, TASK2, 1000.0, claims=2)  # `worker take`
         holding.check(1000.0)
         holding.check(we.HARD_STOP_S)
         assert holding.signals.signalled() == set()
         holding.check(1000.0 + we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_a_claim_by_hand_between_two_looks_goes_on_counting(self,
+                                                                holding):
+        """Only ``worker take`` writes a take record: a claim with none,
+        made between two looks, is no new count (Sakuragi, T4c attack
+        3)."""
+        holding.check(0.0)
+        claimed_again(holding.team, TASK2, holding.proc.owner(4242, 300))
+        holding.check(1000.0)
+        holding.check(we.HARD_STOP_S)
         assert holding.signals.killed() == {4242, 4300}
 
     def test_a_take_of_a_task_held_already_by_hand_records_no_time(
@@ -1653,6 +1666,115 @@ class TestAttack2:
         world.add(6002, ppid=MANAGER, starttime=9 * TICK - 1)
         world.done()
         assert world.signals.killed() == {6002}
+
+
+class TestAttack3:
+    """Round 3's lows (Sakuragi, T4c attack 3)."""
+
+    @pytest.fixture
+    def holding(self, world):
+        (world.proc.root / str(os.getpid()) / "cgroup").write_text(
+            "0::/user.slice/session-2.scope\n")
+        world.other_session(4242, starttime=300)
+        world.add(4300, ppid=4242, starttime=310, comm="bash")
+        held(world, TASK2, 4242, 300)
+        return world
+
+    def test_an_edited_claim_count_goes_on_counting_from_the_take(
+            self, holding):
+        """The session writes its task's ``sessions`` up by one, nothing
+        else: no take record names that claim, so the take's count goes
+        on."""
+        took(holding, 4242, 300, TASK2, 1.0)
+        holding.check(2.0)
+        claimed_again(holding.team, TASK2, holding.proc.owner(4242, 300))
+        holding.check(2 * HOUR)
+        claimed_again(holding.team, TASK2, holding.proc.owner(4242, 300))
+        holding.check(1.0 + we.HARD_STOP_S - 1)
+        assert holding.signals.signalled() == set()
+        holding.check(1.0 + we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_a_release_the_check_saw_ends_the_count(self, holding):
+        holding.check(0.0)
+        task(holding.team, TASK2, state=State.IN_PROGRESS)  # released
+        holding.check(500.0)
+        held(holding, TASK2, 4242, 300)  # claimed again by hand
+        holding.check(1000.0)
+        holding.check(we.HARD_STOP_S)
+        assert holding.signals.signalled() == set()
+        holding.check(1000.0 + we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_a_claim_by_hand_of_another_task_goes_on_counting(self,
+                                                              holding):
+        """Between two looks the session lets its task go and claims
+        another by hand: no take record names that claim, so the
+        session's count goes on."""
+        holding.check(0.0)
+        task(holding.team, TASK2, state=State.IN_PROGRESS)  # released
+        held(holding, TASK, 4242, 300)  # and another claimed by hand
+        holding.check(1000.0)
+        holding.check(we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_it_goes_on_from_the_sessions_earliest_count(self, holding):
+        took(holding, 4242, 300, TASK2, 1.0)
+        holding.check(1.0)
+        held(holding, TASK, 4242, 300)  # a second task, taken later (its
+        took(holding, 4242, 300, TASK, 3 * HOUR)  # record replaces the first)
+        holding.check(3 * HOUR)
+        claimed_again(holding.team, TASK2, holding.proc.owner(4242, 300))
+        holding.check(4 * HOUR)
+        holding.check(1.0 + we.HARD_STOP_S)
+        assert holding.signals.killed() == {4242, 4300}
+
+    def test_the_hard_stop_and_its_grace_are_these(self):
+        """The docs promise four and a half hours and half an hour."""
+        assert we.HARD_STOP_S == 4.5 * 3600
+        assert we.HARD_STOP_GRACE_S == 30 * 60
+
+    def test_past_the_cap_the_note_says_so_and_names_no_task(
+            self, world, monkeypatch):
+        """Past :data:`SCAN_MAX` entries nothing need be unreadable: the
+        note says what is so, and sends nobody to ``journal list``."""
+        monkeypatch.setattr(we, "SCAN_MAX", 50)
+        assert len(list(world.proc.root.iterdir())) < 50  # /proc's is less
+        task(world.team, TASK2)
+        for n in range(60):
+            (world.team / "journal" / "active" / f"junk-{n}").touch()
+        world.add(6001, ppid=MANAGER, starttime=800)  # a detached leftover
+        sent: list[str] = []
+
+        class Slack:
+            def dm_text(self, text):
+                sent.append(text)
+                return True
+        assert world.check(notifier=Slack).unread == [we.PAST_CAP]
+        assert world.signals.signalled() == set()
+        assert len(sent) == 1
+        assert ("leftovers not ended: the journal holds more task entries "
+                "than the check reads (50)") in sent[0]
+        assert "until there are fewer" in sent[0]
+        assert "cannot be read" not in sent[0]
+        assert "journal list" not in sent[0]
+
+    def test_a_named_task_comes_before_the_cap(self, world, monkeypatch):
+        tid = "20261224-010205-c-task-2a1b2c3d"
+        unreadable(world.team, tid)
+        world.add(6001, ppid=MANAGER, starttime=800)
+        sent: list[str] = []
+
+        class Slack:
+            def dm_text(self, text):
+                sent.append(text)
+                return True
+        real = we._skipped
+        monkeypatch.setattr(we, "_skipped",
+                            lambda paths: [*real(paths), we.PAST_CAP])
+        world.check(notifier=Slack)
+        assert f"leftovers not ended: task {tid} cannot be read" in sent[0]
+        assert "journal list` names it" in sent[0]
 
 
 # ---------------------------------------------------------------- real ones
