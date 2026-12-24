@@ -194,7 +194,10 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
         "PreToolUse": [{"matcher": "mcp__.*", "hooks": [
             {"type": "command", "command": worker.MCP_REFUSAL}]}],
         "PostToolUse": [{"matcher": "*", "hooks": [
-            {"type": "command", "command": worker.stop_check_command(team)}]}],
+            {"type": "command", "command": worker.stop_check_command(team)}]},
+            {"matcher": "Agent|Task", "hooks": [
+                {"type": "command",
+                 "command": worker.hook_text_command("report", team)}]}],
         "PostToolUseFailure": [], "SessionEnd": [],
         "SessionStart": [{"hooks": [{"type": "command", "command":
                                      worker.hook_text_command("session-start", team)}]}],
@@ -789,7 +792,8 @@ def test_the_slack_credentials_are_the_teams(
 
     seen = []
     monkeypatch.setattr(notify.SlackNotifier, "try_load",
-                        classmethod(lambda cls: seen.append(Path.cwd())))
+                        classmethod(lambda cls, base=None: seen.append(
+                            base or Path.cwd())))
     worker.prepare(team, Path("/bin/claude"), home=home, look=Look(
         [guard_check.Problem("tools-probe", "x", "f")]))
     assert seen == [team]

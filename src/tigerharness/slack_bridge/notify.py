@@ -258,12 +258,14 @@ class _Creds:
     )
 
 
-def _load_creds(*, caller_says_why: bool = False) -> _Creds | None:
+def _load_creds(*, caller_says_why: bool = False,
+                base: Path | None = None) -> _Creds | None:
     """Returns None if either piece is missing. A caller that prints why
     itself passes *caller_says_why*, so that the console says it once
-    (:data:`tigerharness._logging.ALSO_PRINTED`)."""
+    (:data:`tigerharness._logging.ALSO_PRINTED`); one that knows the
+    team's folder passes it as *base* (:func:`_read_slack_bridge_dotenv`)."""
     said = ALSO_PRINTED if caller_says_why else None
-    env_file = _read_slack_bridge_dotenv()
+    env_file = _read_slack_bridge_dotenv(base)
     token = _resolve_env("SLACK_BOT_TOKEN", env_file).strip()
     target = _resolve_target_user_id(env_file)
     if not token:
@@ -521,16 +523,16 @@ class SlackNotifier:
 
     @classmethod
     def try_load(
-        cls, *, caller_says_why: bool = False,
+        cls, *, caller_says_why: bool = False, base: Path | None = None,
     ) -> "SlackNotifier | None":
         """Build from env + ``.env``. Returns None if creds incomplete;
-        *caller_says_why* as for :func:`_load_creds`.
+        *caller_says_why* and *base* as for :func:`_load_creds`.
 
         The parsed ``.env`` is carried on the returned notifier's
         ``_Creds`` rather than exported into ``os.environ``, so the
         process this runs in is unchanged by having sent a message.
         """
-        creds = _load_creds(caller_says_why=caller_says_why)
+        creds = _load_creds(caller_says_why=caller_says_why, base=base)
         if creds is None:
             return None
         return cls(creds)

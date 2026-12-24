@@ -306,6 +306,8 @@ NOT_ENV_VAR_LITERALS = {
     "O_PATH": "an os flag's name, looked up with getattr (board_watch.py)",
     "SC_PAGE_SIZE": "an os.sysconf name (remote_control._physical_memory)",
     "SC_PHYS_PAGES": "an os.sysconf name (remote_control._physical_memory)",
+    "SC_CLK_TCK": "an os.sysconf name (worker_session.uptime_ticks, "
+                  "worker_hook.session_started)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on
@@ -630,6 +632,18 @@ def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(project, "editable", lambda: False)
     monkeypatch.setattr(project, "other_source", lambda: "")
+
+
+@pytest.fixture(autouse=True)
+def sandbox_worker_cgroup(monkeypatch: pytest.MonkeyPatch,
+                          tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Autouse: ``journal claim`` tells a worker by its control group too
+    (``journal.cli._in_a_worker``); a suite run inside a worker unit must
+    not turn every claim test into a worker's. It reads an empty folder
+    in place of ``/proc``; a test that wants one repoints ``cli.PROC``."""
+    from tigerharness.journal import cli
+
+    monkeypatch.setattr(cli, "PROC", tmp_path_factory.mktemp("no-proc"))
 
 
 @pytest.fixture(autouse=True)
