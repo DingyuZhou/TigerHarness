@@ -93,7 +93,7 @@ when the vendor's CLI is not on `PATH`.
 │   ├── hooks/stop-check.py    # the stop check
 │   ├── agents/<Name>.md       # the persona: its agent file
 │   ├── agent-memory/<Name>/   # its notebook (appears with the first note)
-│   └── skills/                # drive-journal, journal-new, slack-notify, tigerharness-basics
+│   └── skills/                # drive-journal, journal-new, slack-notify, tigerharness-basics, worker
 ├── .agents/skills -> ../.claude/skills   # the same skills, for Codex
 ├── configs/
 │   ├── personas.yaml          # roster, default_persona, default_vendor

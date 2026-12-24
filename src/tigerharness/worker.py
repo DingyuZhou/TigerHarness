@@ -22,7 +22,9 @@ from the files ``prepare`` writes into ``.worker``.
 - ``prepare`` is the unit's ``ExecStartPre``: before every start of the
   server (:func:`prepare`);
 - ``serve`` is its ``ExecStart``: it enters the worker folder and becomes
-  the server (:func:`serve`).
+  the server (:func:`serve`);
+- ``wait`` is run by a worker session, in the background, to wait for a
+  due task (:mod:`tigerharness.worker_wait`).
 
 **The settings** (:func:`worker_settings`): exactly a drive's
 (:func:`tigerharness.guard_check.drive_settings`: the hard-limits guard,
@@ -1603,8 +1605,21 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--claude", default=None, type=Path,
                            help="the claude binary (default: "
                                 "~/.local/bin/claude, else PATH)")
+    p = sub.add_parser(
+        "wait", help="a worker session waits for a due task, as a background "
+                     "command (exit 2: news; 3: refused for good)")
+    p.add_argument("--team-dir", default=".", type=Path,
+                   help="the team root (default: current directory)")
+    p.add_argument("--tools", default=None, metavar="NAMES",
+                   help="every tool this session can call or load, deferred "
+                        "ones too, separated by commas (the first wait of a "
+                        "session must give it)")
     args = parser.parse_args(argv)
     team_dir = args.team_dir.resolve()
+    if args.cmd == "wait":
+        from . import worker_wait
+
+        return worker_wait.main(team_dir, args.tools)
     if args.cmd in ("show", "prepare", "serve"):
         claude_bin = args.claude or rc.find_claude()
         if claude_bin is None:

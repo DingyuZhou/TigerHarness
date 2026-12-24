@@ -1033,10 +1033,9 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
       ``env``: tigerharness finds the roster from the team folder, so the
       ``TIGERHARNESS_PERSONAS_CONFIG`` 0.6.x wrote here is read by nothing,
       and ``init --refresh`` names it as a leftover.)
-    - the bundled skills -- all four in ``_bundled_skills/``:
-      ``drive-journal``, ``journal-new``, ``slack-notify``,
-      ``tigerharness-basics`` -- so agents know how to drive the journal,
-      send Slack messages, and operate their own team.
+    - the bundled skills -- every one in ``_bundled_skills/`` -- so
+      agents know how to drive the journal, send Slack messages, operate
+      their own team, and wait for the next task.
 
     Skills are read from the ``_bundled_skills/`` directory shipped
     inside the tigerharness package. If a skill file already exists on
