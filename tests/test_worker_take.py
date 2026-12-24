@@ -231,6 +231,19 @@ class TestTake:
                           "--next-action", "x"])
         assert lines(take(team, sandbox_proc)[1]) == [wt.ONCE]
 
+    def test_a_planted_fifo_record_once_then_skip(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home,
+            monkeypatch):
+        """A record that is no record reads as none (Sakuragi, T4b attack
+        3: a mutant reading it as "refused before" lived)."""
+        task(team, TASK)
+        monkeypatch.setattr(journal_cli, "_unanswered", lambda paths, s: None)
+        folder = worker.state_dir(team, sandbox_worker_home) / wt.TAKES
+        folder.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(folder / f"{session(sandbox_proc).key}{wt.REFUSED_AFTER}")
+        assert lines(take(team, sandbox_proc)[1]) == [wt.ONCE]
+        assert lines(take(team, sandbox_proc)[1]) == [wt.SKIP.format(id=TASK)]
+
     def test_a_refusal_record_that_cannot_be_kept_says_skip(
             self, team, sandbox_proc, worker_env, monkeypatch,
             sandbox_worker_home):
@@ -660,6 +673,102 @@ class TestDone:
                 home=sandbox_worker_home, minutes=1, alive=lambda: True,
                 sleep=lambda s: None)
         assert lines(out.getvalue()) == [ww.HOLDS.format(id=TASK)]
+
+    def _unsure_wait(self, team, sandbox_proc, home, *, mend, tools=None,
+                     **kw):
+        """A wait begun while an entry cannot be read; *mend* runs at the
+        first nap. Its words, and the minute it ended."""
+        bad = team / "journal" / "active" / TASK2
+        bad.mkdir()
+        (bad / "status.json").write_text("{not json")
+        clock = [0.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if bad.exists():
+                (bad / "status.json").unlink()
+                bad.rmdir()
+                mend()
+        out = io.StringIO()
+        code = ww.wait(team, session(sandbox_proc), tools=tools, out=out,
+                       home=home, minutes=90, alive=lambda: True,
+                       clock=lambda: clock[0], sleep=sleep, **kw)
+        return code, lines(out.getvalue()), clock[0] / 60
+
+    def test_an_unsure_wait_asks_again_at_each_look(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home):
+        """Mended after the first look: the wait names the held task, or
+        the due one, at the next look, not at minute 90 (Sakuragi, T4b
+        attack 3)."""
+        task(team, TASK)
+        take(team, sandbox_proc)
+        code, said, minute = self._unsure_wait(
+            team, sandbox_proc, sandbox_worker_home, mend=lambda: None)
+        assert (code, said) == (ww.REFUSED, [ww.HOLDS.format(id=TASK)])
+        assert minute < 5
+
+    def test_judged_before_it_names_the_due_task(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home):
+        ws.record(team, session(sandbox_proc), ws.PASSED,
+                  home=sandbox_worker_home, now=time.time())
+        task(team, TASK)
+        code, said, minute = self._unsure_wait(
+            team, sandbox_proc, sandbox_worker_home, mend=lambda: None,
+            session_id=SID)
+        assert said == [ww.due_words(TASK)] and minute < 5
+        lease = json.loads((team / "journal" / ww.LEASES / f"{SID}.json")
+                           .read_text())
+        assert lease["task"] is None and lease["waiting_since"]
+
+    def test_never_judged_it_ends_for_the_next_wait_to_judge(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home):
+        task(team, TASK)
+        code, said, minute = self._unsure_wait(
+            team, sandbox_proc, sandbox_worker_home, mend=lambda: None,
+            tools=",".join(worker.WORKER_TOOLS))
+        assert (code, said) == (ww.WAKE, [ww.STILL]) and minute < 5
+        assert ws.belt(team, session(sandbox_proc),
+                       home=sandbox_worker_home) != ws.PASSED
+
+    def test_an_unsure_wait_still_tells_of_the_binary(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home,
+            monkeypatch):
+        told = []
+        monkeypatch.setattr(worker, "tell_binary",
+                            lambda *a, **kw: told.append(a))
+        bad = team / "journal" / "active" / TASK2
+        bad.mkdir()
+        (bad / "status.json").write_text("{not json")
+        ticks = iter(range(0, 10**6, 30))
+        ww.wait(team, session(sandbox_proc), tools=None, out=io.StringIO(),
+                home=sandbox_worker_home, minutes=2,
+                held_back=lambda: worker.BINARY_MOVED, alive=lambda: True,
+                clock=lambda: next(ticks), sleep=lambda s: None)
+        assert told
+
+    @pytest.mark.parametrize("why", ["planted", "window", "cannot tell"])
+    def test_not_sent_back_while_take_would_hand_out_nothing(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home,
+            monkeypatch, why):
+        """A send-back starts a helper: none while the worker is held back
+        or the session refused for good (Sakuragi, T4b attack 3)."""
+        task(team, TASK)
+        assert take(team, sandbox_proc)[0] == wt.OK
+        if why == "planted":
+            d = team / ".worker" / ".claude" / "skills" / "x"
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text("---\nname: x\n---\n")
+        elif why == "window":
+            state = worker.state_dir(team, sandbox_worker_home)
+            (state / ws.WINDOWS).write_text(json.dumps(
+                {"boot_id": sandbox_proc.boot_id,
+                 "windows": [{"from": 1, "to": None}]}))
+        else:
+            def unknown(*a, **kw):
+                raise ws.Unknown("x")
+            monkeypatch.setattr(ws, "refused", unknown)
+        assert lines(done(team, sandbox_proc)[1]) == [wt.RELEASED]
+        assert status(team, TASK).next_action == wt.LEFT_CLAIMED
 
     def test_not_sent_back_after_four_hours(self, team, sandbox_proc,
                                             worker_env):

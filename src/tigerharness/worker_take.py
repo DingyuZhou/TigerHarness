@@ -33,10 +33,12 @@ counts the send-back.
 **done <id>**, once the task's helper has returned: released (this session
 holds the task no more): wait again. Still held, with no stop asked of the
 task and the plan's usage pause not on, and not sent back since it was
-taken, nor taken more than four hours ago (the stop check's request):
-once, a fresh ``worker-task`` helper with a fixed send-back prompt
+taken, nor taken more than four hours ago (the stop check's request),
+and ``take`` would hand this session a task (not refused for good, not
+held back): once, a fresh ``worker-task`` helper with a fixed send-back prompt
 (:data:`SEND_BACK_PROMPT`). Otherwise (sent back already, a stop, the
-pause, the four hours, or a take record that cannot be read) ``done``
+pause, the four hours, a refusal or a hold-back, or a take record that
+cannot be read) ``done``
 releases it itself,
 with a fixed next action (:data:`LEFT_CLAIMED`), as work left: a stop
 makes it paused, and the next drive or worker resumes it otherwise. A
@@ -44,8 +46,8 @@ counter, not a model, bounds the send-backs, and none is spent under a
 stop or past the usage line: the plan's idea 3, drives that do not stop
 halfway, inside the worker. When the journal, or any task entry in it,
 cannot be read, ``done`` cannot tell whether the task is still held and
-says to wait again: the wait hands out nothing meanwhile, and names the
-task again once it can be read.
+says to wait again: the wait hands out nothing meanwhile, asks again at
+each look, and names the task again once it can be read.
 
 Every read of the journal is quiet (:func:`tigerharness.worker_wait.quiet`):
 the sweep's warnings may quote a task's files.
@@ -243,6 +245,18 @@ def _forget_refusal(team_dir: Path, session: ws.Session) -> None:
         pass
 
 
+def _hands_out_nothing(team_dir: Path, session: ws.Session) -> bool:
+    """Whether ``take`` would hand this session nothing now, whatever the
+    task: refused for good, the worker held back, or either cannot be
+    told. A send-back starts a helper too, so none then (Sakuragi, T4b
+    attack 3)."""
+    try:
+        return bool(ws.refused(team_dir, session)
+                    or ws.held_back(team_dir))
+    except ws.Unknown:
+        return True
+
+
 def _stop_or_pause(paths: JournalPaths, task_id: str, session_id: str,
                    now: float) -> bool:
     """Whether a stop was asked of the task, the plan's usage pause is on,
@@ -383,7 +397,8 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
         print(RELEASED, file=out)
         return OK
     if not (_stop_or_pause(paths, task_id, session_id, epoch())
-            or _sent_back_yet(team_dir, session, task_id)):
+            or _sent_back_yet(team_dir, session, task_id)
+            or _hands_out_nothing(team_dir, session)):
         if _record_take(team_dir, session, task_id, True, epoch()):
             log.info("worker done: task %s is sent back once", task_id)
             print(SEND_BACK.format(id=task_id, prompt=SEND_BACK_PROMPT.format(

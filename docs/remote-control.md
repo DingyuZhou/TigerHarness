@@ -276,9 +276,9 @@ that was open while such a file was changed. The helper's answer never
 reaches the waiting chat: a hook gives it fixed words instead, so no
 task's text reaches the next task. Then `tigerharness worker done <id>`:
 a task the helper released means wait again; one it left claimed goes back
-once to a fresh helper, never under a stop, the usage pause or past the
-four hours below, and else `done` releases it with a note to resume from
-`progress.md`. A worker chat
+once to a fresh helper, never under a stop, the usage pause, past the
+four hours below or while `take` would hand out nothing, and else `done`
+releases it with a note to resume from `progress.md`. A worker chat
 can stay open for days: Claude Code gives every helper the rules, persona
 files and skills the chat loaded at its start, so a helper's start text
 names what changed since (the team's `AGENTS.md` and team lessons, a

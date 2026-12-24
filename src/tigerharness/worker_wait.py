@@ -371,7 +371,7 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
     holds = holds or (lambda: holding(paths, session))
     held_back = held_back or (lambda: ws.held_back(team_dir, home=home))
     start = clock()
-    why, verdict, unknown = "", None, False
+    why, verdict, unknown, unsure = "", None, False, False
     try:
         why = ws.refused(team_dir, session, home=home)
         verdict = None if why else ws.belt(team_dir, session, home=home)
@@ -382,25 +382,28 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
         # read one, and a list given now may come from its text (Akagi,
         # review: a first pass that was never written). Whether it holds
         # one cannot be told (a task entry that cannot be read): it may,
-        # so no list is judged and nothing is handed out in this wait;
-        # nor is it sent to `done` at once, which cannot tell either
-        # (Sakuragi, T4b attack 2: the two sent the session back and
-        # forth, a turn each time).
+        # so no list is judged and nothing is handed out until it can be
+        # told, each look asking again (``found`` below); nor is it sent
+        # to `done` at once, which cannot tell either (Sakuragi, T4b
+        # attack 2: the two sent the session back and forth, a turn each
+        # time).
         try:
             held = holds()
         except ws.Unknown:
-            held, unknown = None, True
+            held, unsure = None, True
         if held is not None:
             print(HOLDS.format(id=held) if is_task_id(held) else HOLDS_ODD,
                   file=out)
             return REFUSED
     if unknown:
-        log.warning("worker wait: the records of refused sessions, or the "
-                    "journal's claims, cannot be looked at; nothing is "
-                    "handed out in this wait")
+        log.warning("worker wait: the records of refused sessions cannot be "
+                    "looked at; nothing is handed out in this wait")
     elif why:
         log.info("worker wait: this session is refused for good (%s); it "
                  "waits out its time", why)
+    elif unsure:
+        log.warning("worker wait: whether this session holds a task cannot "
+                    "be told; nothing is handed out until it can")
     elif verdict == ws.PASSED:
         # Judged at the session's first wait, before it had read a task: a
         # later list may come from a task's text (a helper's command), and
@@ -432,12 +435,31 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
             except ws.Unknown:
                 unknown = True
     idle = unknown or bool(why)  # hands out nothing
-    if not idle:
+    if not (idle or unsure):  # a lease with no task while one may be held
+        # would wipe the time `take` gave it (the four hours)
         write_lease(team_dir, session, session_id, epoch())
 
     def found() -> float | wait_loop.Ended:
+        nonlocal unsure
         if idle:
             return wait_loop.NAP_S
+        if unsure:
+            try:
+                held = holds()
+            except ws.Unknown:
+                if held_back() == worker.BINARY_MOVED:  # the note goes on
+                    worker.tell_binary(team_dir, ws.passwd_home(), None,
+                                       epoch)
+                return wait_loop.NAP_S
+            if held is not None:
+                print(HOLDS.format(id=held) if is_task_id(held) else HOLDS_ODD,
+                      file=out)
+                return wait_loop.Ended(REFUSED)
+            if verdict != ws.PASSED:  # its list was not judged: the next
+                print(STILL, file=out)  # wait judges it
+                return wait_loop.Ended(WAKE)
+            unsure = False
+            write_lease(team_dir, session, session_id, epoch())
         back = held_back()
         if back:
             # A refusal that holds for every task: `take` would refuse each
