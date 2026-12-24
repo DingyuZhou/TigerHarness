@@ -1474,13 +1474,30 @@ class TestSkippedEntries:
     def test_it_ends_no_detached_process(self, world, how, tmp_path):
         folder = self.plant(world.team, how, tmp_path)
         world.add(6001, ppid=MANAGER, starttime=800)
+        unread = [ODD]
         try:
+            try:
+                (folder / "status.json").is_file()
+            except PermissionError:
+                # Python 3.13 and older: pathlib raises here, so the
+                # journal's own read fails whole and every entry is unread.
+                unread = [""]
             ended = we.leftovers(world.team, world.me(), runner=world.runner,
                                  signaller=world.signals)
         finally:
             folder.chmod(0o700)
-        assert ended.unread == [ODD]
+        assert ended.unread == unread
         assert world.signals.signalled() == set()
+
+    def test_a_folder_nobody_may_look_into_is_named(self, world, tmp_path):
+        """Whatever the journal's own read makes of it (it raises on Python
+        3.13 and older)."""
+        folder = self.plant(world.team, "no access", tmp_path)
+        try:
+            assert we._skipped(ww.JournalPaths(world.team / "journal")) == [
+                ODD]
+        finally:
+            folder.chmod(0o700)
 
     def test_what_the_read_lists_or_no_task_is_not_counted(self, world,
                                                           tmp_path):
