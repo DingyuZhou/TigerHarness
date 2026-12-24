@@ -216,8 +216,10 @@ while it lasts; it tries again every minute. It also checks that this
 Claude Code's `remote-control --help` still names every flag the server is
 started with. The server itself is `tigerharness worker serve`, which
 enters `.worker` (never through a link) and becomes `claude
-remote-control` there. `tigerharness worker show` prints the unit; `worker
-remove` and `dismiss` remove it.
+remote-control` there: the very binary `prepare` looked at, so after a
+Claude Code update it exits and the next start looks again.
+`tigerharness worker show` prints the unit; `worker remove` and `dismiss`
+remove it.
 
 ## Limits worth knowing
 

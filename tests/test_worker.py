@@ -128,6 +128,13 @@ def _unit(team: Path, home: Path, claude: Path = Path("/bin/claude")) -> Path:
     return unit
 
 
+def _looked(team: Path, home: Path, claude: Path) -> None:
+    """The binary record ``prepare`` writes, naming what *claude* leads
+    to now, which ``serve`` starts."""
+    worker._record(team, home, claude, Path(os.path.realpath(claude)),
+                   "{}", 1.0)
+
+
 def _prepare(team: Path, home: Path, look=None, told=None, claude=None,
              now: float = 1000.0):
     look = look if look is not None else Look()
@@ -1664,33 +1671,105 @@ def test_serve_becomes_the_server_in_the_folder_it_entered(
         raise Became
     monkeypatch.setattr(worker.os, "execve", execve)
     monkeypatch.chdir(home)
+    _looked(team, home, Path("/bin/claude"))
     with pytest.raises(Became):
-        worker.serve(team, Path("/bin/claude"))
+        worker.serve(team, Path("/bin/claude"), home)
     assert seen["cwd"] == str(team / ".worker")
-    assert seen["argv"] == worker.server_argv(team, Path("/bin/claude"))
+    assert seen["argv"] == worker.server_argv(team, Path("/bin/claude"), home)
     assert seen["argv"][:2] == ["/bin/claude", "remote-control"]
     assert "--no-chrome" in seen["argv"] and "bypassPermissions" in seen["argv"]
     assert seen["argv"][seen["argv"].index("--settings") + 1] == str(
-        worker.settings_path(team))
+        worker.settings_path(team, home))
     assert "CLAUDE_CODE_SIMPLE" not in seen["env"] and seen["env"]["KEPT_HERE"] == "1"
 
 
 def test_serve_refuses_a_folder_it_cannot_enter_plainly(
-    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    team: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(worker.os, "execve", lambda *a: pytest.fail("started"))
-    assert worker.serve(team, Path("/bin/claude")) == 1  # missing
-    (team / ".worker").symlink_to(tmp_path)
-    assert worker.serve(team, Path("/bin/claude")) == 1  # a link
-    assert "is a link or not a folder" in capsys.readouterr().err
+    _looked(team, home, Path("/bin/claude"))
+    with monkeypatch.context() as patch:
+        patch.setattr(worker.os, "execve", lambda *a: pytest.fail("started"))
+        assert worker.serve(team, Path("/bin/claude"), home) == 1  # missing
+        (team / ".worker").symlink_to(tmp_path)
+        assert worker.serve(team, Path("/bin/claude"), home) == 1  # a link
+        assert "is a link or not a folder" in capsys.readouterr().err
     (team / ".worker").unlink()
     (team / ".worker").mkdir()
-    monkeypatch.undo()
-    monkeypatch.chdir(tmp_path)
-    assert worker.serve(team, tmp_path / "no-claude") == 1
+    _looked(team, home, tmp_path / "no-claude")
+    assert worker.serve(team, tmp_path / "no-claude", home) == 1
     assert "cannot be started" in capsys.readouterr().err
+
+
+def test_serve_starts_only_the_binary_prepare_looked_at(
+    team: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Akagi's closing review, L1: a Claude Code update moving the link
+    during the look must not leave a record, or a server, of a binary the
+    look never ran. The link is resolved once: the look runs that binary,
+    the record names it, and serve starts it only while the link still
+    leads there (else systemd's restart runs prepare again)."""
+    versions = tmp_path / "versions"
+    versions.mkdir()
+    for v in ("1", "2"):
+        (versions / v).write_text("#!/bin/sh\n")
+        (versions / v).chmod(0o755)
+    link = tmp_path / "bin-claude"
+    link.symlink_to(versions / "1")
+    ran = []
+
+    class Moving(Look):
+        def __call__(self, argv, env, **kw):
+            ran.append(argv[0])
+            link.unlink()
+            link.symlink_to(versions / "2")  # the update lands mid-look
+            return super().__call__(argv, env, **kw)
+
+    flags = []
+    monkeypatch.setattr(worker, "_flags_problem",
+                        lambda claude, *a: flags.append(str(claude)))
+    assert _prepare(team, home, look=Moving(), claude=link)[0] == 0
+    record = json.loads((worker.config_dir(team, home) / "claude.json").read_text())
+    assert ran == flags == [str(versions / "1")]
+    assert record["claude"] == str(link) and record["binary"] == str(versions / "1")
+    started = []
+    monkeypatch.setattr(worker.os, "execve",
+                        lambda path, argv, env: started.append(argv) or 0)
+    assert worker.serve(team, link, home) == 1  # the link moved on
+    assert started == []
+    assert "no longer leads to the binary" in capsys.readouterr().err
+    link.unlink()
+    link.symlink_to(versions / "1")
+    assert worker.serve(team, link, home) == 1  # execve stood in, returned
+    assert started == [worker.server_argv(team, versions / "1", home)]
+    started.clear()
+    config = worker.config_dir(team, home)
+    for record_text in ("", "[", "[]", '{"binary": 1}', "[" * 5000):
+        (config / "claude.json").write_text(record_text)
+        assert worker.serve(team, link, home) == 1
+    (config / "claude.json").unlink()
+    (config / "claude.json").symlink_to(tmp_path / "elsewhere.json")
+    (tmp_path / "elsewhere.json").write_text(
+        json.dumps({"binary": str(versions / "1")}))
+    assert worker.serve(team, link, home) == 1  # a record that is a link
+    (config / "claude.json").unlink()
+    assert worker.serve(team, link, home) == 1  # none
+    assert started == []
+
+
+def test_the_servers_command_is_pinned() -> None:
+    """Akagi's closing review, L2: every word of the server's command
+    (``--spawn=worktree`` would put each session where none of the
+    worker's files are)."""
+    assert worker.server_argv(Path("/t/Shohoku"), Path("/b/claude"),
+                              Path("/h")) == [
+        "/b/claude", "remote-control", "--spawn=same-dir",
+        "--no-create-session-in-dir", "--no-chrome",
+        "--remote-control-session-name-prefix", "shohoku-worker",
+        "--settings", "/h/.config/tigerharness/workers/shohoku/settings.json",
+        "--permission-mode", "bypassPermissions"]
 
 
 def test_serve_from_the_command_line(
@@ -2008,7 +2087,9 @@ def test_install_and_remove_from_the_command_line(
     claude, _ = installable
     assert worker.main(["install", "--team-dir", str(team),
                         "--claude", str(claude)]) == 0
-    assert "shohoku-worker and send: work" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Not in use yet" in out and "send: work" not in out
+    assert f"tigerharness worker remove --team-dir {team}" in out
     assert worker.main(["remove", "--team-dir", str(team)]) == 0
     monkeypatch.setattr(rc, "_is_linux", lambda: False)
     assert worker.main(["install", "--team-dir", str(team)]) == 1

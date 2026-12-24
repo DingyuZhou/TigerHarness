@@ -144,6 +144,8 @@ WRITTEN = (".gitignore", "CLAUDE.md", ".claude/agents/web-reader.md",
 SETTINGS = "settings.json"
 PREPARED = "prepared-settings.json"
 BINARY = "claude.json"
+#: The most of the binary record :func:`serve` reads.
+BINARY_MAX = 16 * 1024
 TOLD = "told.json"
 #: A trouble is told again after this long while it lasts, as a drive's
 #: (a record written ahead, or dated ahead, silences it a day at most);
@@ -782,6 +784,10 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
             f"{name}`), take out what changed it, and run `tigerharness worker "
             f"install --team-dir {team_dir}`; the server starts by itself "
             f"within a minute")), None
+    # Resolved once: the flags check, the look and the record name this
+    # binary, and serve starts only it, so a Claude Code update moving the
+    # link during the look cannot start a server the look never saw.
+    binary = Path(os.path.realpath(claude_bin))
     try:
         with _opened(team_dir) as team:
             worker = _open_dir(team, FOLDER, make=True)
@@ -802,14 +808,14 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
             return Trouble("worker-write", f"the worker's files in "
                            f"{worker_dir(team_dir)} could not be written "
                            f"({_said(exc)})"), None
-        flags = _flags_problem(claude_bin, _look_env(os.environ),
+        flags = _flags_problem(binary, _look_env(os.environ),
                                _in_folder(worker))
         if flags:
             return Trouble("worker-flags", (
                 f"{unit_name(team_dir)} cannot start its server: {flags}")), None
         try:
             verdict = (look or tool_check.check)(
-                look_argv(claude_bin, worker_settings(team_dir)),
+                look_argv(binary, worker_settings(team_dir)),
                 _look_env(os.environ), setup=_in_folder(worker),
                 deadline=LOOK_S, total=LOOKS_S, deny=LOOK_DENY,
                 reviewed=WORKER_TOOLS)
@@ -833,7 +839,8 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
     finally:
         os.close(worker)
     try:
-        _record(team_dir, home, claude_bin, verdict.argv[2], now())  # type: ignore[attr-defined]
+        _record(team_dir, home, claude_bin, binary, verdict.argv[2],  # type: ignore[attr-defined]
+                now())
     except (_Refused, OSError) as exc:
         return Trouble("worker-settings", (
             f"the worker's settings could not be written to "
@@ -940,20 +947,21 @@ def _in_folder(worker: int) -> Callable[[], None]:
     return setup
 
 
-def _record(team_dir: Path, home: Path, claude_bin: Path, settings: str,
-            at: float) -> None:
+def _record(team_dir: Path, home: Path, claude_bin: Path, binary: Path,
+            settings: str, at: float) -> None:
     """Write the settings file, the copy beside it and the binary record
-    into :func:`config_dir`, opened one name at a time from *home*."""
+    (*claude_bin* as the unit names it, and the *binary* it led to when
+    the look ran) into :func:`config_dir`, opened one name at a time from
+    *home*."""
     data = settings.encode("utf-8")
-    binary = json.dumps({"claude": str(claude_bin),
-                         "binary": os.path.realpath(claude_bin),
+    record = json.dumps({"claude": str(claude_bin), "binary": str(binary),
                          "at": at}) + "\n"
     names = config_dir(team_dir, home).relative_to(home).parts
     with _opened(home.resolve(), *names, make=True) as folder:
         os.fchmod(folder, 0o700)
         _write_at(folder, PREPARED, data)
         _write_at(folder, SETTINGS, data)
-        _write_at(folder, BINARY, binary.encode("utf-8"))
+        _write_at(folder, BINARY, record.encode("utf-8"))
 
 
 def _state(team_dir: Path, home: Path, *, make: bool) -> contextlib.AbstractContextManager[int]:
@@ -1261,17 +1269,40 @@ def _flags_problem(claude_bin: Path, env: dict[str, str],
     return None
 
 
-def serve(team_dir: Path, claude_bin: Path) -> int:
+def _recorded_binary(team_dir: Path, home: Path) -> str | None:
+    """The binary ``prepare`` looked at last, from its record; None when
+    there is none that can be read."""
+    try:
+        names = config_dir(team_dir, home).relative_to(home).parts
+        with _opened(home.resolve(), *names) as folder:
+            data = _read_at(folder, BINARY, BINARY_MAX)
+        binary = json.loads(data.decode("utf-8")).get("binary")
+    except (OSError, _Refused, ValueError, AttributeError, RecursionError):
+        return None
+    return binary if isinstance(binary, str) else None
+
+
+def serve(team_dir: Path, claude_bin: Path, home: Path | None = None) -> int:
     """The unit's ``ExecStart``: become the server (:func:`server_argv`)
     in the worker folder, entered through a descriptor opened one name at
     a time from the team root without following a link (the unit's
     ``WorkingDirectory=`` may be missing, and the folder a link since
     ``prepare``), with :func:`unset_names` taken out of the environment in
     code too (a drop-in can reset ``UnsetEnvironment=``), as ``drive-timer
-    run`` does for a drive. Returns 1 when the folder cannot be entered or
+    run`` does for a drive. It starts the binary ``prepare`` looked at
+    (its record), and only while *claude_bin* still leads there: after a
+    Claude Code update it returns 1, and systemd's restart runs
+    ``prepare`` again. Returns 1 when the folder cannot be entered or
     claude not started; otherwise it does not return."""
     team_dir = Path(team_dir).resolve()
-    argv = server_argv(team_dir, claude_bin)
+    home = home or Path.home()
+    binary = _recorded_binary(team_dir, home)
+    if binary is None or binary != os.path.realpath(claude_bin):
+        print(f"worker serve: {claude_bin} no longer leads to the binary "
+              f"`worker prepare` looked at (a Claude Code update?); the next "
+              f"start looks again", file=sys.stderr)
+        return 1
+    argv = server_argv(team_dir, Path(binary), home)
     try:
         with _opened(team_dir, FOLDER) as worker:
             os.fchdir(worker)
@@ -1582,8 +1613,10 @@ def main(argv: list[str] | None = None) -> int:
     for line in result.messages:
         print(line, file=stream)
     if args.cmd == "install" and result.ok:
-        print("In the Claude app, open a new chat in "
-              f"{rc.unit_slug(team_dir)}-worker and send: work")
+        print("Not in use yet: the code that pauses and stops a worker is "
+              "still being built (docs/remote-control.md, \"The worker "
+              "server\"). Until then, take it out again: tigerharness worker "
+              f"remove --team-dir {team_dir}")
     return 0 if result.ok else 1
 
 
