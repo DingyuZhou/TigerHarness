@@ -786,6 +786,35 @@ class TestDone:
         assert (code, said) == (ww.FOR_GOOD, [ww.FOR_GOOD_WINDOW])
         assert minute >= 90
 
+    def test_a_refused_wait_that_never_could_tell_is_not_for_good(
+            self, team, sandbox_proc, worker_env, sandbox_worker_home):
+        """Refused, holding its task, an entry unreadable the whole wait:
+        it ends with "start the wait again", not "for good", which would
+        stop the skill with the task held (Akagi, T4b review)."""
+        task(team, TASK)
+        assert take(team, sandbox_proc)[0] == wt.OK
+        state = worker.state_dir(team, sandbox_worker_home)
+        (state / ws.WINDOWS).write_text(json.dumps(
+            {"boot_id": sandbox_proc.boot_id,
+             "windows": [{"from": 1, "to": None}]}))
+        bad = team / "journal" / "active" / TASK2
+        bad.mkdir()
+        (bad / "status.json").write_text("{not json")
+        ticks = iter(range(0, 10**6, 30))
+        out = io.StringIO()
+        code = ww.wait(team, session(sandbox_proc), tools=None, out=out,
+                       home=sandbox_worker_home, minutes=90,
+                       alive=lambda: True, clock=lambda: next(ticks),
+                       sleep=lambda s: None)
+        assert (code, lines(out.getvalue())) == (ww.WAKE, [ww.STILL])
+        bad.joinpath("status.json").unlink()
+        bad.rmdir()
+        out = io.StringIO()
+        ww.wait(team, session(sandbox_proc), tools=None, out=out,
+                home=sandbox_worker_home, minutes=1, alive=lambda: True,
+                sleep=lambda s: None)
+        assert lines(out.getvalue()) == [ww.HOLDS.format(id=TASK)]
+
     def test_an_unsure_wait_still_tells_of_the_binary(
             self, team, sandbox_proc, worker_env, sandbox_worker_home,
             monkeypatch):

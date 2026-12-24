@@ -478,9 +478,13 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
         return wait_loop.NAP_S
 
     def at_end() -> int:
+        # Refused, but whether it still holds a task could not be told:
+        # not "for good" yet, or the skill would stop with the task held;
+        # the next wait asks again (Akagi, T4b review).
+        done_for = bool(why) and not unsure
         print((FOR_GOOD_WINDOW if why == ws.WINDOW else FOR_GOOD_WORDS)
-              if why else STILL, file=out)
-        return FOR_GOOD if why else WAKE
+              if done_for else STILL, file=out)
+        return FOR_GOOD if done_for else WAKE
 
     code = wait_loop.run(found, alive=alive, end=start + minutes * 60,
                          at_end=at_end, clock=clock, sleep=sleep)
