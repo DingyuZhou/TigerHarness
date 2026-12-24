@@ -1413,7 +1413,12 @@ def test_the_session_process_comes_from_claude_pid(dead_pid: int) -> None:
 
 @pytest.mark.parametrize("env, why", [
     ({"TIGERHARNESS_BOARD_WATCH": "0", **ATTENDED}, "turns the board watch off"),
-    ({"TIGERHARNESS_DRIVE_UNIT": "claude-drive-x.service", **ATTENDED}, "drive-timer"),
+    ({"TIGERHARNESS_DRIVE_UNIT": "claude-drive-x.service", **ATTENDED}, "a drive or a worker"),
+    # A worker (T3), and any value but the empty one: a blank once let the
+    # watch run, a marker only ever keeps it out.
+    ({"TIGERHARNESS_WORKER_UNIT": "claude-worker-x.service", **ATTENDED},
+     "a drive or a worker"),
+    ({"TIGERHARNESS_WORKER_UNIT": " ", **ATTENDED}, "a drive or a worker"),
     ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, "nobody is in this session"),
     ({}, "nobody is in this session"),
 ])

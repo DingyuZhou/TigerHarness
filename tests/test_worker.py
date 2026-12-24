@@ -166,8 +166,15 @@ def test_names_and_places(tmp_path: Path) -> None:
 def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
     team: Path,
 ) -> None:
-    drive = json.loads(guard_check.drive_settings())
+    drive = json.loads(guard_check.drive_settings(team))
     settings = json.loads(worker.worker_settings(team))
+    # A drive's own settings are the same but for the team root on two hook
+    # commands (T3): the guard's and the agent check's.
+    plain = json.loads(guard_check.drive_settings())
+    flagged = json.dumps(plain).replace(
+        "hard_limits.py\"", f"hard_limits.py --team-dir {team}\"").replace(
+        "agent_check.py worktree", f"agent_check.py --team-dir {team} worktree")
+    assert json.loads(flagged) == drive != plain
     for key, value in drive.items():
         if key not in ("permissions", "env", "hooks"):
             assert settings[key] == value, key
@@ -185,7 +192,7 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
         "PreToolUse": [{"matcher": "mcp__.*", "hooks": [
             {"type": "command", "command": worker.MCP_REFUSAL}]}],
         "PostToolUse": [{"matcher": "*", "hooks": [
-            {"type": "command", "command": worker.stop_check_command()}]}],
+            {"type": "command", "command": worker.stop_check_command(team)}]}],
         "PostToolUseFailure": [], "SessionEnd": [],
         "SessionStart": [{"hooks": [{"type": "command", "command":
                                      worker.hook_text_command("session-start", team)}]}],
@@ -202,9 +209,10 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
 
 def test_the_hook_commands_are_the_packages_own_files() -> None:
     py = sys.executable
-    stop = worker.stop_check_command()
+    stop = worker.stop_check_command(Path("/t/O'Neil"))
     assert stop.startswith(py) and " -I " in stop
-    assert stop.endswith(str(Path(worker.__file__).with_name("stop_check.py").resolve()))
+    assert stop.endswith(str(Path(worker.__file__).with_name("stop_check.py").resolve())
+                         + " --team-dir '/t/O'\"'\"'Neil'")
     text = worker.hook_text_command("session-start", Path("/t/O'Neil"))
     assert "worker_hook.py" in text and text.endswith("session-start '/t/O'\"'\"'Neil'")
 
@@ -1999,16 +2007,22 @@ def test_remove_refuses_inside_by_marker_or_control_group(
 
     _install(team, installable)
     unit_dir = installable[1]
-    monkeypatch.setenv(worker.INSIDE_ENV, "claude-worker-shohoku.service")
-    result = worker.remove(team, unit_dir=unit_dir, runner=Recorder())
-    assert not result.ok and "runs under claude-worker-shohoku" in result.messages[-1]
-    monkeypatch.delenv(worker.INSIDE_ENV)
+    # Either marker, whatever unit it names (T3: a drive or a worker
+    # removes no unit), and the control group with no marker at all.
+    for marker in ("TIGERHARNESS_WORKER_UNIT", "TIGERHARNESS_DRIVE_UNIT"):
+        monkeypatch.setenv(marker, "claude-worker-other.service")
+        runner = Recorder()
+        result = worker.remove(team, unit_dir=unit_dir, runner=runner)
+        assert not result.ok and runner.calls == []
+        assert f"runs by itself ({marker} is set" in result.messages[-1]
+        monkeypatch.delenv(marker)
     monkeypatch.setattr(units, "_own_cgroup", lambda: (
         "0::/user.slice/user@1000.service/app.slice/"
         "claude-worker-shohoku.service\n"))
     runner = Recorder()
     result = worker.remove(team, unit_dir=unit_dir, runner=runner)
     assert not result.ok and runner.calls == []
+    assert "runs under claude-worker-shohoku" in result.messages[-1]
     assert (unit_dir / "claude-worker-shohoku.service").exists()
 
 
@@ -2034,6 +2048,13 @@ def test_dismiss_refuses_inside_the_worker_server(
     assert any(a.target == str(unit) for a in plan.service_actions)
     assert any("worker server" in a.description for a in plan.service_actions)
     monkeypatch.setenv(worker.INSIDE_ENV, unit.name)
+    with pytest.raises(ValueError, match="runs by itself"):
+        dismiss.build_team_plan(team="Shohoku", teams_root=teams, home=home)
+    monkeypatch.delenv(worker.INSIDE_ENV)
+    from tigerharness import units
+
+    monkeypatch.setattr(units, "_own_cgroup", lambda: (
+        "0::/user.slice/user@1000.service/app.slice/" + unit.name + "\n"))
     with pytest.raises(ValueError, match="runs under claude-worker-shohoku"):
         dismiss.build_team_plan(team="Shohoku", teams_root=teams, home=home)
 

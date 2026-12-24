@@ -107,6 +107,28 @@ Decisions:
   its name; a command on a folder above it (``grep -r``, ``cp -r`` or
   ``tar`` of ``~/.config``), or one that builds the name (a ``$``, a
   wildcard, braces, a backtick command, a script), gets past it.
+- ``deny`` for a file edit (Edit/Write/MultiEdit/NotebookEdit) into
+  ``~/.config/tigerharness/workers/``, where ``tigerharness worker
+  prepare`` keeps a worker server's settings file and the copy it compares
+  that file with (the team's ``knowledge/workers-plan.md``, 3.3): the
+  server reads the file at its start, and an edit stops new workers from
+  opening. A speed bump: a shell line that writes it is not judged (the
+  check writes the file back).
+- In a session that runs by itself, a drive or a worker (either marker,
+  :data:`MARKERS`; plan 3.2 and 3.3): ``deny`` where the guard would
+  ``ask`` (nobody is there to approve, and in a worker an ask is a tap on
+  the Operator's phone that holds the task); ``deny`` for a file edit
+  into a folder named ``.worker``, the folder a worker server serves,
+  whose files load into every later worker: judged with the links of its
+  folders followed and its last name as written (so replacing ``prepare``'s
+  link to the team's notebooks is refused, and a write through it is
+  not), and with every link followed (a link elsewhere that points
+  there); and ``deny`` for a file edit of a regular file with more than
+  one name (a hard link: a write through one changes the other). In a
+  worker (its marker set), a helper's (``agent_id`` in the call) shell
+  command in the background (``run_in_background`` other than false, or
+  Monitor) is denied too: it would go on after its task was released. A
+  marker only ever adds refusals.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -121,11 +143,20 @@ Decisions:
   of ``repos.yaml`` cannot be read adds no zone and no team repository:
   the whole file when it is not a regular file (a FIFO, a device), is
   over 64 KiB or holds over 64 entries, a line that is not UTF-8, a value
-  like that path; so does a zone whose links cannot be followed, and,
-  but for the team root, one that holds the home directory. The
-  Operator may approve such a write for one session; with nobody there
-  to ask (a headless drive), ``ask`` means no (measured on Claude Code
-  2.1.346 for a Bash call in ``claude -p`` with bypassPermissions).
+  like that path; so does a zone whose links cannot be followed, and one
+  that holds the home directory (the home folder as ``HOME`` names it or
+  as the passwd entry does): a team root like that, wherever it came from,
+  adds no zone, and its ``repos.yaml`` none either, nor any team
+  repository for a push. The Operator may approve such a write for one
+  session; with nobody there to ask (a headless drive), ``ask`` means no
+  (measured on Claude Code 2.1.346 for a Bash call in ``claude -p`` with
+  bypassPermissions).
+
+**The team root.** ``--team-dir <absolute path>`` on the hook's command
+line, as a worker's settings give it (a worker sits in ``<team>/.worker``,
+which is its ``CLAUDE_PROJECT_DIR``); without it ``CLAUDE_PROJECT_DIR``,
+else the team folder this file sits in, marker or not. Given, no variable
+moves it; given without an absolute path after it, there is no team root.
 
 A Bash command line is read the way the shell reads it: quotes,
 comments, line continuations (a backslash and a newline; one between a
@@ -357,6 +388,38 @@ _LEAD_GH_REASON = (
     "session does not read it, change it or name it on a command line; "
     "the Operator does that in a terminal.")
 _PROTECTED_BRANCHES = {"main", "master"}
+#: Set in a session that runs by itself: a drive's, a worker's
+#: (``tigerharness.markers.MARKERS``, copied: this file imports nothing of
+#: tigerharness; a test holds the two equal).
+_DRIVE_ENV = "TIGERHARNESS_DRIVE_UNIT"
+_WORKER_ENV = "TIGERHARNESS_WORKER_UNIT"
+MARKERS = (_DRIVE_ENV, _WORKER_ENV)
+_TEAM_FLAG = "--team-dir"
+#: The folder a worker server serves (``tigerharness.worker.FOLDER``), and
+#: where ``worker prepare`` keeps its settings, in the home folder
+#: (``tigerharness.worker.config_dir``'s parent).
+WORKER_FOLDER = ".worker"
+WORKER_SETTINGS = Path(".config", "tigerharness", "workers")
+_SETTINGS_REASON = (
+    "Hard limit: ~/.config/tigerharness/workers holds the worker servers' "
+    "settings, which only `tigerharness worker prepare` writes: an edit "
+    "there keeps new workers from opening.")
+_WORKER_FOLDER_REASON = (
+    "Hard limit: in a drive or a worker no file is written into a "
+    "`.worker` folder: what is there loads into every later worker, so "
+    "only `tigerharness worker prepare` writes it. (A persona's notebook "
+    "through .worker/.claude/agent-memory is the team's own, and passes.)")
+_TWO_NAMES_REASON = (
+    "Hard limit: in a drive or a worker no file with a second name (a hard "
+    "link) is edited: the edit would change the other one too, wherever "
+    "it is.")
+_BACKGROUND_REASON = (
+    "Hard limit: in a worker a helper starts no command in the background "
+    "(nor Monitor): it would go on after the task was released and taken "
+    "by the next worker. Run it in the foreground; that refusal is how "
+    "workers work, not an error to get around.")
+_ALONE_ASK = (" Nobody can give it here: this session runs by itself (a "
+              "drive or a worker), so the guard refuses it.")
 
 # ------------------------------------------------------------ shell lexing
 
@@ -2224,12 +2287,17 @@ def _team_repository(repo: Path, state: dict) -> bool:
     team = state["team"]
     if "roots" not in team:
         root = state["team_root"]
-        paths, team["whole"] = _repos_read(root)
+        if team_zone(root, Path.home()) is None:  # no team: none is its
+            paths, team["whole"], root = [], True, None
+        else:
+            paths, team["whole"] = _repos_read(root)
         team["roots"] = list(dict.fromkeys([root, *paths]))
         team["dirs"] = {}
         team["until"] = time.monotonic() + _TEAM_SECONDS
     mine = _resolved(repo)
     roots = team["roots"]
+    if roots[0] is None:
+        return False
     holding = [r for r in roots[1:] if mine is not None and _inside(mine, r)]
     for root in dict.fromkeys([roots[0], *holding, *roots[1:]]):
         if root not in team["dirs"]:
@@ -4089,23 +4157,54 @@ def _temp_dir() -> str:
         return ""
 
 
+def _homes(home: Path) -> list[Path | None]:
+    """The home folder as *home* names it (``HOME``) and as the passwd
+    entry does, each resolved (None for one whose links cannot be
+    followed): a session can move ``HOME`` for later units, never the
+    passwd entry."""
+    found = [_resolved(home)]
+    try:
+        import pwd
+
+        found.append(_resolved(Path(pwd.getpwuid(os.getuid()).pw_dir)))
+    except (ImportError, KeyError, OSError):  # no passwd entry: HOME's only
+        pass
+    return found
+
+
+def team_zone(team_root: Path, home: Path) -> Path | None:
+    """The team root, resolved, or None when it is left out: it holds a
+    home folder (:func:`_homes`: a root of ``/``, ``/home`` or ``~`` would
+    make all of it the team's, its zones and its repositories), or its
+    links, or a home folder's, cannot be followed. Wherever the root came
+    from: ``--team-dir``, ``CLAUDE_PROJECT_DIR`` or this file's place."""
+    root = _resolved(team_root)
+    if root is None:
+        return None
+    if any(h is None or _inside(h, root) for h in _homes(home)):
+        return None
+    return root
+
+
 def write_zones(team_root: Path, home: Path) -> list[Path]:
     """The directories a file edit may land in without asking. Of those a
     session can name or plant, one that holds the home directory (``/``,
     the home directory itself, ``/home``) would make all of it a zone, so
-    it is left out: a ``repos.yaml`` value naming one, or a zone root
-    under ``~/.claude`` that a session made a link to one. (The team root
-    and the temp directories come from the environment.) A zone whose
-    links cannot be followed (:func:`_resolved`) is left out too; when the
-    home directory's cannot be, there is no zone at all, since a zone
-    holding it could not be told from the others."""
+    it is left out: the team root (:func:`team_zone`, and then its
+    ``repos.yaml`` too), a ``repos.yaml`` value naming one, or a zone root
+    under ``~/.claude`` that a session made a link to one. (The temp
+    directories come from the environment.) A zone whose links cannot be
+    followed (:func:`_resolved`) is left out too; when the home
+    directory's cannot be, there is no zone at all, since a zone holding
+    it could not be told from the others."""
     mine = _resolved(home)
     if mine is None:
         return []
-    named = [*_repos_paths(team_root)]
+    root = team_zone(team_root, home)
+    named = [*_repos_paths(team_root)] if root is not None else []
     named += [_resolved(home / ".claude" / d)
               for d in ("projects", "plans", "agent-memory")]
-    zones = [_resolved(team_root)]
+    zones = [root]
     zones += [z for z in named if z is not None and not _inside(mine, z)]
     for tmp in {"/tmp", _temp_dir(), os.environ.get("TMPDIR", "")}:
         if tmp:
@@ -4139,11 +4238,74 @@ def path_outside_zones(
 # ------------------------------------------------------------ hook
 
 
-def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
-    """The hook output for one PreToolUse *event*, or None to allow."""
+def by_itself(env) -> bool:
+    """Whether *env* marks a session that runs by itself: any value but
+    the empty one (``tigerharness.markers.by_itself``)."""
+    return any(env.get(name) for name in MARKERS)
+
+
+def decide(event: dict, *, team_root: Path, home: Path,
+           env=None) -> dict | None:
+    """The hook output for one PreToolUse *event*, or None to allow. In a
+    session that runs by itself (*env*, default this process's
+    environment: :func:`by_itself`), an ``ask`` is a ``deny``."""
+    env = os.environ if env is None else env
+    out = _decide(event, team_root=team_root, home=home, env=env)
+    if out is not None and by_itself(env):
+        said = out["hookSpecificOutput"]
+        if said["permissionDecision"] == "ask":
+            return _decision("deny",
+                             said["permissionDecisionReason"] + _ALONE_ASK)
+    return out
+
+
+def _judged_paths(target: str, cwd: Path) -> tuple[Path | None, Path | None]:
+    """Where an edit of *target* lands, twice: with the links of its
+    folders followed and its last name as written (a link there is what
+    the edit replaces), and with every link followed (where a link there
+    points). None for one whose links cannot be followed."""
+    p = _expand(target)
+    p = p if p.is_absolute() else cwd / p
+    full = _resolved(p)
+    if p.name in ("", ".."):  # (``/``, or a last name that goes up)
+        return full, full
+    parent = _resolved(p.parent)
+    return (None if parent is None else parent / p.name), full
+
+
+def _edit_refusal(target: str, cwd: Path, home: Path, env) -> str | None:
+    """Why an edit of *target* is refused whoever asks, or, in a session
+    that runs by itself, there (the module docstring), else None."""
+    last, full = _judged_paths(target, cwd)
+    found = [p for p in (last, full) if p is not None]
+    settings = [_resolved(h / WORKER_SETTINGS) for h in _homes(home)
+                if h is not None]
+    if any(_inside(p, z) for p in found for z in settings if z is not None):
+        return _SETTINGS_REASON
+    if not by_itself(env):
+        return None
+    if any(WORKER_FOLDER in p.parts for p in found):
+        return _WORKER_FOLDER_REASON
+    if full is None:  # (in no zone: refused as one outside them all)
+        return None
+    try:
+        info = os.stat(full)
+    except (OSError, ValueError):  # not there yet (or not to be looked at)
+        return None
+    if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+        return _TWO_NAMES_REASON
+    return None
+
+
+def _decide(event: dict, *, team_root: Path, home: Path, env) -> dict | None:
+    """:func:`decide`, before an ``ask`` becomes a ``deny``."""
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or team_root)
+    if tool in SHELL_TOOLS and env.get(_WORKER_ENV) and event.get("agent_id"):
+        background = tool_input.get("run_in_background")
+        if tool != "Bash" or background is not None and background is not False:
+            return _decision("deny", _BACKGROUND_REASON)
     if tool in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
         if _names_lead_gh(command):
@@ -4168,6 +4330,9 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if not target:
             return None
+        refused = _edit_refusal(str(target), cwd, home, env)
+        if refused:
+            return _decision("deny", refused)
         outside = path_outside_zones(
             str(target), cwd=cwd, team_root=team_root, home=home,
         )
@@ -4404,15 +4569,27 @@ def _within(budget: float, work, *args):
             signal.setitimer(signal.ITIMER_REAL, *outer)
 
 
-def _judge(stdin, env) -> dict | None:
+def team_root(argv: list[str], env) -> Path:
+    """The team root (module docstring): the absolute path after
+    ``--team-dir`` in *argv*, ``/`` (no team: :func:`team_zone`) when the
+    flag has none; else ``CLAUDE_PROJECT_DIR``; else the team folder this
+    file sits in (``<team>/.claude/hooks/``)."""
+    if _TEAM_FLAG in argv:
+        at = argv.index(_TEAM_FLAG) + 1
+        given = argv[at] if at < len(argv) else ""
+        return Path(given if os.path.isabs(given) else "/")
+    return Path(env.get("CLAUDE_PROJECT_DIR") or str(
+        Path(__file__).resolve().parents[2]))
+
+
+def _judge(stdin, env, argv) -> dict | None:
     event = json.load(stdin)
-    root = env.get("CLAUDE_PROJECT_DIR") or str(
-        Path(__file__).resolve().parents[2]
-    )
-    return decide(event, team_root=Path(root), home=Path.home())
+    return decide(event, team_root=team_root(argv, env), home=Path.home(),
+                  env=env)
 
 
-def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET) -> int:
+def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET,
+         argv: list[str] | None = None) -> int:
     """Read one hook event, write the decision (if any). Always returns
     0: exit 2 would block the tool call, and a guard bug must not. A
     call the guard takes longer than *budget* seconds to judge is
@@ -4424,9 +4601,10 @@ def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET) -> int:
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
         env = os.environ if env is None else env
+        argv = sys.argv[1:] if argv is None else argv
         out = why = None
         try:
-            out = _within(budget, _judge, stdin, env)
+            out = _within(budget, _judge, stdin, env, argv)
         except _TooSlow:
             why = "slow"
         except MemoryError:

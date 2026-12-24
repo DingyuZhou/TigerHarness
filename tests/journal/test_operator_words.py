@@ -297,7 +297,7 @@ class TestAnswer:
         park(paths, tmp_path)
         monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", DRIVE)
         assert run(paths, "answer", "t1") == 1
-        assert "a drive does not answer for the Operator" in \
+        assert "a drive or a worker does not answer for the Operator" in \
             capsys.readouterr().err
         assert status(paths).state is State.NEEDS_INPUT
         assert not words.words_file(paths, "t1").exists()

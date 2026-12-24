@@ -42,7 +42,9 @@ It runs only where a person is: a session Claude Code marks attended
 (``CLAUDE_CODE_SESSION_ATTENDED=1``: the terminal, VS Code) or a Remote
 Control session (the phone; its process runs with ``--sdk-url``). It
 exits quietly in ``claude -p`` runs (drive-timer drives, ``tigerharness
-ask``), when ``TIGERHARNESS_DRIVE_UNIT`` is set (a drive), when
+ask``), when ``TIGERHARNESS_DRIVE_UNIT`` or ``TIGERHARNESS_WORKER_UNIT``
+is set to anything (a drive, or a worker: a Remote Control session that
+works the journal by itself, :data:`MARKERS`), when
 ``TIGERHARNESS_BOARD_WATCH`` is ``0`` (the off switch; a settings
 ``env`` block reaches hooks), or outside a team folder.
 
@@ -134,7 +136,12 @@ LOCK_RETRY_S = 5.0
 MAX_LISTED = 20
 
 OFF_ENV = "TIGERHARNESS_BOARD_WATCH"
+#: Set in a session that runs by itself: a drive's, a worker's
+#: (``tigerharness.markers.MARKERS``, copied: this hook imports nothing of
+#: tigerharness; a test holds the two equal).
 DRIVE_UNIT_ENV = "TIGERHARNESS_DRIVE_UNIT"
+WORKER_UNIT_ENV = "TIGERHARNESS_WORKER_UNIT"
+MARKERS = (DRIVE_UNIT_ENV, WORKER_UNIT_ENV)
 ATTENDED_ENV = "CLAUDE_CODE_SESSION_ATTENDED"
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 PID_ENV = "CLAUDE_PID"
@@ -1110,8 +1117,8 @@ def why_not(env: dict[str, str], team: Path, proc: Proc | None) -> str:
     """Why the watch should not run here ("" when it should)."""
     if env.get(OFF_ENV, "").strip() == "0":
         return f"{OFF_ENV}=0 turns the board watch off"
-    if env.get(DRIVE_UNIT_ENV, "").strip():
-        return "this is a drive-timer session"
+    if any(env.get(name) for name in MARKERS):
+        return "this is a drive or a worker: it runs by itself"
     if not (team / "configs" / "personas.yaml").is_file():
         return f"{team} is not a team folder"
     if env.get(ATTENDED_ENV, "").strip() == "1":

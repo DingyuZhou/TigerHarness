@@ -45,6 +45,7 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.journal.models",        # dataclasses + (de)serialization
     "tigerharness.journal.operating_template",  # template text constant
     "tigerharness.journal.paths",         # pure path resolution
+    "tigerharness.markers",               # two names and a read of them
     "tigerharness.shipped",               # a reader: its errors raise to callers
     "tigerharness.slack_bridge",          # re-exports
     "tigerharness.stop_check",            # a per-tool-call hook: stays tiny

@@ -725,7 +725,8 @@ def test_the_drive_guard_empties_only_what_empty_turns_off() -> None:
     it), MALLOC_TOP_PAD_="" sets 0 in every process of the drive, and
     LD_TRACE_LOADED_OBJECTS="" ends the guard's process before it runs."""
     env = json.loads(gc.drive_settings())["env"]
-    assert set(env) == gc.EMPTIED_ENV | gc.ROUTE_ENV
+    assert set(env) == gc.EMPTIED_ENV | gc.ROUTE_ENV | gc.BLANKED_MARKERS
+    assert gc.BLANKED_MARKERS == {"TIGERHARNESS_WORKER_UNIT"}
     assert gc.EMPTIED_ENV <= gc.START_ENV
     assert not gc.ROUTE_ENV & gc.START_ENV
     assert set(env.values()) == {""}

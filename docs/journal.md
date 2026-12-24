@@ -306,8 +306,9 @@ tigerharness journal due --format json
 # max_sessions cap, and refuses outright when this session cannot be
 # identified (no readable /proc).
 tigerharness journal claim <task-id> --driver Ayako
-# Inside the drive timer's unit (TIGERHARNESS_DRIVE_UNIT set), claim also
-# refuses with exit 2, changing nothing, when a session would bill the API.
+# Inside the drive timer's unit or a worker server (TIGERHARNESS_DRIVE_UNIT
+# or TIGERHARNESS_WORKER_UNIT set), claim also refuses with exit 2,
+# changing nothing, when a session would bill the API.
 
 # Record one finished step of a claimed (in_progress) task: the note at
 # --output becomes a worklog entry filed under the assigned persona, or
@@ -409,7 +410,9 @@ something else. With a stop asked for, that too leaves the task paused.
 **Drives also stop by themselves** when the Claude plan reaches the team's
 usage line (75% of its 5-hour or weekly limit, unless changed: `journal
 usage --five-hour N --weekly N` sets the team's own): the same stop check
-tells each drive, which finishes its step and releases its task. That task
+tells each drive (and each worker: any session with
+`TIGERHARNESS_DRIVE_UNIT` or `TIGERHARNESS_WORKER_UNIT` set, never one you
+opened), which finishes its step and releases its task. That task
 is not `paused` and needs no `resume`: it goes on by itself once the plan
 has room again ([drive-timer.md](drive-timer.md#the-usage-line)).
 
@@ -524,8 +527,9 @@ parked is in its `questions.md`, for you to read.
   and the foreground limit with them; the watch still ends after 1.5
   hours.)
 - It does not run where nobody is: `claude -p` sessions (drive-timer
-  drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
-  set, or outside a team folder.
+  drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT` or
+  `TIGERHARNESS_WORKER_UNIT` set to anything (a drive, a worker), or
+  outside a team folder.
 - Claude Code ends an `asyncRewake` hook at its `timeout`, 86400 seconds
   in the entry. A watch with nothing to report ends ten minutes before
   that and asks the session to start a fresh one.
