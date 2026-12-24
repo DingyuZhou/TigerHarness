@@ -47,8 +47,11 @@ the session's folder and every folder above them, ``~/.claude/agents``
 and ``$CLAUDE_CONFIG_DIR/agents``; symlinks followed. Their front matter
 (the whole file when it opens none) is read with string tests only (a
 session wrote it; team lessons: no regex engine on such text): a line
-holding "isolation" must be exactly ``isolation: <allowed>``, and a line
-with a backslash is refused (a YAML escape can spell the key). Anything
+holding "isolation" must be exactly ``isolation: <allowed>``, a line
+with a backslash is refused (a YAML escape can spell the key), and so is
+a ``*`` anywhere in the front matter (a YAML alias repeats a node another
+line spelled: an anchor on an allowed ``isolation: worktree`` line's key
+let ``*k : remote`` set it, T3's attack 4). Anything
 the check cannot read in full is refused too: a file that is not a
 regular file (a FIFO would hang the check, and a hook that times out lets
 the call through), one too big, too many files or folders (a symlinked
@@ -90,7 +93,13 @@ TOO_BIG = f"is bigger than {FILE_MAX} bytes"
 UNREADABLE = "cannot be read"
 UNLISTED = "cannot be listed"
 TOO_MANY = f"holds more than {FILES_MAX} files or folders"
-SETS_BACKGROUND = "gives the key 'background' a value other than false"
+ALIAS = "has a '*' (a YAML alias) in its front matter"
+SETS_BACKGROUND = ("holds the word 'background' in its front matter other "
+                   "than as `background: false`")
+#: Where a refusal tells a person to look, by reason.
+LOOK_FOR = "'isolation', backslashes and '*'"
+LOOK_FOR_BACKGROUND = ("the word 'background' (only the line "
+                       "`background: false` may hold it)")
 
 #: Set in a worker's session (``tigerharness.markers.WORKER_ENV``, copied:
 #: this file imports nothing of tigerharness; a test holds the two equal).
@@ -147,23 +156,28 @@ def definition_trouble(text: str, allowed: Iterable[str],
             return NAMES_ISOLATION
     if any("\\" in line for line in lines):
         return BACKSLASH
-    if foreground and _keys_background(_key_lines(text, head)):
+    keys = _key_lines(text, head)
+    if any("*" in line for line in keys):
+        return ALIAS
+    if foreground and _keys_background(keys):
         return SETS_BACKGROUND
     return None
 
 
 def _key_lines(text: str, head: list[str] | None) -> list[str]:
-    """The lines the ``background`` check reads: the front matter *head*;
-    or, where the text opens none for :func:`front_matter` but may for a
-    more lenient reader (its first line that holds anything starts with
-    ``---``), the lines after that one up to the next that is exactly
-    ``---``, or to the end; none when the text opens with anything else
-    (no front matter, so no keys)."""
+    """The lines the alias and ``background`` checks read: the front
+    matter *head*; or, where the text opens none for :func:`front_matter`
+    but may for a more lenient reader (its first line that holds anything
+    but blanks and byte-order marks starts, past those, with ``---``), the
+    lines after that one up to the next that is exactly ``---``, or to the
+    end; none when the text opens with anything else (no front matter, so
+    no keys)."""
     if head is not None:
         return head
-    lines = text.removeprefix("\ufeff").split("\n")
-    filled = [n for n, line in enumerate(lines) if line.strip()]
-    if not filled or not lines[filled[0]].strip().startswith("---"):
+    lines = text.split("\n")
+    bare = [line.replace("\ufeff", "").strip() for line in lines]
+    filled = [n for n, line in enumerate(bare) if line]
+    if not filled or not bare[filled[0]].startswith("---"):
         return []
     rest = [line.removesuffix("\r") for line in lines[filled[0] + 1:]]
     return rest[:rest.index("---")] if "---" in rest else rest
@@ -332,9 +346,8 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         return refuse(stderr, f"the check of the agent definitions failed "
                               f"({type(exc).__name__})")
     if found:
-        look = ("the word 'background' (only the line `background: false` "
-                "may hold it)" if found[1] == SETS_BACKGROUND
-                else "'isolation' and backslashes")
+        look = (LOOK_FOR_BACKGROUND if found[1] == SETS_BACKGROUND
+                else LOOK_FOR)
         return refuse(stderr, f"{said(found)}. No agent starts until it is "
                               f"fixed or removed: look for {look} in the "
                               f"front matter of the .md files there")

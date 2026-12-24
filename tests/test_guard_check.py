@@ -1014,7 +1014,7 @@ def test_an_agent_whose_definition_runs_remote_is_refused(
         f"refused: an agent definition under {str(named)!r} names an "
         f"isolation other than a worktree, so it may start its agent outside "
         f"this computer. No agent starts until it is fixed or removed: look "
-        f"for 'isolation' and backslashes in the front matter of the .md "
+        f"for 'isolation', backslashes and '*' in the front matter of the .md "
         f"files there (drive-box A1)\n")
     helper.write_text("---\nname: helper\ndescription: x\nisolation: worktree\n"
                       "---\nReply OK.\n")

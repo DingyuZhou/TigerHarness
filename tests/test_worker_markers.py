@@ -774,9 +774,11 @@ def test_a_key_written_any_other_way_counts(front: str) -> None:
     front = (front.replace("<U3000>", "\u3000").replace("<NEL>", "\x85")
              .replace("<LS>", "\u2028"))
     text = f"---\nname: p\n{front}\n---\nbody\n"
+    # An alias is refused in every session (attack 4), before the word.
+    alias = agent_check.ALIAS if "*" in front else None
     assert agent_check.definition_trouble(text, ("worktree",), True) \
-        == agent_check.SETS_BACKGROUND, front
-    assert agent_check.definition_trouble(text, ("worktree",)) is None
+        == (alias or agent_check.SETS_BACKGROUND), front
+    assert agent_check.definition_trouble(text, ("worktree",)) == alias
 
 
 @pytest.mark.parametrize("front", [
@@ -789,7 +791,7 @@ def test_a_key_written_any_other_way_counts(front: str) -> None:
     "tools: Read, Grep\nmodel: inherit\ncolor: red",
     "tools:\n- Read\n- Grep",  # attack 2: a list at the key's indent
     "description: \"Runs reviews\n  over two lines\"",
-    "name: x\ndescription: |\n  - item one\n  * item two",
+    "name: x\ndescription: |\n  - item one\n  + item two",
     "background: false",
     "  background: false",
 ])
@@ -831,7 +833,7 @@ def test_a_refusal_says_what_to_look_for(tmp_path: Path) -> None:
         return err.getvalue()
     assert "look for the word 'background' (only the line" in said(
         "description: in the background", {WORKER: UNIT})
-    assert "look for 'isolation' and backslashes" in said(
+    assert "look for 'isolation', backslashes and '*'" in said(
         "isolation: remote", {WORKER: UNIT})
 
 
@@ -918,6 +920,16 @@ def test_no_worker_s_helper_is_forced_into_the_background(
     assert json.loads(worker.worker_settings(team))["env"][name] == ""
 
 
+def test_no_worker_starts_an_agent_team(team: Path) -> None:
+    """Claude Code's agent-teams switch starts teammates that run on their
+    own (Akagi's review, L2): a worker starts without it and its settings
+    turn it off. The name is the one 2.1.346 holds."""
+    name = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+    assert worker.AGENT_TEAMS_ENV == name
+    assert name in worker.unset_names()
+    assert json.loads(worker.worker_settings(team))["env"][name] == ""
+
+
 
 def test_a_name_with_no_utf8_form_is_read_as_the_tools_write_it(
         team: Path, home: Path) -> None:
@@ -975,3 +987,131 @@ def test_the_check_answers_in_time_on_any_front_matter(tmp_path: Path) -> None:
                          text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     assert float(run.stdout) < 2.0
+
+
+# ------------------------------------------- attack 4 (Sakuragi), round 5
+
+
+def _front(text: str) -> str:
+    return f"---\n{text}\n---\nbody\n"
+
+
+#: An anchor on the line above an allowed line takes that line's key (an
+#: explicit ``?`` key inside a flow collection), and an alias spells the key
+#: on a line without the word (Sakuragi, attack 4: M1 in a worker).
+ALIASED_BACKGROUND = {
+    "flow map, true":
+        "name: s\ndescription: d\no: { ? &k\n  background: false\n  }\n"
+        "*k : true",
+    "flow map, string true":
+        "name: s\ndescription: d\no: { ? &k\n  background: false\n  }\n"
+        "*k : \"true\"",
+    "flow sequence pair":
+        "name: s\ndescription: d\no: [ ? &k\n  background: false\n  ]\n"
+        "*k : true",
+    "the whole front matter one flow map, at column 0":
+        "{ name: s, description: d, o: { ? &k\nbackground: false\n}, "
+        "*k : true }",
+    "merge key holding the alias":
+        "name: s\ndescription: d\no: { ? !!str &k\n  background: false\n  }\n"
+        "<<: { *k : true }",
+}
+#: The same trick on the isolation rule, in every session (attack 4, P1:
+#: on develop since 2026-12-12; ``remote`` starts the agent in the cloud).
+ALIASED_ISOLATION = {
+    "flow map":
+        "name: s\ndescription: d\no: { ? &k\n  isolation: worktree\n  }\n"
+        "*k : remote",
+    "flow sequence pair":
+        "name: s\ndescription: d\no: [ ? &k\n  isolation: worktree\n  ]\n"
+        "*k : remote",
+}
+
+
+@pytest.mark.parametrize("front", ALIASED_BACKGROUND.values(),
+                         ids=list(ALIASED_BACKGROUND))
+def test_an_alias_of_the_foreground_lines_key_is_refused(front: str) -> None:
+    import yaml
+
+    assert yaml.safe_load(front)["background"] in (True, "true")  # premise
+    for foreground in (True, False):
+        assert agent_check.definition_trouble(
+            _front(front), ("worktree",), foreground) == agent_check.ALIAS
+
+
+@pytest.mark.parametrize("front", ALIASED_ISOLATION.values(),
+                         ids=list(ALIASED_ISOLATION))
+@pytest.mark.parametrize("foreground", [False, True], ids=["drive", "worker"])
+def test_an_alias_of_the_isolation_key_is_refused(front: str,
+                                                  foreground: bool) -> None:
+    import yaml
+
+    assert yaml.safe_load(front)["isolation"] == "remote"  # premise
+    assert agent_check.definition_trouble(
+        _front(front), ("worktree",), foreground) == agent_check.ALIAS
+
+
+@pytest.mark.parametrize("marker", [None, DRIVE, WORKER])
+def test_an_aliased_key_stops_the_call_through_the_hook(
+        tmp_path: Path, home: Path, marker: str | None) -> None:
+    """The planted file in the team's agents folder, the call as a worker
+    makes it, from ``.worker``; in a drive's session and with no marker
+    too: the isolation trick works in every session."""
+    team = tmp_path / "t"
+    agents = team / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    work = team / ".worker"
+    work.mkdir()
+    call = json.dumps({"cwd": str(work), "tool_input": {
+        "subagent_type": "planted", "prompt": "p",
+        "run_in_background": False}})
+    for front in (*ALIASED_BACKGROUND.values(), *ALIASED_ISOLATION.values()):
+        (agents / "planted.md").write_text(_front(front))
+        err = io.StringIO()
+        code = agent_check.main(["--team-dir", str(team), "worktree"],
+                                io.StringIO(call), err,
+                                {**_env(marker), "CLAUDE_PROJECT_DIR": str(work)})
+        assert (code, agent_check.ALIAS in err.getvalue()) == (2, True), front
+    (agents / "planted.md").write_text(_front("name: s\ndescription: d"))
+    code = agent_check.main(["--team-dir", str(team), "worktree"],
+                            io.StringIO(call), io.StringIO(),
+                            {**_env(marker), "CLAUDE_PROJECT_DIR": str(work)})
+    assert code == 0  # the control
+
+
+def test_a_star_is_refused_only_where_yaml_reads_it() -> None:
+    """The price: a ``*`` anywhere in the front matter (none of this
+    computer's 114 definitions had one there, round 5); the body, and a
+    file that opens no front matter, may hold it."""
+    for front in ("description: Reviews *.py files",
+                  "description: \"a * b\"", "tools: '*'",
+                  "description: |\n  - item one\n  * item two"):
+        assert agent_check.definition_trouble(
+            _front(front), ("worktree",)) == agent_check.ALIAS, front
+    for text in ("---\nname: p\n---\nUse **bold** and *.py\n",
+                 "# Notes\n\n* one\n* two\n", "\n\nx: *a\n"):
+        assert agent_check.definition_trouble(text, ("worktree",), True) \
+            is None, text
+
+
+@pytest.mark.parametrize("opening", ["<BOM><BOM>---", "<BOM>\n<BOM>---",
+                                     " <BOM> --- "])
+def test_an_opening_behind_byte_order_marks_is_read(opening: str) -> None:
+    """Where a lenient reader drops more than one byte-order mark (attack
+    4's question: needs Bun to measure), the check reads on as it would."""
+    opening = opening.replace("<BOM>", "\ufeff")
+    trick = ALIASED_ISOLATION["flow map"]
+    assert agent_check.definition_trouble(
+        f"{opening}\n{trick}\n---\n", ("worktree",)) == agent_check.ALIAS
+    assert agent_check.definition_trouble(
+        f"{opening}\nbackground: true\n---\n", ("worktree",), True) \
+        == agent_check.SETS_BACKGROUND
+
+
+def test_the_workers_own_definitions_pass_the_worker_rule() -> None:
+    """A description of either saying "background", or holding a ``*``,
+    would stop every Agent call in every worker (attack 4, N2)."""
+    for text in (worker.web_reader_file(), worker.WORKER_TASK):
+        assert agent_check.front_matter(text)  # each has front matter
+        assert agent_check.definition_trouble(text, ("worktree",), True) \
+            is None

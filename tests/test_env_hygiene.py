@@ -340,7 +340,8 @@ NOT_A_SETTING = {
         "CLAUDE_CODE_SIMPLE",
     ),
     "Claude Code's own: a worker server starts without it and its "
-    "settings turn it off": ("CLAUDE_CODE_FORK_SUBAGENT",),
+    "settings turn it off": ("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+                             "CLAUDE_CODE_FORK_SUBAGENT"),
     "the shell a hook runs in reads it: `drive-timer run` starts claude "
     "without it": ("BASH_ENV", "BASH_XTRACEFD"),
     "Claude Code or its proxy and TLS code reads it: a drive's settings "

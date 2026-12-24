@@ -234,12 +234,14 @@ worker), any edit into `.worker` (a persona's notebook through
 `.worker/.claude/agent-memory` is the team's own, and passes) and of a file
 with a second name, and a helper's command in the background; every Agent
 call must say `run_in_background: false` (the server starts without
-`CLAUDE_CODE_FORK_SUBAGENT`, and its settings turn it off: it would send
-every helper to the background whatever the call says), and no agent file
-may give `background` any value but `false`: in its front matter the word
-`background` may stand only as the line `background: false` (not in a
-description either; the body may say it), since a check that reads no
-YAML cannot tell the key from the word. No session edits
+`CLAUDE_CODE_FORK_SUBAGENT` and `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, and
+its settings turn both off: the first would send every helper to the
+background whatever the call says, the second starts teammates that run on
+their own), and no agent file may give `background` any value but `false`:
+in its front matter the word `background` may stand only as the line
+`background: false` (not in a description either; the body may say it),
+since a check that reads no YAML cannot tell the key from the word. No
+session edits
 `~/.config/tigerharness/workers/`.
 
 ## Limits worth knowing

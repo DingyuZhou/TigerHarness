@@ -1083,12 +1083,14 @@ the team folder, its worktree and every folder above them,
 the check before every drive starts, which then starts no drive and
 tells you, as for a guard that is not in force; and by the check on
 every agent call, which refuses the call. Either refuses while a
-definition's front matter names an isolation other than a worktree or
-holds a backslash (a YAML escape can spell the key), or while a file
+definition's front matter names an isolation other than a worktree,
+holds a backslash (a YAML escape can spell the key) or a `*` (a YAML
+alias can repeat a key another line spelled), or while a file
 there is not a regular file, is too big, or cannot be read; the refusal
 names the folder, never the file's name or text, which a drive may have
 written. It reads words, not YAML, so an innocent line stops drives too:
-a description that says "in isolation", or a `\n` written out in one.
+a description that says "in isolation", a `\n` written out in one, or
+a `*` anywhere in the front matter (`*.py`, a `* item` list).
 Reword the line, and mind that every team's drives read
 `~/.claude/agents`. A plugin's agents are not read.
 Measured on 2.1.346 in `claude -p` under bypassPermissions: without the

@@ -939,7 +939,7 @@ def _agent_problem(team_dir: Path) -> Problem | None:
         return None
     return Problem("agent-definition", agent_check.said(found),
                    f"see who put it there, then fix or remove it: look for "
-                   f"'isolation' and backslashes in the front matter of the "
+                   f"{agent_check.LOOK_FOR} in the front matter of the "
                    f".md files under {str(found[0])!r}")
 
 
