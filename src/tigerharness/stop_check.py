@@ -14,8 +14,20 @@ so does its caller when the helper returns.
 
 The Claude plan is nearly used up, and drives pause until it has room
 again: the drive timer's checks leave ``journal/.usage-pause.json``
-(:mod:`tigerharness.usage_guard`). A drive, and no session a person
+(:mod:`tigerharness.usage_guard`). A session that runs by itself, a drive
+or a worker (either marker, :data:`MARKERS`), and no session a person
 opened, then hears the same.
+
+In a worker (the worker marker set), the helper that works a task (agent
+type :data:`TASK_AGENT`) hears a driver's message, not a helper's: it
+holds the task as a drive's session does, and releases it itself. A
+marker only makes this check say more, never less.
+
+**The team.** ``--team-dir <absolute path>``, given in a worker's
+settings (``tigerharness.worker.worker_settings``), names the team root:
+there ``CLAUDE_PROJECT_DIR`` is the worker's own folder, which holds no
+journal. Without it, the team is ``CLAUDE_PROJECT_DIR``, else the current
+folder, as before, marker or not; never a variable when it is given.
 
 Any session can write in the journal, so each file this reads may have
 been planted: a FIFO, which would hold every tool call up; a link to
@@ -57,8 +69,16 @@ from pathlib import Path
 
 PROJECT_ENV = "CLAUDE_PROJECT_DIR"
 EVENT = "PostToolUse"
-#: Set in a drive's session (``drive_timer.INSIDE_ENV``).
+#: Set in a session that runs by itself: a drive's, a worker's
+#: (``tigerharness.markers.MARKERS``, copied: this hook imports nothing of
+#: tigerharness; a test holds the two equal).
 DRIVE_ENV = "TIGERHARNESS_DRIVE_UNIT"
+WORKER_ENV = "TIGERHARNESS_WORKER_UNIT"
+MARKERS = (DRIVE_ENV, WORKER_ENV)
+#: The agent type a worker gives the helper that works one task
+#: (``tigerharness.worker.WORKER_TASK``'s name).
+TASK_AGENT = "worker-task"
+TEAM_FLAG = "--team-dir"
 #: ``usage_guard.PAUSE_FILE``.
 PAUSE_FILE = ".usage-pause.json"
 
@@ -241,6 +261,12 @@ def usage_pause(journal: Path) -> bool:
         return False
 
 
+def by_itself(env) -> bool:
+    """Whether *env* marks a session that runs by itself: any value but
+    the empty one (``tigerharness.markers.by_itself``)."""
+    return any(env.get(name) for name in MARKERS)
+
+
 def message(task: str, helper: bool, usage: bool = False) -> str:
     """What the session reads. With *usage*, the Claude plan is nearly used
     up; without it, the Operator asked."""
@@ -254,8 +280,9 @@ def message(task: str, helper: bool, usage: bool = False) -> str:
             "You are helping the session that works on it: finish the step "
             "you are on, start no other, and end by reporting what you have "
             "and what is left.")
-    then = (", and end. A later drive goes on with it once the plan has "
-            "room again; the Operator hears of the pause without you."
+    then = (", and end. A later drive or worker goes on with it once the "
+            "plan has room again; the Operator hears of the pause without "
+            "you."
             if usage else
             ", which parks the task as paused, tell the Operator it is "
             "paused (with a Slack DM, if nobody is watching), and end.")
@@ -267,20 +294,22 @@ def message(task: str, helper: bool, usage: bool = False) -> str:
         f"--next-action \"<where to pick up>\"`{then}")
 
 
-def answer(event: dict, team: Path) -> dict | None:
+def answer(event: dict, team: Path, env=None) -> dict | None:
     """The hook's answer to *event*, or None when it has nothing to say:
-    the Operator's stop; else, in a drive, the plan's pause; else, when
-    either look could not read the journal (:class:`_Unreadable`), the
-    alarm. (One that cannot read it does not keep the next from being
-    tried: a planted file would otherwise hide a drive's pause behind the
-    alarm, attack 5.)"""
+    the Operator's stop; else, in a drive or a worker (*env*, default this
+    process's environment), the plan's pause; else, when either look
+    could not read the journal (:class:`_Unreadable`), the alarm. (One
+    that cannot read it does not keep the next from being tried: a planted
+    file would otherwise hide a drive's pause behind the alarm, attack
+    5.)"""
+    env = os.environ if env is None else env
     journal, session, usage = team / "journal", event["session_id"], False
     task, unread = None, False
     try:
         task = held_task(journal, session, asked=True)
     except _Unreadable:
         unread = True
-    if task is None and os.environ.get(DRIVE_ENV):
+    if task is None and by_itself(env):
         usage = usage_pause(journal)
         if usage:
             try:
@@ -288,7 +317,9 @@ def answer(event: dict, team: Path) -> dict | None:
             except _Unreadable:
                 unread = True
     if task is not None:
-        said = message(task, bool(event.get("agent_id")), usage)
+        helper = bool(event.get("agent_id")) and not (
+            env.get(WORKER_ENV) and event.get("agent_type") == TASK_AGENT)
+        said = message(task, helper, usage)
     elif unread:
         said = UNREAD
     else:
@@ -297,10 +328,22 @@ def answer(event: dict, team: Path) -> dict | None:
                                    "additionalContext": said}}
 
 
-def main() -> int:
+def team_root(argv: list[str], env) -> Path:
+    """The team root: the absolute path after :data:`TEAM_FLAG` in *argv*,
+    else ``CLAUDE_PROJECT_DIR``, else the current folder (as before the
+    flag). A flag with no absolute path after it counts as not given."""
+    if TEAM_FLAG in argv:
+        at = argv.index(TEAM_FLAG) + 1
+        if at < len(argv) and os.path.isabs(argv[at]):
+            return Path(argv[at])
+    return Path(env.get(PROJECT_ENV) or os.getcwd())
+
+
+def main(argv: list[str] | None = None) -> int:
     try:
+        argv = sys.argv[1:] if argv is None else argv
         event = json.load(sys.stdin)
-        said = answer(event, Path(os.environ.get(PROJECT_ENV) or os.getcwd()))
+        said = answer(event, team_root(argv, os.environ))
         if said is not None:
             print(json.dumps(said))
     except Exception:  # a hook that breaks must not break the session

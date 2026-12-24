@@ -1079,16 +1079,16 @@ class TestJournalUsage:
         monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
         assert _usage(paths, "--five-hour", "100", "--weekly", "100") == 1
         assert capsys.readouterr().err == (
-            "error: a drive does not set a usage line: how much of the Claude "
-            "plan drives spend is for the Operator to decide, in a session "
-            "they opened. Nothing was changed.\n")
+            "error: a drive or a worker does not set a usage line: how much "
+            "of the Claude plan drives and workers spend is for the Operator "
+            "to decide, in a session they opened. Nothing was changed.\n")
         assert not ug.team_file(paths).exists()
         assert _usage(paths) == 0  # it may look
 
     def test_nor_the_computers(self, capsys, monkeypatch) -> None:
         monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
         assert dt.main(["usage", "100"]) == 1
-        assert "error: a drive does not set a usage line" in (
+        assert "error: a drive or a worker does not set a usage line" in (
             capsys.readouterr().err)
         assert not ug.line_file().exists()
 
@@ -1100,9 +1100,10 @@ class TestJournalUsage:
         journal = ["--journal-dir", str(paths.root), "parallel"]
         assert cli.main([*journal, "4"]) == 1
         assert capsys.readouterr().err == (
-            "error: a drive does not set the parallel setting: how much of "
-            "the Claude plan drives spend is for the Operator to decide, in a "
-            "session they opened. Nothing was changed.\n")
+            "error: a drive or a worker does not set the parallel setting: "
+            "how much of the Claude plan drives and workers spend is for the "
+            "Operator to decide, in a session they opened. Nothing was "
+            "changed.\n")
         assert not board.board_file(paths).exists()
         assert cli.main(journal) == 0  # it may look
 
@@ -1110,7 +1111,7 @@ class TestJournalUsage:
                                                      monkeypatch) -> None:
         monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
         assert dt.main(["limit", "9"]) == 1
-        assert "error: a drive does not set the drive limit: how much " in (
+        assert "error: a drive or a worker does not set the drive limit: " in (
             capsys.readouterr().err)
         assert not drive_slots.limit_file().exists()
         assert dt.main(["limit"]) == 0

@@ -725,7 +725,8 @@ def test_the_drive_guard_empties_only_what_empty_turns_off() -> None:
     it), MALLOC_TOP_PAD_="" sets 0 in every process of the drive, and
     LD_TRACE_LOADED_OBJECTS="" ends the guard's process before it runs."""
     env = json.loads(gc.drive_settings())["env"]
-    assert set(env) == gc.EMPTIED_ENV | gc.ROUTE_ENV
+    assert set(env) == gc.EMPTIED_ENV | gc.ROUTE_ENV | gc.BLANKED_MARKERS
+    assert gc.BLANKED_MARKERS == {"TIGERHARNESS_WORKER_UNIT"}
     assert gc.EMPTIED_ENV <= gc.START_ENV
     assert not gc.ROUTE_ENV & gc.START_ENV
     assert set(env.values()) == {""}
@@ -1013,7 +1014,7 @@ def test_an_agent_whose_definition_runs_remote_is_refused(
         f"refused: an agent definition under {str(named)!r} names an "
         f"isolation other than a worktree, so it may start its agent outside "
         f"this computer. No agent starts until it is fixed or removed: look "
-        f"for 'isolation' and backslashes in the front matter of the .md "
+        f"for 'isolation', backslashes and '*' in the front matter of the .md "
         f"files there (drive-box A1)\n")
     helper.write_text("---\nname: helper\ndescription: x\nisolation: worktree\n"
                       "---\nReply OK.\n")

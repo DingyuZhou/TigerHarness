@@ -19,7 +19,7 @@ found:
 3. :data:`DEFAULT_LINE` percent.
 
 The usage reading stays one for the computer: every team draws on the same
-plan. Neither command sets a line when run as typed in a drive
+plan. Neither command sets a line when run as typed in a drive or a worker
 (:func:`refuse_in_drive`): a seat belt, not a wall.
 
 Every file here is one a drive can write or plant (the journal, and today
@@ -233,18 +233,18 @@ def _write(path: Path, data: dict[str, Any]) -> None:
 
 def refuse_in_drive(what: str = "a usage line") -> str:
     """Why this process may not set *what* (a usage line, ``journal
-    parallel``, ``drive-timer limit``), or "" when it may. A drive may not:
-    how much of the plan drives spend is the Operator's call. A seat belt,
-    not a wall: it refuses the command as typed in a drive, by the drive
-    unit's variable, and stops no drive that means to get around it
-    (``TIGERHARNESS_DRIVE_UNIT=`` before the command, or a file written by
-    hand)."""
-    from .drive_timer import INSIDE_ENV
+    parallel``, ``drive-timer limit``), or "" when it may. A drive or a
+    worker may not (:func:`tigerharness.markers.by_itself`): how much of
+    the plan they spend is the Operator's call. A seat belt, not a wall: it
+    refuses the command as typed there, by the unit's variable, and stops
+    none that means to get around it (``TIGERHARNESS_DRIVE_UNIT=`` before
+    the command, or a file written by hand)."""
+    from . import markers
 
-    if os.environ.get(INSIDE_ENV):
-        return (f"a drive does not set {what}: how much of the Claude "
-                f"plan drives spend is for the Operator to decide, in a "
-                f"session they opened. Nothing was changed.")
+    if markers.by_itself():
+        return (f"a drive or a worker does not set {what}: how much of the "
+                f"Claude plan drives and workers spend is for the Operator "
+                f"to decide, in a session they opened. Nothing was changed.")
     return ""
 
 

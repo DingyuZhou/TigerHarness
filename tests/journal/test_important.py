@@ -247,15 +247,16 @@ class TestVerb:
         assert progress.count("No longer important") == 1
         assert not list(paths.task_dir(A).glob(".*.tmp"))
 
+    @pytest.mark.parametrize("marker", [DRIVE, "TIGERHARNESS_WORKER_UNIT"])
     @pytest.mark.parametrize("clear", [[], ["--clear"]])
     def test_a_drive_may_not_mark_or_clear(self, jdir, capsys, monkeypatch,
-                                           clear):
+                                           clear, marker):
         paths = JournalPaths(root=jdir)
         _task(paths, A, mark=bool(clear))
         before = sorted(p.name for p in paths.task_dir(A).iterdir())
-        monkeypatch.setenv(DRIVE, "claude-drive-t@x.service")
+        monkeypatch.setenv(marker, "claude-drive-t@x.service")
         assert _j(jdir, "important", A, *clear) == 1
-        assert "a drive does not mark tasks important" in (
+        assert "a drive or a worker does not mark tasks important" in (
             capsys.readouterr().err)
         assert sorted(p.name for p in paths.task_dir(A).iterdir()) == before
         assert "important" not in paths.progress_md(A).read_text()
@@ -384,13 +385,30 @@ class TestNew:
         assert not imp.marked(JournalPaths(root=jdir).task_dir(
             self._made(out)))
 
+    @pytest.mark.parametrize("marker", [DRIVE, "TIGERHARNESS_WORKER_UNIT"])
     def test_a_drive_may_not_ask_for_it(self, jdir, tmp_path, capsys,
-                                        monkeypatch):
-        monkeypatch.setenv(DRIVE, "claude-drive-t@x.service")
+                                        monkeypatch, marker):
+        monkeypatch.setenv(marker, "claude-drive-t@x.service")
         assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona", "P",
                   "--important") == 1
-        assert "a drive does not mark" in capsys.readouterr().err
+        assert "a drive or a worker does not mark" in capsys.readouterr().err
         assert JournalPaths(root=jdir).list_active_ids() == []
+
+    def test_a_worker_copies_no_mark_yet(self, jdir, tmp_path, capsys,
+                                         monkeypatch):
+        """T3: a worker's unit names no task, so ``--important-if`` copies
+        nothing there (the plan's T4b says which task a worker holds); the
+        task is still made, and a note says so."""
+        paths = JournalPaths(root=jdir)
+        _task(paths, A, tray="done", state=State.DONE, mark=True)
+        monkeypatch.setenv("TIGERHARNESS_WORKER_UNIT",
+                           "claude-worker-t.service")
+        assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona", "P",
+                  "--important-if", A) == 0
+        assert "a worker copies no mark yet" in capsys.readouterr().err
+        made = paths.list_active_ids()
+        assert len(made) == 1
+        assert not imp.is_important(paths, made[0])
 
     def test_important_if_copies_a_mark(self, jdir, tmp_path, capsys,
                                         caplog):

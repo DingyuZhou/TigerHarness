@@ -235,6 +235,14 @@ SCRUBBED_ENV_VARS = (
 #: because no code path reads them from ``os.environ``. Scrubbing them would
 #: be inert padding that implies a protection that is not there.
 EXEMPT_ENV_VARS = {
+    # Claude Code's switch that sends every helper to the background: the
+    # worker unit unsets it and the worker settings set it to "" (worker.
+    # FORKED_HELPERS_ENV). Named, never read from os.environ.
+    "CLAUDE_CODE_FORK_SUBAGENT":
+        "named for the worker unit to unset and its settings to blank, never read",
+    # Claude Code's agent-teams switch: the same (worker.AGENT_TEAMS_ENV).
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS":
+        "named for the worker unit to unset and its settings to blank, never read",
     # Never read. 0.6.x ``init`` wrote it into a team's
     # ``.claude/settings.json`` env; 0.7 writes it nowhere, and it survives
     # only as the settings ``env`` key ``init --refresh`` names as a

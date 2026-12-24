@@ -68,6 +68,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import markers
 from ._logging import ALSO_PRINTED
 
 log = logging.getLogger("tigerharness.remote_control")
@@ -685,12 +686,17 @@ def remove(
     """Stop, disable and delete every unit this team owns (by content).
 
     A unit that fails to stop keeps its file: deleting it would leave a
-    server running that no later ``remove`` could find.
+    server running that no later ``remove`` could find. Refused in a
+    session that runs by itself (:mod:`tigerharness.markers`): the
+    server is where the Operator's own chats run.
     """
     team_dir = team_dir.resolve()
     runner = runner or _systemctl
     unit_dir = unit_dir or default_unit_dir()
     result = Result(ok=True)
+    refused = markers.refused("removing the Remote Control server")
+    if refused:
+        return result.fail(refused)
     units = owned_units(team_dir, unit_dir)
     if not units:
         result.messages.append(f"no Remote Control unit serves {team_dir}")

@@ -69,7 +69,7 @@ from tigerharness.journal import important as _important
 from tigerharness.journal import (
     board, deps, operator_words, owner as _owner, worklog,
 )
-from tigerharness import drive_timer, usage_guard
+from tigerharness import drive_timer, markers, usage_guard
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
@@ -288,7 +288,9 @@ def _new_mark(args: argparse.Namespace,
     note says so (the task is still made: an approval queued unmarked
     beats none). Nor, in a drive, does a mark that is itself a copy: one
     important task's approval is important, not every task its drives
-    queue after it."""
+    queue after it. A worker (:mod:`tigerharness.markers`) is refused
+    ``--important`` too, and copies no mark yet: its unit names no task,
+    and which one its session holds is for the plan's T4b to say."""
     sources = list(dict.fromkeys(args.important_if or []))
     odd = [t for t in sources if not is_safe_task_id(t)]
     if odd:
@@ -298,12 +300,21 @@ def _new_mark(args: argparse.Namespace,
         return None, 2
     unit = os.environ.get(DRIVE_UNIT_ENV, "")
     if args.important:
-        if unit:
+        if markers.by_itself():
             print(f"error: --important: {_important.IN_DRIVE}",
                   file=sys.stderr)
             return None, 1
         return _important.record("journal new --important",
                                  _utcnow_iso()), 0
+    if not unit and markers.by_itself() and sources:
+        # A worker: its unit names no task, and which one this session
+        # holds is for `worker take` to say (the plan's T4b). Until then
+        # it copies no mark.
+        log.info("new: in a worker, --important-if %s copies nothing",
+                 sources)
+        print(f"note: --important-if: a worker copies no mark yet, so "
+              f"{', '.join(sources)} gave none.", file=sys.stderr)
+        return None, 0
     if unit:
         # The team folder as the drive timer named the unit (resolved):
         # the journal's, the one --journal-dir names before a link in it
@@ -358,7 +369,7 @@ def _unclear_operator_words(prd_text: str, wanted: bool) -> str:
     """Why ``--operator-words``, run outside a drive, would keep nothing
     from this brief, else "". A drive's flag is no refusal: it keeps
     nothing by rule (:func:`_record_brief` says so)."""
-    if not wanted or os.environ.get(DRIVE_UNIT_ENV):
+    if not wanted or markers.by_itself():
         return ""
     try:
         said = operator_words.brief_quote(prd_text)
@@ -380,8 +391,9 @@ def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
     default: a program that queues tasks unattended (an approval hand-off,
     say) may have put a teammate's text under that heading."""
     where = operator_words.shown(paths, task_id)
-    if wanted and os.environ.get(DRIVE_UNIT_ENV):
-        print(f"  operator:     none: queued by a drive, so the brief's quote "
+    if wanted and markers.by_itself():
+        print(f"  operator:     none: queued by a drive or a worker, so the "
+              f"brief's quote "
               f"is not recorded as the Operator's words (only `journal new "
               f"--operator-words` from the Operator's own session writes "
               f"{where})")
@@ -1172,10 +1184,12 @@ def cmd_answer(args: argparse.Namespace) -> int:
     :func:`_answer_locked`. A drive does not run it: what it records is
     the Operator's words (a seatbelt against an honest mistake: a drive
     can unset the variable, and only a folder it cannot write stops it)."""
-    if os.environ.get(DRIVE_UNIT_ENV):
-        log.warning("answer refused: run inside a drive (%s)",
-                    os.environ[DRIVE_UNIT_ENV], extra=ALSO_PRINTED)
-        print("error: a drive does not answer for the Operator: `journal "
+    alone = markers.by_itself()
+    if alone:
+        log.warning("answer refused: run inside a drive or a worker (%s)",
+                    alone, extra=ALSO_PRINTED)
+        print("error: a drive or a worker does not answer for the Operator: "
+              "`journal "
               "answer` records their words in journal/operator/, so the "
               "Operator runs it, or their own session at their word. Leave "
               "the task parked.", file=sys.stderr)
@@ -1582,17 +1596,19 @@ def cmd_claim(args: argparse.Namespace) -> int:
         return rc
     # Billing guard -- runs before any status read or mutation, so a
     # refused claim provably changes nothing. Inside the drive timer's unit
-    # (``TIGERHARNESS_DRIVE_UNIT`` is set) nobody chose how the session
-    # bills, and an unattended drive is only worth running on the
-    # subscription. ``journal due`` checks before the session starts, but
+    # (``TIGERHARNESS_DRIVE_UNIT`` is set), or a worker server's
+    # (``TIGERHARNESS_WORKER_UNIT``: :mod:`tigerharness.markers`), nobody
+    # chose how the session bills, and work that runs by itself is only
+    # worth running on the subscription. ``journal due`` checks before the session starts, but
     # from systemd's ExecCondition it sees only the unit's environment and
     # the settings files it knows to read. Claude Code exports the ``env``
     # block of every settings file it loads into the session, so the claim,
     # which runs inside it, sees what the drive really has. Outside the unit
     # a person started the session and chose how it bills, so nothing is
     # checked.
-    unit = os.environ.get(DRIVE_UNIT_ENV)
-    if unit:
+    alone = markers.by_itself()
+    if alone:
+        unit = os.environ[alone]
         billing = billing_check(Path.cwd())
         if billing:
             from tigerharness.journal import due
@@ -1605,8 +1621,9 @@ def cmd_claim(args: argparse.Namespace) -> int:
             # gates refuse, which fails the unit and DMs the Operator.
             due.record_refusal(paths, billing, unit)
             print(
-                f"error: claim refused: this drive runs inside the drive "
-                f"timer ({DRIVE_UNIT_ENV}={unit}). {billing.describe()} "
+                f"error: claim refused: this session runs by itself, "
+                f"inside the drive timer or a worker server ({alone}="
+                f"{unit}). {billing.describe()} "
                 f"Fix that, or drive by hand. Until then, or for a "
                 f"day, `journal due` refuses to start drives (journal/"
                 f"{due.REFUSAL_MARKER}). See docs/drive-timer.md.",
@@ -1943,10 +1960,10 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
 
 def _usage_pause(paths: JournalPaths) -> str:
     """Why this session should let go of its task until the Claude plan has
-    room again (:mod:`tigerharness.usage_guard`), or "". Only a drive is
-    asked to: a session a person opened is theirs."""
+    room again (:mod:`tigerharness.usage_guard`), or "". Only a drive or a
+    worker is asked to: a session a person opened is theirs."""
     return (usage_guard.asked_to_stop(paths)
-            if os.environ.get(DRIVE_UNIT_ENV) else "")
+            if markers.by_itself() else "")
 
 
 def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
@@ -2141,7 +2158,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     # claim as it lets go: either would undo the cap.
     one_more = (new_state is State.IN_PROGRESS and at_claim_cap(status)
                 and not status.stop_asked  # `journal resume` adds it then
-                and not os.environ.get(DRIVE_UNIT_ENV)
+                and not markers.by_itself()
                 and (status.state is State.BLOCKED
                      or status.state is State.IN_PROGRESS
                      and in_progress_class(status) in ("idle", "crashed")))
@@ -2151,7 +2168,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         new_state = State.PAUSED
     elif (new_state is State.IN_PROGRESS and status.owner is not None
             and status.owner == _owner.current_owner()
-            and os.environ.get(DRIVE_UNIT_ENV)
+            and markers.by_itself()
             and usage_guard.paused_lately(paths)):
         # Cut short, so the claim let go of here does not count against the
         # cap: a few pauses must not block a task that nothing is wrong
@@ -2690,8 +2707,9 @@ def cmd_abort(args: argparse.Namespace) -> int:
     """``journal abort`` under the task's lock: see
     :func:`_abort_locked`."""
     paths = _paths_from_args(args)
-    if os.environ.get(DRIVE_UNIT_ENV):
-        # Not the Operator's word, and a drive writes nothing in operator/.
+    if markers.by_itself():
+        # Not the Operator's word: a drive or a worker writes nothing in
+        # operator/.
         return _run_locked(paths, args.task_id,
                            lambda: _abort_locked(args, paths))
 
@@ -2882,8 +2900,9 @@ def _after_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 def cmd_important(args: argparse.Namespace) -> int:
     """``journal important TASK_ID [--clear]`` under the task's lock (see
     :func:`_important_locked`). Refused inside a drive: which task goes
-    first is the Operator's call (:mod:`tigerharness.journal.important`)."""
-    if os.environ.get(DRIVE_UNIT_ENV):
+    first is the Operator's call (:mod:`tigerharness.journal.important`).
+    So is it in a worker (:mod:`tigerharness.markers`)."""
+    if markers.by_itself():
         print(f"error: {_important.IN_DRIVE}", file=sys.stderr)
         return 1
     paths = _paths_from_args(args)

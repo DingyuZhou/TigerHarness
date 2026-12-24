@@ -219,7 +219,30 @@ enters `.worker` (never through a link) and becomes `claude
 remote-control` there: the very binary `prepare` looked at, so after a
 Claude Code update it exits and the next start looks again.
 `tigerharness worker show` prints the unit; `worker remove` and `dismiss`
-remove it.
+remove it, from a terminal or a chat you opened (never from a drive or a
+worker).
+
+A worker counts as work that runs by itself, as a drive does: every chat
+in the worker server has `TIGERHARNESS_WORKER_UNIT` set, so the usage line
+pauses it, the board watch stays out of it, and it sets no usage line,
+marks no task important, answers for nobody and removes no unit. In a
+worker `CLAUDE_PROJECT_DIR` is `.worker`, so the hard-limits guard, the
+stop check and the agent check get the team root as `--team-dir <team>` on
+their commands in the server's settings, never from a variable. There the
+guard refuses what it would otherwise ask you (nobody can tap yes for a
+worker), any edit into `.worker` (a persona's notebook through
+`.worker/.claude/agent-memory` is the team's own, and passes) and of a file
+with a second name, and a helper's command in the background; every Agent
+call must say `run_in_background: false` (the server starts without
+`CLAUDE_CODE_FORK_SUBAGENT` and `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, and
+its settings turn both off: the first would send every helper to the
+background whatever the call says, the second starts teammates that run on
+their own), and no agent file may give `background` any value but `false`:
+in its front matter the word `background` may stand only as the line
+`background: false` (not in a description either; the body may say it),
+since a check that reads no YAML cannot tell the key from the word. No
+session edits
+`~/.config/tigerharness/workers/`.
 
 ## Limits worth knowing
 
