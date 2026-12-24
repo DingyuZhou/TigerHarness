@@ -1654,14 +1654,13 @@ def claim_as(args: argparse.Namespace, paths: JournalPaths,
              me: _owner.Owner) -> int:
     """Claim ``args.task_id`` for *me* under the task's lock (the rest of
     :func:`cmd_claim`, after the billing guard and the owner's identity;
-    ``worker take`` comes in here too). In a worker (the worker marker
-    set: :mod:`tigerharness.markers`) one task per session is a wall, not
-    a rule: under the journal's worker claim lock, taken first, a claim of
-    a task while this session holds another is refused (the team's
-    ``knowledge/workers-plan.md``, 3.5). The marker only tightens: a
-    session that sets it for one command refuses itself more, nothing
-    else."""
-    if not os.environ.get(markers.WORKER_ENV):
+    ``worker take`` comes in here too). In a worker (:func:`_in_a_worker`)
+    one task per session is a wall, not a rule: under the journal's worker
+    claim lock, taken first, a claim of a task while this session holds
+    another is refused (the team's ``knowledge/workers-plan.md``, 3.5).
+    The marker only tightens: a session that sets it for one command
+    refuses itself more, nothing else."""
+    if not _in_a_worker(me):
         return _run_locked(paths, args.task_id,
                            lambda: _claim_locked(args, paths, me))
     try:
@@ -1672,6 +1671,33 @@ def claim_as(args: argparse.Namespace, paths: JournalPaths,
     except JournalPathError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+
+#: Where :func:`_in_a_worker` reads control groups (a test repoints it).
+PROC = Path("/proc")
+
+
+def _in_a_worker(me: _owner.Owner) -> bool:
+    """Whether a claim for *me* comes from a worker: the worker marker
+    set, or this process or *me*'s (the session's) in a worker unit's
+    control group (:data:`tigerharness.worker.UNIT_PREFIX`, a
+    ``.service``): the marker is a
+    variable a command can unset (``env -u``: Sakuragi, T4b attack 1), a
+    control group is not. Only ever tightens."""
+    if os.environ.get(markers.WORKER_ENV):
+        return True
+    from tigerharness.worker import UNIT_PREFIX
+
+    for pid in ("self", str(me.pid)):
+        try:
+            with open(PROC / pid / "cgroup", "rb") as handle:
+                text = handle.read(65536).decode("utf-8", "replace")
+        except OSError:
+            continue
+        if any(part.startswith(UNIT_PREFIX) and part.endswith(".service")
+               for line in text.splitlines() for part in line.split("/")):
+            return True
+    return False
 
 
 def _other_held(paths: JournalPaths, task_id: str,

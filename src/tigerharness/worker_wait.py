@@ -72,6 +72,8 @@ written is logged, and the wait goes on. The wait reads no lease.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import logging
 import os
@@ -79,7 +81,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, TextIO
+from typing import Callable, Iterable, Iterator, Mapping, TextIO
 
 from . import usage_guard, wait_loop, worker
 from . import worker_session as ws
@@ -181,6 +183,35 @@ def belt_problems(names: Iterable[str], *,
 # ---------------------------------------------------------------- the look
 
 
+@contextlib.contextmanager
+def quiet() -> Iterator[None]:
+    """Nothing the journal's code prints or logs meanwhile reaches the
+    session: its words may hold a task's text (W4), such as the sweep's
+    MISPLACED warning, which names a ``status.json``'s ``journal_root``
+    (Sakuragi, T4b attack 1). The root log's stream handlers write to a
+    sink meanwhile, and so do stdout and stderr (Python's last-resort
+    handler writes to the latter)."""
+    handlers = [h for h in logging.getLogger().handlers
+                if isinstance(h, logging.StreamHandler)]
+    streams = [h.stream for h in handlers]
+    for handler in handlers:
+        handler.setStream(io.StringIO())
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            yield
+    finally:
+        for handler, stream in zip(handlers, streams):
+            handler.setStream(stream)
+
+
+def read_journal(paths: JournalPaths):
+    """The journal's sweep, read only and :func:`quiet`; raises what the
+    sweep raises."""
+    with quiet():
+        return sweep(paths, read_only=True)
+
+
 def due_task(paths: JournalPaths, now: float, *,
              paused: Callable[[JournalPaths, float], str] | None = None,
              skip: frozenset[str] = frozenset()) -> str | None:
@@ -189,7 +220,7 @@ def due_task(paths: JournalPaths, now: float, *,
     :func:`tigerharness.usage_guard.why_paused` unless given. Never
     raises."""
     try:
-        result = sweep(paths, read_only=True)
+        result = read_journal(paths)
     except Exception as exc:  # a journal that cannot be read: nothing due
         log.warning("worker wait: the journal cannot be read: %s",
                     type(exc).__name__)
@@ -217,7 +248,8 @@ def due_task(paths: JournalPaths, now: float, *,
                  "day; nothing is handed out")
         return None
     try:
-        why = (paused or usage_guard.why_paused)(paths, now)
+        with quiet():
+            why = (paused or usage_guard.why_paused)(paths, now)
     except Exception as exc:  # a line that cannot be used (LineError), or
         # anything else: the lines cannot be judged, so nothing is due
         log.warning("worker wait: the usage lines cannot be judged (%s); "
@@ -245,11 +277,26 @@ def held_by(paths: JournalPaths, session: ws.Session) -> str | None:
     claim's owner: pid, start time and boot), or None; None too when the
     journal cannot be read (the claim, not the wait, is the wall)."""
     try:
-        result = sweep(paths, read_only=True)
+        return holding(paths, session, strict=False)
+    except ws.Unknown:
+        return None
+
+
+def holding(paths: JournalPaths, session: ws.Session, *,
+            strict: bool = True) -> str | None:
+    """:func:`held_by`, but raising :class:`ws.Unknown` when the journal
+    cannot be read, and (*strict*) when any task entry cannot be: the one
+    it holds may be among them."""
+    try:
+        result = read_journal(paths)
     except Exception as exc:
         log.warning("worker wait: the journal cannot be read: %s",
                     type(exc).__name__)
-        return None
+        raise ws.Unknown("the journal cannot be read") from None
+    if strict and result.malformed:
+        log.warning("worker: %d task entries cannot be read",
+                    len(result.malformed))
+        raise ws.Unknown("a task entry cannot be read")
     for status in (*result.in_progress_busy, *result.in_progress_crashed,
                    *result.in_progress_idle):
         held = status.owner

@@ -31,33 +31,38 @@ counts the send-back.
 **done <id>**, once the task's helper has returned: released (this session
 holds the task no more): wait again. Still held, with no stop asked of the
 task and the plan's usage pause not on, and not sent back since it was
-taken: once, a fresh ``worker-task`` helper with a fixed send-back prompt
+taken, nor taken more than four hours ago (the stop check's request):
+once, a fresh ``worker-task`` helper with a fixed send-back prompt
 (:data:`SEND_BACK_PROMPT`). Otherwise (sent back already, a stop, the
-pause, or a take record that cannot be read) ``done`` releases it itself,
+pause, the four hours, or a take record that cannot be read) ``done``
+releases it itself,
 with a fixed next action (:data:`LEFT_CLAIMED`), as work left: a stop
 makes it paused, and the next drive or worker resumes it otherwise. A
 counter, not a model, bounds the send-backs, and none is spent under a
 stop or past the usage line: the plan's idea 3, drives that do not stop
-halfway, inside the worker.
+halfway, inside the worker. When the journal, or any task entry in it,
+cannot be read, ``done`` cannot tell whether the task is still held and
+says to wait again: the wait hands out nothing meanwhile, and names the
+task again once it can be read.
+
+Every read of the journal is quiet (:func:`tigerharness.worker_wait.quiet`):
+the sweep's warnings may quote a task's files.
 """
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import logging
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Iterator, TextIO
+from typing import Callable, TextIO
 
-from . import usage_guard, worker
+from . import stop_check, usage_guard, worker
 from . import worker_session as ws
 from . import worker_wait as ww
 from .journal import owner as _owner
 from .journal.paths import JournalPaths
-from .journal.sweep import sweep
 
 log = logging.getLogger("tigerharness.worker_take")
 
@@ -87,8 +92,9 @@ BILLING = ("Not taken: the claim was refused for billing (the Operator is "
 TAKEN = ("Task `{id}` is this session's now: hand it to one fresh "
          "worker-task helper (the worker skill, step 4).")
 DONE_NOT_AN_ID = "Not done: that is not a task id. Start the wait again."
-DONE_CANNOT_TELL = ("Not done: whether this session holds the task cannot be "
-                    "told now. Run `tigerharness worker done {id}` again.")
+DONE_CANNOT_TELL = ("Not done: whether this session still holds task `{id}` "
+                    "cannot be told now. Start the wait again: it names the "
+                    "task again once it can be told.")
 RELEASED = "Released: start the wait again."
 SEND_BACK = ("Task `{id}` is still claimed by this session: hand it once more "
              "to one fresh worker-task helper, with exactly this prompt: "
@@ -106,33 +112,14 @@ FOR_GOOD_LINES = {ws.SEAT_BELT: ww.FOR_GOOD_WORDS, ws.UNREAD: ww.FOR_GOOD_WORDS,
                   ws.WINDOW: ww.FOR_GOOD_WINDOW}
 
 
-@contextlib.contextmanager
-def _quiet() -> Iterator[None]:
-    """Nothing the journal's commands print or log reaches the session:
-    their words may hold a task's text (W4). The log's handlers write
-    to a sink meanwhile."""
-    handlers = [h for h in logging.getLogger().handlers
-                if isinstance(h, logging.StreamHandler)]
-    streams = [h.stream for h in handlers]
-    for handler in handlers:
-        handler.setStream(io.StringIO())
-    try:
-        with contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            yield
-    finally:
-        for handler, stream in zip(handlers, streams):
-            handler.setStream(stream)
-
-
 def _journal(team_dir: Path, argv: list[str]) -> int:
     """Run ``journal <argv>`` on the team's journal, in this process and
-    quiet (:func:`_quiet`); its exit code."""
+    quiet (:func:`tigerharness.worker_wait.quiet`); its exit code."""
     from .journal import cli as journal_cli
 
     args = journal_cli.build_parser().parse_args(
         [*argv, "--journal-dir", str(team_dir / "journal")])
-    with _quiet():
+    with ww.quiet():
         try:
             return int(args.func(args) or 0)
         except Exception as exc:  # a journal command that breaks: refused
@@ -151,7 +138,7 @@ def _still_due(paths: JournalPaths, task_id: str) -> bool:
     """Whether the wait would name *task_id* again: it is resumable or
     startable by the journal's rules."""
     try:
-        result = sweep(paths, read_only=True)
+        result = ww.read_journal(paths)
     except Exception:
         return False
     return any(s.id == task_id for s in (*result.resumable(),
@@ -180,10 +167,10 @@ def _record_take(team_dir: Path, session: ws.Session, task_id: str,
     return True
 
 
-def _sent_back_yet(team_dir: Path, session: ws.Session, task_id: str) -> bool:
-    """Whether *task_id* may not be sent back again: it was, or the take
-    record does not say it was taken by this session (missing, no good
-    record, or cannot be read): then ``done`` releases it."""
+def _take_record(team_dir: Path, session: ws.Session,
+                 task_id: str) -> dict | None:
+    """*session*'s take record when it is of *task_id*, else None (none,
+    another task's, or one that cannot be read)."""
     try:
         with worker._state(team_dir, ws.passwd_home(), make=False) as state:
             folder = worker._open_dir(state, TAKES)
@@ -192,27 +179,45 @@ def _sent_back_yet(team_dir: Path, session: ws.Session, task_id: str) -> bool:
             finally:
                 os.close(folder)
         record = json.loads((data or b"").decode("utf-8"))
-        return not (record.get("task") == task_id
-                    and record.get("sent_back") is False)
     except (OSError, worker._Refused, ws.Unknown, ValueError,
-            AttributeError, RecursionError):
-        return True
+            RecursionError):
+        return None
+    if not (isinstance(record, dict) and record.get("task") == task_id
+            and isinstance(record.get("at"), (int, float))
+            and not isinstance(record.get("at"), bool)):
+        return None
+    return record
 
 
-def _stop_or_pause(paths: JournalPaths, task_id: str) -> bool:
-    """Whether a stop was asked of the task, or the plan's usage pause is
-    on (or cannot be told: no send-back then)."""
+def _sent_back_yet(team_dir: Path, session: ws.Session, task_id: str) -> bool:
+    """Whether *task_id* may not be sent back again: it was, or the take
+    record does not say it was taken by this session (missing, no good
+    record, or cannot be read): then ``done`` releases it."""
+    record = _take_record(team_dir, session, task_id)
+    return record is None or record.get("sent_back") is not False
+
+
+def _stop_or_pause(paths: JournalPaths, task_id: str, session_id: str,
+                   now: float) -> bool:
+    """Whether a stop was asked of the task, the plan's usage pause is on,
+    or the session's lease shows the task taken more than
+    :data:`tigerharness.stop_check.TASK_HOURS` hours ago (the stop check's
+    request; any of these that cannot be told counts: no send-back
+    then)."""
     from .journal.cli import _load_task
 
-    with _quiet():
+    with ww.quiet():
         try:
             status = _load_task(paths, task_id)
         except Exception:
             status = None
     if status is None or status.stop_asked:
         return True
+    if stop_check.taken_long_ago(paths.root, session_id, task_id, now):
+        return True
     try:
-        return bool(usage_guard.why_paused(paths, time.time()))
+        with ww.quiet():
+            return bool(usage_guard.why_paused(paths, now))
     except Exception:
         return True
 
@@ -276,11 +281,16 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
               else NOT_FREE, file=out)
         return REFUSED
     now = epoch()
-    if held != task_id:  # a take again after a compaction keeps its count
+    record = _take_record(team_dir, session, task_id)
+    if held != task_id or record is None:
         _record_take(team_dir, session, task_id, False, now)
+        taken_at = now
+    else:  # a take again (after a compaction) keeps its count and its
+        # time (Sakuragi, T4b attack 1); a time to come counts as now
+        taken_at = record["at"] if 0 < record["at"] <= now else now
     ww.write_lease(team_dir, session,
                    env.get(_owner.SESSION_ID_ENV, "").strip(), now,
-                   task=task_id, taken_at=now)
+                   task=task_id, taken_at=taken_at)
     log.info("worker take: task %s is this session's", task_id)
     print(TAKEN.format(id=task_id), file=out)
     return OK
@@ -309,7 +319,11 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
         print(DONE_CANNOT_TELL.format(id=task_id), file=out)
         return REFUSED
     session_id = env.get(_owner.SESSION_ID_ENV, "").strip()
-    held = ww.held_by(paths, session)
+    try:
+        held = ww.holding(paths, session)
+    except ws.Unknown:
+        print(DONE_CANNOT_TELL.format(id=task_id), file=out)
+        return REFUSED
     if held is not None and held != task_id:
         print(ww.HOLDS.format(id=held) if ww.is_task_id(held) else ww.HOLDS_ODD,
               file=out)
@@ -319,7 +333,7 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
         log.info("worker done: task %s is released", task_id)
         print(RELEASED, file=out)
         return OK
-    if not (_stop_or_pause(paths, task_id)
+    if not (_stop_or_pause(paths, task_id, session_id, epoch())
             or _sent_back_yet(team_dir, session, task_id)):
         if _record_take(team_dir, session, task_id, True, epoch()):
             log.info("worker done: task %s is sent back once", task_id)
@@ -329,7 +343,12 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
     log.warning("worker done: task %s was left claimed; released", task_id)
     _journal(team_dir, ["release", task_id, "--driver", _persona(team_dir),
                         "--next-action", LEFT_CLAIMED])
-    if ww.held_by(paths, session) is not None:
+    try:
+        still = ww.holding(paths, session)
+    except ws.Unknown:
+        print(DONE_CANNOT_TELL.format(id=task_id), file=out)
+        return REFUSED
+    if still is not None:
         print(NOT_RELEASED.format(id=task_id), file=out)
         return REFUSED
     ww.write_lease(team_dir, session, session_id, epoch())

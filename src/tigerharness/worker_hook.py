@@ -25,8 +25,9 @@ nothing: its own prompt says what it may use.
 **Today's rules** (plan 3.2: a worker open for days works each task under
 today's rules). Claude Code keeps the ``CLAUDE.md`` a session loaded at its
 start and gives that copy to every helper (measured on 2.1.346). So when
-the rules may have moved on since this session loaded them, a
-``worker-task`` helper's text also says to read the team's
+the rules may have moved on since this session loaded them, every
+helper's text but the web reader's (the ``worker-task`` helper's, and
+those it starts: Sakuragi, T4b attack 1) also says to read the team's
 :data:`RULES` first, which replace that copy: when one of them was changed
 after ``.worker/CLAUDE.md`` was written (:func:`rules_moved`), or that file
 was written after this session started (the check writes it anew: T5), or
@@ -46,7 +47,8 @@ session only (an event with no ``agent_id``), a helper's answer is replaced
 by fixed words (``updatedToolOutput``, in the shape T1 measured), so no
 task's text reaches the session that takes the next task (W4). The task id
 in them is the first one in backquotes in the call's own prompt, printed
-only when it has a task id's shape.
+only when it has a task id's shape. An event that cannot be read is
+answered so too (fail closed: whose call it was cannot be told).
 
 Every word is fixed but the team root, which comes from the hook's command
 in the worker's settings file (written by ``worker prepare``) and is
@@ -148,11 +150,20 @@ def _mtime(path: Path) -> float | None:
         return None
 
 
+def _session_name(comm: str) -> bool:
+    """Whether a process named *comm* is a Claude Code session: ``claude``,
+    or a version number, which a session started by a Remote Control
+    server is named (``2.1.346``: Sakuragi, T4b attack 1)."""
+    parts = comm.split(".")
+    return comm == "claude" or (len(parts) > 1 and all(
+        part.isascii() and part.isdigit() for part in parts))
+
+
 def session_started(proc: Path = Path("/proc")) -> float | None:
     """When this hook's session started, in epoch seconds: the nearest
-    ancestor named ``claude`` (the hooks of a session, its helpers' too,
-    run below its own process), by its start time and the boot time in
-    *proc*; None when that cannot be read."""
+    ancestor named as a session is (:func:`_session_name`; the hooks of a
+    session, its helpers' too, run below its own process), by its start
+    time and the boot time in *proc*; None when that cannot be read."""
     try:
         btime = next(float(line.split()[1]) for line in
                      (proc / "stat").read_text().splitlines()
@@ -163,7 +174,7 @@ def session_started(proc: Path = Path("/proc")) -> float | None:
             text = (proc / str(pid) / "stat").read_text()
             comm = text[text.index("(") + 1:text.rindex(")")]
             fields = text[text.rindex(")") + 2:].split()
-            if comm == "claude":
+            if _session_name(comm):
                 return btime + int(fields[19]) / tick
             pid = int(fields[1])
             if pid <= 1:
@@ -174,7 +185,7 @@ def session_started(proc: Path = Path("/proc")) -> float | None:
 
 
 def rules_moved(team: str, started: float | None) -> bool:
-    """Whether a ``worker-task`` helper must read the team's rules (module
+    """Whether a helper must read the team's rules (module
     docstring): one of :data:`RULES` changed after :data:`RENDER` was
     written, or that was written after *started* (this session's start,
     give or take :data:`SLACK_S`), or any of them, or *started*, cannot be
@@ -253,8 +264,8 @@ def task_id_in(prompt: object) -> str | None:
 def report(event: dict) -> str | None:
     """The ``report`` hook's answer to *event*, as JSON, or None (module
     docstring)."""
-    if (event.get("tool_name") not in ("Agent", "Task")
-            or "agent_id" in event):
+    if event and (event.get("tool_name") not in ("Agent", "Task")
+                  or "agent_id" in event):
         return None
     given = event.get("tool_input")
     task = task_id_in(given.get("prompt") if isinstance(given, dict) else None)
@@ -343,9 +354,10 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         return 0
     try:
         event = json.load(stdin)
-        if not isinstance(event, dict):
+        if not isinstance(event, dict) or not event:
             event = {}
-    except Exception:  # a helper it cannot name gets the text
+    except Exception:  # a helper it cannot name gets the text; a report
+        # it cannot read replaces the answer (fail closed)
         event = {}
     if argv[0] == "report":
         try:
@@ -358,7 +370,7 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     kind = event.get("agent_type")
     if kind != "web-reader":
         when = started()
-        rules = kind == TASK_AGENT and rules_moved(team, when)
+        rules = rules_moved(team, when)
         skills = None if when is None else changed_since(team, when)
         own = _mtime(Path(team) / AGENTS / f"{kind}.md") if plain_name(
             kind) else None

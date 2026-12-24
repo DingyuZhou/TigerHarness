@@ -534,12 +534,15 @@ def planted(team_dir: Path, worker: int) -> list[str]:
 
 def loadable(path: str) -> bool:
     """Whether Claude Code may load the file at *path* in the worker
-    folder into a session (plan 3.2): anything under ``.claude/``, a
-    ``CLAUDE*.md`` or a ``.mcp.json`` in any folder. (A link is loadable
-    wherever it is: :func:`folder_problem` judges links on their own.)"""
-    name = path.rpartition("/")[2]
-    return (path == ".claude" or path.startswith(".claude/")
-            or name == ".mcp.json"
+    folder into a session (plan 3.2): anything under a ``.claude/``
+    folder, a ``CLAUDE*.md`` or a ``.mcp.json``, in any folder (Claude
+    Code loads a subfolder's ``.claude/skills`` once a file beside it is
+    read, and keeps it for every later helper: Sakuragi measured, T4b
+    attack 1). (A link is loadable wherever it is: :func:`folder_problem`
+    judges links on their own.)"""
+    parts = path.split("/")
+    name = parts[-1]
+    return (".claude" in parts or name == ".mcp.json"
             or (name.upper().startswith("CLAUDE")
                 and name.lower().endswith(".md")))
 

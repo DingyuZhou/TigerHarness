@@ -635,6 +635,18 @@ def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def sandbox_worker_cgroup(monkeypatch: pytest.MonkeyPatch,
+                          tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Autouse: ``journal claim`` tells a worker by its control group too
+    (``journal.cli._in_a_worker``); a suite run inside a worker unit must
+    not turn every claim test into a worker's. It reads an empty folder
+    in place of ``/proc``; a test that wants one repoints ``cli.PROC``."""
+    from tigerharness.journal import cli
+
+    monkeypatch.setattr(cli, "PROC", tmp_path_factory.mktemp("no-proc"))
+
+
+@pytest.fixture(autouse=True)
 def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: setup reads no real login's home folder; a test that
     wants some patches ``sandbox.open_homes`` itself."""

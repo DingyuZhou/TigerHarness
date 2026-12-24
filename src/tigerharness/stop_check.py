@@ -20,8 +20,11 @@ opened, then hears the same.
 
 In a worker (the worker marker set), the helper that works a task (agent
 type :data:`TASK_AGENT`) hears a driver's message, not a helper's: it
-holds the task as a drive's session does, and releases it itself. A
-marker only makes this check say more, never less.
+holds the task as a drive's session does, and releases it itself. The
+worker's waiting session (no ``agent_id``) works no task: it hears to
+hand the task back with ``tigerharness worker done``, which releases it
+without a send-back under any of these requests. A marker only makes
+this check say more, never less.
 
 A worker also hears the same request once the task it holds was taken
 more than :data:`TASK_HOURS` hours ago, by its session's lease
@@ -326,10 +329,13 @@ def by_itself(env) -> bool:
 
 
 def message(task: str, helper: bool, usage: bool = False,
-            hours: bool = False) -> str:
+            hours: bool = False, waiting: bool = False) -> str:
     """What the session reads. With *usage*, the Claude plan is nearly used
     up; with *hours*, a worker has worked the task for more than
-    :data:`TASK_HOURS` hours; with neither, the Operator asked."""
+    :data:`TASK_HOURS` hours; with neither, the Operator asked. *waiting*:
+    a worker's waiting session, which works no task itself (its helper
+    does) and hands it back with ``worker done`` (Sakuragi, T4b attack
+    1: it heard a driver's words)."""
     asked = (f"Journal task {task} should stop for now: the Claude plan is "
              f"nearly used up, and drives pause until it has room again. "
              if usage else
@@ -339,6 +345,11 @@ def message(task: str, helper: bool, usage: bool = False,
              if hours else
              f"The Operator asked to stop journal task {task} "
              f"(`tigerharness journal status {task}` shows `stop_asked`). ")
+    if waiting:
+        return asked + (
+            "Do no part of it in this session. Once its helper has returned, "
+            f"run `tigerharness worker done {task}` (the worker skill, step "
+            "5): it hands the task back.")
     if helper:
         return asked + (
             "You are helping the session that works on it: finish the step "
@@ -394,7 +405,8 @@ def answer(event: dict, team: Path, env=None) -> dict | None:
     if task is not None:
         helper = bool(event.get("agent_id")) and not (
             env.get(WORKER_ENV) and event.get("agent_type") == TASK_AGENT)
-        said = message(task, helper, usage, hours)
+        waiting = bool(env.get(WORKER_ENV)) and not event.get("agent_id")
+        said = message(task, helper, usage, hours, waiting)
     elif unread:
         said = UNREAD
     else:

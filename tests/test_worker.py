@@ -792,7 +792,8 @@ def test_the_slack_credentials_are_the_teams(
 
     seen = []
     monkeypatch.setattr(notify.SlackNotifier, "try_load",
-                        classmethod(lambda cls: seen.append(Path.cwd())))
+                        classmethod(lambda cls, base=None: seen.append(
+                            base or Path.cwd())))
     worker.prepare(team, Path("/bin/claude"), home=home, look=Look(
         [guard_check.Problem("tools-probe", "x", "f")]))
     assert seen == [team]
