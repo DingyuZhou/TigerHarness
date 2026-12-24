@@ -52,7 +52,15 @@ take a turn a minute (Sakuragi, attacks 1 and 2). When the records
 of refused sessions cannot be looked at, or systemd gives no answer in
 time (:class:`~tigerharness.worker_session.Unknown`), the wait hands out
 nothing and ends after its time with "Still nothing due". A session that
-holds a task is told so before any list is judged.
+holds a task is told so before any list is judged. Nor is anything handed
+out while the team's worker is held back
+(:func:`tigerharness.worker_session.held_back`: the binary changed under
+the server, which also tells the Operator once a day, or a loadable file in
+``.worker`` differs from ``prepare``'s copy or is extra): ``take`` would
+refuse every task, so the wait names none. A session refused because it
+was open during a window (plan 3.2) ends with its own words
+(:data:`FOR_GOOD_WINDOW`): reopening a chat helps there, unlike the seat
+belt's.
 
 **The lease**, ``journal/.workers/<session id>.json`` (pid, start time and
 boot id, all from ``/proc``, when it began waiting; no task yet), is for
@@ -95,6 +103,10 @@ FOR_GOOD = 3
 
 STILL = "Still nothing due: start the wait again."
 FOR_GOOD_WORDS = "Refused: do not start the wait again."
+#: The last line for a session open during a window (plan 3.2): reopening
+#: helps, unlike the seat belt's.
+FOR_GOOD_WINDOW = ("Refused for good: this session was open while a file it "
+                   "may load changed. Do not start the wait again.")
 NOT_A_WORKER = ("Not a worker: {why}, so this session waits for no task "
                 "here. Don't start the wait again.")
 NAME_TOOLS = ("Name the tools first: the first wait of a session lists, with "
@@ -252,9 +264,12 @@ def held_by(paths: JournalPaths, session: ws.Session) -> str | None:
 
 
 def write_lease(team_dir: Path, session: ws.Session, session_id: str,
-                since: float) -> bool:
+                since: float, *, task: str | None = None,
+                taken_at: float | None = None) -> bool:
     """Write the session's lease, ``journal/.workers/<session_id>.json``
-    (module docstring). True when it was written; never raises."""
+    (module docstring), with the *task* ``worker take`` gave it and when
+    (*taken_at*, for the stop check's four-hour request). True when it
+    was written; never raises."""
     if not is_session_id(session_id):
         log.warning("worker wait: no session id of a session id's shape; "
                     "no lease")
@@ -263,7 +278,9 @@ def write_lease(team_dir: Path, session: ws.Session, session_id: str,
             "boot_id": session.boot_id,
             "waiting_since": datetime.fromtimestamp(
                 since, timezone.utc).isoformat(timespec="seconds"),
-            "task": None, "taken_at": None}
+            "task": task if is_task_id(task) else None,
+            "taken_at": None if taken_at is None else datetime.fromtimestamp(
+                taken_at, timezone.utc).isoformat(timespec="seconds")}
     try:
         with worker._opened(team_dir, "journal") as journal:
             folder = worker._open_dir(journal, LEASES, make=True)
@@ -289,6 +306,7 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
          alive: Callable[[], bool] | None = None,
          look: Callable[[], str | None] | None = None,
          holds: Callable[[], str | None] | None = None,
+         held_back: Callable[[], str] | None = None,
          reviewed: Mapping[str, str] | None = None,
          deny: tuple[str, ...] | None = None,
          clock: Callable[[], float] = time.monotonic,
@@ -296,13 +314,15 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
          epoch: Callable[[], float] = time.time) -> int:
     """Wait for a task for *session* of the team at *team_dir*, with the
     seat belt on *tools* (``--tools``; None when not given); see the module
-    docstring. *alive*, *look* and *holds* are for tests (default: the
-    session's process, :func:`due_task` and :func:`held_by` on the team's
-    journal), as are *reviewed* and *deny* (the belt's lists)."""
+    docstring. *alive*, *look*, *holds* and *held_back* are for tests
+    (default: the session's process, :func:`due_task` and :func:`held_by`
+    on the team's journal, and
+    :func:`tigerharness.worker_session.held_back`), as are *reviewed* and *deny* (the belt's lists)."""
     paths = JournalPaths(team_dir / "journal")
     alive = alive or (lambda: ws.alive(session))
     look = look or (lambda: due_task(paths, epoch(), skip=skip))
     holds = holds or (lambda: held_by(paths, session))
+    held_back = held_back or (lambda: ws.held_back(team_dir, home=home))
     start = clock()
     why, verdict, unknown = "", None, False
     try:
@@ -362,6 +382,15 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
     def found() -> float | wait_loop.Ended:
         if idle:
             return wait_loop.NAP_S
+        back = held_back()
+        if back:
+            # A refusal that holds for every task: `take` would refuse each
+            # (T4a's attack 1), so nothing is named.
+            log.info("worker wait: held back (%s); nothing is handed out",
+                     back)
+            if back == worker.BINARY_MOVED:
+                worker.tell_binary(team_dir, ws.passwd_home(), None, epoch)
+            return wait_loop.NAP_S
         task = look()
         if task is not None and is_task_id(task):
             log.info("worker wait: task %s is due", task)
@@ -370,7 +399,8 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
         return wait_loop.NAP_S
 
     def at_end() -> int:
-        print(FOR_GOOD_WORDS if why else STILL, file=out)
+        print((FOR_GOOD_WINDOW if why == ws.WINDOW else FOR_GOOD_WORDS)
+              if why else STILL, file=out)
         return FOR_GOOD if why else WAKE
 
     code = wait_loop.run(found, alive=alive, end=start + minutes * 60,

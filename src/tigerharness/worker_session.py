@@ -286,14 +286,148 @@ def refused(team_dir: Path, session: Session, *, home: Path | None = None
             ) -> str:
     """Why *session* is refused for good, in fixed words, or "" when it
     is not: the one answer the wait, ``take`` and the check share (module
-    docstring). Nothing a lease says changes it, nor ``$HOME``. Raises
-    :class:`Unknown` when that cannot be told now."""
+    docstring): the seat belt refused it (:data:`SEAT_BELT`), it was open
+    during a window (:data:`WINDOW`), or a record of either is no good
+    record (:data:`UNREAD`). Nothing a lease says changes it, nor
+    ``$HOME``. Raises :class:`Unknown` when that cannot be told now."""
     verdict = belt(team_dir, session, home=home)
     if verdict == REFUSED:
         return SEAT_BELT
     if verdict == "":
         return UNREAD
+    windows = _windows(team_dir, home or passwd_home())
+    if windows is None:
+        return UNREAD
+    boot, kept = windows
+    if boot == session.boot_id and any(
+            end is None or session.starttime <= end for _, end in kept):
+        return WINDOW
     return ""
+
+
+# ---------------------------------------------------------------- windows
+
+
+#: The record of the windows in which a loadable file in the worker
+#: folder was changed or added (plan 3.2), kept by the check (T5) through
+#: :func:`note_window`: ``{"boot_id": <this boot>, "windows": [{"from":
+#: <ticks>, "to": <ticks or null while it lasts>}, ...]}``, in clock ticks
+#: since boot, as a process's start time is (``/proc/<pid>/stat``): no
+#: wall clock that can be set moves it. A session is open during a window
+#: when it started at or before the window's end (it is alive now, so it
+#: was alive through the rest), or the window has not ended. Windows of
+#: another boot hold no live session.
+WINDOWS = "windows.json"
+#: The most windows kept: the oldest go first, and a later window ends
+#: later, so dropping one refuses nobody less.
+WINDOWS_MAX = 32
+WINDOW = ("it was open while a file in the worker folder that Claude Code "
+          "loads was changed or added (it may have loaded it)")
+
+
+def _windows(team_dir: Path, home: Path
+             ) -> tuple[str, list[tuple[int, int | None]]] | None:
+    """The window record as ``(boot id, [(from, to or None), ...])``:
+    ``("", [])`` when there is none, None when there is one that is no
+    good record (a link, a FIFO, a second name, too big, not a record).
+    Raises :class:`Unknown` when it cannot be looked at now."""
+    try:
+        with worker._state(team_dir, home, make=False) as state:
+            try:
+                data = _read_record(state, WINDOWS)
+            except worker._Refused as exc:
+                log.warning("worker session: the window record %s", exc)
+                return None
+    except FileNotFoundError:
+        return "", []
+    except (OSError, worker._Refused) as exc:
+        raise Unknown(worker._said(exc)) from None
+    if data is None:
+        return "", []
+    try:
+        body = json.loads(data.decode("utf-8"))
+        boot, listed = body["boot_id"], body["windows"]
+        kept = [(_ticks(w["from"]), None if w["to"] is None else _ticks(w["to"]))
+                for w in listed]
+        if not (isinstance(boot, str) and isinstance(listed, list)):
+            raise TypeError
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        log.warning("worker session: the window record is not one")
+        return None
+    return boot, kept
+
+
+def _ticks(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise TypeError
+    return value
+
+
+def uptime_ticks(proc_root: Path | None = None) -> int | None:
+    """Clock ticks since boot now (``/proc/uptime``), or None."""
+    try:
+        text = (_owner._root(proc_root) / "uptime").read_text(
+            encoding="ascii", errors="replace")
+        return int(float(text.split()[0]) * os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def note_window(team_dir: Path, *, dirty: bool, since: int | None = None,
+                home: Path | None = None, now: int | None = None,
+                proc_root: Path | None = None) -> bool:
+    """The check's look at the worker folder (T5): *dirty* when a loadable
+    name differs or is extra. Opens a window, from *since* (the last clean
+    look, in ticks; default now) when none is open and it is dirty; ends
+    the open one now when it is clean. Written whole, under the folder's
+    lock (:func:`_lock`; not written without it). A record that is no
+    good record is left as it is: every session stays refused until a
+    person takes it away. True when the record is as the look says."""
+    home = home or passwd_home()
+    now = uptime_ticks(proc_root) if now is None else now
+    boot = _owner.boot_id(_owner._root(proc_root)) or ""
+    if now is None or not _is_uuid(boot):
+        log.error("worker session: no clock or boot id; no window noted")
+        return False
+    try:
+        with worker._state(team_dir, home, make=True) as state:
+            # Closing the folder at the end lets the lock go.
+            if not _lock(state):
+                raise OSError(errno.EWOULDBLOCK, "locked")
+            windows = _windows(team_dir, home)
+            if windows is None:
+                return False
+            old, kept = windows
+            kept = kept if old == boot else []
+            is_open = bool(kept) and kept[-1][1] is None
+            if dirty and not is_open:
+                kept.append((now if since is None else min(since, now), None))
+            elif not dirty and is_open:
+                kept[-1] = (kept[-1][0], now)
+            else:
+                return True
+            body = {"boot_id": boot, "windows": [
+                {"from": a, "to": b} for a, b in kept[-WINDOWS_MAX:]]}
+            worker._write_at(state, WINDOWS, json.dumps(body).encode("utf-8"))
+        return True
+    except (OSError, worker._Refused, Unknown) as exc:
+        log.error("worker session: the window could not be noted (%s)",
+                  worker._said(exc) if not isinstance(exc, Unknown) else exc)
+        return False
+
+
+def held_back(team_dir: Path, *, home: Path | None = None) -> str:
+    """Why no task may be handed out to any session of the team's worker
+    now, in fixed words, or "": the binary ``prepare`` looked at is no
+    longer the one its ``claude`` leads to
+    (:func:`tigerharness.worker.binary_problem`), or a loadable name in
+    the worker folder differs from ``prepare``'s copy or is extra
+    (:func:`tigerharness.worker.folder_problem`, by content, not only the
+    check's windows). ``take`` and the wait both ask it: a refusal that
+    holds for every task makes the wait hand out nothing too."""
+    home = home or passwd_home()
+    return (worker.binary_problem(team_dir, home)
+            or worker.folder_problem(team_dir, home))
 
 
 def record(team_dir: Path, session: Session, verdict: str, *,

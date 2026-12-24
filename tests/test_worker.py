@@ -194,7 +194,10 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
         "PreToolUse": [{"matcher": "mcp__.*", "hooks": [
             {"type": "command", "command": worker.MCP_REFUSAL}]}],
         "PostToolUse": [{"matcher": "*", "hooks": [
-            {"type": "command", "command": worker.stop_check_command(team)}]}],
+            {"type": "command", "command": worker.stop_check_command(team)}]},
+            {"matcher": "Agent|Task", "hooks": [
+                {"type": "command",
+                 "command": worker.hook_text_command("report", team)}]}],
         "PostToolUseFailure": [], "SessionEnd": [],
         "SessionStart": [{"hooks": [{"type": "command", "command":
                                      worker.hook_text_command("session-start", team)}]}],

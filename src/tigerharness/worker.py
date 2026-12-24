@@ -24,7 +24,10 @@ from the files ``prepare`` writes into ``.worker``.
 - ``serve`` is its ``ExecStart``: it enters the worker folder and becomes
   the server (:func:`serve`);
 - ``wait`` is run by a worker session, in the background, to wait for a
-  due task (:mod:`tigerharness.worker_wait`).
+  due task (:mod:`tigerharness.worker_wait`);
+- ``take`` and ``done``, run by that session, claim the task it was named
+  and hand it back once the task's helper returned
+  (:mod:`tigerharness.worker_take`).
 
 **The settings** (:func:`worker_settings`): exactly a drive's
 (:func:`tigerharness.guard_check.drive_settings`: the hard-limits guard,
@@ -44,7 +47,9 @@ plus the worker's own additions, all from this one function:
 - the stop check, by absolute path into the installed package, as a
   drive's settings give the guard;
 - the drive rule and the worker's own words as ``SessionStart`` and
-  ``SubagentStart`` hook text (:mod:`tigerharness.worker_hook`);
+  ``SubagentStart`` hook text (:mod:`tigerharness.worker_hook`), and its
+  report hook, which gives the waiting session fixed words in place of a
+  helper's answer (``PostToolUse`` on ``Agent|Task``);
 - auto-compact on, set explicitly, and the team's ``autoMemoryDirectory``
   (its ``.claude/settings.local.json`` does not load in ``.worker``);
 - ``env``: the worker marker and the team's journal.
@@ -162,6 +167,12 @@ WRITTEN = (".gitignore", "CLAUDE.md", ".claude/agents/web-reader.md",
 SETTINGS = "settings.json"
 PREPARED = "prepared-settings.json"
 BINARY = "claude.json"
+#: The folder beside them that keeps a copy of each file of
+#: :data:`WRITTEN` as ``prepare`` last wrote it, under its last name (the
+#: names are unique): ``worker take`` compares the worker folder with
+#: these, never with a fresh render, so an edit of the team lessons is no
+#: tampering (plan 3.2), and the plan's T5 writes them back from here.
+COPIES = "prepared-folder"
 #: The most of the binary record :func:`serve` reads.
 BINARY_MAX = 16 * 1024
 TOLD = "told.json"
@@ -371,6 +382,8 @@ def worker_settings(team_dir: Path) -> str:
         {"type": "command", "command": MCP_REFUSAL}]})
     hooks["PostToolUse"].append({"matcher": "*", "hooks": [
         {"type": "command", "command": stop_check_command(team_dir)}]})
+    hooks["PostToolUse"].append({"matcher": "Agent|Task", "hooks": [
+        {"type": "command", "command": hook_text_command("report", team_dir)}]})
     hooks.setdefault("SessionStart", []).append({"hooks": [
         {"type": "command",
          "command": hook_text_command("session-start", team_dir)}]})
@@ -519,6 +532,114 @@ def planted(team_dir: Path, worker: int) -> list[str]:
     return found
 
 
+def loadable(path: str) -> bool:
+    """Whether Claude Code may load the file at *path* in the worker
+    folder into a session (plan 3.2): anything under ``.claude/``, a
+    ``CLAUDE*.md`` or a ``.mcp.json`` in any folder. (A link is loadable
+    wherever it is: :func:`folder_problem` judges links on their own.)"""
+    name = path.rpartition("/")[2]
+    return (path == ".claude" or path.startswith(".claude/")
+            or name == ".mcp.json"
+            or (name.upper().startswith("CLAUDE")
+                and name.lower().endswith(".md")))
+
+
+#: The most bytes of one file of :data:`WRITTEN`, or of its copy:
+#: ``CLAUDE.md`` holds two sources of at most :data:`SOURCE_MAX` each.
+COPY_MAX = 3 * SOURCE_MAX
+#: :func:`folder_problem`'s answers, in fixed words.
+FOLDER_DIFFERS = ("a file in the worker folder that Claude Code loads differs "
+                  "from what `worker prepare` wrote, or is one it did not "
+                  "write")
+FOLDER_UNREAD = "the worker folder cannot be looked through"
+COPIES_UNREAD = ("the copies of the worker folder's files that `worker "
+                 "prepare` keeps cannot be read")
+
+
+def folder_problem(team_dir: Path, home: Path | None = None) -> str:
+    """Why the worker folder is not as ``prepare`` left it, in fixed
+    words, or "": every loadable name in it (:func:`loadable`, or a link)
+    is one of :data:`WRITTEN` with the very bytes of its copy
+    (:data:`COPIES`), or the notebook link as ``prepare`` makes it; and
+    none of the loadable ones of :data:`WRITTEN` is missing. Compared with
+    the copies, never with a fresh render: a source that moved on is no
+    tampering (plan 3.2). Read only: nothing is deleted or written, no
+    link is followed, every file is read as :func:`_read_at` reads, and
+    the walk is bounded as :func:`planted`'s. Anything that cannot be
+    looked at counts as a difference (fail closed); the names are never
+    said, only logged by how many."""
+    team_dir = Path(team_dir)
+    home = home or Path.home()
+    wanted = [name for name in WRITTEN if loadable(name)]
+    try:
+        names = config_dir(team_dir, home).relative_to(home).parts
+        with _opened(home.resolve(), *names, COPIES) as folder:
+            copies = {name: _read_at(folder, name.rpartition("/")[2],
+                                     COPY_MAX) for name in wanted}
+    except (OSError, _Refused, ValueError) as exc:
+        log.warning("worker: the folder copies cannot be read (%s)",
+                    _said(exc))
+        return COPIES_UNREAD
+    try:
+        with _opened(team_dir, FOLDER) as fd:
+            odd = _differences(team_dir, fd, copies)
+    except (OSError, _Refused) as exc:
+        log.warning("worker: the worker folder cannot be looked through "
+                    "(%s)", _said(exc))
+        return FOLDER_UNREAD
+    if odd:
+        log.warning("worker: %d loadable name(s) in %s differ from what "
+                    "prepare wrote, or are extra", odd, worker_dir(team_dir))
+        return FOLDER_DIFFERS
+    return ""
+
+
+def _differences(team_dir: Path, worker: int,
+                 copies: dict[str, bytes]) -> int:
+    """How many loadable names in the worker folder (open as *worker*)
+    are extra or differ from *copies*, the missing ones of *copies*
+    counted too (:func:`folder_problem`). Raises :class:`_Refused` past
+    :data:`ENTRIES_MAX` entries or :data:`DEPTH_MAX` folders."""
+    odd = 0
+    seen = [0]
+    found: set[str] = set()
+    link = str(team_dir / NOTEBOOKS)
+
+    def walk(fd: int, where: str, depth: int) -> None:
+        nonlocal odd
+        if depth > DEPTH_MAX:
+            raise _Refused(f"it holds folders more than {DEPTH_MAX} deep")
+        with os.scandir(fd) as entries:
+            listed = sorted(entries, key=lambda e: e.name)
+        for entry in listed:
+            seen[0] += 1
+            if seen[0] > ENTRIES_MAX:
+                raise _Refused(f"it holds more than {ENTRIES_MAX} entries")
+            path = f"{where}{entry.name}"
+            if entry.is_symlink():
+                if path != NOTEBOOKS or os.readlink(entry.name,
+                                                    dir_fd=fd) != link:
+                    odd += 1
+            elif entry.is_dir(follow_symlinks=False):
+                sub = _open_dir(fd, entry.name)
+                try:
+                    walk(sub, path + "/", depth + 1)
+                finally:
+                    os.close(sub)
+            elif path in copies:
+                found.add(path)
+                try:
+                    same = _read_at(fd, entry.name, COPY_MAX) == copies[path]
+                except (FileNotFoundError, _Refused):
+                    same = False
+                odd += not same
+            elif loadable(path):
+                odd += 1
+
+    walk(worker, "", 0)
+    return odd + len(set(copies) - found)
+
+
 def _left_by_prepare(where: str, name: str) -> bool:
     """Whether *name* in the folder *where* is :func:`_write_at`'s temp
     name for one of :data:`WRITTEN`: ``.<name>.<16 hex digits>.tmp``."""
@@ -647,19 +768,31 @@ def _write_at(folder: int, name: str, data: bytes, mode: int = 0o600) -> None:
         raise
 
 
-def _write_folder(team_dir: Path, worker: int) -> None:
+def folder_files(team_dir: Path) -> dict[str, bytes]:
+    """What ``prepare`` writes for each name of :data:`WRITTEN`, rendered
+    now (raises as :func:`bootstrap`)."""
+    return {".gitignore": b"*\n",
+            "CLAUDE.md": bootstrap(team_dir).encode("utf-8"),
+            ".claude/agents/web-reader.md": web_reader_file().encode("utf-8"),
+            ".claude/agents/worker-task.md": WORKER_TASK.encode("utf-8")}
+
+
+def _write_folder(team_dir: Path, worker: int,
+                  files: dict[str, bytes] | None = None) -> dict[str, bytes]:
     """Write what ``prepare`` puts in the worker folder, open as *worker*
-    (:data:`WRITTEN`, and the notebook link when it is missing)."""
-    _write_at(worker, ".gitignore", b"*\n", 0o644)
-    _write_at(worker, "CLAUDE.md", bootstrap(team_dir).encode("utf-8"), 0o644)
+    (:data:`WRITTEN`, from *files* or :func:`folder_files`, and the
+    notebook link when it is missing); returns what it wrote."""
+    files = folder_files(team_dir) if files is None else files
+    _write_at(worker, ".gitignore", files[".gitignore"], 0o644)
+    _write_at(worker, "CLAUDE.md", files["CLAUDE.md"], 0o644)
     claude = _open_dir(worker, ".claude", make=True)
     try:
         agents = _open_dir(claude, "agents", make=True)
         try:
             _write_at(agents, "web-reader.md",
-                      web_reader_file().encode("utf-8"), 0o644)
-            _write_at(agents, "worker-task.md", WORKER_TASK.encode("utf-8"),
-                      0o644)
+                      files[".claude/agents/web-reader.md"], 0o644)
+            _write_at(agents, "worker-task.md",
+                      files[".claude/agents/worker-task.md"], 0o644)
         finally:
             os.close(agents)
         name = NOTEBOOKS.rpartition("/")[2]
@@ -682,6 +815,7 @@ def _write_folder(team_dir: Path, worker: int) -> None:
                            f"to the team's notebooks goes: move it out")
     finally:
         os.close(claude)
+    return files
 
 
 def _remove_empty(parent: int, name: str, seen: list[int],
@@ -830,7 +964,7 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
             return Trouble(guard_check.key(problems),
                            guard_check.describe(problems)), None
         try:
-            _write_folder(team_dir, worker)
+            written = _write_folder(team_dir, worker)
         except (_Refused, OSError) as exc:
             return Trouble("worker-write", f"the worker's files in "
                            f"{worker_dir(team_dir)} could not be written "
@@ -867,7 +1001,7 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
         os.close(worker)
     try:
         _record(team_dir, home, claude_bin, binary, verdict.argv[2],  # type: ignore[attr-defined]
-                now())
+                now(), written)
     except (_Refused, OSError) as exc:
         return Trouble("worker-settings", (
             f"the worker's settings could not be written to "
@@ -975,17 +1109,25 @@ def _in_folder(worker: int) -> Callable[[], None]:
 
 
 def _record(team_dir: Path, home: Path, claude_bin: Path, binary: Path,
-            settings: str, at: float) -> None:
-    """Write the settings file, the copy beside it and the binary record
+            settings: str, at: float,
+            written: dict[str, bytes] | None = None) -> None:
+    """Write the settings file, the copy beside it, the binary record
     (*claude_bin* as the unit names it, and the *binary* it led to when
-    the look ran) into :func:`config_dir`, opened one name at a time from
-    *home*."""
+    the look ran) and the copies of the worker folder's files as
+    *written* (:data:`COPIES`) into :func:`config_dir`, opened one name at
+    a time from *home*."""
     data = settings.encode("utf-8")
     record = json.dumps({"claude": str(claude_bin), "binary": str(binary),
                          "at": at}) + "\n"
     names = config_dir(team_dir, home).relative_to(home).parts
     with _opened(home.resolve(), *names, make=True) as folder:
         os.fchmod(folder, 0o700)
+        copies = _open_dir(folder, COPIES, make=True)
+        try:
+            for name, body in (written or {}).items():
+                _write_at(copies, name.rpartition("/")[2], body)
+        finally:
+            os.close(copies)
         _write_at(folder, PREPARED, data)
         _write_at(folder, SETTINGS, data)
         _write_at(folder, BINARY, record.encode("utf-8"))
@@ -1073,6 +1215,46 @@ def _tell_once(team_dir: Path, home: Path, trouble: Trouble,
     if not _send(text, notifier) and recorded:
         with contextlib.suppress(OSError, _Refused):
             _keep_told(team_dir, home, told)
+
+
+#: The told-once key of a binary that changed under a running server.
+BINARY_KEY = "worker-binary"
+
+
+def tell_binary(team_dir: Path, home: Path | None = None,
+                notifier: Notifier | None = None,
+                now: Callable[[], float] = time.time) -> None:
+    """Tell the Operator once a day, in fixed words, that the workers
+    take no task until the worker server is restarted (:data:`BINARY_MOVED`);
+    recorded as :func:`_tell` records (taken back when Slack does not take
+    it; sent anyway when the record cannot be written). Never raises."""
+    team_dir = Path(team_dir)
+    home = home or Path.home()
+    name = unit_name(team_dir)
+    try:
+        at = now()
+        told = _told(team_dir, home, at)
+        last = told.get(BINARY_KEY)
+        if last is not None and 0 <= at - last < TOLD_AGAIN_S:
+            return
+        try:
+            _keep_told(team_dir, home, {**told, BINARY_KEY: at})
+            recorded = True
+        except (OSError, _Refused) as exc:
+            log.warning("worker: the note could not be recorded (%s); it "
+                        "goes anyway", _said(exc))
+            recorded = False
+        text = (f"{team_dir.name}: the workers take no task, since Claude "
+                f"Code was updated under the worker server, which still runs "
+                f"the old one. Restart it from a terminal: systemctl --user "
+                f"restart {name} (its start looks at the new one; open "
+                f"worker chats close, so open them again after).")
+        if not _send(text, notifier) and recorded:
+            with contextlib.suppress(OSError, _Refused):
+                _keep_told(team_dir, home, told)
+    except Exception as exc:
+        log.error("worker: the Operator's note failed: %s",
+                  type(exc).__name__)
 
 
 def _send(text: str, notifier: Notifier | None) -> bool:
@@ -1299,17 +1481,51 @@ def _flags_problem(claude_bin: Path, env: dict[str, str],
     return None
 
 
-def _recorded_binary(team_dir: Path, home: Path) -> str | None:
-    """The binary ``prepare`` looked at last, from its record; None when
-    there is none that can be read."""
+def _binary_record(team_dir: Path, home: Path) -> dict | None:
+    """``prepare``'s binary record; None when there is none that can be
+    read."""
     try:
         names = config_dir(team_dir, home).relative_to(home).parts
         with _opened(home.resolve(), *names) as folder:
             data = _read_at(folder, BINARY, BINARY_MAX)
-        binary = json.loads(data.decode("utf-8")).get("binary")
-    except (OSError, _Refused, ValueError, AttributeError, RecursionError):
+        record = json.loads(data.decode("utf-8"))
+    except (OSError, _Refused, ValueError, RecursionError):
         return None
+    return record if isinstance(record, dict) else None
+
+
+def _recorded_binary(team_dir: Path, home: Path) -> str | None:
+    """The binary ``prepare`` looked at last, from its record; None when
+    there is none that can be read."""
+    binary = (_binary_record(team_dir, home) or {}).get("binary")
     return binary if isinstance(binary, str) else None
+
+
+#: :func:`binary_problem`'s answers, in fixed words.
+BINARY_MOVED = ("Claude Code was updated under the worker server: the claude "
+                "it starts leads to another binary than the one `worker "
+                "prepare` looked at")
+BINARY_UNREAD = "the record of the binary `worker prepare` looked at cannot be read"
+
+
+def binary_problem(team_dir: Path, home: Path | None = None) -> str:
+    """Why no task may be handed out for the binary, in fixed words, or
+    "": the ``claude`` the unit names (``prepare``'s record) still leads
+    to the binary ``prepare`` looked at (plan 3.3: new sessions keep
+    running the server's binary, so an update reaches workers only through
+    a restart, and the tool look never saw the new one). A record that
+    cannot be read, or a link that cannot be followed, counts as a
+    change."""
+    record = _binary_record(Path(team_dir), home or Path.home()) or {}
+    claude, binary = record.get("claude"), record.get("binary")
+    if not (isinstance(claude, str) and isinstance(binary, str)
+            and os.path.isabs(claude)):
+        return BINARY_UNREAD
+    try:
+        now = os.path.realpath(claude, strict=True)
+    except (OSError, RecursionError, ValueError):
+        return BINARY_MOVED
+    return "" if now == binary else BINARY_MOVED
 
 
 def serve(team_dir: Path, claude_bin: Path, home: Path | None = None) -> int:
@@ -1624,12 +1840,32 @@ def main(argv: list[str] | None = None) -> int:
                         "session must give it)")
     p.add_argument("--skip", action="append", default=[], metavar="TASK",
                    help="leave this task out (again for each)")
+    for name, help_text in (
+        ("take", "a waiting worker session claims the due task it was named "
+                 "(one task per session)"),
+        ("done", "after the task's helper returned: wait again, send the "
+                 "task back once, or release it"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("task_id", metavar="TASK", help="the task's id")
+        p.add_argument("--team-dir", default=None, type=Path,
+                       help="the team root (default: the folder above, in "
+                            "a worker's own folder; else the current one)")
     args = parser.parse_args(argv)
+    if args.team_dir is None:
+        # A worker's commands start in <team>/.worker (plan 3.2): the
+        # worker found there is still checked to be this team's.
+        here = Path.cwd()
+        args.team_dir = here.parent if here.name == FOLDER else here
     team_dir = args.team_dir.resolve()
     if args.cmd == "wait":
         from . import worker_wait
 
         return worker_wait.main(team_dir, args.tools, skip=args.skip)
+    if args.cmd in ("take", "done"):
+        from . import worker_take
+
+        return worker_take.main(team_dir, args.cmd, args.task_id)
     if args.cmd in ("show", "prepare", "serve"):
         claude_bin = args.claude or rc.find_claude()
         if claude_bin is None:

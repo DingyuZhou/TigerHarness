@@ -38,6 +38,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
      later one, with exactly one line: `Stopped: a tool nobody reviewed
      was offered.` (The check tells the Operator; reopening a chat would
      not help.)
+   - "Refused for good: this session was open while a file it may load
+     changed. ...": stop for good, the same way; the one line is
+     `Stopped: close this chat and open a new worker.`
    - "Name the tools first: ...": step 1 once more, with every name. If it
      says so again, stop, and end the turn with its line.
    - "This session still holds task `<id>`: ...": step 5 for that task.
@@ -47,10 +50,14 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    - "Not a worker: ...", or anything else: stop, and end the turn with
      what it printed. Start no wait.
 3. **Take:** `tigerharness worker take <id>`. It claims the task for this
-   session. If it refuses, go back to step 1; when its last line says to
-   skip that task, add `--skip <id>` for it from now on (taking it again
-   would only spend turns). Skip no other: a task another worker or a
-   drive took first is not named again while it is taken.
+   session; its last line says what next:
+   - "Task `<id>` is this session's now: ...": step 4.
+   - "Not taken: ...": step 1. When the line names `--skip <id>`, add
+     `--skip <id>` for that task from now on (taking it again would only
+     spend turns). Skip no other: a task another worker or a drive took
+     first is not named again while it is taken.
+   - A line that begins with "Refused", or "This session still holds
+     task": as step 2 says for that line.
 4. **Hand it over** to one helper, the Agent tool with `subagent_type:
    "worker-task"` and `run_in_background: false` (a check refuses an Agent
    call in a worker without it: left out, the helper runs in the
@@ -62,9 +69,15 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    Wait for it to return. Do no part of the task yourself: do not read its
    brief, progress or files.
 5. **Done:** `tigerharness worker done <id>` once the helper has returned
-   (its answer reaches you as a fixed line that says so). Do what its last
-   line says: wait again (step 1), or hand the task once more to a fresh
-   helper as in step 4.
+   (its answer reaches you as a fixed line that says so). Its last line
+   says what next:
+   - "Released: start the wait again.": step 1.
+   - "Task `<id>` is still claimed by this session: hand it once more ...":
+     one fresh helper as in step 4, with exactly the prompt that line
+     gives, then step 5 again.
+   - "Not done: ...": do what it says.
+   - "Stopped: ...": stop, and end the turn, and every later one, with
+     that line. Start no wait.
 6. Step 1.
 
 ## Rules

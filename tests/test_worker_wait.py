@@ -74,6 +74,13 @@ class Clock:
         assert self.now < 3 * 3600, "the wait never ended"
 
 
+@pytest.fixture(autouse=True)
+def not_held_back(monkeypatch):
+    """The team's worker is not held back (``tests/test_worker_take.py``
+    tests that): these tests have no ``prepare``'s copies to compare."""
+    monkeypatch.setattr(ws, "held_back", lambda team_dir, home=None: "")
+
+
 @pytest.fixture
 def team(tmp_path: Path) -> Path:
     t = tmp_path / "team"
@@ -1229,8 +1236,13 @@ class TestTheSkill:
     def test_a_refused_take_is_skipped_after(self):
         text = " ".join(self.text().split())
         take = text.split("**Take:**", 1)[1].split("**Hand it over**", 1)[0]
-        assert ("when its last line says to skip that task, add `--skip "
-                "<id>` for it from now on") in take
+        assert ("When the line names `--skip <id>`, add `--skip <id>` for "
+                "that task from now on") in take
+        from tigerharness import worker_take
+        assert "`--skip {id}`" in worker_take.SKIP
+        assert all("--skip" not in line for line in (
+            worker_take.NOT_FREE, worker_take.HELD_BACK, worker_take.BILLING,
+            worker_take.CANNOT_TELL, worker_take.NOT_ITS_OWN))
         assert "Skip no other" in take
         assert "--skip <id> ..." in text
 

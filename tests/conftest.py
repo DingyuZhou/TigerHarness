@@ -306,6 +306,8 @@ NOT_ENV_VAR_LITERALS = {
     "O_PATH": "an os flag's name, looked up with getattr (board_watch.py)",
     "SC_PAGE_SIZE": "an os.sysconf name (remote_control._physical_memory)",
     "SC_PHYS_PAGES": "an os.sysconf name (remote_control._physical_memory)",
+    "SC_CLK_TCK": "an os.sysconf name (worker_session.uptime_ticks, "
+                  "worker_hook.session_started)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on

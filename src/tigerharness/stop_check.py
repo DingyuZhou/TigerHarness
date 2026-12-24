@@ -23,6 +23,17 @@ type :data:`TASK_AGENT`) hears a driver's message, not a helper's: it
 holds the task as a drive's session does, and releases it itself. A
 marker only makes this check say more, never less.
 
+A worker also hears the same request once the task it holds was taken
+more than :data:`TASK_HOURS` hours ago, by its session's lease
+(``journal/.workers/<session id>.json``, which ``worker take`` writes; the
+team's ``knowledge/workers-plan.md``, 3.5). A lease is a file the session
+can write, so it only decides when this request comes (one set later only
+delays it): the hard stop never reads it. It is read as nothing else here
+is: a regular file, not a link, never waited on, at most
+:data:`LEASE_MAX` bytes, its session id of a session id's shape, and its
+task the one the session holds; a lease that is anything else asks
+nothing.
+
 **The team.** ``--team-dir <absolute path>``, given in a worker's
 settings (``tigerharness.worker.worker_settings``), names the team root:
 there ``CLAUDE_PROJECT_DIR`` is the worker's own folder, which holds no
@@ -65,6 +76,7 @@ import os
 import stat
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 PROJECT_ENV = "CLAUDE_PROJECT_DIR"
@@ -81,6 +93,12 @@ TASK_AGENT = "worker-task"
 TEAM_FLAG = "--team-dir"
 #: ``usage_guard.PAUSE_FILE``.
 PAUSE_FILE = ".usage-pause.json"
+#: The worker's leases in the journal (``worker_wait.LEASES``), the most
+#: bytes of one read, and how long a worker works a task before it is
+#: asked to stop (plan 3.5).
+LEASES = ".workers"
+LEASE_MAX = 4096
+TASK_HOURS = 4
 
 
 #: The largest ``status.json`` or pause file read, in bytes: a bigger one
@@ -261,18 +279,68 @@ def usage_pause(journal: Path) -> bool:
         return False
 
 
+def _is_session_id(text: object) -> bool:
+    """Whether *text* has a session id's shape (a UUID), as a lease's
+    name: nothing else is put in a path."""
+    if not isinstance(text, str):
+        return False
+    groups = text.split("-")
+    return ([len(g) for g in groups] == [8, 4, 4, 4, 12]
+            and all(c in "0123456789abcdef" for c in "".join(groups)))
+
+
+def taken_long_ago(journal: Path, session: str, task: str,
+                   now: float) -> bool:
+    """Whether *session*'s lease says it took *task* more than
+    :data:`TASK_HOURS` hours before *now* (the module docstring says how
+    it is read). Never raises, never waits."""
+    if not _is_session_id(session):
+        return False
+    flags = (os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
+             | os.O_CLOEXEC)
+    try:
+        fd = os.open(journal / LEASES / f"{session}.json", flags)
+    except (OSError, ValueError):
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > LEASE_MAX:
+            return False
+        data = os.read(fd, LEASE_MAX + 1)
+        if len(data) > LEASE_MAX:
+            return False
+        lease = json.loads(data.decode("utf-8"))
+        if lease.get("task") != task:
+            return False
+        taken = datetime.fromisoformat(lease["taken_at"]).timestamp()
+        return now - taken > TASK_HOURS * 3600
+    except Exception:  # anything else is no lease
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def by_itself(env) -> bool:
     """Whether *env* marks a session that runs by itself: any value but
     the empty one (``tigerharness.markers.by_itself``)."""
     return any(env.get(name) for name in MARKERS)
 
 
-def message(task: str, helper: bool, usage: bool = False) -> str:
+def message(task: str, helper: bool, usage: bool = False,
+            hours: bool = False) -> str:
     """What the session reads. With *usage*, the Claude plan is nearly used
-    up; without it, the Operator asked."""
+    up; with *hours*, a worker has worked the task for more than
+    :data:`TASK_HOURS` hours; with neither, the Operator asked."""
     asked = (f"Journal task {task} should stop for now: the Claude plan is "
              f"nearly used up, and drives pause until it has room again. "
              if usage else
+             f"Journal task {task} should stop for now: this worker took it "
+             f"more than {TASK_HOURS} hours ago, and a later drive or worker "
+             f"goes on with it from where it is left. "
+             if hours else
              f"The Operator asked to stop journal task {task} "
              f"(`tigerharness journal status {task}` shows `stop_asked`). ")
     if helper:
@@ -284,6 +352,8 @@ def message(task: str, helper: bool, usage: bool = False) -> str:
             "plan has room again; the Operator hears of the pause without "
             "you."
             if usage else
+            ", and end."
+            if hours else
             ", which parks the task as paused, tell the Operator it is "
             "paused (with a Slack DM, if nobody is watching), and end.")
     return asked + (
@@ -316,10 +386,19 @@ def answer(event: dict, team: Path, env=None) -> dict | None:
                 task = held_task(journal, session, asked=False)
             except _Unreadable:
                 unread = True
+    hours = False
+    if task is None and env.get(WORKER_ENV):
+        try:
+            held = held_task(journal, session, asked=False)
+        except _Unreadable:
+            held, unread = None, True
+        if held is not None and taken_long_ago(journal, session, held,
+                                               time.time()):
+            task, hours = held, True
     if task is not None:
         helper = bool(event.get("agent_id")) and not (
             env.get(WORKER_ENV) and event.get("agent_type") == TASK_AGENT)
-        said = message(task, helper, usage)
+        said = message(task, helper, usage, hours)
     elif unread:
         said = UNREAD
     else:

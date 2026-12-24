@@ -457,15 +457,11 @@ def command_errors(command: str, monkeypatch) -> list[str]:
 
 
 #: Commands a skill teaches that the very next task of a plan builds, so
-#: that the skill lands whole: (skill, command). The worker's ``take`` and
-#: ``done`` come with the workers plan's T4b, which deletes these rows;
-#: :func:`test_what_comes_next_is_still_to_come` fails once a command exists,
-#: and nothing installs a worker before then (``worker install`` says "not
-#: in use yet").
-_BUILT_NEXT = frozenset({
-    ("worker", "tigerharness worker take <id>"),
-    ("worker", "tigerharness worker done <id>"),
-})
+#: that the skill lands whole: (skill, command).
+#: :func:`test_what_comes_next_is_still_to_come` fails once a command
+#: exists: delete its row then (the workers plan's T4b deleted the worker's
+#: ``take`` and ``done``).
+_BUILT_NEXT: frozenset[tuple[str, str]] = frozenset()
 
 
 @pytest.mark.parametrize("name", ("OPERATING.md",) + _ALL_SKILLS)
