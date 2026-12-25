@@ -58,7 +58,8 @@ caller gets the report as a message of its own beside the Agent tool's
 answer (measured on 2.1.346, 2026-12-25). The web check, which runs before
 that call, puts fixed words in place of a task's helper's
 (:func:`tigerharness.web_check.handed_back`), and the agent check lets the
-waiting session start no other helper, whose report would come through.
+waiting session start no other helper with the Agent tool, whose report
+would come through.
 
 Every word is fixed but the team root and the worker folder, which come from
 the hook's command in the worker's settings file (written by ``worker

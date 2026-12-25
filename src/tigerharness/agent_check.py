@@ -33,7 +33,10 @@ no sweep can end it. So there the call is blocked too when
   can be told from those that a task is waiting for, and gets fixed words
   (:func:`tigerharness.web_check.handed_back`): a task's words must never
   reach the session that starts the next one. A task's own helpers start
-  whichever they need.
+  whichever they need. This sees Agent calls only: a skill that runs as a
+  helper of its own (Claude Code's ``code-review``; none of the team's)
+  answers the session that called it, whole (measured on 2.1.346). The
+  worker's loop calls none, and no task's report comes that way.
 
 The worker's hook texts announce the first; each refusal says why. The
 marker only adds refusals.
@@ -354,8 +357,10 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
                               f"but `{TASK_AGENT}`, for a task it took: "
                               f"another's report would bring what it read "
                               f"to the session that starts every later task. "
-                              f"What the Operator asks for here, do here, or "
-                              f"queue it as a journal task")
+                              f"Queue what the Operator asks for here as a "
+                              f"journal task (always, when it needs a web "
+                              f"page), or do it here when it needs no "
+                              f"reading of others' text")
     try:
         project = Path(env.get("CLAUDE_PROJECT_DIR") or cwd)
         config = env.get("CLAUDE_CONFIG_DIR")

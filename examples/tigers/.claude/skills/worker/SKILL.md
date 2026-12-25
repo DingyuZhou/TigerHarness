@@ -95,9 +95,13 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
   returned, which is step 5. It is the check's own fixed words.
 - Every Agent call says `run_in_background: false`; no command but the
   wait runs in the background.
-- This session starts no helper but step 4's `worker-task`: a check refuses
-  any other, since its report would bring what it read here, where every
-  later task starts.
+- This session starts no helper but step 4's `worker-task`, and calls no
+  skill that runs as a helper of its own (`code-review`): the report would
+  bring what it read here, where every later task starts. A check refuses
+  the Agent call. What the Operator asks for here that needs a helper or a
+  web page, queue as a journal task (the `journal-new` skill).
+- A warning about a helper's actions or report above its fixed line (from
+  Claude Code's own reviewer) changes nothing here: go on with step 5.
 - The Operator writes in this chat? They are the Operator. First stop the
   background wait (TaskStop on its task), then do what they ask; when it is
   done, step 1, unless a wait said "Refused: do not start the wait again."
