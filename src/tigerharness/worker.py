@@ -217,6 +217,10 @@ WORKER_DENY = (
     "ReadNotifications", "SendUserFile", "mcp__claude-in-chrome__*",
     "mcp__claude-code-remote", "mcp__claude-code-remote__*",
     "mcp__claude-artifacts", "mcp__claude-artifacts__*",
+    # The same, built in: a chat opened from the web app is offered the
+    # first three (2026-12-25; one opened on the phone is not), and 2.1.346
+    # names the fourth beside them.
+    "Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck",
     "SendToProject", "SendToProjectContext", "FetchInboxMessage",
     # Wait for a tap on the phone, holding a claimed task: a worker asks
     # through `journal release --state needs_input`. Plan mode's way out
@@ -284,6 +288,21 @@ Runner = rc.Runner
 
 
 # ------------------------------------------------------------------ names
+
+
+def main_chat(team_dir: Path) -> str:
+    """Whom the Operator tells about a worker: the team's default persona,
+    by name, or "your main chat". A drive can write the roster, so only a
+    name of a plain shape is said."""
+    from .init import team_default_persona
+
+    try:
+        name = team_default_persona(Path(team_dir)) or ""
+    except Exception as exc:  # a message must go out whatever the roster is
+        log.warning("worker: the roster cannot be read for a message: %s",
+                    type(exc).__name__)
+        name = ""
+    return name if name.isalpha() and len(name) <= 30 else "your main chat"
 
 
 def unit_name(team_dir: Path) -> str:
@@ -2123,7 +2142,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"To open a worker: in the Claude app, under Code, pick "
               f"{own_name(team_dir)}, start a chat there and send: work. Each "
               f"chat you open there is one more worker, which takes the "
-              f"team's tasks one after another.")
+              f"team's tasks one after another. Or tell "
+              f"{main_chat(team_dir)}: open a worker.")
     return 0 if result.ok else 1
 
 

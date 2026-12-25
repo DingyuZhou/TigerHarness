@@ -343,7 +343,8 @@ def dt_units(team: Path) -> None:
 
 
 NONE_OPEN = ("No worker is open for team, and 1 task waits. In the Claude "
-             "app, open a new chat in team-worker and send: work.")
+             "app, open a new chat in team-worker and send: work. Or tell "
+             "Anzai: open a worker.")
 
 
 class TestWhatToOpen:
@@ -407,19 +408,19 @@ class TestWhatToOpen:
         world.check()
         assert world.sent == []
 
-    def test_refused_workers_are_told_reopening_will_not_help(
+    def test_refused_workers_are_told_with_the_tool(
             self, world, sandbox_worker_home):
         session = world.session()
         world.wait()
-        ws.record(world.team, session, ws.REFUSED, home=sandbox_worker_home)
+        ws.record(world.team, session, ws.REFUSED, home=sandbox_worker_home,
+                  tools=["Artifact"])
         task(world.team, TASK)
         world.check()
         world.check()
         assert world.sent == [
-            "The workers of team take no task, and 1 task waits: Claude Code "
-            "offered them a tool nobody has reviewed for workers, so a new "
-            "chat would stop too. Ask your main chat to read the drive "
-            "check's log and fix it."]
+            "The workers of team take no task, and 1 task waits: they were "
+            "offered a tool no worker may use (Artifact). Close them and "
+            "tell Anzai: a worker was refused."]
 
     def test_an_unreadable_record_is_not_told_as_the_seat_belt(
             self, world, sandbox_worker_home):
@@ -441,7 +442,7 @@ class TestWhatToOpen:
         world.check()
         assert world.sent == [
             "The workers of team take no task, and 1 task waits: something "
-            "keeps them from working. Ask your main chat to read the drive "
+            "keeps them from working. Ask Anzai to read the drive "
             "check's log and fix it."]
         assert any("the workers take no task: a file in the worker folder"
                    in w for w in warnings(caplog))
@@ -712,11 +713,14 @@ class TestLog:
                                             caplog):
         session = world.session()
         world.wait()
-        ws.record(world.team, session, ws.REFUSED, home=sandbox_worker_home)
+        ws.record(world.team, session, ws.REFUSED, home=sandbox_worker_home,
+                  tools=["Artifact", "ArtifactData"])
         world.check()
         world.check()
         said = [w for w in warnings(caplog) if "refused for good" in w]
-        assert said == [said[0]] and session.key in said[0]
+        assert said == [f"worker check: a worker chat is refused for good and "
+                        f"counts as closed: {ws.SEAT_BELT}: Artifact, "
+                        f"ArtifactData (session {session.key})"]
 
     def test_a_record_that_is_no_record_is_written_anew(
             self, world, sandbox_worker_home, caplog):

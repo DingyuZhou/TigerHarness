@@ -204,8 +204,9 @@ itself.
 **Which worker is whose.** The Claude app lists a server by the last name of
 its folder, so a team's worker server shows as `<Team>-worker`
 (`Shohoku-worker`, `Sai-worker`). To open a worker, pick that name in the
-app, under Code, start a chat there and send `work`; each chat is one more
-worker. As it starts, the chat gives Claude Code the title `<Team> worker`
+app, under Code, start a chat there and send `work`, or tell your main chat
+"open a worker" (the `tigerharness-basics` skill says how); each chat is one
+more worker. As it starts, the chat gives Claude Code the title `<Team> worker`
 (else its title is its first message); a name you give it later stays.
 
 A server installed before 2026-12-25 serves `<team>/.worker` itself, shows
@@ -266,9 +267,12 @@ fresh context. The wait finds its chat from its own processes, never from a
 variable, and refuses to run anywhere else. The first wait of a chat names
 every tool the chat can use; when one is not on the reviewed list, is one
 a worker is denied, or comes from an MCP server, that chat is refused for
-good (it writes "Stopped: a tool nobody reviewed was offered." and takes no
-task): a new chat would run the same Claude Code with the same settings, so
-reopening one does not help until the tool list is reviewed. That refusal
+good: it takes no task, and says which tool it was, to close the chat and
+whom to tell. Which tools a chat is offered depends on where it was opened
+too: one opened from the web app is offered claude.ai's artifact tools,
+which the settings deny. A server reads its settings at its start, so a
+tool added to that deny works after `systemctl --user restart
+claude-worker-<team>`, which closes its open chats. That refusal
 is kept in the account's own state folder (found from the account, not
 from `$HOME`); while the folder cannot be read, no wait hands out a task.
 A task whose refused `worker take` says to skip it is left out of the

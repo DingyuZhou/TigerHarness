@@ -35,9 +35,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
      line. Tell nobody.
    - "Refused: do not start the wait again.": stop for good. Start no wait
      and take no task in this session again; end this turn, and every
-     later one, with exactly one line: `Stopped: a tool nobody reviewed
-     was offered.` (The check tells the Operator; reopening a chat would
-     not help.)
+     later one, with exactly one line: the `Stopped: ...` line it printed
+     just above that one, which tells the Operator which tool it was and
+     what to do.
    - "Refused for good: this session was open while a file it may load
      changed. ...": stop for good, the same way; the one line is
      `Stopped: close this chat and open a new worker.`

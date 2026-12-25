@@ -354,7 +354,8 @@ class TestTake:
         ws.record(team, session(sandbox_proc), ws.REFUSED)
         code, said = take(team, sandbox_proc)
         assert code == wt.FOR_GOOD
-        assert lines(said) == [ww.FOR_GOOD_WORDS]
+        assert lines(said) == [
+            ws.stopped_words(team, ws.SEAT_BELT), ww.FOR_GOOD_WORDS]
         assert status(team, TASK).state is State.PENDING
 
     def test_the_claim_must_be_its_own_session(self, team, sandbox_proc,
