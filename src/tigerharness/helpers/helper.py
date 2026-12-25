@@ -62,7 +62,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import github, hours, project, sandbox, usage
+from . import base, github, hours, project, sandbox, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -1189,22 +1189,49 @@ def take(ctx: Context, number: int, lock_path: Path,
             print(busy_message(number, busy) + " Nothing was taken: wait "
                   "again.", file=ctx.out)
             code = BUSY
-        elif (taken := _take_open(ctx, number, secrets, st)) is None:
-            code = REFUSED
         else:
-            _lease(ctx, number, (pid, session), taken.takes)
-            print("\n".join([
-                f"Taken: issue #{number}. Work it on the branch "
-                f"{branch(number, taken.takes)}, from "
-                f"upstream/{ctx.cfg.base}, as the helper-loop skill says. "
-                f"Its pull request goes to {ctx.cfg.base}.", "",
-                *_quoted_order(number, taken.order)]), file=ctx.out)
-            code = 0
+            # Before the mark: an order that cannot start here is not
+            # taken.
+            start = where(ctx)
+            taken = _take_open(ctx, number, secrets, st)
+            if taken is None:
+                code = REFUSED
+            else:
+                _lease(ctx, number, (pid, session), taken.takes)
+                print("\n".join([
+                    f"Taken: issue #{number}. Work it on the branch "
+                    f"{branch(number, taken.takes)}, from the commit "
+                    f"{start.commit}, as the helper-loop skill says. Its "
+                    f"pull request goes to {ctx.cfg.base}.",
+                    *start_lines(ctx.cfg, start), "",
+                    *_quoted_order(number, taken.order)]), file=ctx.out)
+                code = 0
         ctx.out.flush()
     if code == 0:
         roll_call(ctx, f"on #{number}", secrets)
         start_watch(ctx, number)
     return code
+
+
+def where(ctx: Context, name: str = "") -> base.Start:
+    """Where an order starts in the clone this command runs in
+    (:func:`.base.choose`); with the branch *name*, a continued one."""
+    from . import notebook as nb
+    fork = fork_of(ctx.cfg, lambda: ctx.gh) if name else ""
+    return base.choose(nb.clone_root(), ctx.cfg.repo, ctx.cfg.base, fork,
+                       name)
+
+
+def start_lines(cfg: Config, start: base.Start) -> list[str]:
+    """What ``take`` says of the commit an order starts from."""
+    if start.commit == start.newest:
+        return [f"It is the project's {cfg.base} as GitHub has it now."]
+    return [f"It is this clone's own {cfg.base}, older than the project's, "
+            f"which has changed files since that the sandbox keeps a session "
+            f"from writing ({start.shown()}): the order works from the "
+            f"older one. Tell the Operator in a line, once: to bring this "
+            f"clone up to date when no order is in progress, "
+            f"{base.UPDATE_LINE}."]
 
 
 def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
@@ -1360,14 +1387,19 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         print(busy_message(number, held) + " Nothing was continued: wait "
               "again.", file=ctx.out)
         return BUSY
+    name = branch(number, st.takes)
+    start = where(ctx, name)  # nothing is noted for one that cannot go on
     _lease(ctx, number, (pid, session), st.takes)
+    how = (f"which holds work already: start it again from the commit "
+           f"{start.commit} and merge its last commit, {start.tip}, into it"
+           if start.tip else
+           f"which holds no commit yet: start it from the commit "
+           f"{start.commit}, as a new order")
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone{UNSEEN}, or is "
-        f"this one; continue on the branch {branch(number, st.takes)}, which "
-        f"may hold work already (else start it from upstream/"
-        f"{ctx.cfg.base}), as the helper-loop skill says. Its pull request "
-        f"goes to {ctx.cfg.base}.",
-        "",
+        f"this one; continue on the branch {name}, {how}, as the "
+        f"helper-loop skill says. Its pull request goes to {ctx.cfg.base}.",
+        *start_lines(ctx.cfg, start), "",
         *_quoted_order(number, st.order)]), file=ctx.out)
     return 0
 
@@ -3157,19 +3189,38 @@ def clone_root(run: Callable[..., subprocess.CompletedProcess]
             raise  # no git, or git failed in a clone: said as it is
         raise SetupError(f"{str(exc).rstrip('.')}. Run it in the project's "
                          f"clone.") from None
+    link = own / "commondir"
+    if own.name == ".git" and os.path.lexists(link):
+        raise SetupError(planted_commondir(link))
     try:
-        common = (own / (own / "commondir").read_text(
-            encoding="utf-8").strip()).resolve()
+        common = (own / link.read_text(encoding="utf-8").strip()).resolve()
     except FileNotFoundError:
         common = own.resolve()  # the clone's own
     except (OSError, UnicodeDecodeError) as exc:
-        raise SetupError(f"{own / 'commondir'} cannot be read "
+        raise SetupError(f"{link} cannot be read "
                          f"({type(exc).__name__})") from None
     if common.name != ".git":
         raise SetupError(f"git keeps this clone's history in {common}, not "
                          f"in a .git folder of the clone: run setup in a "
                          f"clone `git clone` made")
+    if os.path.lexists(common / "commondir"):  # read from a worktree
+        raise SetupError(planted_commondir(common / "commondir"))
     return common.parent
+
+
+def planted_commondir(path: Path) -> str:
+    """What a command says of a ``commondir`` file *path* in a clone's
+    own ``.git``. git writes one only in a worktree's own folder; in the
+    clone's, it makes git read its settings, hooks included, from the
+    folder it names, also when the Operator runs git there, outside the
+    sandbox, which keeps a session from writing ``.git/config`` and
+    ``.git/hooks`` but not that file."""
+    return (f"{path} is there, which git never writes in a clone's own "
+            f".git: a session may have written it, to make git run a program "
+            f"of its choosing outside the sandbox. Nothing was done. Run no "
+            f"git command in this clone. Tell the Operator in a line: move "
+            f"this clone's folder away, and make a new clone and set it up "
+            f"again (docs/add-a-computer.md, steps 2 and 3)")
 
 
 #: What ``wait`` says on a login setup was not told is the helper's own.
@@ -3262,6 +3313,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("where", help="print the folder of this clone's "
                                  "project: its trust file, locks and "
                                  "working files")
+    sub.add_parser("update", help="the Operator, in a terminal, with no "
+                                  "session in this clone: bring it to the "
+                                  "project's base branch as GitHub has it "
+                                  "now, once git's files here are checked")
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,
@@ -3432,14 +3487,22 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         # A wrong argument is a refusal: exit 2 would read as an order.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    if args.cmd in ("wait", "notebook") and args.config is not None:
+    if args.cmd in ("wait", "notebook", "update") and args.config is not None:
         # Its trust file says whether this login is the helper's alone,
-        # and names the notebook `notebook after` puts back: never one a
-        # session could have written.
+        # names the notebook `notebook after` puts back, and the project
+        # whose branch `update` switches to: never one a session could
+        # have written.
         print(f"tigerharness helper: `{args.cmd}` reads the trust file in "
               f"this login's own home folder only, as its password entry "
               f"names it: run it without --config. Nothing was done.",
               file=out)
+        return REFUSED
+    if args.cmd == "update" and not (terminal or _stdin_is_a_terminal)():
+        # Run in the sandbox, the switch would stop half done at the files
+        # it keeps; and only the Operator decides when the clone moves.
+        print("tigerharness helper: `update` switches this clone, which the "
+              "person at this computer does, in a terminal, with no session "
+              "working here. Nothing was done.", file=out)
         return REFUSED
     # From the top: the sandbox's settings name the trust file so.
     given = Path(os.path.abspath(args.config)) if args.config else None
@@ -3476,6 +3539,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          clone=clone() if clone else None, env=env, mac=mac,
                          lines=lines)
         from . import notebook as nb
+        if args.cmd == "update":
+            # In the clone's top, as the page says: before the git commands
+            # every helper command runs, which a FIFO planted in .git would
+            # hold.
+            dot_git = Path.cwd() / ".git"
+            if os.path.isdir(dot_git) and not os.path.islink(dot_git):
+                base.refuse_links(dot_git)
         # `check` runs in an order: a clone that is no longer as setup left
         # it sends the order back (HOOK). Exit 1 would read as "the order
         # no longer stands", and leave it taken, holding the project.
@@ -3511,6 +3581,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                     return unlike_setup
         if args.cmd == "where":
             print(path.parent, file=out)
+            return 0
+        if args.cmd == "update":
+            cfg = load_config(path)
+            made = base.update(nb.clone_root(), cfg.repo, cfg.base)
+            print(f"This clone is on {made}, the project's {cfg.base} as "
+                  f"GitHub has it now. Start the helper again.", file=out)
             return 0
         if args.cmd == "schedule":
             return schedule(path, args.every, args.hours, args.any_time, out)
