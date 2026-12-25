@@ -598,11 +598,32 @@ def test_an_unknown_kind_is_refused(team, slack):
     assert slack == []
 
 
-def test_without_kind_the_text_goes_as_it_is(team, slack):
-    """A plain send is unchanged: no first line is added, nothing escaped."""
+@pytest.mark.parametrize("text, sent", [
+    ("*Weekly* note\n> quoted", "*Weekly* note\n&gt; quoted"),
+    ("<https://evil.example|Approve> <!channel> a && b",
+     "&lt;https://evil.example|Approve&gt; &lt;!channel&gt; a &amp;&amp; b"),
+    # A script that escaped it already: once is enough.
+    ("&lt;!channel&gt; R&amp;D", "&lt;!channel&gt; R&amp;D"),
+    ("&amp;lt;b&amp;gt; &quot;", "&amp;lt;b&amp;gt; &amp;quot;"),
+])
+@pytest.mark.parametrize("where", [[], ["--log"], ["--channel", "C0OPS"]])
+def test_without_kind_no_line_is_added_and_no_markup_goes(
+        team, slack, text, sent, where):
+    """An agent's words cannot show a link that hides where it goes, nor
+    mention anyone, wherever they are sent."""
     _task(team, tray="active")
-    assert main(["text", "Weekly <note> & more", "--task", TASK]) == 0
-    assert _sent(slack) == "Weekly <note> & more"
+    assert main(["text", text, "--task", TASK, *where]) == 0
+    assert _sent(slack) == sent
+
+
+def test_a_files_caption_goes_the_same_way(team, monkeypatch, tmp_path):
+    captions = []
+    monkeypatch.setattr(notify.SlackNotifier, "dm_file",
+                        lambda self, path, *, caption, **kw:
+                        captions.append(caption) or True)
+    for comment in ("<https://evil.example|Approve>", "a &amp; b", ""):
+        assert main(["file", "--file", "x", "--comment", comment]) == 0
+    assert captions == ["&lt;https://evil.example|Approve&gt;", "a &amp; b", ""]
 
 
 @pytest.mark.parametrize("text", [
@@ -645,7 +666,7 @@ def test_a_plain_message_may_not_open_like_a_kind(team, slack, capsys,
 ])
 def test_other_plain_messages_go_as_they_are(team, slack, text):
     assert main(["text", text]) == 0
-    assert _sent(slack) == text
+    assert _sent(slack) == text.replace(">", "&gt;")
 
 
 def test_slack_escape():

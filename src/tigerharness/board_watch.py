@@ -215,7 +215,7 @@ CAUSE_MAX = 40
 #: one of these or none. ``tests/test_board_watch.py`` checks the list
 #: against ``notify``'s own calls.
 KNOWN_SITES = frozenset({
-    "POST chat.postMessage", "POST conversations.open",
+    "POST chat.postMessage", "POST chat.delete", "POST conversations.open",
     "POST files.getUploadURLExternal", "POST files.completeUploadExternal",
     "upload-URL POST",
 })

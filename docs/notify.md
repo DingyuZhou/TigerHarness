@@ -54,6 +54,15 @@ detailed ... I normally don't read them"); the [`slack-notify`
 skill](../src/tigerharness/_bundled_skills/slack-notify/SKILL.md) says
 it in the same words.
 
+**What you send shows as you wrote it.** `notify` escapes `&`, `<` and `>`
+in a text and in a file's caption, so an agent's words cannot show a link
+whose label hides where it goes (`<https://...|Approve>`), nor mention
+anyone (`<!channel>`). `*bold*`, `_italic_` and backticks still work, and a
+bare web address is still a link. Text that a script escaped already
+(`&amp;`, `&lt;`, `&gt;`) is not escaped twice. The Python calls
+(`SlackNotifier.dm_text` and the rest) send what they get: escape there with
+`slack_escape`.
+
 **A message about a task says what it is.** Every DM comes from the same
 bot, so a question for the Operator once looked like any other message
 (they could not find it among five). Name the kind and the task, and
