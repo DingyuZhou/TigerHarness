@@ -48,7 +48,9 @@ SECRET_MIN = 8
 #: What the name of an environment variable that holds a secret contains.
 SECRET_NAMES = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL")
 #: User names that are words of a report on tigerharness.
-NO_USERS = {"claude", "codex", "tigerharness"}
+NO_USERS = {"claude", "codex", "tigerharness", "dev"}
+#: Values of a ``.env`` file that are words of a report, and no secret.
+PLAIN = {"localhost", "production", "development"}
 ENV_FILES = ("configs/.env", ".env", ".env.local")
 
 # Every pattern has a bounded length, so a long line costs no more than its
@@ -56,15 +58,25 @@ ENV_FILES = ("configs/.env", ".env", ".env.local")
 _TOKEN = re.compile(
     r"(?<![A-Za-z0-9])(?:"
     + "|".join(map(re.escape, (*TOKEN_HEADS, "sk-", "eyJ", "AIza", "hf_",
-                               "npm_", "pypi-")))
+                               "npm_", "pypi-", "sk_live_",
+                               "rk_live_")))
     + r")[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]{4,}){0,2}")
 _LOGIN = re.compile(r"://[^\s/@]{1,512}@")
-_BEARER = re.compile(r"(?i)\b(bearer|basic) [A-Za-z0-9+/=._~-]{16,}")
+_BEARER = re.compile(r"(?i)\b(bearer|basic|token) [A-Za-z0-9+/=._~-]{16,}")
+_HOOK = re.compile(r"(hooks\.slack\.com/[a-z]{1,20}/)[A-Za-z0-9/_-]{8,}")
+#: ``password: ...``, ``X-Api-Key=...``: what stands after the name, when it
+#: has a letter in it (``input_tokens: 123456`` is a count).
+_NAMED = re.compile(
+    r"(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)"
+    r"[\w-]{0,20}[\"']?\s{0,3}[=:]\s{0,3}[\"']?)"
+    r"(?=[^\s\"',;]{0,200}[a-z])[^\s\"',;\[]{8,}")
 _HOME = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]{1,64}")
 _EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}"
-                    r"@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}")
+                    r"@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,7}"
+                    r"\.[A-Za-z][A-Za-z0-9-]{1,62}")
 #: Not addresses, though they look like one: a systemd unit's name
-#: (``claude-drive-team@job.service``) and git's own login.
+#: (``claude-drive-team@job.service``) and git's own login. A package's
+#: version (``claude-code@2.0.14``) ends in no letters.
 _NOT_EMAIL = (".service", ".timer", ".scope", ".slice", ".socket", ".path")
 
 FORM = """
@@ -91,37 +103,44 @@ def _values(path: Path) -> list[str]:
     return found
 
 
-def secrets(cwd: Path) -> tuple[list[str], list[str]]:
+def secrets(folders: list[Path]) -> tuple[list[str], list[str]]:
     """What must never be in a report: the values in the ``.env`` files of
-    *cwd* and of each folder above it, and of the environment's variables
-    named like a secret. The longest first. Also the files that could not be
-    read, whose values nobody looked for."""
+    *folders*, and of the environment's variables named like a secret. The
+    longest first. Also what to say when values were not looked for: a file
+    that could not be read, or none found."""
     found = [v for k, v in os.environ.items()
              if any(word in k.upper() for word in SECRET_NAMES)]
-    unread = []
-    paths = [folder / name for folder in (cwd, *cwd.parents)
-             for name in ENV_FILES]
+    read, careful = 0, []
+    paths = [folder / name for folder in folders for name in ENV_FILES]
     if os.environ.get("TIGERHARNESS_SLACK_ENV"):
         paths.append(Path(os.environ["TIGERHARNESS_SLACK_ENV"]))
     for path in paths:
         try:
             if path.is_file():
                 found += _values(path)
+                read += 1
         except OSError as exc:
             log.warning("report: %s could not be read (%s)", path,
                         type(exc).__name__)
-            unread.append(str(path))
-    return (sorted({v for v in found if len(v) >= SECRET_MIN}, key=len,
-                   reverse=True), unread)
+            careful.append(f"{path} could not be read, so its values were "
+                           "not looked for")
+    if not read and not careful:
+        careful.append("no .env file was found from here or from the "
+                       "report's folder, so no values of one were looked for")
+    return (sorted({v for v in found if len(v) >= SECRET_MIN} - PLAIN,
+                   key=len, reverse=True), careful)
 
 
-def _team(cwd: Path) -> Path | None:
-    """The team folder *cwd* is in, if any."""
-    return next((f for f in (cwd, *cwd.parents)
-                 if (f / "configs" / "personas.yaml").is_file()), None)
+def _folders(path: Path, cwd: Path) -> list[Path]:
+    """Where a team's files may be: the folder the command runs in and the
+    report's own (a session in the project's checkout writes the report in
+    its team's folder), and every folder above the two."""
+    own = path.resolve().parent
+    return list(dict.fromkeys([cwd, *cwd.parents, own, *own.parents]))
 
 
-def scrub(text: str, cwd: Path, private: list[str]) -> tuple[str, Counter]:
+def scrub(text: str, folders: list[Path], private: list[str]
+          ) -> tuple[str, Counter]:
     """*text* without what must not go public, each find replaced by a word
     in brackets that says what stood there (square ones: GitHub hides a
     `<word>` as a tag it does not know), and how many of each."""
@@ -138,10 +157,12 @@ def scrub(text: str, cwd: Path, private: list[str]) -> tuple[str, Counter]:
     swap(_TOKEN, "[token]", "a token")
     swap(_LOGIN, "://[login]@", "a login in an address")
     swap(_BEARER, r"\1 [token]", "a token")
-    team = _team(cwd)
-    if team is not None:
-        swap(re.compile(re.escape(str(team)) + r"(?![A-Za-z0-9_-])"),
-             "[team]", "the team's folder")
+    swap(_HOOK, r"\1[token]", "a token")
+    swap(_NAMED, r"\1[secret]", "a secret's value")
+    for team in folders:
+        if (team / "configs" / "personas.yaml").is_file():
+            swap(re.compile(re.escape(str(team)) + r"(?![A-Za-z0-9_-])"),
+                 "[team]", "the team's folder")
     if Path.home().parent != Path.home():
         swap(re.compile(re.escape(str(Path.home())) + r"(?![A-Za-z0-9_-])"),
              "~", "a home folder")
@@ -187,9 +208,10 @@ def report(path: Path, cwd: Path) -> int:
     if len(raw) > FILE_MAX:
         return _refuse(f"{path} is over {FILE_MAX // 1024} KB: keep the "
                        "command and the end of its error")
-    private, unread = secrets(cwd)
-    text, took = scrub(clean(raw.decode(errors="replace"), FILE_MAX), cwd,
-                       private)
+    folders = _folders(path, cwd)
+    private, careful = secrets(folders)
+    text, took = scrub(clean(raw.decode(errors="replace"), FILE_MAX),
+                       folders, private)
     left = leaks(text)
     if left:
         return _refuse(f"{path}: {', '.join(left)}. Take it out, then run "
@@ -214,9 +236,8 @@ def report(path: Path, cwd: Path) -> int:
     print("Taken out: " + (", ".join(f"{what} ({n}x)" for what, n
                                      in sorted(took.items()))
                            or "nothing") + ".")
-    for name in unread:
-        print(f"careful: {name} could not be read, so its values were not "
-              "looked for.")
+    for why in careful:
+        print(f"careful: {why}.")
     print(f"Still a private name in it, or words of the team's work? Change "
           f"{path} and run this again.\n")
     print("Nothing was sent. To post it, a person opens this link, reads the "

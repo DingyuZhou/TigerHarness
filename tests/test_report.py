@@ -136,6 +136,47 @@ def test_an_env_file_that_cannot_be_read_is_said(team, capsys, monkeypatch):
     assert f"careful: {env} could not be read" in out
 
 
+def test_from_the_projects_folder_the_teams_values_go_too(
+        team, tmp_path, capsys, monkeypatch):
+    """The session stands in the project; the report is in its team."""
+    (team / "configs" / ".env").write_text("DB=fakepass-9f8e7d\n")
+    away = tmp_path / "project"
+    away.mkdir()
+    monkeypatch.chdir(away)
+    (team / "bug.md").write_text(f"Fails\nwith fakepass-9f8e7d in {team}/x")
+    assert main(["report", str(team / "bug.md")]) == 0
+    out = capsys.readouterr().out
+    assert _opened(out)["body"].startswith("with [secret] in [team]/x\n")
+    assert "careful" not in out
+    (away / "bug.md").write_text(GOOD)
+    assert main(["report", "bug.md"]) == 0
+    assert "careful: no .env file was found" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text,left", [
+    ("https://hooks.slack.com/services/T0/B0/abcdefgh",
+     "https://hooks.slack.com/services/[token]"),
+    ("Authorization: token 0123456789abcdefABCDEF",
+     "Authorization: token [token]"),
+    ("X-Api-Key: abcdef0123", "X-Api-Key: [secret]"),
+    ('{"password": "hunter2-hunter2", "a": 1}',
+     '{"password": "[secret]", "a": 1}'),
+    ("aws_secret_access_key = AbCd/ef+gh12", "aws_secret_access_key = "
+                                             "[secret]"),
+    ("sk_live_" + "a1" * 12, "[token]"),
+    # What a report needs stays.
+    ("input_tokens: 123456789", "input_tokens: 123456789"),
+    ("@anthropic-ai/claude-code@2.0.14", "@anthropic-ai/claude-code@2.0.14"),
+    ("x@job.service.d/override.conf", "x@job.service.d/override.conf"),
+    ("on localhost", "on localhost"),
+])
+def test_shapes(team, text, left):
+    (team / ".env").write_text("HOST=localhost\n")
+    private, careful = report.secrets([team])
+    assert careful == []
+    assert report.scrub(text, [team], private)[0] == left
+
+
 @pytest.mark.parametrize("text,why", [
     ("", "needs a title"),
     ("only a title\n\n", "needs a title"),
@@ -169,10 +210,11 @@ def test_without_a_file_the_link_opens_an_empty_form(team, capsys):
 @pytest.mark.parametrize("line", [
     "a" * 60_000, "a@" * 30_000, "://" * 20_000, "sk-" * 20_000,
     "Bearer " * 8_000, "a." * 30_000, "x@" + "a." * 30_000,
-    "eyJ" + "a" * 50_000 + "." * 9_000, "/home/" * 10_000])
+    "eyJ" + "a" * 50_000 + "." * 9_000, "/home/" * 10_000,
+    "token" * 12_000, "password=" * 7_000, "token" + " " * 60_000])
 def test_a_long_line_costs_little(team, line):
     started = time.thread_time()
-    report.scrub(line, team, [])
+    report.scrub(line, [team], [])
     assert time.thread_time() - started < 3
 
 
