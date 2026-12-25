@@ -62,14 +62,18 @@ _TOKEN = re.compile(
                                "rk_live_")))
     + r")[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]{4,}){0,2}")
 _LOGIN = re.compile(r"://[^\s/@]{1,512}@")
-_BEARER = re.compile(r"(?i)\b(bearer|basic|token) [A-Za-z0-9+/=._~-]{16,}")
+_BEARER = re.compile(r"(?i)\b(bearer|basic|token(?= \S{0,200}[0-9])) "
+                     r"[A-Za-z0-9+/=._~-]{16,}")
 _HOOK = re.compile(r"(hooks\.slack\.com/[a-z]{1,20}/)[A-Za-z0-9/_-]{8,}")
-#: ``password: ...``, ``X-Api-Key=...``: what stands after the name, when it
-#: has a letter in it (``input_tokens: 123456`` is a count).
+#: ``password: ...``, ``X-Api-Key=...``: what stands after the name. After
+#: any name but a password's only a value with a letter and a digit in it, so
+#: that an error keeps its cause (``SLACK_BOT_TOKEN: missing_scope``).
+_AFTER = r"[\w-]{0,20}[\"']?[ \t]{0,3}[=:][ \t]{0,3}[\"']?)"
+_VALUE = r"[^\s\"',;\[]{8,}"
+_PASSWORD = re.compile(r"(?i)((?:password|passwd)" + _AFTER + _VALUE)
 _NAMED = re.compile(
-    r"(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)"
-    r"[\w-]{0,20}[\"']?\s{0,3}[=:]\s{0,3}[\"']?)"
-    r"(?=[^\s\"',;]{0,200}[a-z])[^\s\"',;\[]{8,}")
+    r"(?i)((?:secret|token(?!s)|api[_-]?key|access[_-]?key)" + _AFTER
+    + r"(?=\S{0,200}[a-z])(?=\S{0,200}[0-9])" + _VALUE)
 _HOME = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]{1,64}")
 _EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}"
                     r"@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,7}"
@@ -107,10 +111,11 @@ def secrets(folders: list[Path]) -> tuple[list[str], list[str]]:
     """What must never be in a report: the values in the ``.env`` files of
     *folders*, and of the environment's variables named like a secret. The
     longest first. Also what to say when values were not looked for: a file
-    that could not be read, or none found."""
+    that could not be read, or no team's folder among them (a project's own
+    ``.env`` says nothing of the team's)."""
     found = [v for k, v in os.environ.items()
              if any(word in k.upper() for word in SECRET_NAMES)]
-    read, careful = 0, []
+    careful = []
     paths = [folder / name for folder in folders for name in ENV_FILES]
     if os.environ.get("TIGERHARNESS_SLACK_ENV"):
         paths.append(Path(os.environ["TIGERHARNESS_SLACK_ENV"]))
@@ -118,17 +123,20 @@ def secrets(folders: list[Path]) -> tuple[list[str], list[str]]:
         try:
             if path.is_file():
                 found += _values(path)
-                read += 1
         except OSError as exc:
             log.warning("report: %s could not be read (%s)", path,
                         type(exc).__name__)
             careful.append(f"{path} could not be read, so its values were "
                            "not looked for")
-    if not read and not careful:
-        careful.append("no .env file was found from here or from the "
-                       "report's folder, so no values of one were looked for")
+    if not any(map(_is_team, folders)):
+        careful.append("neither this folder nor the report's is in a team's "
+                       "folder, so no team's .env values were looked for")
     return (sorted({v for v in found if len(v) >= SECRET_MIN} - PLAIN,
                    key=len, reverse=True), careful)
+
+
+def _is_team(folder: Path) -> bool:
+    return (folder / "configs" / "personas.yaml").is_file()
 
 
 def _folders(path: Path, cwd: Path) -> list[Path]:
@@ -158,9 +166,10 @@ def scrub(text: str, folders: list[Path], private: list[str]
     swap(_LOGIN, "://[login]@", "a login in an address")
     swap(_BEARER, r"\1 [token]", "a token")
     swap(_HOOK, r"\1[token]", "a token")
+    swap(_PASSWORD, r"\1[secret]", "a secret's value")
     swap(_NAMED, r"\1[secret]", "a secret's value")
     for team in folders:
-        if (team / "configs" / "personas.yaml").is_file():
+        if _is_team(team):
             swap(re.compile(re.escape(str(team)) + r"(?![A-Za-z0-9_-])"),
                  "[team]", "the team's folder")
     if Path.home().parent != Path.home():

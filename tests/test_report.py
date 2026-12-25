@@ -109,9 +109,12 @@ def test_what_must_not_go_public_is_taken_out(team, capsys, monkeypatch):
 
 def test_a_users_name_that_is_a_word_of_the_report_stays(
         team, capsys, monkeypatch):
-    monkeypatch.setenv("LOGNAME", "claude")
-    _, out, _ = _run(team, "claude -p dies\nrun by claude", capsys)
-    assert _opened(out)["title"] == "claude -p dies"
+    for user in ("claude", "dev"):
+        monkeypatch.setenv("LOGNAME", user)
+        _, out, _ = _run(team, "claude -p dies\nwith /dev/null", capsys)
+        page = _opened(out)
+        assert page["title"] == "claude -p dies"
+        assert page["body"].startswith("with /dev/null\n")
 
 
 def test_no_team_and_no_home(tmp_path, capsys, monkeypatch):
@@ -148,9 +151,11 @@ def test_from_the_projects_folder_the_teams_values_go_too(
     out = capsys.readouterr().out
     assert _opened(out)["body"].startswith("with [secret] in [team]/x\n")
     assert "careful" not in out
+    # The project's own .env says nothing of the team's.
+    (away / ".env").write_text("PORT=8000\n")
     (away / "bug.md").write_text(GOOD)
     assert main(["report", "bug.md"]) == 0
-    assert "careful: no .env file was found" in capsys.readouterr().out
+    assert "so no team's .env values were looked for" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("text,left", [
@@ -159,13 +164,22 @@ def test_from_the_projects_folder_the_teams_values_go_too(
     ("Authorization: token 0123456789abcdefABCDEF",
      "Authorization: token [token]"),
     ("X-Api-Key: abcdef0123", "X-Api-Key: [secret]"),
+    ("password: correct-horse", "password: [secret]"),
     ('{"password": "hunter2-hunter2", "a": 1}',
      '{"password": "[secret]", "a": 1}'),
     ("aws_secret_access_key = AbCd/ef+gh12", "aws_secret_access_key = "
                                              "[secret]"),
     ("sk_live_" + "a1" * 12, "[token]"),
     # What a report needs stays.
-    ("input_tokens: 123456789", "input_tokens: 123456789"),
+    *((same, same) for same in (
+        "input_tokens: 123456789", "tokens: 12.5k/200k",
+        "InvalidTokenError: Signature verification failed",
+        "SLACK_BOT_TOKEN: missing_scope",
+        "the token TIGERHARNESS_SLACK_ENV is not set",
+        "token src/tigerharness/helpers/lead.py",
+        "def post(token: Optional[str], text)",
+        "asks for the password:\n\ntigerharness notify text hello",
+        "secret=12345678901")),
     ("@anthropic-ai/claude-code@2.0.14", "@anthropic-ai/claude-code@2.0.14"),
     ("x@job.service.d/override.conf", "x@job.service.d/override.conf"),
     ("on localhost", "on localhost"),
