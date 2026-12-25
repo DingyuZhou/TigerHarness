@@ -199,9 +199,10 @@ systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPo
 the team, `claude-worker-<team>.service`, beside this one. It serves its own
 folder, `<team>/.worker`, where each chat you open works the journal's tasks
 one after another, as a drive does today. Nothing installs it by itself, and
-the code that pauses and stops a worker is still being built: the team's
-plan for it is `knowledge/workers-plan.md` in the team folder. Until that
-plan says the trial has started, leave it uninstalled.
+the code that keeps drives out of a worker's way and tells you what to open
+is still being built: the team's plan for it is
+`knowledge/workers-plan.md` in the team folder. Until that plan says the
+trial has started, leave it uninstalled.
 
 Before every start, `tigerharness worker prepare` checks that the unit
 still starts what `install` wrote (an edit or a `systemctl --user edit`
@@ -286,6 +287,43 @@ skill, its own persona file) to read first. The stop check asks a worker's
 helper to stop its task, as it asks a drive, once the task was taken more
 than four hours ago; the waiting chat hears, then and at a stop or the
 usage pause, to hand the task back with `worker done`.
+
+All of a team's workers share one unit, so nothing ends the whole unit as
+a drive's end does: each stop ends one chat's processes. `worker take` and
+`worker done` first end what a task left behind: every command still
+running below their own chat (but their own command line: the shells it
+runs in, and the rest of its pipe), and of the processes that detached
+themselves from it (`setsid`, a double fork), those that started before
+every task other workers hold now was taken (when `take` took it, or when
+the chat that holds it started), since none of those tasks could have
+started them; a claim no worker chat holds protects nothing (nor one made
+from another pid namespace or user, whose holder cannot be checked from
+here). While a task entry cannot be read, they end no detached one. A
+process is ended only while it runs in the worker unit, by a pidfd (a pid
+reused since it was listed is never signalled), stopped before it is
+killed so it starts nothing new. `tigerharness worker end <id>` ends the
+chat that holds a task, as the journal's claim names it (it must be one of
+the server's chats, never the server itself), and everything below it; the
+task then reads as crashed, and the next worker resumes it. It never runs
+inside a worker, and `journal stop --now` and `abort --now` use it for a
+task a worker holds. After each of its runs, the [drive
+timer](drive-timer.md)'s check ends the detached leftovers the same way
+(all of them when no task is held), and ends a chat four and a half hours
+after it claimed its task (the earlier of when `take` took it and when the
+check first saw that claim), by the computer's boot clock, kept in
+`~/.local/state/tigerharness/workers/<team>/` (no lease, claim or claim
+count a chat writes moves it: a count starts again only when `worker take`
+takes the task anew, or after a release the check saw): the hard stop that
+a drive's four-hour cap was. It takes the task's lock and
+reads the claim again first; half an hour past due, it no longer waits for
+the lock. While a task entry cannot be read it ends no leftover, and tells
+you so once a day. Both run only in the drive timer's check: a team with
+workers and no drive timer has neither. Nothing here ends a runaway that
+keeps replacing itself (a fork bomb): each of its processes is younger
+than every task held, and one forked after the listing lives on. End it
+as a phone session's, under [Memory and process
+limits](#memory-and-process-limits), with `claude-worker-<team>` for the
+unit: a known gap, left until one happens in a worker.
 
 ## Limits worth knowing
 

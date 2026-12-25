@@ -2570,15 +2570,35 @@ def _drive_of(paths: JournalPaths, status: Status) -> str | None:
     return unit if unit and _owner.runs_in_unit(owner, unit) else None
 
 
+def _worker_of(paths: JournalPaths, status: Status) -> Path | None:
+    """The team root when the session working *status* runs in the team's
+    worker server (its unit, :func:`tigerharness.worker.unit_name`), else
+    None: a worker's session is ended through ``worker end``
+    (:mod:`tigerharness.worker_end`), which checks again that it is one of
+    the server's sessions."""
+    from tigerharness import worker
+
+    owner = status.owner
+    assert owner is not None  # attended, so claimed
+    team = _team_root_of(paths)
+    if team is None:
+        return None
+    team = team.resolve()
+    return team if _owner.runs_in_unit(owner, worker.unit_name(team)) else None
+
+
 def _end_session(paths: JournalPaths, status: Status) -> str:
     """End the drive session working *status*, and wait until it is gone:
     "" on success, else why not, in a sentence.
 
-    Only a drive the board started is ended: its process must run in the
-    task's own drive unit. Any other session was opened by a person, and
-    its process may be serving other sessions (VS Code, the phone), so it
-    is theirs to close. The caller holds the task's lock, so no journal
-    command of that session is halfway through a change.
+    Only a drive the board started is ended, through its own unit (its
+    process must run in the task's own drive unit), or a session of the
+    team's worker server, through ``worker end``, which ends that session
+    and what runs below it, never the server (:func:`_worker_of`). Any
+    other session was opened by a person, and its process may be serving
+    other sessions (VS Code, the phone), so it is theirs to close. The
+    caller holds the task's lock, so no journal command of that session is
+    halfway through a change.
 
     Whoever cannot be ended is asked to stop instead, so nothing takes
     the task over while it lives, and the task counts as paused once it is
@@ -2591,6 +2611,22 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
                 "itself. Finish the step you are on, log where you got to, "
                 "and release it: that pauses it")
     unit = _drive_of(paths, status)
+    team = None if unit else _worker_of(paths, status)
+    if team is not None:
+        from tigerharness import worker_end
+
+        why = worker_end.end(team, owner)
+        if _owner.is_alive(owner) is not _owner.Liveness.DEAD:
+            why = why or f"it still runs ({_owner.describe(owner)})"
+            log.warning("stop --now: %s: %s", status.id, why,
+                        extra=ALSO_PRINTED)
+            return (f"its worker session could not be ended: {why}. The "
+                    f"stop stays asked for: the task is paused as soon as "
+                    f"that session ends, and nothing else takes it. "
+                    f"{worker_end.way_out(why, status.id)}")
+        log.info("stop --now: ended the worker session that worked on %s",
+                 status.id)
+        return ""
     if unit is None:
         return (f"the session working on it ({_owner.describe(owner)}) was "
                 f"not started by the drive timer, so ending it could end "
@@ -2700,7 +2736,7 @@ def _stopping(paths: JournalPaths, status: Status) -> str:
              "Its session finishes the step it is on, logs where it got to, "
              "and the task is then paused."]
     own = status.owner == _owner.current_owner()
-    if not own and _drive_of(paths, status):
+    if not own and (_drive_of(paths, status) or _worker_of(paths, status)):
         lines.append(f"- To end it right now instead: tigerharness journal "
                      f"stop {status.id} --now")
     elif not own:
@@ -2876,7 +2912,8 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             f"or cannot be checked ({_owner.describe(status.owner)}); "
             f"refusing to abort it under that session. "
             + (f"`tigerharness journal abort {status.id} --now` ends that "
-               f"session first; " if _drive_of(paths, status) else "")
+               f"session first; " if _drive_of(paths, status)
+               or _worker_of(paths, status) else "")
             + f"`tigerharness journal stop {status.id}` lets it finish its "
             f"step, and you can abort it once it is paused. If a person "
             f"has checked that the session is gone or has moved on, "

@@ -27,7 +27,9 @@ from the files ``prepare`` writes into ``.worker``.
   due task (:mod:`tigerharness.worker_wait`);
 - ``take`` and ``done``, run by that session, claim the task it was named
   and hand it back once the task's helper returned
-  (:mod:`tigerharness.worker_take`).
+  (:mod:`tigerharness.worker_take`), ending what the task left behind;
+- ``end`` ends the session that holds a task (:mod:`tigerharness.worker_end`:
+  ``journal stop --now``, ``abort --now`` and the check's hard stop use it).
 
 **The settings** (:func:`worker_settings`): exactly a drive's
 (:func:`tigerharness.guard_check.drive_settings`: the hard-limits guard,
@@ -1861,6 +1863,9 @@ def main(argv: list[str] | None = None) -> int:
                  "(one task per session)"),
         ("done", "after the task's helper returned: wait again, send the "
                  "task back once, or release it"),
+        ("end", "end the worker session that holds the task, and everything "
+                "below it (the Operator's, and the check's at four and a "
+                "half hours; never from inside a worker)"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("task_id", metavar="TASK", help="the task's id")
@@ -1882,6 +1887,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import worker_take
 
         return worker_take.main(team_dir, args.cmd, args.task_id)
+    if args.cmd == "end":
+        from . import worker_end
+
+        return worker_end.main_end(team_dir, args.task_id)
     if args.cmd in ("show", "prepare", "serve"):
         claude_bin = args.claude or rc.find_claude()
         if claude_bin is None:
@@ -1914,10 +1923,10 @@ def main(argv: list[str] | None = None) -> int:
     for line in result.messages:
         print(line, file=stream)
     if args.cmd == "install" and result.ok:
-        print("Not in use yet: the code that pauses and stops a worker is "
-              "still being built (docs/remote-control.md, \"The worker "
-              "server\"). Until then, take it out again: tigerharness worker "
-              f"remove --team-dir {team_dir}")
+        print("Not in use yet: the code that keeps drives out of a "
+              "worker's way is still being built (docs/remote-control.md, "
+              "\"The worker server\"). Until then, take it out again: "
+              f"tigerharness worker remove --team-dir {team_dir}")
     return 0 if result.ok else 1
 
 

@@ -28,7 +28,10 @@ no reason to leave a task out for days (Sakuragi, T4b attack 2). Taken: the leas
 id>.json``, :func:`tigerharness.worker_wait.write_lease`) records the task
 and the time, for the stop check's four-hour request, and the take record
 in the worker's state folder (outside every write zone; never a lease)
-counts the send-back.
+counts the send-back and keeps the take's ``CLOCK_BOOTTIME``, read just
+before the claim, with the task's claim count after it (what started before
+it is no work of this claim: the kill paths' floor and hard stop,
+:mod:`tigerharness.worker_end`).
 
 **done <id>**, once the task's helper has returned: released (this session
 holds the task no more): wait again. Still held, with no stop asked of the
@@ -44,7 +47,15 @@ with a fixed next action (:data:`LEFT_CLAIMED`), as work left: a stop
 makes it paused, and the next drive or worker resumes it otherwise. A
 counter, not a model, bounds the send-backs, and none is spent under a
 stop or past the usage line: the plan's idea 3, drives that do not stop
-halfway, inside the worker. When the journal, or any task entry in it,
+halfway, inside the worker.
+
+**Leftovers.** Both end, first, what a task left behind
+(:func:`tigerharness.worker_end.leftovers`): every process below this
+session but the session and the command itself (its chain, and its own
+process session: the other end of its pipe), and the detached ones no
+other worker's task can own; ``take`` before it claims.
+
+When the journal, or any task entry in it,
 cannot be read, ``done`` cannot tell whether the task is still held and
 says to wait again: the wait hands out nothing meanwhile, asks again at
 each look, and names the task again once it can be read.
@@ -56,6 +67,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -63,6 +75,7 @@ from pathlib import Path
 from typing import Callable, TextIO
 
 from . import stop_check, usage_guard, worker
+from . import worker_end as we
 from . import worker_session as ws
 from . import worker_wait as ww
 from .journal import owner as _owner
@@ -176,10 +189,21 @@ def _still_due(paths: JournalPaths, task_id: str) -> bool:
 
 
 def _record_take(team_dir: Path, session: ws.Session, task_id: str,
-                 sent_back: bool, at: float) -> bool:
+                 sent_back: bool, at: float,
+                 boottime: float | None = None,
+                 claims: int | None = None) -> bool:
     """Write the take record of *session* (task, when, whether it was sent
-    back) whole into the worker's state folder; True when written."""
-    body = json.dumps({"task": task_id, "at": at, "sent_back": sent_back})
+    back; and for the kill paths, :func:`tigerharness.worker_end.taken_at`:
+    *boottime*, the take's ``CLOCK_BOOTTIME``, and *claims*, the task's
+    claim count then, which names the claim the record belongs to) whole
+    into the worker's state folder; True when written."""
+    record: dict[str, object] = {"task": task_id, "at": at,
+                                 "sent_back": sent_back}
+    if boottime is not None:
+        record["boottime"] = boottime
+    if claims is not None:
+        record["claims"] = claims
+    body = json.dumps(record)
     try:
         with worker._state(team_dir, ws.passwd_home(), make=True) as state:
             folder = worker._open_dir(state, TAKES, make=True)
@@ -195,11 +219,12 @@ def _record_take(team_dir: Path, session: ws.Session, task_id: str,
 
 
 def _take_record(team_dir: Path, session: ws.Session,
-                 task_id: str) -> dict | None:
+                 task_id: str, home: Path | None = None) -> dict | None:
     """*session*'s take record when it is of *task_id*, else None (none,
     another task's, or one that cannot be read)."""
     try:
-        with worker._state(team_dir, ws.passwd_home(), make=False) as state:
+        with worker._state(team_dir, home or ws.passwd_home(),
+                           make=False) as state:
             folder = worker._open_dir(state, TAKES)
             try:
                 data = ws._read_record(folder, session.key)
@@ -214,6 +239,38 @@ def _take_record(team_dir: Path, session: ws.Session,
             and not isinstance(record.get("at"), bool)):
         return None
     return record
+
+
+def _boottime(record: dict | None) -> float | None:
+    """The take's ``CLOCK_BOOTTIME`` in a take record, kept as it is
+    when the task is sent back."""
+    value = None if record is None else record.get("boottime")
+    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0):
+        return float(value)
+    return None
+
+
+def _claims(record: dict | None) -> int | None:
+    """The claim count a take record was written at, kept as it is when
+    the task is sent back."""
+    value = None if record is None else record.get("claims")
+    return (value if isinstance(value, int) and not isinstance(value, bool)
+            else None)
+
+
+def _claims_of(paths: JournalPaths, task_id: str) -> int | None:
+    """How many times *task_id* has been claimed (its status's
+    ``sessions``: a new claim adds one, a claim of a task held already
+    does not), or None when it cannot be read."""
+    from .journal import deps
+    from .journal.models import JournalModelError
+
+    try:
+        status = deps.load(paths, task_id)
+    except (JournalModelError, OSError):
+        return None
+    return None if status is None else status.sessions
 
 
 def _sent_back_yet(team_dir: Path, session: ws.Session, task_id: str) -> bool:
@@ -307,7 +364,9 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
          env: dict[str, str] | None = None,
          find: Callable[[Path], ws.Session] = ws.find,
          notifier: worker.Notifier | None = None,
-         epoch: Callable[[], float] = time.time) -> int:
+         epoch: Callable[[], float] = time.time,
+         leftovers: Callable[[Path, ws.Session], object] | None = None,
+         clock: Callable[[], float] | None = None) -> int:
     """``worker take <task_id>`` (module docstring)."""
     env = dict(os.environ) if env is None else env
     team_dir = Path(team_dir).resolve()
@@ -323,6 +382,7 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
     except ws.Unknown:
         print(CANNOT_TELL, file=out)
         return REFUSED
+    (leftovers or we.leftovers)(team_dir, session)
     held = ww.held_by(paths, session)
     if held is not None and held != task_id:
         print(ww.HOLDS.format(id=held) if ww.is_task_id(held) else ww.HOLDS_ODD,
@@ -353,6 +413,8 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
             session.pid, session.starttime, session.boot_id):
         print(NOT_ITS_OWN, file=out)
         return REFUSED
+    # Before the claim: what started before it is no work of this task.
+    boottime = (clock or we._clock)()
     code = _journal(team_dir, ["claim", task_id, *_driver(team_dir)])
     if code == 2 and ww._billing_refused(paths, epoch()):
         print(BILLING, file=out)
@@ -367,7 +429,12 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
     _forget_refusal(team_dir, session)
     record = _take_record(team_dir, session, task_id)
     if held != task_id or record is None:
-        _record_take(team_dir, session, task_id, False, now)
+        # Held already but with no record (claimed by hand): when it was
+        # claimed is not known, so no time for the kill paths, which then
+        # count from the session's start and the check's first sighting.
+        _record_take(team_dir, session, task_id, False, now,
+                     boottime if held != task_id else None,
+                     _claims_of(paths, task_id))
         taken_at = now
     else:  # a take again (after a compaction) keeps its count and its
         # time (Sakuragi, T4b attack 1); a time to come counts as now
@@ -386,7 +453,9 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
 def done(team_dir: Path, task_id: str, *, out: TextIO,
          env: dict[str, str] | None = None,
          find: Callable[[Path], ws.Session] = ws.find,
-         epoch: Callable[[], float] = time.time) -> int:
+         epoch: Callable[[], float] = time.time,
+         leftovers: Callable[[Path, ws.Session], object] | None = None
+         ) -> int:
     """``worker done <task_id>`` (module docstring)."""
     env = dict(os.environ) if env is None else env
     team_dir = Path(team_dir).resolve()
@@ -402,6 +471,7 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
     except ws.Unknown:
         print(DONE_CANNOT_TELL.format(id=task_id), file=out)
         return REFUSED
+    (leftovers or we.leftovers)(team_dir, session)
     session_id = env.get(_owner.SESSION_ID_ENV, "").strip()
     try:
         held = ww.holding(paths, session)
@@ -420,7 +490,9 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
     if not (_stop_or_pause(paths, task_id, session_id, epoch())
             or _sent_back_yet(team_dir, session, task_id)
             or _hands_out_nothing(team_dir, session)):
-        if _record_take(team_dir, session, task_id, True, epoch()):
+        record = _take_record(team_dir, session, task_id)
+        if _record_take(team_dir, session, task_id, True, epoch(),
+                        _boottime(record), _claims(record)):
             log.info("worker done: task %s is sent back once", task_id)
             print(SEND_BACK.format(id=task_id, prompt=SEND_BACK_PROMPT.format(
                 id=task_id)), file=out)
