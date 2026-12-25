@@ -2798,7 +2798,7 @@ def test_the_known_sites_are_the_sends_notify_makes() -> None:
 
     source = Path(notify.__file__).read_text()
     endpoints = set(re.findall(r'_slack_post_(?:json|form)\(\s*"([\w.]+)"', source))
-    assert len(endpoints) == 4
+    assert len(endpoints) == 5
     assert '"upload-URL POST"' in source
     assert bw.KNOWN_SITES == {f"POST {e}" for e in endpoints} | {"upload-URL POST"}
 
