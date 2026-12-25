@@ -21,7 +21,8 @@ You need [Homebrew](https://brew.sh), and a GitHub account for the helper that
 helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
 `lead`.
 
-1. **Make the machine.** In the Mac's Terminal; it takes about ten minutes:
+1. **Make the machine.** In the Mac's Terminal; it takes about a minute on a
+   fast connection, longer on a slow one (it downloads Ubuntu and the programs):
 
    ```sh
    brew install lima
@@ -48,13 +49,13 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    helper-connect Kim
    ```
 
-   - It shows a link to sign in to Claude: open it on the Mac, sign in with the
-     plan the helper uses, and paste the code it gives you.
+   - It shows a link to sign in to Claude: open it on the Mac, sign in to the
+     Claude account the helper is to use, and paste the code it gives you.
    - It shows a code for GitHub: open `https://github.com/login/device` in a
      **private window**, sign in as the **helper's** account, type the code, and
      follow the page's buttons to **Authorize**.
    - It asks two questions. The first: is this machine the helper's alone? It
-     is: `y`. The second: is the rest right? If so, `y`.
+     is: `y`. The second, `Write this to ...?`: `y`, if what it shows is right.
 
    **Check:** it ends with `Connected.` and two lines to run. If not, run it
    again: it goes on from there.
@@ -74,7 +75,7 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    then asks you before steps it may not take alone.
 
    **Check:** its last line says `Waiting for work orders.` Then give it the
-   test order in [step 8](#8-start-the-loop).
+   test order at the end of [step 8](#8-start-the-loop).
 
 Close the window whenever you like: the helper goes on. To look at it again, or
 to bring it back after the Mac or the machine restarted, one line in the Mac's
