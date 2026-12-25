@@ -1126,8 +1126,10 @@ general-purpose one has a shell beside them), refuses the drive and
 every helper a `Monitor` that opens a WebSocket (`ws`) in place of
 running a command (each message is an event in the session, and the web
 reader cannot watch one either), and refuses the web reader every tool
-but those two; a call it cannot read is refused too (a `Monitor` with no
-command that is text), and so is one that carries a helper's id without
+but those two and `SubagentHandback` with nothing but a `message`, which
+hands its report to its caller (Claude Code offers it in auto mode, as in
+a worker's Remote Control chat, and not in a drive); a call it cannot
+read is refused too (a `Monitor` with no command that is text), and so is one that carries a helper's id without
 its name, or the web reader's name without an id. Any other name without
 an id is the drive's own call,
 in a session that runs as an agent (`claude --agent`, measured). Claude
