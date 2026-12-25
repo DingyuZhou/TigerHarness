@@ -50,7 +50,8 @@ task that has run out of tries, which no check starts a drive for.
 For a team with a Slack log channel, ``run`` and ``report`` also post
 the status feed (:mod:`tigerharness.drive_feed`) there. After each check
 ``report`` also pauses the team's running drives when the Claude plan is
-used to one of the team's usage lines (:mod:`tigerharness.usage_guard`).
+used to one of the team's usage lines (:mod:`tigerharness.usage_guard`)
+or its work hours are over (:mod:`tigerharness.work_hours`).
 
 A machine-wide limit caps how many drives run at once across every team
 of this user (:mod:`tigerharness.drive_slots`). ``journal due`` also skips
@@ -1601,8 +1602,8 @@ def _gate_failure(team_dir: Path, unit: str,
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
     wait that never ends (``gate:stuck``), a drive limit file or drive slots
     that cannot be used (``gate:slots``), a usage line that cannot be used,
-    the team's own (``journal/usage-lines.json``) or the computer's
-    (``gate:usage``), a board setting (``journal/board.json``) that cannot
+    the team's own (``journal/usage-lines.json``) or the computer's, or its
+    work hours (``journal/work-hours.json``) (``gate:usage``), a board setting (``journal/board.json``) that cannot
     be used (``gate:board``).
     With none of these, :func:`_unexplained_gate` looks at the gate's own
     tigerharness (``gate:binary`` or ``gate:unknown``). Each class has its

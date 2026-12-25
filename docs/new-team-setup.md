@@ -297,6 +297,9 @@ line says so (in the log channel, else as a DM), and
 root, sets this team's own lines (either alone works too);
 `uv run tigerharness drive-timer usage N` changes the line for every team
 that sets none ([drive-timer.md](drive-timer.md#the-usage-line)).
+`uv run tigerharness journal hours 22:00-07:00`, in the team root, lets this
+team's unattended work run only then
+([drive-timer.md](drive-timer.md#work-hours)).
 
 **The status feed.** With `SLACK_NOTIFY_CHANNEL` set (step 4), each drive
 gets a thread in that channel: its start, an update every ten minutes, how

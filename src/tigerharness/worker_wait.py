@@ -12,8 +12,9 @@ waiting, paused, blocked, parked and at-the-cap tasks never) but neither
 ``journal parallel`` nor the computer's drive slots: open workers are the
 cap (3.8). Nothing is due while a task entry cannot be read (the queue is
 not trusted, as for drives), for a day after a claim was refused for
-billing (``journal/.billing-refused``), or while the Claude plan is used to
-one of the team's usage lines or a line cannot be used. A file walk; no
+billing (``journal/.billing-refused``), outside the team's work hours
+(:mod:`tigerharness.work_hours`), or while the Claude plan is used to one of
+the team's usage lines, or while either cannot be used. A file walk; no
 model. A task due: it prints, in fixed words, "Task `<id>` is due: claim it
 with `tigerharness worker take <id>`.", the id only when it has a task id's
 shape, and ends with exit 2. Nothing due for :data:`WAIT_MINUTES`: "Still
@@ -258,7 +259,8 @@ def due_task(paths: JournalPaths, now: float, *,
                     "nothing is handed out", type(exc).__name__)
         return None
     if why:
-        log.info("worker wait: at the usage line; nothing is handed out")
+        log.info("worker wait: at the usage line, or outside the work hours; "
+                 "nothing is handed out")
         return None
     return tasks[0].id
 

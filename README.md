@@ -36,6 +36,7 @@ everything around the sitting:
 | You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
 | It needs you there to say yes or no. | You set the rules once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
 | A long job can use up the Claude plan you need for yourself. | You pick a number, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits. It goes on by itself when the limit resets. If Claude Code cannot say how much of the plan is used, the work does not wait; Slack, or `tigerharness drive-timer status`, tells you why. |
+| Two projects on one plan get in each other's way. | Give each team its hours: one at any time, one only at night, one only on weekend mornings. Outside them it starts nothing new, and a task still at work stops at a safe point and goes on when its hours begin again. |
 | You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
 It is deliberately thin: files in a folder and one small command, with no
@@ -87,6 +88,17 @@ December 2026.
   You then get a Slack message saying so (in the team's Slack channel, or
   as a direct message if it has none); with no Slack,
   `tigerharness drive-timer status` shows why.
+- **Hours for each team.** Teams that share one Claude plan can take turns,
+  and you can keep the hours you need the plan yourself. Say one team may
+  work at any time, one only at night, and one only on weekend mornings:
+  tell Claude in a team's folder "this team only works at night, 22:00 to
+  7:00", or type `tigerharness journal hours 22:00-07:00` there (for the
+  third, `tigerharness journal hours sat,sun 08:00-12:00`). Outside its
+  hours a team starts nothing new. A task still at work when they end
+  finishes the step it is on, saves where it is, and goes on when they
+  begin again. The hours and the numbers above work together: both must
+  allow it. A chat you opened is never stopped. To let a team go on just
+  this once: `tigerharness journal hours --anyway`.
 
 ## Is it for you?
 
@@ -485,6 +497,8 @@ what is running, and how much of your plan is used.
 | Work on two tasks at once | `tigerharness journal parallel 2` |
 | Pause unattended work at 70% of either limit (5-hour or weekly), for every team on this computer | `tigerharness drive-timer usage 70` (a team's own numbers, set as below, win) |
 | Pause one team's work at 40% of the 5-hour limit and 75% of the weekly one | `tigerharness journal usage --five-hour 40 --weekly 75`, in the team's folder |
+| Let one team's unattended work run only at night | `tigerharness journal hours 22:00-07:00`, in the team's folder (`none`: at any time again) |
+| Let that team go on now anyway, this once | `tigerharness journal hours --anyway`, in the team's folder |
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |

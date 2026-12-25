@@ -16,7 +16,8 @@ The Claude plan is nearly used up, and drives pause until it has room
 again: the drive timer's checks leave ``journal/.usage-pause.json``
 (:mod:`tigerharness.usage_guard`). A session that runs by itself, a drive
 or a worker (either marker, :data:`MARKERS`), and no session a person
-opened, then hears the same.
+opened, then hears the same. So it does outside the team's work hours,
+which the same file marks (``hours``; :mod:`tigerharness.work_hours`).
 
 In a worker (the worker marker set), the helper that works a task (agent
 type :data:`TASK_AGENT`) hears a driver's message, not a helper's: it
@@ -96,6 +97,9 @@ TASK_AGENT = "worker-task"
 TEAM_FLAG = "--team-dir"
 #: ``usage_guard.PAUSE_FILE``.
 PAUSE_FILE = ".usage-pause.json"
+#: Why drives pause (:func:`usage_pause`).
+PLAN = "plan"
+OFF_HOURS = "off hours"
 #: The worker's leases in the journal (``worker_wait.LEASES``), the most
 #: bytes of one read, and how long a worker works a task before it is
 #: asked to stop (plan 3.5).
@@ -263,23 +267,25 @@ def held_task(journal: Path, session: str, asked: bool) -> str | None:
     return None
 
 
-def usage_pause(journal: Path) -> bool:
-    """Whether drives pause now: the file says so, until a time to come,
-    and why. Only whether: its sentence is not passed on, since any
-    session can write the file. One held, a link or too big is no pause,
+def usage_pause(journal: Path) -> str:
+    """:data:`PLAN` or :data:`OFF_HOURS` when drives pause now: the file
+    says so, until a time to come, and why; else "". Only that: its
+    sentence is not passed on, since any session can write the file. One held, a link or too big is no pause,
     as for the drive timer's own reader (``usage_guard._read_small``)."""
     try:
         data = _read(journal / PAUSE_FILE)
     except _Held:
-        return False
+        return ""
     if data is None:
-        return False
+        return ""
     try:
         pause = json.loads(data.decode("utf-8"))
-        return bool(pause["paused"] and time.time() < pause["until"]
-                    and str(pause["why"]))
+        if not (pause["paused"] and time.time() < pause["until"]
+                and str(pause["why"])):
+            return ""
+        return OFF_HOURS if pause.get("hours") else PLAN
     except (ValueError, KeyError, TypeError, RecursionError):
-        return False
+        return ""
 
 
 def _is_session_id(text: object) -> bool:
@@ -329,16 +335,22 @@ def by_itself(env) -> bool:
 
 
 def message(task: str, helper: bool, usage: bool = False,
-            hours: bool = False, waiting: bool = False) -> str:
+            hours: bool = False, waiting: bool = False,
+            off_hours: bool = False) -> str:
     """What the session reads. With *usage*, the Claude plan is nearly used
     up; with *hours*, a worker has worked the task for more than
-    :data:`TASK_HOURS` hours; with neither, the Operator asked. *waiting*:
+    :data:`TASK_HOURS` hours; with *off_hours*, the team's work hours are
+    over; with none, the Operator asked. *waiting*:
     a worker's waiting session, which works no task itself (its helper
     does) and hands it back with ``worker done`` (Sakuragi, T4b attack
     1: it heard a driver's words)."""
     asked = (f"Journal task {task} should stop for now: the Claude plan is "
              f"nearly used up, and drives pause until it has room again. "
              if usage else
+             f"Journal task {task} should stop for now: it is outside this "
+             f"team's work hours, and its unattended work waits until they "
+             f"begin again. "
+             if off_hours else
              f"Journal task {task} should stop for now: this worker took it "
              f"more than {TASK_HOURS} hours ago, and a later drive or worker "
              f"goes on with it from where it is left. "
@@ -359,6 +371,9 @@ def message(task: str, helper: bool, usage: bool = False,
             "plan has room again; the Operator hears of the pause without "
             "you."
             if usage else
+            ", and end. A later drive or worker goes on with it once the "
+            "work hours begin; there is no need to tell the Operator."
+            if off_hours else
             ", and end."
             if hours else
             ", which parks the task as paused, tell the Operator it is "
@@ -374,13 +389,13 @@ def message(task: str, helper: bool, usage: bool = False,
 def answer(event: dict, team: Path, env=None) -> dict | None:
     """The hook's answer to *event*, or None when it has nothing to say:
     the Operator's stop; else, in a drive or a worker (*env*, default this
-    process's environment), the plan's pause; else, when either look
+    process's environment), the pause for the plan or the work hours; else, when either look
     could not read the journal (:class:`_Unreadable`), the alarm. (One
     that cannot read it does not keep the next from being tried: a planted
     file would otherwise hide a drive's pause behind the alarm, attack
     5.)"""
     env = os.environ if env is None else env
-    journal, session, usage = team / "journal", event["session_id"], False
+    journal, session, usage = team / "journal", event["session_id"], ""
     task, unread = None, False
     try:
         task = held_task(journal, session, asked=True)
@@ -406,7 +421,8 @@ def answer(event: dict, team: Path, env=None) -> dict | None:
         helper = bool(event.get("agent_id")) and not (
             env.get(WORKER_ENV) and event.get("agent_type") == TASK_AGENT)
         waiting = bool(env.get(WORKER_ENV)) and not event.get("agent_id")
-        said = message(task, helper, usage, hours, waiting)
+        said = message(task, helper, usage == PLAN, hours, waiting,
+                       usage == OFF_HOURS)
     elif unread:
         said = UNREAD
     else:

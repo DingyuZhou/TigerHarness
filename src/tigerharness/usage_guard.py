@@ -42,6 +42,11 @@ At or past a line:
 
 Only drives pause: a session a person opened is theirs to spend.
 
+A team's work hours (:mod:`tigerharness.work_hours`) hold its work back
+the same way: :func:`why_paused` says so first, and the pause file is
+marked (:attr:`Pause.hours`), so that the stop check gives the right
+reason and nothing is posted about a planned pause.
+
 **The reading** comes from Claude Code itself (:func:`_ask`), through its
 own sign-in, with no prompt and so no tokens. It takes about a second, and
 is kept in :func:`usage_file` for every team on the computer, and reused
@@ -154,6 +159,9 @@ TEAM, COMPUTER, DEFAULT = "team", "computer", "default"
 #: Under the journal root while the team's drives are paused. The stop
 #: check reads ``until`` and ``why``.
 PAUSE_FILE = ".usage-pause.json"
+#: The workers' leases in the journal (``worker_wait.LEASES``, which
+#: imports this module).
+LEASES = ".workers"
 #: How long the pause file counts. Each check renews it (every ten minutes,
 #: unless ``--interval`` says otherwise), so one left by a timer somebody
 #: stopped cannot hold a drive for good.
@@ -696,8 +704,15 @@ def _why(over: list[Limit], lines: Mapping[str, Line]) -> str:
 
 def why_paused(paths: "JournalPaths", now: float | None = None) -> str:
     """Why no drive of the team of *paths* may start now, or "" when one
-    may. Raises :class:`LineError` as :func:`read_lines` does."""
+    may: outside its work hours, or the plan is used to a line. Raises
+    :class:`LineError` as :func:`read_lines` does, and for a work hours
+    file that cannot be used."""
+    from . import work_hours
+
     now = time.time() if now is None else now
+    closed = work_hours.closed(paths, now)
+    if closed:
+        return closed[0]
     lines = read_lines(paths)
     # At a line too, a reading is kept FRESH_S, not AT_LINE_S: each worker's
     # wait asks this every minute, a team may sit at its weekly line for
@@ -717,7 +732,8 @@ class Pause:
     and *told* what that was when the team was last told of a pause, None
     once it has been told that work goes on. *unread* is why the plan
     cannot be read, once that is worth telling, and "" while it can;
-    *unread_told* is whether the team was told so last.
+    *unread_told* is whether the team was told so last. *hours*: the pause
+    is the end of the team's work hours, not the plan's.
 
     Its texts are bounded when it is made (:func:`_printable`, to
     :data:`WHY_MAX` and :data:`REASON_MAX`), whatever the reading or an old
@@ -731,6 +747,7 @@ class Pause:
     told: float | None = None
     unread: str = ""
     unread_told: bool = False
+    hours: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "why", _printable(self.why, WHY_MAX))
@@ -759,7 +776,8 @@ def _load_pause(paths: "JournalPaths") -> Pause:
                      None if told is None else float(told),
                      # Not in a file an earlier version left.
                      _text(data.get("unread") or ""),
-                     bool(data.get("unread_told")))
+                     bool(data.get("unread_told")),
+                     bool(data.get("hours")))
     except (OSError, LineError, ValueError, KeyError, TypeError,
             OverflowError, RecursionError):
         return Pause()
@@ -785,6 +803,28 @@ def asked_to_stop(paths: "JournalPaths", now: float | None = None) -> str:
     return pause.why if pause.paused and now < pause.until else ""
 
 
+def off_hours(paths: "JournalPaths", now: float | None = None) -> bool:
+    """Whether :func:`asked_to_stop` asks because the team's work hours
+    are over, not for the plan."""
+    return bool(asked_to_stop(paths, now)) and _load_pause(paths).hours
+
+
+def hours_changed(paths: "JournalPaths", now: float) -> None:
+    """After ``journal hours``: a pause the old hours made ends now, or
+    when the new ones begin, not at the next check, or a task a worker
+    takes before that would be told to stop. A pause for the plan stays,
+    and one to begin waits for the check."""
+    from . import work_hours
+
+    pause = _load_pause(paths)
+    if pause.paused and pause.hours:
+        closed = work_hours.closed(paths, now)
+        _save_pause(paths, replace(
+            pause, paused=bool(closed), hours=bool(closed),
+            why=closed[0] if closed else pause.why,
+            until=min(pause.until, closed[1] if closed else now)))
+
+
 def paused_lately(paths: "JournalPaths", now: float | None = None) -> bool:
     """Whether a drive that lets go of its task now may have been asked to:
     the pause can end while it finishes its step."""
@@ -794,28 +834,43 @@ def paused_lately(paths: "JournalPaths", now: float | None = None) -> bool:
 
 def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
     """Whether a pause would hold anything back: a drive of the team runs,
-    or one would start. Yes when that cannot be told."""
+    a worker holds a task (it has no drive slot, but a lease named by its
+    session), or a drive would start. Not for a chat a person opened: it
+    does not pause. Yes when that cannot be told."""
     from .journal import board
     from .journal.sweep import sweep
 
     try:
-        return (any(h.team == str(team_dir) for h in drive_slots.peek().held)
-                or bool(sweep(paths, read_only=True).actionable(
-                    board.read_parallel(paths)[0])))
+        if any(h.team == str(team_dir) for h in drive_slots.peek().held):
+            return True
+        found = sweep(paths, read_only=True)
+        return (any(s.owner is not None and os.path.lexists(
+                        paths.root / LEASES / f"{s.owner.session_id}.json")
+                    for s in found.in_progress_busy)
+                or bool(found.actionable(board.read_parallel(paths)[0])))
     except (drive_slots.SlotError, board.BoardError):
         return True
 
 
 def after_check(team_dir: Path, now: float) -> None:
     """After each check of *team_dir*'s drive timer: pause its running
-    drives, or let them be, by how far the plan is used now against the
-    team's lines (:func:`read_lines`), and note a plan that cannot be
-    read."""
+    drives, or let them be, by its work hours, then by how far the plan is
+    used now against the team's lines (:func:`read_lines`), and note a plan
+    that cannot be read. Outside its hours the plan is not looked at."""
+    from . import work_hours
     from .journal.paths import JournalPaths
 
     paths = JournalPaths(root=team_dir / "journal")
     before = _load_pause(paths)
     if before.idle() and not _has_work(team_dir, paths):
+        return
+    closed = work_hours.closed(paths, now)
+    if closed:
+        _save_pause(paths, replace(before, paused=True, hours=True,
+                                   why=closed[0],
+                                   until=min(now + PAUSE_FOR_S, closed[1])))
+        if not (before.paused and before.hours):
+            log.info("usage guard: %s rests: %s", team_dir.name, closed[0])
         return
     lines = read_lines(paths)
     reading = read(now)  # FRESH_S, as the gate (why_paused)
@@ -825,10 +880,12 @@ def after_check(team_dir: Path, now: float) -> None:
         resets = [w.resets_at for w in over]
         ends = 0.0 if None in resets else max(resets)  # type: ignore[type-var]
         # Drives may go on when the limit resets, before any check.
-        pause = replace(before, paused=True, why=_why(over, lines), ends=ends,
+        pause = replace(before, paused=True, hours=False,
+                        why=_why(over, lines), ends=ends,
                         until=min(now + PAUSE_FOR_S, ends or math.inf))
     elif before.paused or before.told is not None:
-        pause = replace(before, paused=False, why=_standing(reading, now),
+        pause = replace(before, paused=False, hours=False,
+                        why=_standing(reading, now),
                         until=min(before.until, now))
     # A pause the team knows of ends with the reason, so also when that is
     # only that no reading counts any more. Once the team was told that the
@@ -839,8 +896,10 @@ def after_check(team_dir: Path, now: float) -> None:
     if pause != before:
         _save_pause(paths, pause)
     # Warnings, so that a unit's log shows them.
-    if over and not before.paused:
+    if over and (before.hours or not before.paused):
         log.warning("usage guard: %s pauses: %s", team_dir.name, pause.why)
+    elif before.hours and not over:
+        log.info("usage guard: %s's work hours have begun", team_dir.name)
     elif before.paused and not over:
         log.warning("usage guard: %s's pause is over: %s", team_dir.name,
                     f"how far the Claude plan is used cannot be read: "
@@ -868,8 +927,11 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
     or one nobody may write in, would post the same line at every check.
     So the journal is opened, and found writable, first; the line is saved
     through that descriptor once it went out. A post that never returns
-    (the process ends first) saved nothing, so it is tried again."""
+    (the process ends first) saved nothing, so it is tried again. Outside
+    the team's work hours nothing is told: that pause is planned."""
     pause = _load_pause(paths)
+    if pause.paused and pause.hours:
+        return
     cannot = (f"how far the Claude plan is used cannot be read, so drives do "
               f"not pause when it is nearly used up. The reason: {pause.unread}")
     if pause.paused:
@@ -926,13 +988,21 @@ def _ago(seconds: float) -> str:
 def status_lines(reading: Reading, now: float | None = None,
                  paths: "JournalPaths | None" = None) -> list[str]:
     """The last reading, or why there is none, then the lines: with the
-    team's *paths* (``drive-timer status``, ``journal usage``), each
-    limit's line and where it comes from, and whether the team pauses;
+    team's *paths* (``drive-timer status``, ``journal usage``), its work
+    hours, when it set any, each limit's line and where it comes from, and whether the team pauses;
     without (``drive-timer usage``), the computer's line alone. Teams may
     set their own lines, so without a team there is none to call
     paused."""
+    from . import work_hours
+
     now = time.time() if now is None else now
     lines = _reading_lines(reading, now)
+    if paths is not None:
+        try:
+            hours = work_hours.status_line(paths, now)
+        except LineError as exc:
+            hours = f"work hours:   cannot be used, so no drive starts: {exc}"
+        lines += [hours] if hours else []
     try:
         if paths is None:
             line, from_file = read_line()

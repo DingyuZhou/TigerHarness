@@ -72,7 +72,7 @@ from tigerharness.journal import important as _important
 from tigerharness.journal import (
     board, cost, deps, operator_words, owner as _owner, worklog,
 )
-from tigerharness import drive_timer, markers, usage_guard
+from tigerharness import drive_timer, markers, usage_guard, work_hours
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
@@ -2069,7 +2069,8 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
 
 def _usage_pause(paths: JournalPaths) -> str:
     """Why this session should let go of its task until the Claude plan has
-    room again (:mod:`tigerharness.usage_guard`), or "". Only a drive or a
+    room again, or the team's work hours begin
+    (:mod:`tigerharness.usage_guard`), or "". Only a drive or a
     worker is asked to: a session a person opened is theirs."""
     return (usage_guard.asked_to_stop(paths)
             if markers.by_itself() else "")
@@ -2084,8 +2085,12 @@ def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
     elif _usage_pause(paths):
         # Fixed words: any session can write the pause file, and a drive
         # takes what this prints as the journal's own words.
-        print(f"STOP: the Claude plan is nearly used up, and drives pause "
-              f"until it has room again. Finish the step you are on and "
+        why = ("it is outside this team's work hours, and its unattended "
+               "work waits until they begin again"
+               if usage_guard.off_hours(paths) else
+               "the Claude plan is nearly used up, and drives pause until "
+               "it has room again")
+        print(f"STOP: {why}. Finish the step you are on and "
               f"start no other; log where you got to in progress.md; then "
               f"run `tigerharness journal release {status.id} --driver <you> "
               f"--next-action \"<where to pick up>\"`. A later drive goes "
@@ -3220,6 +3225,76 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_hours(args: argparse.Namespace) -> int:
+    """``journal hours [HOURS... | none | --anyway]``: show or set when
+    the team's unattended work may run (:mod:`tigerharness.work_hours`)."""
+    paths = _paths_from_args(args)
+    now = time.time()
+    typed = " ".join(args.hours)
+    if typed or args.anyway:
+        code = _set_hours(args, paths, typed, now)
+        if code:
+            return code
+    else:
+        _note_per_user(args, paths)
+    try:
+        print(work_hours.status_line(paths, now)
+              or "work hours:   none set, so unattended work may run at any "
+                 "time (`tigerharness journal hours 22:00-07:00` sets them)")
+    except usage_guard.LineError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _set_hours(args: argparse.Namespace, paths: JournalPaths, typed: str,
+               now: float) -> int:
+    """Set the hours *typed*, or with ``--anyway`` let the team work until
+    they next begin; 0, or the exit code once the error is printed."""
+    refused = usage_guard.refuse_in_drive("the work hours")
+    if refused:
+        print(f"error: {refused}", file=sys.stderr)
+        return 1
+    code = _refuse_per_user_setting(args, "this team's work hours")
+    if code:
+        return code
+    if typed and args.anyway:
+        print("error: give the hours or --anyway, not both. Nothing was "
+              "changed.", file=sys.stderr)
+        return 2
+    try:
+        if args.anyway:
+            hours = work_hours.read(paths)
+            opens = work_hours.opens_at(hours, now)
+            if opens is None:
+                print("Nothing to change: the work hours hold nothing back "
+                      "now.")
+                return 0
+            new = work_hours.Hours(hours.ranges, opens)
+        elif typed.lower() in ("none", "any time"):
+            new = work_hours.Hours()
+        else:
+            new = work_hours.Hours(work_hours.parse(typed))
+        work_hours.write(paths, new)
+        usage_guard.hours_changed(paths, now)
+    except ValueError as exc:
+        print(f"error: {exc}. Nothing was changed.", file=sys.stderr)
+        return 2
+    except (usage_guard.LineError, OSError) as exc:
+        print(f"error: cannot set the work hours: {exc}", file=sys.stderr)
+        return 1
+    if args.anyway:
+        print("The team goes on now, this once, until its work hours next "
+              "begin. The usage lines still count. To end it sooner, set "
+              "the hours again.")
+    elif new.ranges:
+        print("Set. Outside them no new unattended work starts, and a task "
+              "at work then stops after the step it is on, within about ten "
+              "minutes, and goes on when they begin again. A chat you "
+              "opened is never stopped.")
+    return 0
+
+
 def cmd_cost(args: argparse.Namespace) -> int:
     """``journal cost [--days N]``: what each task worked on lately cost
     (:mod:`tigerharness.journal.cost`), the costliest first. Reads only."""
@@ -3478,13 +3553,15 @@ def build_parser() -> argparse.ArgumentParser:
             "computer is in use (`tigerharness drive-timer limit` shows "
             "them), or the Claude plan's 5-hour or weekly limit is used to "
             "the team's line for it (`tigerharness journal usage` shows how "
-            "far, and the lines); 255 the journal cannot be read; a task entry "
+            "far, and the lines), or it is outside the team's work hours "
+            "(`tigerharness journal hours`); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
             "could not be checked; the drive limit file, the drive slots, "
-            "a usage line (journal/usage-lines.json or the computer's) or "
+            "a usage line (journal/usage-lines.json or the computer's), "
+            "the work hours (journal/work-hours.json) or "
             "journal/board.json cannot be used; a drive's "
             "claim was refused for billing in the last day; pending work "
             "waits for a busy task that has not been written for 6 hours "
@@ -3849,6 +3926,34 @@ def build_parser() -> argparse.ArgumentParser:
     us.add_argument("--weekly", metavar="N", default=None,
                     help="the line for the weekly limit, in percent, or none")
     us.set_defaults(func=cmd_usage)
+
+    ho = sub.add_parser(
+        "hours",
+        help="show or set this team's work hours: when its unattended work "
+             "may run",
+        description=(
+            "This team's work hours, by this computer's clock and time "
+            "zone. Outside them no drive or worker of this team starts a "
+            "task, and one at work stops at its next safe point and goes "
+            "on when the hours begin again. The usage lines (`tigerharness "
+            "journal usage`) count too: both must allow it. A chat a "
+            "person opened is never stopped. With nothing given, show "
+            "them. Days count for the times after them; no days: every "
+            "day; a range may pass midnight and belongs to the day it "
+            "starts on. They are kept in journal/work-hours.json. Set them "
+            "in the team root or with --journal-dir. A drive does not set "
+            "them."
+        ),
+        epilog=("examples: `22:00-07:00`, `sat,sun 08:00-12:00`, `mon-fri "
+                "22:00-07:00 weekends 00:00-24:00`, `none`"),
+    )
+    ho.add_argument("hours", nargs="*", metavar="HOURS",
+                    help="days and times (24-hour clock), or none for any "
+                         "time")
+    ho.add_argument("--anyway", action="store_true",
+                    help="outside the hours: work now, this once, until "
+                         "they next begin")
+    ho.set_defaults(func=cmd_hours)
 
     co = sub.add_parser(
         "cost",

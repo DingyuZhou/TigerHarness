@@ -37,7 +37,8 @@ runs and serves the team's own worker folder:
   (:func:`tigerharness.worker_session.held_back`), counts only while it
   holds a task.
 - **What to open.** When work waits for a worker (``worker wait``'s rules:
-  nothing during the usage pause) and none is open, one DM says what to
+  nothing during the usage pause or
+  outside the work hours) and none is open, one DM says what to
   open, or why the open ones take no task: once per outage for each reason,
   the outage ending when a worker is seen open again. No DM when the
   worker server does not run: ``prepare`` tells its own troubles, and a
