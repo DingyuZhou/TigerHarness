@@ -153,9 +153,9 @@ def test_the_longest_brief_can_be_read_back(team, brief):
     ({"name": "../x"}, "small letters"),
     ({"name": "x" * 31}, "at most 30"),
     ({"persona": "Bob"}, "no such persona"),
-    ({"title": "two\nlines"}, "one plain line"),
-    ({"title": "x" * 201}, "one plain line"),
-    ({"title": "back\\slash"}, "one plain line"),
+    ({"title": "a\0b"}, "no control character"),
+    ({"title": "x" * 201}, "at most 200 characters"),
+    ({"title": "back\\slash"}, "no backslash"),
     ({"when": "Mon 09:00\nOnBootSec=1"}, "is not a time"),
     ({"when": "%h"}, "is not a time"),
     ({"when": ""}, "is not a time"),
@@ -170,7 +170,7 @@ def test_add_refuses_what_no_run_could_queue(team, brief, given, said):
 
 @pytest.mark.parametrize(("text", "said"), [
     (b"  \n", "is empty"), (b"no heading\n", "no title"),
-    (b"# \xff\n", "can't decode"),
+    (b"# \xff\n", "brief.md is not UTF-8 text"),
 ])
 def test_add_refuses_a_brief_that_is_no_brief(team, brief, text, said):
     brief.write_bytes(text)
@@ -178,6 +178,18 @@ def test_add_refuses_a_brief_that_is_no_brief(team, brief, text, said):
     assert not result.ok and said in result.messages[0]
     brief.unlink()
     assert "no file" in _add(team, brief).messages[0]
+
+
+@pytest.mark.parametrize(("heading", "title"), [
+    ("# \u6bcf\u5468\u3000\u6574\u7406", "\u6bcf\u5468 \u6574\u7406"),  # a full-width space
+    ("\ufeff# With a BOM", "With a BOM"),
+    ("# Say \"hi\" \U0001f468\u200d\U0001f4bb 100%", "Say \"hi\" \U0001f468\u200d\U0001f4bb 100%"),
+])
+def test_an_everyday_heading_is_a_title(team, brief, heading, title):
+    brief.write_text(heading + "\n\nDo it.\n", encoding="utf-8")
+    result = _add(team, brief)
+    assert result.ok, result.messages
+    assert schedule.read(schedule.owned_services(team)[0]).title == title
 
 
 @pytest.mark.parametrize(("program", "answer", "said"), [
@@ -266,7 +278,7 @@ def test_a_step_of_add_that_fails_says_so(team, brief, monkeypatch):
 
     monkeypatch.setattr(dt, "_write", full)
     result = _add(team, brief, replace=True)
-    assert not result.ok and "disk full" in result.messages[-1]
+    assert not result.ok and "disk full. tidy is not on." in result.messages[-1]
 
 
 # ------------------------------------------------------------------- run
@@ -326,7 +338,8 @@ def test_a_run_that_fails_tells_the_operator(team, brief, monkeypatch):
     assert not result.ok and "(it has: none)" in result.messages[0]
     _add(team, brief)
     result = schedule.run(team, "tidu", notifier=slack)
-    assert "(it has: tidy)" in result.messages[0]
+    assert not result.ok and "(it has: tidy)" in result.messages[0]
+    assert slack.texts == []  # a slip of the hand: nothing waits for them
     (team / ".claude" / "agents" / "Ada.md").unlink()
     result = schedule.run(team, "tidy", notifier=slack)
     assert not result.ok and _tasks(team) == []
@@ -354,7 +367,10 @@ def test_slack_never_fails_a_run(team, brief, monkeypatch):
             SlackNotifier, name, classmethod(
                 lambda cls, base=None, name=name: asked.append((name, base))))
     _add(team, brief, log_notifier=None)
-    schedule.run(team, "nope")
+    agent = team / ".claude" / "agents" / "Ada.md"
+    agent.rename(agent.with_suffix(".x"))
+    assert not schedule.run(team, "tidy").ok
+    agent.with_suffix(".x").rename(agent)
     assert asked == [("for_log_channel", team), ("try_load", team)]
 
     def down():

@@ -374,13 +374,18 @@ at its next start.
   opened. `add` and `remove` refuse in a drive and in a worker (a seat belt,
   not a wall).
 - **What you hear:** the team's log channel is told when a schedule is set
-  up, changed or removed, and when a time is skipped. A run that fails sends
-  the Operator a message, and its unit fails: `tigerharness units` shows it.
+  up, changed or removed, and when a time is skipped. A run that cannot
+  queue its task sends the Operator a message. One that cannot start at all
+  (tigerharness or the team's folder is not where it was) can send nothing:
+  `tigerharness units` shows it as FAILED.
 - The units are `claude-schedule-<team>.<name>.timer` and `.service`;
   `tigerharness units` lists them, `tigerharness dismiss` removes them with
   the team, and `journalctl --user -u claude-schedule-<team>.<name>` has
-  each run. The timer runs the team's tigerharness by its path: when that
-  moves, run `add ... --replace`.
+  each run. They hold the paths of the team's folder and of its tigerharness:
+  before you move the folder, `remove` its schedules and `add` them again
+  after; when only tigerharness moves, `add ... --replace` is enough.
+- Like the drive timer, it runs while you are logged in, or always once
+  `loginctl enable-linger` is on for your user.
 
 ## Stopping a task
 

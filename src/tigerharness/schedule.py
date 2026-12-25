@@ -64,6 +64,10 @@ _BRIEF_LINE = 200
 Notifier = Callable[[], object]
 
 
+class Unknown(ValueError):
+    """The team has no schedule of that name."""
+
+
 @dataclass(frozen=True)
 class Schedule:
     name: str
@@ -222,7 +226,8 @@ def run(team_dir: Path, name: str, *, unit_dir: Path | None = None,
         log_notifier: Notifier | None = None,
         notifier: Notifier | None = None) -> rc.Result:
     """Queue schedule *name*'s task, unless its last one is still open.
-    A failure is told to the Operator, and fails the unit."""
+    A failure is told to the Operator, and fails the unit; not a name
+    nobody set up, which only a hand can type."""
     team_dir = team_dir.resolve()
     result = rc.Result(ok=True)
     title = name
@@ -245,6 +250,8 @@ def run(team_dir: Path, name: str, *, unit_dir: Path | None = None,
         task = scaffold.new_task(
             prd_text=schedule.brief, persona=schedule.persona, paths=paths,
             title=title, slug=SLUG_PREFIX + name, autonomy="judgement")
+    except Unknown as exc:
+        return _fail(result, str(exc))
     except Exception as exc:  # whatever it is, somebody must hear of it
         told = _tell(team_dir, f"{team_dir.name}: the repeating task "
                      f"\"{title}\" could not be queued: {exc}. It is tried "
@@ -268,15 +275,16 @@ def _fail(result: rc.Result, message: str) -> rc.Result:
 
 
 def _find(team_dir: Path, name: str, unit_dir: Path | None) -> Schedule:
-    """The team's schedule *name*. Raises ValueError when there is none."""
+    """The team's schedule *name*. Raises :class:`Unknown` when there is
+    none, ValueError when its unit cannot be read."""
     wanted = service_name(team_dir, name)
     mine = owned_services(team_dir, unit_dir)
     for service in mine:
         if service.name == wanted:
             return read(service)
     names = ", ".join(s.stem.rpartition(".")[2] for s in mine) or "none"
-    raise ValueError(f"{team_dir.name} has no schedule {name!r} (it has: "
-                     f"{names})")
+    raise Unknown(f"{team_dir.name} has no schedule {name!r} (it has: "
+                  f"{names})")
 
 
 def _next_times(when: str) -> list[str]:
@@ -315,20 +323,25 @@ def _schedule_of(team_dir: Path, name: str, when: str, persona: str,
                          f"persona")
     if not brief.is_file():
         raise ValueError(f"--brief: no file {brief}")
-    text = brief.read_text(encoding="utf-8")
+    try:
+        text = brief.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError(f"--brief: {brief} is not UTF-8 text") from None
     if not text.strip():
         raise ValueError(f"--brief: {brief} is empty")
     if len(text.encode("utf-8")) > BRIEF_MAX:
         raise ValueError(f"--brief: {brief} is longer than {BRIEF_MAX // 1024}"
                          f" KB; keep the long part in a file it names")
-    title = (title or scaffold._first_h1(text)).strip()
+    # One line, whatever blank or line end is in it (a full-width space).
+    title = " ".join((title or scaffold._first_h1(text)).split())
     if not title:
         raise ValueError("no title: give --title, or start the brief with "
                          "a \"# \" heading")
-    if len(title) > TITLE_MAX or not title.isprintable() or "\\" in title:
-        raise ValueError(f"the title must be one plain line, at most "
-                         f"{TITLE_MAX} characters, with no backslash: give "
-                         f"--title")
+    if len(title) > TITLE_MAX or "\\" in title or any(
+            ord(c) < 32 or 127 <= ord(c) < 160 for c in title):
+        raise ValueError(f"the title must have at most {TITLE_MAX} "
+                         f"characters, no backslash and no control "
+                         f"character: give --title")
     return Schedule(name=name, when=when.strip(), persona=known, title=title,
                     brief=text)
 
@@ -389,8 +402,10 @@ def add(team_dir: Path, *, name: str, when: str, persona: str,
         unit_dir.mkdir(parents=True, exist_ok=True)
         for path, text in texts.items():
             dt._write(path, text)
-    except OSError as exc:
-        return _fail(result, f"could not write the units: {exc}")
+    except (OSError, ValueError) as exc:  # a character with no UTF-8 form
+        return _fail(result, f"could not write the units: {exc}. {name} is "
+                             f"not on. Once that is fixed, run this again "
+                             f"with --replace")
     result.changed, result.unit_path = True, service
     for args in (["daemon-reload"], ["clean", "--what=state", timer.name],
                  ["enable", "--now", timer.name]):
