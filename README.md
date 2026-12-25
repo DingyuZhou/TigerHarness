@@ -36,6 +36,7 @@ everything around the sitting:
 | You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
 | It needs you there to say yes or no. | You set the rules once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
 | A long job can use up the Claude plan you need for yourself. | You pick a number, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits. It goes on by itself when the limit resets. If Claude Code cannot say how much of the plan is used, the work does not wait; Slack, or `tigerharness drive-timer status`, tells you why. |
+| Two projects on one plan get in each other's way. | Give each team its hours: one at any time, one only at night, one only on weekend mornings. Outside them it starts nothing new, and a task still at work stops at a safe point and goes on when its hours begin again. |
 | You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
 It is deliberately thin: files in a folder and one small command, with no
