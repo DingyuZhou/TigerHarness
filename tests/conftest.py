@@ -31,11 +31,18 @@ and green in CI, and nothing pointed at the cause.
 """
 from __future__ import annotations
 
+import itertools
 import os
+import shutil
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tigerharness.guard_check import ROUTE_ENV, START_ENV
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
@@ -364,6 +371,71 @@ def registry(tmp_path_factory: pytest.TempPathFactory,
     return register
 
 
+_SANDBOX_NUMBERS = itertools.count()
+#: Sandbox folders of tests that have ended, not deleted yet.
+_FINISHED_SANDBOXES: list["Path"] = []
+#: What ``shutil.rmtree`` calls, as this file found it. A stand-in a test
+#: put in (a fake ``os.scandir`` or ``os.unlink``) may still be there
+#: when its fixtures end, and would fail the delete, or count it as the
+#: code's; so a sandbox is deleted only while each of these is the one
+#: found here, and otherwise at the next chance.
+_RMTREE_CALLS = tuple(
+    (module, name, getattr(module, name))
+    for module, names in (
+        (shutil, ("rmtree",)),
+        (os, ("lstat", "stat", "fstat", "open", "close", "scandir",
+              "rmdir", "unlink")),
+        (os.path, ("join", "islink", "samestat")))
+    for name in names)
+
+
+def delete_finished_sandboxes() -> None:
+    """Delete the sandbox folders of the tests that have ended, unless a
+    stand-in is in place of something ``shutil.rmtree`` calls."""
+    if all(getattr(module, name) is found
+           for module, name, found in _RMTREE_CALLS):
+        while _FINISHED_SANDBOXES:
+            shutil.rmtree(_FINISHED_SANDBOXES.pop(), ignore_errors=True)
+
+
+@pytest.fixture(scope="session")
+def _sandboxes(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> "Iterator[Path]":
+    """The folder that holds every test's :func:`sandbox_folder`."""
+    yield tmp_path_factory.mktemp("sandboxes")
+    delete_finished_sandboxes()
+
+
+@pytest.fixture
+def sandbox_folder(_sandboxes: "Path") -> "Iterator[Callable[[str], Path]]":
+    """This test's own folders for the autouse sandboxes below:
+    ``sandbox_folder(name)`` makes ``<this test's folder>/<name>``.
+
+    They sit in one folder per test, not in pytest's base folder, where
+    each test's ``tmp_path`` is: eleven there for every test made it
+    hold 100,000 folders by the end of a run, and code that looks at a
+    folder's neighbours (``init``'s search for a checkout nearby) read
+    them all, for every team a test made.
+
+    The folder is deleted when the next test starts (``tmp_path``
+    stays): about twenty entries a test, 200,000 a run, which a later
+    pytest run on this computer, any run, even of one test, otherwise
+    deletes when it ends, cold, in 40 seconds or more. What cannot go
+    (a test made a folder unwritable) is left to pytest's own clean-up."""
+    delete_finished_sandboxes()
+    root = _sandboxes / str(next(_SANDBOX_NUMBERS))
+    root.mkdir()
+
+    def make(name: str) -> "Path":
+        folder = root / name
+        folder.mkdir()
+        return folder
+
+    yield make
+    _FINISHED_SANDBOXES.append(root)
+
+
 @pytest.fixture(autouse=True)
 def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: scrub every ``*_ENV_VARS`` family before every test (a
@@ -402,7 +474,7 @@ SANDBOXED_ENV_NAMES = ("XDG_STATE_HOME",)
 @pytest.fixture(autouse=True)
 def sandbox_state_home(
     scrub_ambient_env: None, monkeypatch: pytest.MonkeyPatch,
-    tmp_path_factory: pytest.TempPathFactory,
+    sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: the journal's last-resort root is a per-test temp folder.
 
@@ -414,7 +486,7 @@ def sandbox_state_home(
     ``.notify_health.json``, where they read as a live one (2026-12-12).
     Returns the folder; the journal root under it does not exist until a
     test makes it."""
-    state = tmp_path_factory.mktemp("state-home")
+    state = sandbox_folder("state-home")
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     return state
 
@@ -422,14 +494,14 @@ def sandbox_state_home(
 
 @pytest.fixture(autouse=True)
 def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
-                     tmp_path_factory: pytest.TempPathFactory) -> Path:
+                     sandbox_folder: "Callable[[str], Path]") -> "Path":
     """Autouse: a helper's clone is a per-test folder, and the notebook's
     default sits under a per-test home (ADR 0017). ``helper setup`` writes
     the clone's ``.claude/settings.local.json``: never this checkout's
     own, nor the real ``~/.local/share``."""
     from tigerharness.helpers import notebook
 
-    base = tmp_path_factory.mktemp("notebook")
+    base = sandbox_folder("notebook")
     clone = base / "clone"
     clone.mkdir()
     monkeypatch.setattr(notebook, "clone_root", lambda run=None: clone)
@@ -439,7 +511,7 @@ def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
 
 @pytest.fixture(autouse=True)
 def sandbox_config_root(monkeypatch: pytest.MonkeyPatch,
-                        tmp_path_factory: pytest.TempPathFactory) -> Path:
+                        sandbox_folder: "Callable[[str], Path]") -> "Path":
     """Autouse: a helper command that finds its project (ADR 0018) reads
     and writes a per-test ``~/.config/tigerharness``, never the real one;
     so does a lead's, which finds its list there (``lead.find_list``).
@@ -447,7 +519,7 @@ def sandbox_config_root(monkeypatch: pytest.MonkeyPatch,
     computer the real list would make the suite talk to GitHub."""
     from tigerharness.helpers import project
 
-    root = tmp_path_factory.mktemp("config") / "tigerharness"
+    root = sandbox_folder("config") / "tigerharness"
     monkeypatch.setattr(project, "config_root", lambda: root)
     return root
 
@@ -472,7 +544,7 @@ def an_order_starts_here(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def sandbox_systemd_user(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> list[list[str]]:
     """Autouse: the suite never writes a real unit or runs real ``systemctl``.
 
@@ -523,7 +595,7 @@ def sandbox_systemd_user(
     from tigerharness import remote_control
 
     calls: list[list[str]] = []
-    sandbox = tmp_path_factory.mktemp("systemd-user")
+    sandbox = sandbox_folder("systemd-user")
     real_unit_dir = remote_control.default_unit_dir
 
     from pathlib import Path
@@ -566,7 +638,7 @@ def sandbox_systemd_user(
 
 @pytest.fixture(autouse=True)
 def sandbox_drive_slots(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: the drive limit and the drive slots live under a per-test
     home, never the real ``~/.config/tigerharness`` and
@@ -576,14 +648,14 @@ def sandbox_drive_slots(
     home."""
     from tigerharness import drive_slots
 
-    home = tmp_path_factory.mktemp("slots-home")
+    home = sandbox_folder("slots-home")
     monkeypatch.setattr(drive_slots, "_home", lambda: home)
     return home
 
 
 @pytest.fixture(autouse=True)
 def sandbox_worker_home(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: the records of refused worker sessions
     (``worker_session``) live under a per-test home: it takes the home
@@ -592,14 +664,14 @@ def sandbox_worker_home(
     that home."""
     from tigerharness import worker_session
 
-    home = tmp_path_factory.mktemp("worker-home")
+    home = sandbox_folder("worker-home")
     monkeypatch.setattr(worker_session, "passwd_home", lambda: home)
     return home
 
 
 @pytest.fixture(autouse=True)
 def sandbox_claude_home(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: ``billing.billing_check`` never reads the real
     ``~/.claude/settings.json`` or ``~/.claude.json``. Its default home
@@ -609,21 +681,21 @@ def sandbox_claude_home(
     there; an explicit ``home=`` still wins."""
     from tigerharness import billing
 
-    home = tmp_path_factory.mktemp("claude-home")
+    home = sandbox_folder("claude-home")
     monkeypatch.setattr(billing, "_default_home", lambda: home)
     return home
 
 
 @pytest.fixture(autouse=True)
 def sandbox_helper_home(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: a helper command finds its trust file in a per-test home
     folder, never the login's real one (``github.real_home`` reads the
     password entry, not ``$HOME``)."""
     from tigerharness.helpers import github
 
-    home = tmp_path_factory.mktemp("helper-home")
+    home = sandbox_folder("helper-home")
     monkeypatch.setattr(github, "real_home", lambda: home)
     return home
 
@@ -654,14 +726,14 @@ def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def sandbox_worker_cgroup(monkeypatch: pytest.MonkeyPatch,
-                          tmp_path_factory: pytest.TempPathFactory) -> None:
+                          sandbox_folder: "Callable[[str], Path]") -> None:
     """Autouse: ``journal claim`` tells a worker by its control group too
     (``journal.cli._in_a_worker``); a suite run inside a worker unit must
     not turn every claim test into a worker's. It reads an empty folder
     in place of ``/proc``; a test that wants one repoints ``cli.PROC``."""
     from tigerharness.journal import cli
 
-    monkeypatch.setattr(cli, "PROC", tmp_path_factory.mktemp("no-proc"))
+    monkeypatch.setattr(cli, "PROC", sandbox_folder("no-proc"))
 
 
 @pytest.fixture(autouse=True)
@@ -704,7 +776,7 @@ SUBSCRIPTION_AUTH_STATUS = (
 
 @pytest.fixture(autouse=True)
 def sandbox_auth_status(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> list[list[str]]:
     """Autouse: ``billing.billing_check`` never runs a real ``claude auth
     status`` and never reads the host's managed settings. ``claude``
@@ -724,7 +796,7 @@ def sandbox_auth_status(
 
     monkeypatch.setattr(billing, "_claude_path", lambda: "/sandbox/bin/claude")
     monkeypatch.setattr(billing, "_run_auth_status", _run)
-    managed = tmp_path_factory.mktemp("managed")
+    managed = sandbox_folder("managed")
     monkeypatch.setattr(billing, "_managed_dir", lambda: managed)
     return calls
 
@@ -860,7 +932,7 @@ def sandbox_usage(monkeypatch: pytest.MonkeyPatch) -> FakeUsage:
 
 @pytest.fixture(autouse=True)
 def sandbox_proc(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "FakeProc":
     """Autouse: journal claim ownership (``journal.owner``) reads a fake
     ``/proc``, never the real one. The real tree depends on who runs the
@@ -874,7 +946,7 @@ def sandbox_proc(
     from tests.journal.fakeproc import FakeProc
     from tigerharness.journal import owner
 
-    fake = FakeProc(tmp_path_factory.mktemp("proc"))
+    fake = FakeProc(sandbox_folder("proc"))
     fake.me()
     monkeypatch.setattr(owner, "PROC_ROOT", fake.root)
     return fake

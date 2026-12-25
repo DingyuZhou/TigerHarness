@@ -939,18 +939,29 @@ def _detect_project_dir(team_dir: Path) -> Path | None:
         if parent == current:
             break
         try:
-            children = sorted(parent.iterdir())
+            with os.scandir(parent) as entries:
+                # Sorted names give the order sorted sibling paths did.
+                names = sorted(entry.name for entry in entries)
         except OSError:
-            children = []
-        for child in children:
+            names = []
+        base = os.fspath(parent)
+        for name in names:
+            # A level can hold thousands of folders (a /tmp, a test
+            # run's base folder: 16,000 a call there made init take
+            # seconds), nearly all without a pyproject.toml. One
+            # existence probe that raises nothing skips those; a
+            # folder that has one gets every check below.
+            if name == current.name or not os.access(
+                    os.path.join(base, name, "pyproject.toml"), os.F_OK):
+                continue
+            # (Something is in it, so `name` is a folder or a link to one.)
+            child = parent / name
             # The whole probe is guarded: scanning level-mates means
             # touching directories we don't own (e.g. /tmp's
             # systemd-private-* dirs), where even is_file() raises
             # EACCES -- pathlib only swallows the ENOENT class. An
             # unreadable sibling is "not a match", never a crash.
             try:
-                if not child.is_dir() or child == current:
-                    continue
                 py = child / "pyproject.toml"
                 if not py.is_file():
                     continue
