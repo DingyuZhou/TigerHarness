@@ -5,11 +5,13 @@ A worker is a Remote Control session that works the team's journal tasks
 in place of a ``claude -p`` drive. The Operator opens one in the Claude
 app, in the team's worker server: one more always-on systemd user unit per
 team, ``claude-worker-<team>.service``, beside the Operator's own
-``claude-rc-<team>``, serving its own folder ``<team>/.worker``. A server
+``claude-rc-<team>``, serving its own folder, ``<team>/.worker/<Team>-worker``
+(the app lists a server by its folder's last name, so that name says whose
+worker it is). A server
 takes no ``--strict-mcp-config``, ``--tools``, ``--agents`` or
 ``--append-system-prompt``, so everything that holds a drive in comes from
 one settings file (``--settings``, read once at the server's start) and
-from the files ``prepare`` writes into ``.worker``.
+from the files ``prepare`` writes into that folder.
 
 ``tigerharness worker``:
 
@@ -53,34 +55,43 @@ plus the worker's own additions, all from this one function:
   report hook, which gives the waiting session fixed words in place of a
   helper's answer (``PostToolUse`` on ``Agent|Task``);
 - auto-compact on, set explicitly, and the team's ``autoMemoryDirectory``
-  (its ``.claude/settings.local.json`` does not load in ``.worker``);
+  (its ``.claude/settings.local.json`` does not load in the worker folder);
 - ``env``: the worker marker and the team's journal.
 
 The team root reaches the guard, the agent check and the stop check as
 ``--team-dir <team>`` on their commands (the plan's T3), never from
-``CLAUDE_PROJECT_DIR``, which in a worker is ``.worker`` (T1); and every
+``CLAUDE_PROJECT_DIR``, which in a worker is its own folder (T1); and every
 check that asks "does this run by itself?" reads the worker's marker as
 it does a drive's (:mod:`tigerharness.markers`). No worker server is
 installed by itself before the plan's T8 (T6 installs Shohoku's by
 hand).
 
-**The folder** ``.worker`` holds exactly what ``prepare`` writes
+**The folder** (:func:`worker_dir`) holds exactly what ``prepare`` writes
 (:data:`WRITTEN`): ``CLAUDE.md``, the team's ``AGENTS.md`` with the team
 lessons put in place of their ``@`` line (Claude Code does not follow that
 import from a subfolder: T1); the two agent files, ``web-reader`` and
 ``worker-task``; a ``.gitignore`` that ignores the folder; and one link,
 ``.claude/agent-memory``, to the team's notebooks. Claude Code loads files
 from the folder into every later session (settings, ``CLAUDE.local.md``,
-``.mcp.json``, skills, commands, agents), so anything else there keeps the
-server down. Empty folders do not: nothing loads from them.
+``.mcp.json``, skills, commands, agents), and from the folders above it, so
+anything else there or in ``.worker`` keeps the server down. Empty folders
+do not: nothing loads from them.
+
+**The old folder.** A server installed before 2026-12-25 serves ``.worker``
+itself. The code goes live under a running server, so everything here goes
+by the folder the team's installed unit names (:func:`folder_names`): the
+old one until ``worker install`` moves the unit to the new one
+(:func:`install`). The next start's ``prepare`` then takes the old files out
+of ``.worker``, which would load into every worker below it
+(:func:`clear_old_layout`).
 
 Measured on Claude Code 2.1.346 (T2, a fake model): a persona helper
-started from ``.worker`` gets its notebook at
-``.worker/.claude/agent-memory/<Name>/``, and with that folder a link to
+started from the worker folder gets its notebook at
+``.claude/agent-memory/<Name>/`` there, and with that folder a link to
 the team's, its writes land in the team's notebook; but its ``MEMORY.md``
 is not loaded through the link, so the ``SubagentStart`` text names it.
 
-**How it writes.** The settings folder, ``.worker`` and its subfolders can
+**How it writes.** The settings folder, ``.worker`` and the folders in it can
 all be written by a worker or a drive (they run as the Operator's user).
 So every folder is opened once, from a trusted root and one name at a time
 with ``O_NOFOLLOW`` (a link anywhere on the way is refused, never
@@ -109,7 +120,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from . import markers
 from . import remote_control as rc
@@ -135,8 +146,11 @@ FORKED_HELPERS_ENV = "CLAUDE_CODE_FORK_SUBAGENT"
 #: turned off as :data:`FORKED_HELPERS_ENV` is.
 AGENT_TEAMS_ENV = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 #: Journal commands in a worker find the team's journal through it
-#: (:mod:`tigerharness.journal.paths`), from ``.worker``.
+#: (:mod:`tigerharness.journal.paths`), from its folder.
 JOURNAL_ENV = "TIGERHARNESS_JOURNAL_DIR"
+#: The folder in the team root that holds the worker folder
+#: (:func:`worker_dir`): the guard refuses an edit anywhere in it
+#: (``hard_limits.WORKER_FOLDER``).
 FOLDER = ".worker"
 #: The worker's first message, the look's prompt (blocked by its hook).
 LOOK_PROMPT = "work"
@@ -145,11 +159,11 @@ LOOK_PROMPT = "work"
 LOOK_S = 90.0
 LOOKS_S = 150.0
 START_TIMEOUT = "5min"
-#: The most bytes of one source of ``.worker/CLAUDE.md`` (the team lessons
+#: The most bytes of one source of the worker's ``CLAUDE.md`` (the team lessons
 #: are kept under 12,000 characters).
 SOURCE_MAX = 256 * 1024
 #: The most entries ``prepare`` looks at in ``.worker``, and the most
-#: folders deep (its own files are two deep).
+#: folders deep (its own files are three deep).
 ENTRIES_MAX = 1000
 DEPTH_MAX = 16
 #: How long ``prepare`` waits for the Operator's note to go.
@@ -159,8 +173,8 @@ BOOTSTRAP = "AGENTS.md"
 IMPORTS = ("knowledge/team-lessons.md",)
 #: The link to the team's notebooks, and where it points, from the team root.
 NOTEBOOKS = ".claude/agent-memory"
-#: The files ``prepare`` writes into ``.worker``, and the link; nothing else
-#: may be there.
+#: The files ``prepare`` writes into the worker folder, beside the link;
+#: nothing else may be there.
 WRITTEN = (".gitignore", "CLAUDE.md", ".claude/agents/web-reader.md",
            ".claude/agents/worker-task.md")
 #: The settings file and the copy kept beside it (the check compares the
@@ -273,8 +287,39 @@ def unit_name(team_dir: Path) -> str:
     return f"{UNIT_PREFIX}{rc.unit_slug(team_dir)}.service"
 
 
+def own_name(team_dir: Path) -> str:
+    """The worker folder's name in :data:`FOLDER`, and so the server's in
+    the Claude app, which lists it by that name: ``Shohoku-worker``."""
+    return f"{team_dir.name}-worker"
+
+
+def new_dir(team_dir: Path) -> Path:
+    """The folder ``install`` has the server serve."""
+    return team_dir / FOLDER / own_name(team_dir)
+
+
+def folder_names(team_dir: Path) -> tuple[str, ...]:
+    """The worker folder's names, from the team root: :func:`new_dir`'s; or
+    :data:`FOLDER` alone while the team's installed unit still names that
+    old folder (module docstring)."""
+    unit = rc.default_unit_dir() / unit_name(team_dir)
+    if _named_folder(unit) == str(team_dir / FOLDER):
+        return (FOLDER,)
+    return (FOLDER, own_name(team_dir))
+
+
 def worker_dir(team_dir: Path) -> Path:
-    return team_dir / FOLDER
+    """The folder the team's worker server serves, or will."""
+    return team_dir.joinpath(*folder_names(team_dir))
+
+
+def team_above(folder: Path) -> Path:
+    """The team root of the worker folder *folder*, where a worker's
+    commands start, in either layout; any other folder is given back."""
+    for above in (folder, folder.parent):
+        if above.name == FOLDER:
+            return above.parent
+    return folder
 
 
 def config_dir(team_dir: Path, home: Path | None = None) -> Path:
@@ -310,13 +355,14 @@ def stop_check_command(team_dir: Path) -> str:
 
 
 def hook_text_command(event: str, team_dir: Path) -> str:
-    return _python_command("worker_hook.py", event, str(team_dir))
+    return _python_command("worker_hook.py", event, str(team_dir),
+                           str(worker_dir(team_dir)))
 
 
 def auto_memory(team_dir: Path) -> str | None:
     """The team's ``autoMemoryDirectory``, from its
     ``.claude/settings.local.json``, when it is a plain absolute path
-    inside the team and outside its worker folder (a worker's memory
+    inside the team and outside ``.worker`` (a worker's memory
     written there would keep the server down at its next start); else
     None (logged). The file is read the safe way (:func:`_read_at`): a
     drive can write it; and the path is walked the same way, so a link on
@@ -339,7 +385,7 @@ def auto_memory(team_dir: Path) -> str | None:
     if value is None:
         return None
     root = str(team_dir).rstrip("/") + "/"
-    own = str(worker_dir(team_dir)) + "/"
+    own = str(team_dir / FOLDER) + "/"
     if not (isinstance(value, str) and value.startswith(root)
             and not (value.rstrip("/") + "/").startswith(own)
             and value.isprintable() and len(value) <= 4096
@@ -445,7 +491,7 @@ def web_reader_file() -> str:
 
 
 def bootstrap(team_dir: Path) -> str:
-    """``.worker/CLAUDE.md``: the team's :data:`BOOTSTRAP` with the first
+    """The worker folder's ``CLAUDE.md``: the team's :data:`BOOTSTRAP` with the first
     line that imports one of :data:`IMPORTS` replaced by that file's
     text, under a first line that says so; a later line for the same
     import is dropped, so the text is at most one :data:`SOURCE_MAX` per
@@ -485,11 +531,19 @@ def _source(team: int, name: str) -> str:
         raise _Refused(f"the team's {name} {exc}") from None
 
 
-def planted(team_dir: Path, worker: int) -> list[str]:
-    """What is in the worker folder (open as *worker*) that ``prepare``
-    does not write, as paths inside it: a file or link off
-    :data:`WRITTEN`, one of those names that is not a regular file, and
-    the notebook link when it is not exactly ours. Empty folders are not
+def _own_prefix(team_dir: Path) -> str:
+    """Where the worker folder is in :data:`FOLDER`, as a prefix of the
+    paths in that: ``Shohoku-worker/``, or "" for the old folder."""
+    return "".join(f"{name}/" for name in folder_names(team_dir)[1:])
+
+
+def planted(team_dir: Path, top: int) -> list[str]:
+    """What is in :data:`FOLDER` (open as *top*) that ``prepare`` does not
+    write, as paths inside it: a file or link off :data:`WRITTEN` in the
+    worker folder or anywhere outside it (Claude Code loads from the
+    folders above a session's too), one of those names that is not a
+    regular file, and the notebook link when it is not exactly ours. Empty
+    folders are not
     listed: nothing loads from one. More than :data:`ENTRIES_MAX` entries,
     or folders more than :data:`DEPTH_MAX` deep, are a find of their own.
     A temp file ``prepare`` left when it was killed while writing
@@ -498,6 +552,8 @@ def planted(team_dir: Path, worker: int) -> list[str]:
     found: list[str] = []
     seen = [0]
     link = str(team_dir / NOTEBOOKS)
+    own = _own_prefix(team_dir)
+    written = {own + name for name in WRITTEN}
 
     def walk(fd: int, where: str, depth: int) -> None:
         if depth > DEPTH_MAX:
@@ -510,7 +566,8 @@ def planted(team_dir: Path, worker: int) -> list[str]:
                 raise _Refused(f"it holds more than {ENTRIES_MAX} entries")
             path = f"{where}{entry.name}"
             if entry.is_symlink():
-                if path != NOTEBOOKS or os.readlink(entry.name, dir_fd=fd) != link:
+                if (path != own + NOTEBOOKS
+                        or os.readlink(entry.name, dir_fd=fd) != link):
                     found.append(path)
             elif entry.is_dir(follow_symlinks=False):
                 try:
@@ -522,21 +579,21 @@ def planted(team_dir: Path, worker: int) -> list[str]:
                     walk(sub, path + "/", depth + 1)
                 finally:
                     os.close(sub)
-            elif path in WRITTEN and entry.is_file(follow_symlinks=False):
+            elif path in written and entry.is_file(follow_symlinks=False):
                 pass
-            elif _left_by_prepare(where, entry.name) and entry.is_file(
+            elif _left_by_prepare(where, entry.name, written) and entry.is_file(
                     follow_symlinks=False):
                 os.unlink(entry.name, dir_fd=fd)
             else:
                 found.append(path)
 
-    walk(worker, "", 0)
+    walk(top, "", 0)
     return found
 
 
 def loadable(path: str) -> bool:
-    """Whether Claude Code may load the file at *path* in the worker
-    folder into a session (plan 3.2): anything under a ``.claude/``
+    """Whether Claude Code may load the file at *path* in :data:`FOLDER`
+    into a session (plan 3.2): anything under a ``.claude/``
     folder, a ``CLAUDE*.md`` or a ``.mcp.json``, in any folder (Claude
     Code loads a subfolder's ``.claude/skills`` once a file beside it is
     read, and keeps it for every later helper: Sakuragi measured, T4b
@@ -563,9 +620,9 @@ COPIES_UNREAD = ("the copies of the worker folder's files that `worker "
 
 def folder_problem(team_dir: Path, home: Path | None = None) -> str:
     """Why the worker folder is not as ``prepare`` left it, in fixed
-    words, or "": every loadable name in it (:func:`loadable`, or a link)
-    is one of :data:`WRITTEN` with the very bytes of its copy
-    (:data:`COPIES`), or the notebook link as ``prepare`` makes it; and
+    words, or "": every loadable name in :data:`FOLDER`, which holds it
+    (:func:`loadable`, or a link), is one of :data:`WRITTEN` with the very
+    bytes of its copy (:data:`COPIES`), or the notebook link as ``prepare`` makes it; and
     none of the loadable ones of :data:`WRITTEN` is missing. Compared with
     the copies, never with a fresh render: a source that moved on is no
     tampering (plan 3.2). Read only: nothing is deleted or written, no
@@ -577,10 +634,7 @@ def folder_problem(team_dir: Path, home: Path | None = None) -> str:
     home = home or Path.home()
     wanted = [name for name in WRITTEN if loadable(name)]
     try:
-        names = config_dir(team_dir, home).relative_to(home).parts
-        with _opened(home.resolve(), *names, COPIES) as folder:
-            copies = {name: _read_at(folder, name.rpartition("/")[2],
-                                     COPY_MAX) for name in wanted}
+        copies = _copies(team_dir, home, wanted)
     except (OSError, _Refused, ValueError) as exc:
         log.warning("worker: the folder copies cannot be read (%s)",
                     _said(exc))
@@ -599,16 +653,29 @@ def folder_problem(team_dir: Path, home: Path | None = None) -> str:
     return ""
 
 
-def _differences(team_dir: Path, worker: int,
+def _copies(team_dir: Path, home: Path,
+            names: Iterable[str]) -> dict[str, bytes]:
+    """``prepare``'s copies (:data:`COPIES`) of *names*, which are of
+    :data:`WRITTEN`; raises when one cannot be read."""
+    folders = config_dir(team_dir, home).relative_to(home).parts
+    with _opened(home.resolve(), *folders, COPIES) as folder:
+        return {name: _read_at(folder, name.rpartition("/")[2], COPY_MAX)
+                for name in names}
+
+
+def _differences(team_dir: Path, top: int,
                  copies: dict[str, bytes]) -> int:
-    """How many loadable names in the worker folder (open as *worker*)
-    are extra or differ from *copies*, the missing ones of *copies*
-    counted too (:func:`folder_problem`). Raises :class:`_Refused` past
-    :data:`ENTRIES_MAX` entries or :data:`DEPTH_MAX` folders."""
+    """How many loadable names in :data:`FOLDER` (open as *top*) are extra
+    or differ from *copies* (by their names in the worker folder), the
+    missing ones of *copies* counted too (:func:`folder_problem`). Raises
+    :class:`_Refused` past :data:`ENTRIES_MAX` entries or
+    :data:`DEPTH_MAX` folders."""
     odd = 0
     seen = [0]
     found: set[str] = set()
     link = str(team_dir / NOTEBOOKS)
+    own = _own_prefix(team_dir)
+    copies = {own + name: data for name, data in copies.items()}
 
     def walk(fd: int, where: str, depth: int) -> None:
         nonlocal odd
@@ -622,8 +689,8 @@ def _differences(team_dir: Path, worker: int,
                 raise _Refused(f"it holds more than {ENTRIES_MAX} entries")
             path = f"{where}{entry.name}"
             if entry.is_symlink():
-                if path != NOTEBOOKS or os.readlink(entry.name,
-                                                    dir_fd=fd) != link:
+                if (path != own + NOTEBOOKS
+                        or os.readlink(entry.name, dir_fd=fd) != link):
                     odd += 1
             elif entry.is_dir(follow_symlinks=False):
                 try:
@@ -648,17 +715,17 @@ def _differences(team_dir: Path, worker: int,
             elif loadable(path):
                 odd += 1
 
-    walk(worker, "", 0)
+    walk(top, "", 0)
     return odd + len(set(copies) - found)
 
 
-def _left_by_prepare(where: str, name: str) -> bool:
+def _left_by_prepare(where: str, name: str, written: set[str]) -> bool:
     """Whether *name* in the folder *where* is :func:`_write_at`'s temp
-    name for one of :data:`WRITTEN`: ``.<name>.<16 hex digits>.tmp``."""
+    name for one of the paths *written*: ``.<name>.<16 hex digits>.tmp``."""
     stem, dot, tail = name.removesuffix(".tmp").rpartition(".")
     return (name.endswith(".tmp") and name.startswith(".") and bool(dot)
             and len(tail) == 16 and all(c in "0123456789abcdef" for c in tail)
-            and f"{where}{stem[1:]}" in WRITTEN)
+            and f"{where}{stem[1:]}" in written)
 
 
 # ------------------------------------------------------------- safe files
@@ -845,10 +912,55 @@ def link_notebooks(team_dir: Path, worker: int) -> None:
         except OSError:
             made = False
         if not made:
-            raise _Refused(f"{FOLDER}/{NOTEBOOKS} holds files where the link "
-                           f"to the team's notebooks goes: move it out")
+            raise _Refused(f"{_own_prefix(team_dir)}{NOTEBOOKS} in {FOLDER} "
+                           f"holds files where the link to the team's "
+                           f"notebooks goes: move it out")
     finally:
         os.close(claude)
+
+
+@contextlib.contextmanager
+def opened_folder(team_dir: Path) -> Iterator[tuple[int, int]]:
+    """:data:`FOLDER` and the worker folder in it, both open (one folder,
+    opened twice, in the old layout), neither through a link."""
+    with (_opened(team_dir, FOLDER) as top,
+          _opened(team_dir, *folder_names(team_dir)) as worker):
+        yield top, worker
+
+
+def clear_old_layout(team_dir: Path, home: Path) -> None:
+    """Delete from :data:`FOLDER` what ``prepare`` wrote there while a
+    server served that folder itself: each file of :data:`WRITTEN` that
+    still has the bytes of its copy, the notebook link as ``prepare`` makes
+    it (the link, never what it leads to), then the folders they leave
+    empty. Whatever else is there stays, and :func:`planted` names it. Only
+    for a unit that serves the new folder (module docstring)."""
+    copies: dict[str, bytes] = {}
+    try:
+        copies = _copies(team_dir, home, WRITTEN)
+    except FileNotFoundError:
+        return  # no start before this one
+    except (OSError, _Refused) as exc:
+        log.warning("worker: the copies of the worker's files cannot be read "
+                    "(%s), so any the old server left in %s stay there",
+                    _said(exc), team_dir / FOLDER)
+    gone = 0
+    for path in (*copies, NOTEBOOKS):
+        *folders, name = path.split("/")
+        with (contextlib.suppress(OSError, _Refused),
+              _opened(team_dir, FOLDER, *folders) as fd):
+            if (os.readlink(name, dir_fd=fd) == str(team_dir / NOTEBOOKS)
+                    if path == NOTEBOOKS else
+                    _read_at(fd, name, COPY_MAX) == copies[path]):
+                os.unlink(name, dir_fd=fd)
+                gone += 1
+    if not gone:
+        return
+    with (contextlib.suppress(OSError, _Refused),
+          _opened(team_dir, FOLDER) as fd):
+        _remove_empty(fd, ".claude", [0])
+    log.info("worker: %d file(s) of the server that served %s itself taken "
+             "out of it", gone, team_dir / FOLDER)
 
 
 def _remove_empty(parent: int, name: str, seen: list[int],
@@ -923,7 +1035,7 @@ def prepare(
     day (:func:`_tell`) while it lasts; a start that works clears the
     record, so the next trouble is told at once. Runs with the team root
     as its folder (the Slack credentials are found from there); the look
-    runs in ``.worker``."""
+    runs in the worker folder."""
     team_dir = Path(team_dir).resolve()
     home = home or Path.home()
     if not rc._is_team_root(team_dir):
@@ -982,14 +1094,17 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
     # binary, and serve starts only it, so a Claude Code update moving the
     # link during the look cannot start a server the look never saw.
     binary = Path(os.path.realpath(claude_bin))
-    try:
-        with _opened(team_dir) as team:
-            worker = _open_dir(team, FOLDER, make=True)
-    except (_Refused, OSError) as exc:
-        return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot be "
-                       f"opened as a folder of its own ({_said(exc)})"), None
-    try:
-        trouble = _planted_trouble(team_dir, worker)
+    with contextlib.ExitStack() as opened:
+        try:
+            with _opened(team_dir, *folder_names(team_dir), make=True):
+                pass
+            top, worker = opened.enter_context(opened_folder(team_dir))
+        except (_Refused, OSError) as exc:
+            return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot be "
+                           f"opened as a folder of its own ({_said(exc)})"), None
+        if folder_names(team_dir) != (FOLDER,):
+            clear_old_layout(team_dir, home)
+        trouble = _planted_trouble(team_dir, top)
         if trouble:
             return trouble, None
         problems = guard_check.check(team_dir)
@@ -1023,15 +1138,13 @@ def _prepare(team_dir: Path, claude_bin: Path, home: Path,
             return _look_trouble(team_dir, problems), verdict
         # Again: the look takes up to LOOKS_S, and the server must not
         # start on a folder this check would refuse.
-        trouble = _planted_trouble(team_dir, worker)
+        trouble = _planted_trouble(team_dir, top)
         if trouble:
             return trouble, verdict
         if not _same_folder(team_dir, worker):
             return Trouble("worker-folder", (
                 f"{worker_dir(team_dir)} was replaced by another while it "
                 f"was looked at")), verdict
-    finally:
-        os.close(worker)
     try:
         _record(team_dir, home, claude_bin, binary, verdict.argv[2],  # type: ignore[attr-defined]
                 now(), written)
@@ -1047,30 +1160,29 @@ def _same_folder(team_dir: Path, worker: int) -> bool:
     *worker* (a folder renamed away, with another made in its place,
     would pass a second look through the old one)."""
     try:
-        with _opened(team_dir) as team:
-            there = os.stat(FOLDER, dir_fd=team, follow_symlinks=False)
+        with _opened(team_dir, *folder_names(team_dir)) as fd:
+            there = os.fstat(fd)
         mine = os.fstat(worker)
-    except OSError:
+    except (_Refused, OSError):
         return False
-    return (stat.S_ISDIR(there.st_mode)
-            and (there.st_dev, there.st_ino) == (mine.st_dev, mine.st_ino))
+    return (there.st_dev, there.st_ino) == (mine.st_dev, mine.st_ino)
 
 
-def _planted_trouble(team_dir: Path, worker: int) -> Trouble | None:
-    """The trouble of a worker folder (open as *worker*) that holds what
+def _planted_trouble(team_dir: Path, top: int) -> Trouble | None:
+    """The trouble of a :data:`FOLDER` (open as *top*) that holds what
     ``prepare`` does not write, or cannot be looked through; else None."""
     try:
-        found = planted(team_dir, worker)
+        found = planted(team_dir, top)
     except (_Refused, OSError) as exc:
-        return Trouble("worker-folder", f"{worker_dir(team_dir)} cannot "
+        return Trouble("worker-folder", f"{team_dir / FOLDER} cannot "
                        f"be looked through ({_said(exc)})")
     if not found:
         return None
     log.warning("worker: not written by prepare, in %s: %s",
-                worker_dir(team_dir), json.dumps(found[:50]))
+                team_dir / FOLDER, json.dumps(found[:50]))
     many = len(found)
     return Trouble("worker-planted", (
-        f"{worker_dir(team_dir)} holds {many} "
+        f"{team_dir / FOLDER} holds {many} "
         f"{'thing' if many == 1 else 'things'} the worker did not put "
         f"there (the names are in the log of {unit_name(team_dir)}). "
         f"Claude Code loads files from that folder into every worker, "
@@ -1282,8 +1394,8 @@ def tell_binary(team_dir: Path, home: Path | None = None,
                 f"the old one. Restart it from a terminal: systemctl --user "
                 f"restart {name} (its start looks at the new one; open "
                 f"worker chats close, so open them again after).")
-        # From the team root, never the current folder: a worker's is
-        # `.worker`, where a session could put a `.env` of its own.
+        # From the team root, never the current folder: a worker's is its
+        # own, where a session could put a `.env` of its own.
         if not _send(text, notifier, base=team_dir) and recorded:
             with contextlib.suppress(OSError, _Refused):
                 _keep_told(team_dir, home, told)
@@ -1589,7 +1701,7 @@ def serve(team_dir: Path, claude_bin: Path, home: Path | None = None) -> int:
         return 1
     argv = server_argv(team_dir, Path(binary), home)
     try:
-        with _opened(team_dir, FOLDER) as worker:
+        with _opened(team_dir, *folder_names(team_dir)) as worker:
             os.fchdir(worker)
     except (_Refused, OSError) as exc:
         print(f"worker serve: {worker_dir(team_dir)} cannot be entered "
@@ -1628,7 +1740,7 @@ StartLimitIntervalSec=0
 Type=simple
 # "-": a missing folder still lets prepare run (and make it, or say why
 # not); serve enters it itself, never through a link.
-WorkingDirectory=-{rc._spec(str(worker_dir(team_dir)))}
+WorkingDirectory=-{rc._spec(str(new_dir(team_dir)))}
 Environment="PATH={rc._spec(path_env)}"
 Environment={INSIDE_ENV}={name}
 Environment="{JOURNAL_ENV}={rc._spec(str(team_dir / 'journal'))}"
@@ -1663,16 +1775,16 @@ WantedBy=default.target
 
 def owned_units(team_dir: Path, unit_dir: Path) -> list[Path]:
     """Every unit file in *unit_dir* that serves the worker folder of
-    *team_dir* (its ``WorkingDirectory=``), whatever its name: one folder
-    has one server. The unit of the team's own name counts too when the
+    *team_dir* (its ``WorkingDirectory=``; the old folder too), whatever
+    its name: one folder has one server. The unit of the team's own name counts too when the
     folder has become a link (``read_working_directory`` resolves it), so
     ``remove`` and ``dismiss`` still find it."""
     team_dir = team_dir.resolve()
-    folder = worker_dir(team_dir)
+    folders = (new_dir(team_dir), team_dir / FOLDER)
     own = unit_name(team_dir)
     return [p for p in sorted(unit_dir.glob("*.service"))
-            if rc.read_working_directory(p) == folder
-            or (p.name == own and _named_folder(p) == str(folder))]
+            if rc.read_working_directory(p) in folders
+            or (p.name == own and _named_folder(p) in map(str, folders))]
 
 
 def _named_folder(unit: Path) -> str | None:
@@ -1718,7 +1830,12 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
             user: str | None = None) -> Result:
     """Write, enable and start the team's worker server. Idempotent: an
     unchanged unit is left running. Refuses a second server for the
-    folder, and a unit of this name that serves another folder."""
+    folder, and a unit of this name that serves another folder. A unit
+    that serves the old folder is moved to the new one (module docstring),
+    but not from inside a worker: its chat would go on in a folder that is
+    no longer the server's. A changed unit is restarted, which closes every
+    open worker chat, so not while one is in the middle of a task
+    (:func:`_busy`)."""
     team_dir = team_dir.resolve()
     unit_dir = unit_dir or rc.default_unit_dir(home)
     result = Result(ok=True)
@@ -1745,21 +1862,22 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
                            f"PATH (outside a temporary folder)")
     target = unit_dir / unit_name(team_dir)
     result.unit_path = target
-    if target.exists() and rc.read_working_directory(target) != worker_dir(team_dir):
+    folder = new_dir(team_dir)
+    serves = rc.read_working_directory(target)
+    if target.exists() and serves not in (folder, team_dir / FOLDER):
         return result.fail(
-            f"{target.name} already serves "
-            f"{rc.read_working_directory(target) or 'an unreadable folder'}, "
-            f"not {worker_dir(team_dir)}: two teams share a folder name")
+            f"{target.name} already serves {serves or 'an unreadable folder'}, "
+            f"not {folder}: two teams share a folder name")
     others = [u.name for u in owned_units(team_dir, unit_dir) if u != target]
     if others:
-        return result.fail(f"{worker_dir(team_dir)} is already served by "
+        return result.fail(f"{folder} is already served by "
                            f"{', '.join(others)}: one folder has one server")
     try:
-        with _opened(team_dir) as team:
-            os.close(_open_dir(team, FOLDER, make=True))
+        with _opened(team_dir, FOLDER, own_name(team_dir), make=True):
+            pass
     except (_Refused, OSError) as exc:
-        return result.fail(f"{worker_dir(team_dir)} cannot be made a folder "
-                           f"of its own ({_said(exc)})")
+        return result.fail(f"{folder} cannot be made a folder of its own "
+                           f"({_said(exc)})")
     path_env = rc.path_with_bin_dir(
         rc.service_path(os.environ.get("PATH", ""), claude_bin),
         tigerharness_bin.parent)
@@ -1769,30 +1887,53 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
                            path_env=path_env)
         previous = target.read_text(encoding="utf-8") if target.exists() else None
         result.changed = previous != text
+        restart = result.changed and previous is not None
+        inside = restart and _inside([target.name])
+        moving = serves == team_dir / FOLDER
+        if inside and moving:
+            return result.fail(
+                f"{target.name} moves to {folder}, which closes every worker "
+                f"chat, and this session is one: run install from a terminal "
+                f"or a chat outside the worker server")
+        busy = "" if inside or not restart else _busy(team_dir, runner, home)
+        if busy:
+            return result.fail(f"nothing changed: {target.name} must restart, "
+                               f"which closes every open worker chat, and "
+                               f"{busy}")
         if result.changed:
             unit_dir.mkdir(parents=True, exist_ok=True)
-            folder = os.open(unit_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            units = os.open(unit_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
             try:  # a new file renamed over the name, never through a link
-                _write_at(folder, target.name, text.encode("utf-8"), 0o644)
+                _write_at(units, target.name, text.encode("utf-8"), 0o644)
             finally:
-                os.close(folder)
+                os.close(units)
             result.messages.append(f"wrote {target}")
+            if moving:
+                result.messages.append(f"the worker server moves from "
+                                       f"{team_dir / FOLDER} to {folder}")
     except (OSError, ValueError) as exc:
         return result.fail(f"could not write {target}: {exc}")
     name = target.name
+    # Said when a step after the write fails: run again, install finds the
+    # unit unchanged and only starts it, and a server that still runs goes on
+    # as it was, in the old folder after a move.
+    undone = (f"{name} is written, but its server was not restarted: run "
+              f"`systemctl --user restart {name}` from a terminal")
     if not (rc._run(runner, ["daemon-reload"], result)
             and rc._run(runner, ["enable", name], result)):
-        return result
-    restart = result.changed and previous is not None
-    if restart and _inside([name]):
+        return result.fail(undone) if restart else result
+    if inside:
         result.messages.append(
             f"{name} updated, restart deferred: this session runs under it. "
             f"Run `systemctl --user restart {name}` from a terminal.")
     elif rc._run(runner, ["restart" if restart else "start", name], result):
         result.messages.append(
             f"{name} enabled and {'restarted' if restart else 'started'}")
+        if restart:
+            result.messages.append("worker chats that were open are closed: "
+                                   "open new ones")
     else:
-        return result
+        return result.fail(undone) if restart else result
     user = user or os.environ.get("USER") or Path.home().name
     if not (linger_dir / user).exists():
         result.messages.append(
@@ -1800,6 +1941,27 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
             f"you are logged in. `sudo loginctl enable-linger {user}` starts "
             f"it at boot.")
     return result
+
+
+def _busy(team_dir: Path, runner: Runner, home: Path | None) -> str:
+    """Why the team's running worker server must not be restarted now, or
+    "": a worker holds a task (by the journal's claims, as the check looks:
+    :func:`tigerharness.worker_check.look`), or that cannot be told."""
+    from . import worker_check, worker_session
+
+    try:
+        found = worker_check.look(team_dir, before=worker_check.Record(),
+                                  runner=runner, home=home)
+    except worker_session.Unknown as exc:
+        return (f"whether one is in the middle of a task cannot be told now "
+                f"({exc}): try again in a minute")
+    tasks = [seen.task for seen in found.live if seen.task]
+    if not tasks:
+        return ""
+    return (f"{len(tasks)} of them {'is' if len(tasks) == 1 else 'are'} in the "
+            f"middle of a task ({', '.join(tasks)}). Write in each such chat: "
+            f"\"finish this task, then start no new wait\"; once it has "
+            f"stopped, run this again")
 
 
 def remove(team_dir: Path, *, unit_dir: Path | None = None,
@@ -1848,8 +2010,9 @@ def main(argv: list[str] | None = None) -> int:
         prog="tigerharness worker",
         description=(
             "The team's worker server: Remote Control sessions that work the "
-            "journal's tasks, with a drive's locks, in <team>/.worker "
-            "(knowledge/workers-plan.md). Nothing installs it by itself."),
+            "journal's tasks, with a drive's locks, in "
+            "<team>/.worker/<Team>-worker (docs/remote-control.md, \"The "
+            "worker server\"). Nothing installs it by itself."),
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name, help_text in (
@@ -1895,10 +2058,10 @@ def main(argv: list[str] | None = None) -> int:
                             "a worker's own folder; else the current one)")
     args = parser.parse_args(argv)
     if args.team_dir is None:
-        # A worker's commands start in <team>/.worker (plan 3.2): the
-        # worker found there is still checked to be this team's.
+        # A worker's commands start in its folder (plan 3.2): the worker
+        # found there is still checked to be this team's.
         here = Path.cwd()
-        args.team_dir = here.parent if here.name == FOLDER else here
+        args.team_dir = team_above(here)
     team_dir = args.team_dir.resolve()
     if args.cmd == "wait":
         from . import worker_wait
@@ -1944,10 +2107,10 @@ def main(argv: list[str] | None = None) -> int:
     for line in result.messages:
         print(line, file=stream)
     if args.cmd == "install" and result.ok:
-        print("Not in use yet: the code that keeps drives out of a "
-              "worker's way is still being built (docs/remote-control.md, "
-              "\"The worker server\"). Until then, take it out again: "
-              f"tigerharness worker remove --team-dir {team_dir}")
+        print(f"To open a worker: in the Claude app, under Code, pick "
+              f"{own_name(team_dir)}, start a chat there and send: work. Each "
+              f"chat you open there is one more worker, which takes the "
+              f"team's tasks one after another.")
     return 0 if result.ok else 1
 
 

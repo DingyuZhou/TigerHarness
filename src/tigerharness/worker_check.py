@@ -4,7 +4,7 @@ of 2026-12-24).
 
 After each run of the drive timer's check (its report, which runs even when
 the gate skips the check: :func:`check`), for a team whose worker server
-runs and serves the team's own ``.worker`` folder:
+runs and serves the team's own worker folder:
 
 - **The files a worker needs right.** The settings file
   (:func:`tigerharness.worker.settings_path`) is compared with the copy
@@ -13,11 +13,11 @@ runs and serves the team's own ``.worker`` folder:
   3.3), and put back when it differs: a changed file keeps new worker
   chats from opening (T1 measured that the server compares the content, so
   writing the same bytes back is enough, with no restart). The files
-  ``prepare`` writes in ``.worker`` (:data:`tigerharness.worker.WRITTEN`)
+  ``prepare`` writes there (:data:`tigerharness.worker.WRITTEN`)
   are compared with what it would write now, and written anew, with the
   copies it keeps, when one differs; the notebook link is put back when it
   is gone or points elsewhere. So an edit of the team lessons or
-  ``AGENTS.md`` renews ``.worker/CLAUDE.md`` and holds no worker back (a
+  ``AGENTS.md`` renews the worker's ``CLAUDE.md`` and holds no worker back (a
   rule change is not tampering: plan 3.2), and an edit of that file is put
   back. Both are written as ``prepare`` writes (folders opened one name at
   a time without following a link, a new file renamed over the name), so
@@ -364,7 +364,7 @@ def _settings_back(team_dir: Path, home: Path) -> None:
 
 
 def _folder_anew(team_dir: Path, home: Path, record: Record) -> None:
-    """Write anew each file ``prepare`` writes in ``.worker`` that differs
+    """Write anew each file ``prepare`` writes in the worker folder that differs
     from what it would write now, its copy too, and the notebook link;
     name what else is there in the log, once while it stays the same
     (*record*'s fingerprint). Never raises."""
@@ -377,15 +377,15 @@ def _folder_anew(team_dir: Path, home: Path, record: Record) -> None:
         return
     names = worker.config_dir(team_dir, home).relative_to(home).parts
     try:
-        with worker._opened(team_dir, worker.FOLDER) as fd, \
+        with worker.opened_folder(team_dir) as (top, fd), \
                 worker._opened(home.resolve(), *names, worker.COPIES) as copies:
             try:  # first: it names what may block the writes too
-                _say_strays(team_dir, worker.planted(team_dir, fd), record)
+                _say_strays(team_dir, worker.planted(team_dir, top), record)
             except (OSError, worker._Refused) as exc:
                 log.warning("worker check: %s cannot be looked through (%s); "
                             "a large scratch tree there makes every worker "
                             "take no task: move it out",
-                            worker.worker_dir(team_dir), worker._said(exc))
+                            team_dir / worker.FOLDER, worker._said(exc))
             _write_differing(team_dir, fd, copies, files)
     except FileNotFoundError:
         log.info("worker check: the worker folder or prepare's copies are "
@@ -399,7 +399,7 @@ def _folder_anew(team_dir: Path, home: Path, record: Record) -> None:
 
 
 def _say_strays(team_dir: Path, strays: list[str], record: Record) -> None:
-    """Name what is in the worker folder that ``prepare`` did not write,
+    """Name what is in ``.worker`` that ``prepare`` did not write,
     once while it stays the same (*record*'s fingerprint)."""
     said = _fingerprint(json.dumps(strays))
     if said != record.strays:
@@ -409,7 +409,7 @@ def _say_strays(team_dir: Path, strays: list[str], record: Record) -> None:
             log.warning(
                 "worker check: %d thing(s) in %s were not put there by "
                 "`worker prepare`%s: %s. Move them out of that folder",
-                len(strays), worker.worker_dir(team_dir),
+                len(strays), team_dir / worker.FOLDER,
                 (f"; {loads} of them load into worker sessions, so workers "
                  f"take no task while they are there" if loads else ""),
                 json.dumps(strays[:50]))
@@ -474,8 +474,8 @@ def what_to_open(team_dir: Path, reason: str, waiting: int) -> str:
     tasks = _plural(waiting, "task waits", "tasks wait")
     if reason == NONE_OPEN:
         return (f"No worker is open for {team}, and {tasks}. In the Claude "
-                f"app, open a new chat in {rc.unit_slug(team_dir)}-worker and "
-                f"send: work.")
+                f"app, open a new chat in {worker.worker_dir(team_dir).name} "
+                f"and send: work.")
     why = ("Claude Code offered them a tool nobody has reviewed for workers, "
            "so a new chat would stop too" if reason == REFUSED else
            "something keeps them from working")

@@ -193,22 +193,34 @@ EOF
 systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPolicy
 ```
 
-## The worker server (not in use yet)
+## The worker server
 
 `tigerharness worker install --team-dir <team>` installs a second server for
 the team, `claude-worker-<team>.service`, beside this one. It serves its own
-folder, `<team>/.worker`, where each chat you open works the journal's tasks
-one after another, as a drive does today. Nothing installs it by itself, and
-the code that keeps drives out of a worker's way and tells you what to open
-is still being built: the team's plan for it is
-`knowledge/workers-plan.md` in the team folder. Until that plan says the
-trial has started, leave it uninstalled.
+folder, `<team>/.worker/<Team>-worker`, where each chat you open works the
+journal's tasks one after another, as a drive does. Nothing installs it by
+itself.
+
+**Which worker is whose.** The Claude app lists a server by the last name of
+its folder, so a team's worker server shows as `<Team>-worker`
+(`Shohoku-worker`, `Sai-worker`). To open a worker, pick that name in the
+app, under Code, start a chat there and send `work`; each chat is one more
+worker. As it starts, the chat gives Claude Code the title `<Team> worker`
+(else its title is its first message); a name you give it later stays.
+
+A server installed before 2026-12-25 serves `<team>/.worker` itself, shows
+as `.worker` whatever its team, and goes on so until you run `worker
+install` again, from a terminal or a chat outside the worker server. That
+moves it, and restarts it, which closes its open chats: so while a worker is
+in the middle of a task, `install` changes nothing and says so. The next
+start takes the files it had in `.worker` out.
 
 Before every start, `tigerharness worker prepare` checks that the unit
 still starts what `install` wrote (an edit or a `systemctl --user edit`
 drop-in that changes its `ExecStart` keeps it down), that `.worker` holds
-only the files it writes (Claude Code loads settings, skills and servers
-from there into every worker), that the hard-limits guard is in force, and
+only the files it writes in the worker's folder there (Claude Code loads
+settings, skills and servers from a session's folder and those above it
+into every worker), that the hard-limits guard is in force, and
 that the tools a worker would be offered are the reviewed ones; then it
 writes the server's settings to
 `~/.config/tigerharness/workers/<team>/settings.json`. Anything wrong keeps
@@ -216,7 +228,7 @@ the server down and sends you one Slack message, and again once a day
 while it lasts; it tries again every minute. It also checks that this
 Claude Code's `remote-control --help` still names every flag the server is
 started with. The server itself is `tigerharness worker serve`, which
-enters `.worker` (never through a link) and becomes `claude
+enters the worker's folder (never through a link) and becomes `claude
 remote-control` there: the very binary `prepare` looked at, so after a
 Claude Code update it exits and the next start looks again.
 `tigerharness worker show` prints the unit; `worker remove` and `dismiss`
@@ -227,12 +239,12 @@ A worker counts as work that runs by itself, as a drive does: every chat
 in the worker server has `TIGERHARNESS_WORKER_UNIT` set, so the usage line
 pauses it, the board watch stays out of it, and it sets no usage line,
 marks no task important, answers for nobody and removes no unit. In a
-worker `CLAUDE_PROJECT_DIR` is `.worker`, so the hard-limits guard, the
+worker `CLAUDE_PROJECT_DIR` is its own folder, so the hard-limits guard, the
 stop check and the agent check get the team root as `--team-dir <team>` on
 their commands in the server's settings, never from a variable. There the
 guard refuses what it would otherwise ask you (nobody can tap yes for a
-worker), any edit into `.worker` (a persona's notebook through
-`.worker/.claude/agent-memory` is the team's own, and passes) and of a file
+worker), any edit into `.worker` (a persona's notebook through the worker
+folder's `.claude/agent-memory` is the team's own, and passes) and of a file
 with a second name, and a helper's command in the background; every Agent
 call must say `run_in_background: false` (the server starts without
 `CLAUDE_CODE_FORK_SUBAGENT` and `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, and

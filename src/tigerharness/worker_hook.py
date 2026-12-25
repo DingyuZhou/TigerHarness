@@ -2,9 +2,9 @@
 3.3): a worker server takes no ``--append-system-prompt``, so its settings
 (:func:`tigerharness.worker.worker_settings`) give them as hook text.
 
-    python3 -I worker_hook.py session-start <team root>
-    python3 -I worker_hook.py subagent-start <team root>
-    python3 -I worker_hook.py report <team root>
+    python3 -I worker_hook.py session-start <team root> <worker folder>
+    python3 -I worker_hook.py subagent-start <team root> <worker folder>
+    python3 -I worker_hook.py report <team root> <worker folder>
 
 ``session-start``, the ``SessionStart`` hook: the drive rule
 (:data:`tigerharness.web_check.DRIVE_RULE`, the web only through the web
@@ -12,12 +12,15 @@ reader) and what a worker is: where it runs, that it works tasks with the
 ``worker`` skill, and that every Agent call must say
 ``run_in_background: false`` (the waiting session's own hand-off of a task
 is one), which a check refuses otherwise. Only this text says the session
-is a worker: a task's helpers are never told so.
+is a worker: a task's helpers are never told so. A new chat gets its title
+too (:func:`session_title`), which else is its first message, "work",
+whatever its team; a chat resumed does not, or the title would replace a
+name the Operator gave it (Kogure measured on 2.1.346).
 
 ``subagent-start``, beside the web check's own ``--start`` hook (the
 helpers' web rule): the same refusal, no background commands, and where a
 persona's notebook is. In a worker a helper's notebook folder is
-``.worker/.claude/agent-memory/<Name>/``, a link ``prepare`` writes to the
+``.claude/agent-memory/<Name>/`` in the worker folder, a link ``prepare`` writes to the
 team's; its ``MEMORY.md`` is not loaded through that link (measured on
 Claude Code 2.1.346, T2), so the text says to read it. The web reader gets
 nothing: its own prompt says what it may use.
@@ -29,7 +32,7 @@ the rules may have moved on since this session loaded them, every
 helper's text but the web reader's (the ``worker-task`` helper's, and
 those it starts: Sakuragi, T4b attack 1) also says to read the team's
 :data:`RULES` first, which replace that copy: when one of them was changed
-after ``.worker/CLAUDE.md`` was written (:func:`rules_moved`), or that file
+after the worker folder's ``CLAUDE.md`` was written (:func:`rules_moved`), or that file
 was written after this session started (the check writes it anew: T5), or
 either cannot be told. Unchanged rules add nothing. The same holds for
 the team's persona files and skills (measured on 2.1.346 with a fake model,
@@ -50,10 +53,10 @@ in them is the first one in backquotes in the call's own prompt, printed
 only when it has a task id's shape. An event that cannot be read is
 answered so too (fail closed: whose call it was cannot be told).
 
-Every word is fixed but the team root, which comes from the hook's command
-in the worker's settings file (written by ``worker prepare``) and is
-printed only when it is an absolute path of plain characters, and a task
-id of a task id's shape. The hook reads no file's content and nothing a
+Every word is fixed but the team root and the worker folder, which come from
+the hook's command in the worker's settings file (written by ``worker
+prepare``) and are printed only when both are absolute paths of plain
+characters, and a task id of a task id's shape. The hook reads no file's content and nothing a
 session wrote, beyond its input's ``agent_type``, ``agent_id``,
 ``tool_name``, the prompt's id and the shape of ``tool_response``; it
 looks at times only (``lstat``, and ``/proc`` for when this session
@@ -77,7 +80,7 @@ ROOT_MAX = 1024
 
 WORKER_TEXT = """\
 In this folder this session is a worker of the team at {team}: it runs on \
-this computer, in {team}/.worker (not in a cloud container), and works the \
+this computer, in {folder} (not in a cloud container), and works the \
 team's journal tasks one after another with the `worker` skill, which says \
 each step. Journal commands find the team's journal from here; begin any \
 other command that needs the team root with `cd {team} &&`. Every Agent \
@@ -88,7 +91,7 @@ around."""
 
 HELPER_TEXT = """\
 This helper works inside a worker of the team at {team} (the team root; \
-this session sits in {team}/.worker). Every Agent call here must say \
+this session sits in {folder}). Every Agent call here must say \
 `run_in_background: false`: left out, a helper runs in the background, and \
 a check refuses such a call. Start no command in the background either. \
 Those refusals are how workers work, not errors to get around. If you are \
@@ -98,13 +101,16 @@ loaded by itself, so read it before you start, and keep your notes \
 there."""
 
 
-#: The team's rules, from the team root: the sources of
-#: ``.worker/CLAUDE.md`` (``tigerharness.worker.BOOTSTRAP`` and
+#: The team's rules, from the team root: the sources of the worker
+#: folder's ``CLAUDE.md`` (``tigerharness.worker.BOOTSTRAP`` and
 #: ``IMPORTS``; a test holds them equal).
 RULES = ("AGENTS.md", "knowledge/team-lessons.md")
-#: The worker's own copy of them, and the agent type of a task's helper
-#: (``tigerharness.worker.FOLDER`` and ``WORKER_TASK``'s name).
-RENDER = ".worker/CLAUDE.md"
+#: The worker folder's own copy of them; the worker folder of settings
+#: that name none, from the team root (written before 2026-12-25, when a
+#: server served ``tigerharness.worker.FOLDER`` itself); and the agent type
+#: of a task's helper (``WORKER_TASK``'s name).
+RENDER = "CLAUDE.md"
+OLD_FOLDER = ".worker"
 TASK_AGENT = "worker-task"
 #: How many seconds a start time read from ``/proc`` may be off.
 SLACK_S = 2.0
@@ -113,7 +119,7 @@ RULES_TEXT = """\
 The team's rules may have changed since this worker session loaded them: \
 before anything else, read {team}/AGENTS.md and \
 {team}/knowledge/team-lessons.md. They are today's rules, and replace the \
-older copy you were given at your start (from {team}/.worker/CLAUDE.md)."""
+older copy you were given at your start (from {folder}/CLAUDE.md)."""
 
 SKILLS_TEXT = """\
 These skills of the team changed after this worker session loaded them: \
@@ -184,14 +190,14 @@ def session_started(proc: Path = Path("/proc")) -> float | None:
     return None
 
 
-def rules_moved(team: str, started: float | None) -> bool:
+def rules_moved(team: str, folder: str, started: float | None) -> bool:
     """Whether a helper must read the team's rules (module
-    docstring): one of :data:`RULES` changed after :data:`RENDER` was
-    written, or that was written after *started* (this session's start,
+    docstring): one of :data:`RULES` changed after :data:`RENDER` in the
+    worker folder *folder* was written, or that was written after *started* (this session's start,
     give or take :data:`SLACK_S`), or any of them, or *started*, cannot be
     told."""
     root = Path(team)
-    render = _mtime(root / RENDER)
+    render = _mtime(Path(folder) / RENDER)
     sources = [_mtime(root / name) for name in RULES]
     if started is None or render is None or None in sources:
         return True
@@ -301,22 +307,30 @@ def _drive_rule() -> str:
     return str(module.DRIVE_RULE)
 
 
-def session_text(team: str) -> str:
-    """The ``SessionStart`` text for the team root *team*."""
-    return f"{_drive_rule()}\n\n{WORKER_TEXT.format(team=team)}"
+def session_text(team: str, folder: str) -> str:
+    """The ``SessionStart`` text for the team root *team*, whose worker
+    folder is *folder*."""
+    return (f"{_drive_rule()}\n\n"
+            f"{WORKER_TEXT.format(team=team, folder=folder)}")
 
 
-def helper_text(team: str, rules: bool = False,
+def session_title(team: str) -> str:
+    """The chat's title (module docstring): ``Shohoku worker``."""
+    return f"{Path(team).name} worker"
+
+
+def helper_text(team: str, folder: str, rules: bool = False,
                 skills: list[str] | None = None,
                 persona: str | None = None) -> str:
-    """The ``SubagentStart`` text for the team root *team*; with *rules*,
+    """The ``SubagentStart`` text for the team root *team* and its worker
+    folder *folder*; with *rules*,
     a ``worker-task`` helper's when the rules may have moved on; with
     *skills*, the names of the skills that changed since the session
     started (``None``: that cannot be told); with *persona*, the name of
     a persona whose agent file did."""
-    parts = [HELPER_TEXT.format(team=team)]
+    parts = [HELPER_TEXT.format(team=team, folder=folder)]
     if rules:
-        parts.append(RULES_TEXT.format(team=team))
+        parts.append(RULES_TEXT.format(team=team, folder=folder))
     if skills is None:
         parts.append(SKILLS_UNTOLD.format(team=team))
     elif skills:
@@ -326,9 +340,9 @@ def helper_text(team: str, rules: bool = False,
     return "\n\n".join(parts)
 
 
-def _context(event: str, text: str) -> str:
+def _context(event: str, text: str, **more: str) -> str:
     return json.dumps({"hookSpecificOutput": {
-        "hookEventName": event, "additionalContext": text}})
+        "hookEventName": event, "additionalContext": text, **more}})
 
 
 def main(argv: list[str] | None = None, stdin: TextIO | None = None,
@@ -340,17 +354,17 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     argv = sys.argv[1:] if argv is None else argv
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
-    if len(argv) != 2 or argv[0] not in ("session-start", "subagent-start",
-                                         "report"):
-        print("worker hook: give session-start, subagent-start or report and "
-              "the team root", file=sys.stderr)
+    if len(argv) not in (2, 3) or argv[0] not in (
+            "session-start", "subagent-start", "report"):
+        print("worker hook: give session-start, subagent-start or report, "
+              "the team root and the worker folder", file=sys.stderr)
         return 2
     team = plain_root(argv[1])
-    if team is None:
-        log.warning("worker hook: the team root is not a plain absolute path")
-        return 0
-    if argv[0] == "session-start":
-        print(_context("SessionStart", session_text(team)), file=stdout)
+    folder = plain_root(argv[2] if len(argv) == 3 else
+                        f"{argv[1]}/{OLD_FOLDER}")
+    if team is None or folder is None:
+        log.warning("worker hook: the team root or the worker folder is not "
+                    "a plain absolute path")
         return 0
     try:
         event = json.load(stdin)
@@ -359,6 +373,12 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     except Exception:  # a helper it cannot name gets the text; a report
         # it cannot read replaces the answer (fail closed)
         event = {}
+    if argv[0] == "session-start":
+        title = ({"sessionTitle": session_title(team)}
+                 if event.get("source") == "startup" else {})
+        print(_context("SessionStart", session_text(team, folder), **title),
+              file=stdout)
+        return 0
     if argv[0] == "report":
         try:
             said = report(event)
@@ -370,14 +390,14 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     kind = event.get("agent_type")
     if kind != "web-reader":
         when = started()
-        rules = rules_moved(team, when)
+        rules = rules_moved(team, folder, when)
         skills = None if when is None else changed_since(team, when)
         own = _mtime(Path(team) / AGENTS / f"{kind}.md") if plain_name(
             kind) else None
         persona = kind if (own is not None and (
             when is None or own >= when - SLACK_S)) else None
-        print(_context("SubagentStart", helper_text(team, rules, skills,
-                                                    persona)), file=stdout)
+        print(_context("SubagentStart", helper_text(
+            team, folder, rules, skills, persona)), file=stdout)
     return 0
 
 

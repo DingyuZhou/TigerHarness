@@ -689,7 +689,7 @@ def tree(proc, team: Path, *, me_unit: bool = True) -> None:
              argv=["claude", "remote-control"])
     cwd = proc.root / str(SERVER) / "cwd"
     if not cwd.is_symlink():
-        cwd.symlink_to(team.resolve() / ".worker")
+        cwd.symlink_to(worker.worker_dir(team.resolve()))
     proc.add(SESSION_PID, "claude", ppid=SERVER, starttime=700, unit=unit)
     proc.add(OTHER, "claude", ppid=SERVER, starttime=710, unit=unit)
     proc.add(SHELL, "bash", ppid=SESSION_PID, starttime=800, unit=unit)

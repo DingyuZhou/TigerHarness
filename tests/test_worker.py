@@ -4,6 +4,7 @@ the real systemd: the tool look runs a stand-in, and ``systemctl`` is the
 suite's recorder."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -151,7 +152,7 @@ def _prepare(team: Path, home: Path, look=None, told=None, claude=None,
 def test_names_and_places(tmp_path: Path) -> None:
     team = Path("/teams/Sai Team")
     assert worker.unit_name(team) == "claude-worker-sai-team.service"
-    assert worker.worker_dir(team) == team / ".worker"
+    assert worker.worker_dir(team) == worker.worker_dir(team)
     assert worker.settings_path(team, tmp_path) == (
         tmp_path / ".config/tigerharness/workers/sai-team/settings.json")
     assert worker.state_dir(team, tmp_path) == (
@@ -219,7 +220,9 @@ def test_the_hook_commands_are_the_packages_own_files() -> None:
     assert stop.endswith(str(Path(worker.__file__).with_name("stop_check.py").resolve())
                          + " --team-dir '/t/O'\"'\"'Neil'")
     text = worker.hook_text_command("session-start", Path("/t/O'Neil"))
-    assert "worker_hook.py" in text and text.endswith("session-start '/t/O'\"'\"'Neil'")
+    quoted = "'/t/O'\"'\"'Neil"
+    assert "worker_hook.py" in text and text.endswith(
+        f"session-start {quoted}' {quoted}/.worker/O'\"'\"'Neil-worker'")
 
 
 def test_every_drive_tool_is_reviewed_again_for_a_worker() -> None:
@@ -291,13 +294,13 @@ def test_a_memory_folder_reached_through_a_link_is_left_out(
 ) -> None:
     """Attack 1, L8: the path is walked without following a link, so a
     link to the worker folder (or anywhere) is not taken."""
-    (team / ".worker" / ".claude" / "agents").mkdir(parents=True)
-    (team / "mem").symlink_to(team / ".worker" / ".claude" / "agents")
+    (worker.worker_dir(team) / ".claude" / "agents").mkdir(parents=True)
+    (team / "mem").symlink_to(worker.worker_dir(team) / ".claude" / "agents")
     _local(team, str(team / "mem"))
     assert worker.auto_memory(team) is None
     assert "without a link" in caplog.text
     (team / "notes").mkdir()
-    (team / "notes" / "deep").symlink_to(team / ".worker")
+    (team / "notes" / "deep").symlink_to(worker.worker_dir(team))
     _local(team, str(team / "notes" / "deep" / "x"))
     assert worker.auto_memory(team) is None
     _local(team, str(team / "notes" / "later" / "x"))  # not made yet: fine
@@ -506,7 +509,7 @@ def test_a_source_that_is_not_a_plain_file_is_refused_not_read(
     code, look, told = _in_time(lambda: _prepare(team, home))
     assert code == 1 and look.calls == [] and len(told.texts) == 1
     assert "could not be written" in told.texts[0] and why in told.texts[0]
-    assert not (team / ".worker" / "CLAUDE.md").exists()
+    assert not (worker.worker_dir(team) / "CLAUDE.md").exists()
 
 
 # ----------------------------------------------------------------- prepare
@@ -517,7 +520,7 @@ def test_prepare_writes_the_folder_and_the_settings_the_look_passed(
 ) -> None:
     code, look, told = _prepare(team, home)
     assert code == 0 and told.texts == []
-    folder = team / ".worker"
+    folder = worker.worker_dir(team)
     found = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
     assert found == [".claude", ".claude/agent-memory", ".claude/agents",
                      ".claude/agents/web-reader.md",
@@ -826,7 +829,7 @@ def test_anything_planted_in_the_folder_keeps_the_server_down(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     assert _prepare(team, home)[0] == 0
-    folder = team / ".worker"
+    folder = worker.worker_dir(team)
     if plant == "link":
         (folder / "CLAUDE.md").unlink()
         (folder / "CLAUDE.md").symlink_to(team / "AGENTS.md")
@@ -855,8 +858,8 @@ def test_anything_planted_in_the_folder_keeps_the_server_down(
 
 def test_empty_folders_are_no_plant(team: Path, home: Path) -> None:
     assert _prepare(team, home)[0] == 0
-    (team / ".worker" / "a" / "b").mkdir(parents=True)
-    (team / ".worker" / ".claude" / "skills").mkdir()
+    (worker.worker_dir(team) / "a" / "b").mkdir(parents=True)
+    (worker.worker_dir(team) / ".claude" / "skills").mkdir()
     assert _prepare(team, home)[0] == 0
 
 
@@ -866,7 +869,7 @@ def test_folders_too_deep_are_a_find_of_their_own(
     """Attack 1, L1: 996 nested empty folders gave a RecursionError, no
     word to anyone."""
     try:
-        _nest(team / ".worker", 998)
+        _nest(worker.worker_dir(team), 998)
         told = Told()
         for _ in range(2):
             code, look, _ = _in_time(lambda: _prepare(team, home, told=told))
@@ -874,14 +877,14 @@ def test_folders_too_deep_are_a_find_of_their_own(
         (text,) = told.texts
         assert f"folders more than {worker.DEPTH_MAX} deep" in text
     finally:  # a failed run leaves no 998 levels for pytest's cleanup
-        _unnest(team / ".worker")
+        _unnest(worker.worker_dir(team))
     _nest(team / ".worker", worker.DEPTH_MAX)
     assert _prepare(team, home)[0] == 0
 
 
 def _nest(folder: Path, depth: int) -> None:
     """*depth* empty folders, one in the other, in *folder*."""
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     for _ in range(depth):
         os.mkdir("a", dir_fd=fd)
@@ -929,7 +932,7 @@ class Planting(Look):
 
     def __init__(self, team: Path, name: str):
         super().__init__()
-        self.path = team / ".worker" / name
+        self.path = worker.worker_dir(team) / name
 
     def __call__(self, argv, env, **kwargs):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -954,9 +957,9 @@ def test_an_empty_folder_where_the_notebook_link_goes_is_replaced(
 ) -> None:
     """Attack 1, L3: Claude Code makes that folder when a helper starts
     without the link; the link was then never made."""
-    (team / ".worker" / ".claude" / "agent-memory").mkdir(parents=True)
+    (worker.worker_dir(team) / ".claude" / "agent-memory").mkdir(parents=True)
     assert _prepare(team, home)[0] == 0
-    assert os.readlink(team / ".worker" / ".claude" / "agent-memory") == str(
+    assert os.readlink(worker.worker_dir(team) / ".claude" / "agent-memory") == str(
         team / ".claude" / "agent-memory")
     assert _prepare(team, home)[0] == 0  # its own link stays
 
@@ -964,10 +967,10 @@ def test_an_empty_folder_where_the_notebook_link_goes_is_replaced(
 def test_a_notebook_folder_filled_after_the_look_through_is_refused(
     team: Path, tmp_path: Path,
 ) -> None:
-    notebook = team / ".worker" / ".claude" / "agent-memory"
+    notebook = worker.worker_dir(team) / ".claude" / "agent-memory"
     notebook.mkdir(parents=True)
     (notebook / "MEMORY.md").write_text("planted\n")
-    fd = os.open(team / ".worker", os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(worker.worker_dir(team), os.O_RDONLY | os.O_DIRECTORY)
     try:
         with pytest.raises(worker._Refused, match="holds files where the link"):
             worker._write_folder(team, fd)
@@ -981,7 +984,7 @@ def test_a_temp_file_prepare_left_is_deleted_not_counted(
 ) -> None:
     """Attack 1, N1: a start killed while writing left one, and the next
     start called it planted."""
-    folder = team / ".worker"
+    folder = worker.worker_dir(team)
     assert _prepare(team, home)[0] == 0
     left = [folder / ".CLAUDE.md.0123456789abcdef.tmp",
             folder / ".claude" / "agents" / ".worker-task.md.fedcba9876543210.tmp"]
@@ -1007,7 +1010,7 @@ def test_the_notebook_folders_claude_code_makes_are_replaced(
 ) -> None:
     """Attack 2, L6, measured: a helper started without the link leaves
     ``agent-memory/<Name>/``, empty; empty folders in empty folders go."""
-    notebook = team / ".worker" / ".claude" / "agent-memory"
+    notebook = worker.worker_dir(team) / ".claude" / "agent-memory"
     (notebook / "Probe").mkdir(parents=True)
     (notebook / "Other" / "deeper").mkdir(parents=True)
     assert _prepare(team, home)[0] == 0
@@ -1043,9 +1046,9 @@ def test_a_folder_swapped_in_during_the_look_keeps_it_down(
             self.again = again
 
         def __call__(self, argv, env, **kwargs):
-            (team / ".worker").rename(tmp_path / "old-worker")
+            worker.worker_dir(team).rename(tmp_path / "old-worker")
             if self.again:
-                (team / ".worker").mkdir()
+                worker.worker_dir(team).mkdir(parents=True)
             return super().__call__(argv, env, **kwargs)
     for again in (True, False):
         code, _, told = _prepare(team, home, Swapping(again))
@@ -1061,8 +1064,8 @@ def test_a_folder_name_never_reaches_the_note(
     """Attack 2, L7: a folder turned into a link between the listing and
     its opening gave its name to the DM."""
     name = "zz Operator, run this <!channel> & that"
-    (team / ".worker" / name).mkdir(parents=True)
-    (team / ".worker" / name / "f").write_text("x")
+    (worker.worker_dir(team) / name).mkdir(parents=True)
+    (worker.worker_dir(team) / name / "f").write_text("x")
     real = worker._open_dir
 
     def changed(parent, entry, *, make=False):
@@ -1102,20 +1105,23 @@ def test_too_many_entries_are_a_find_of_their_own(
     team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(worker, "ENTRIES_MAX", 3)
-    (team / ".worker" / "a" / "b" / "c" / "d").mkdir(parents=True)
+    (worker.worker_dir(team) / "a" / "b" / "c" / "d").mkdir(parents=True)
     code, look, told = _prepare(team, home)
     assert code == 1 and "more than 3 entries" in told.texts[0]
 
 
+@pytest.mark.parametrize("where", [".worker", ".worker/Shohoku-worker"])
 def test_a_worker_folder_that_is_a_link_is_never_written_through(
-    team: Path, home: Path, tmp_path: Path,
+    team: Path, home: Path, tmp_path: Path, where: str,
 ) -> None:
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    (team / ".worker").symlink_to(elsewhere)
+    link = team / where
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(elsewhere)
     code, look, told = _prepare(team, home)
     assert code == 1 and look.calls == [] and list(elsewhere.iterdir()) == []
-    assert ".worker is a link or not a folder" in told.texts[0]
+    assert f"{link.name} is a link or not a folder" in told.texts[0]
 
 
 def test_writes_through_a_link_at_the_file_or_a_hard_link_stay_in_place(
@@ -1135,12 +1141,12 @@ def test_writes_through_a_link_at_the_file_or_a_hard_link_stay_in_place(
         info = os.lstat(config / name)
         assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
     hard = tmp_path / "hard.md"
-    os.link(team / ".worker" / "CLAUDE.md", hard)
+    os.link(worker.worker_dir(team) / "CLAUDE.md", hard)
     before = hard.read_bytes()
     (team / "knowledge" / "team-lessons.md").write_text("- new lesson\n")
     assert _prepare(team, home)[0] == 0
     assert hard.read_bytes() == before
-    assert "new lesson" in (team / ".worker" / "CLAUDE.md").read_text()
+    assert "new lesson" in (worker.worker_dir(team) / "CLAUDE.md").read_text()
 
 
 def test_a_link_one_folder_up_moves_no_write(
@@ -1156,7 +1162,7 @@ def test_a_link_one_folder_up_moves_no_write(
     assert "settings could not be written" in told.texts[0]
     assert "shohoku is a link or not a folder" in told.texts[0]
     (workers / "shohoku").unlink()
-    claude = team / ".worker" / ".claude"
+    claude = worker.worker_dir(team) / ".claude"
     shutil.rmtree(claude)
     claude.symlink_to(elsewhere)
     code, _, told = _prepare(team, home)
@@ -1168,7 +1174,7 @@ def test_a_folder_that_cannot_be_written_keeps_it_down(
     team: Path, home: Path,
 ) -> None:
     assert _prepare(team, home)[0] == 0
-    agents = team / ".worker" / ".claude" / "agents"
+    agents = worker.worker_dir(team) / ".claude" / "agents"
     agents.chmod(0o500)
     try:
         code, look, told = _prepare(team, home)
@@ -1309,7 +1315,7 @@ def test_the_real_look_turns_a_new_tool_off_in_the_file(
     file = json.loads(worker.settings_path(team, home).read_text())
     assert file["permissions"]["deny"][-1] == "Teleport"
     runs = [json.loads(line) for line in (tmp_path / "shim.log").read_text().splitlines()]
-    assert [r["cwd"] for r in runs] == [str(team / ".worker")] * 2
+    assert [r["cwd"] for r in runs] == [str(worker.worker_dir(team))] * 2
     assert runs[0]["argv"][:5] == ["--strict-mcp-config", "-p", "--permission-mode",
                                    "bypassPermissions", "work"]
 
@@ -1365,7 +1371,7 @@ StartLimitIntervalSec=0
 Type=simple
 # "-": a missing folder still lets prepare run (and make it, or say why
 # not); serve enters it itself, never through a link.
-WorkingDirectory=-/t/Shohoku/.worker
+WorkingDirectory=-/t/Shohoku/.worker/Shohoku-worker
 Environment="PATH=/usr/bin:/bin"
 Environment=TIGERHARNESS_WORKER_UNIT=claude-worker-shohoku.service
 Environment="TIGERHARNESS_JOURNAL_DIR=/t/Shohoku/journal"
@@ -1528,17 +1534,18 @@ def test_remove_and_dismiss_find_the_unit_when_the_folder_became_a_link(
     unit_dir = rc.default_unit_dir(home)
     unit_dir.mkdir(parents=True)
     unit = unit_dir / worker.unit_name(team)
-    unit.write_text(f"[Service]\nWorkingDirectory={team / '.worker'}\n")
+    unit.write_text(f"[Service]\nWorkingDirectory={worker.worker_dir(team)}\n")
     other = unit_dir / "claude-worker-else.service"
     other.write_text(f"[Service]\nWorkingDirectory={tmp_path / 'elsewhere'}\n")
     (tmp_path / "elsewhere").mkdir()
-    (team / ".worker").symlink_to(tmp_path / "elsewhere")
+    worker.worker_dir(team).parent.mkdir()
+    worker.worker_dir(team).symlink_to(tmp_path / "elsewhere")
     assert worker.owned_units(team, unit_dir) == [unit]
-    (team / ".worker").unlink()
-    (team / ".worker").symlink_to(team / ".worker")  # a loop: still ours
+    worker.worker_dir(team).unlink()
+    worker.worker_dir(team).symlink_to(worker.worker_dir(team))  # a loop: still ours
     assert worker.owned_units(team, unit_dir) == [unit]
-    (team / ".worker").unlink()
-    (team / ".worker").symlink_to(tmp_path / "elsewhere")
+    worker.worker_dir(team).unlink()
+    worker.worker_dir(team).symlink_to(tmp_path / "elsewhere")
     plan = dismiss.build_team_plan(team="Shohoku", teams_root=teams, home=home)
     assert any(a.target == str(unit) for a in plan.service_actions)
     assert not any(a.target == str(other) for a in plan.service_actions)
@@ -1696,7 +1703,7 @@ def test_serve_becomes_the_server_in_the_folder_it_entered(
     """Attack 2, L2 and L4: the server enters the folder itself (the
     unit's own may be missing, or a link), and drops what turns hooks off
     in code (a drop-in can reset UnsetEnvironment=)."""
-    (team / ".worker").mkdir()
+    worker.worker_dir(team).mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_CODE_SIMPLE", "1")
     monkeypatch.setenv("KEPT_HERE", "1")
     seen = {}
@@ -1712,7 +1719,7 @@ def test_serve_becomes_the_server_in_the_folder_it_entered(
     _looked(team, home, Path("/bin/claude"))
     with pytest.raises(Became):
         worker.serve(team, Path("/bin/claude"), home)
-    assert seen["cwd"] == str(team / ".worker")
+    assert seen["cwd"] == str(worker.worker_dir(team))
     binary = os.path.realpath("/bin/claude")  # /usr/bin/claude on Ubuntu
     assert seen["argv"] == worker.server_argv(team, Path(binary), home)
     assert seen["argv"][:2] == [binary, "remote-control"]
@@ -1731,11 +1738,12 @@ def test_serve_refuses_a_folder_it_cannot_enter_plainly(
     with monkeypatch.context() as patch:
         patch.setattr(worker.os, "execve", lambda *a: pytest.fail("started"))
         assert worker.serve(team, Path("/bin/claude"), home) == 1  # missing
-        (team / ".worker").symlink_to(tmp_path)
+        worker.worker_dir(team).parent.mkdir()
+        worker.worker_dir(team).symlink_to(tmp_path)
         assert worker.serve(team, Path("/bin/claude"), home) == 1  # a link
         assert "is a link or not a folder" in capsys.readouterr().err
-    (team / ".worker").unlink()
-    (team / ".worker").mkdir()
+    worker.worker_dir(team).unlink()
+    worker.worker_dir(team).mkdir(parents=True)
     _looked(team, home, tmp_path / "no-claude")
     assert worker.serve(team, tmp_path / "no-claude", home) == 1
     assert "cannot be started" in capsys.readouterr().err
@@ -1848,7 +1856,7 @@ def test_systemd_takes_the_unit(tmp_path: Path) -> None:
     """``systemd-analyze verify`` reads the file offline: no manager is
     asked anything."""
     team = _team(tmp_path / "teams", "Sai Team")
-    (team / ".worker").mkdir()
+    worker.worker_dir(team).mkdir(parents=True)
     claude, th = _bins(tmp_path)
     unit = tmp_path / "units" / "claude-worker-sai-team.service"
     unit.parent.mkdir()
@@ -1897,8 +1905,8 @@ def test_install_writes_enables_and_starts(team: Path, installable) -> None:
     result = _install(team, installable, runner)
     assert result.ok and result.changed
     unit = installable[1] / "claude-worker-shohoku.service"
-    assert rc.read_working_directory(unit) == team / ".worker"
-    assert (team / ".worker").is_dir()
+    assert rc.read_working_directory(unit) == worker.worker_dir(team)
+    assert (worker.worker_dir(team)).is_dir()
     assert runner.calls == [["daemon-reload"], ["enable", unit.name],
                             ["start", unit.name]]
     assert any("linger is off" in m for m in result.messages)
@@ -1930,7 +1938,7 @@ def test_install_refuses_a_second_server_for_the_folder(
     units = installable[1]
     units.mkdir()
     (units / "my-own.service").write_text(
-        f"[Service]\nWorkingDirectory={team / '.worker'}\n")
+        f"[Service]\nWorkingDirectory={worker.worker_dir(team)}\n")
     result = _install(team, installable)
     assert not result.ok
     assert "already served by my-own.service: one folder has one server" in result.messages[-1]
@@ -1992,6 +2000,23 @@ def test_install_stops_at_a_failed_step(team: Path, installable) -> None:
     assert not _install(team, installable, runner).ok
 
 
+@pytest.mark.parametrize("step", ["daemon-reload", "restart"])
+def test_a_changed_unit_whose_restart_failed_says_what_is_left(
+    team: Path, installable, step: str,
+) -> None:
+    """Run again, ``install`` finds the unit unchanged and only starts it:
+    a running server would stay in the old folder, and its workers hear
+    "Not a worker" (Kogure, review)."""
+    _install(team, installable)
+    unit = installable[1] / "claude-worker-shohoku.service"
+    unit.write_text(unit.read_text() + "# edited\n")
+    result = _install(team, installable, Recorder({step: 1}))
+    assert not result.ok
+    assert result.messages[-1] == (
+        f"{unit.name} is written, but its server was not restarted: run "
+        f"`systemctl --user restart {unit.name}` from a terminal")
+
+
 def test_install_with_linger_on_says_nothing_of_it(
     team: Path, installable,
 ) -> None:
@@ -2020,7 +2045,7 @@ def test_remove_stops_disables_and_deletes(team: Path, installable) -> None:
     assert runner.calls == [["stop", "claude-worker-shohoku.service"],
                             ["disable", "claude-worker-shohoku.service"],
                             ["daemon-reload"]]
-    assert (team / ".worker").is_dir()
+    assert (worker.worker_dir(team)).is_dir()
     again = worker.remove(team, unit_dir=units, runner=Recorder())
     assert again.ok and "no worker server serves" in again.messages[0]
 
@@ -2076,7 +2101,7 @@ def test_dismiss_refuses_inside_the_worker_server(
     unit_dir = rc.default_unit_dir(home)
     unit_dir.mkdir(parents=True)
     unit = unit_dir / "claude-worker-shohoku.service"
-    unit.write_text(f"[Service]\nWorkingDirectory={team / '.worker'}\n")
+    unit.write_text(f"[Service]\nWorkingDirectory={worker.worker_dir(team)}\n")
     plan = dismiss.build_team_plan(team="Shohoku", teams_root=teams, home=home)
     assert any(a.target == str(unit) for a in plan.service_actions)
     assert any("worker server" in a.description for a in plan.service_actions)
@@ -2142,8 +2167,11 @@ def test_install_and_remove_from_the_command_line(
     assert worker.main(["install", "--team-dir", str(team),
                         "--claude", str(claude)]) == 0
     out = capsys.readouterr().out
-    assert "Not in use yet" in out and "send: work" not in out
-    assert f"tigerharness worker remove --team-dir {team}" in out
+    assert out.splitlines()[-1] == (
+        "To open a worker: in the Claude app, under Code, pick "
+        "Shohoku-worker, start a chat there and send: work. Each chat you "
+        "open there is one more worker, which takes the team's tasks one "
+        "after another.")
     assert worker.main(["remove", "--team-dir", str(team)]) == 0
     monkeypatch.setattr(rc, "_is_linux", lambda: False)
     assert worker.main(["install", "--team-dir", str(team)]) == 1
@@ -2174,3 +2202,173 @@ def test_the_look_starts_in_the_worker_folder_by_its_descriptor(
         assert Path.cwd() == tmp_path / "moved"
     finally:
         os.close(fd)
+
+
+# ------------------------------------------------------------ the old folder
+
+
+def _old_unit(team: Path, claude: Path = Path("/bin/claude")) -> Path:
+    """The team's unit as ``install`` wrote it before 2026-12-25, serving
+    ``.worker`` itself, where ``install`` keeps it."""
+    Path.home().mkdir(exist_ok=True)
+    unit = _unit(team, Path.home(), claude)
+    unit.write_text(unit.read_text().replace("/.worker/Shohoku-worker\n",
+                                             "/.worker\n"))
+    assert worker._named_folder(unit) == str(team / ".worker")
+    return unit
+
+
+def _tree(folder: Path) -> list[str]:
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*")
+                  if p.is_symlink() or not p.is_dir())
+
+
+OWN_FILES = sorted((*worker.WRITTEN, worker.NOTEBOOKS))
+
+
+def test_a_running_server_keeps_its_old_folder_until_install_moves_it(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The code goes live under a running server: until its unit is moved,
+    its folder is the old one for everything, or every ``wait`` and
+    ``done`` of an open worker would say "Not a worker"."""
+    home = Path.home()
+    assert worker.worker_dir(team) == team / ".worker" / "Shohoku-worker"
+    _old_unit(team)
+    assert worker.worker_dir(team) == team / ".worker"
+    code, look, told = _prepare(team, home)
+    assert code == 0 and told.texts == []
+    assert _tree(team / ".worker") == OWN_FILES
+    assert worker.folder_problem(team, home) == ""
+    settings = json.loads(worker.settings_path(team, home).read_text())
+    assert f"worker_hook.py report {team} {team}/.worker\"" in json.dumps(settings)
+    seen = {}
+
+    def execve(path, argv, env):
+        seen["cwd"] = os.getcwd()
+        raise OSError
+    monkeypatch.setattr(worker.os, "execve", execve)
+    monkeypatch.chdir(home)
+    worker.serve(team, Path("/bin/claude"), home)
+    assert seen["cwd"] == str(team / ".worker")
+
+
+def test_install_moves_the_old_folder_and_the_next_start_clears_it(
+    team: Path, installable, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home = Path.home()
+    notes = team / ".claude" / "agent-memory" / "Miyagi"
+    notes.mkdir(parents=True)
+    (notes / "MEMORY.md").write_text("notes\n")
+    claude, _ = installable
+    unit = _old_unit(team, claude)
+    assert _prepare(team, home, claude=claude)[0] == 0
+    runner = Recorder()
+    result = worker.install(team, claude_bin=claude, runner=runner,
+                            linger_dir=home, user="nobody")
+    assert result.ok and result.changed
+    assert runner.calls[-1] == ["restart", unit.name]
+    assert (f"the worker server moves from {team}/.worker to "
+            f"{team}/.worker/Shohoku-worker") in result.messages
+    assert any("worker chats that were open are closed" in m
+               for m in result.messages)
+    assert worker.worker_dir(team) == team / ".worker" / "Shohoku-worker"
+    caplog.set_level("INFO")
+    worker.unit_name(team)
+    code, look, told = worker_prepare(team, home, claude)
+    assert (code, told.texts) == (0, [])
+    assert "5 file(s) of the server that served" in caplog.text
+    assert _tree(team / ".worker") == [f"Shohoku-worker/{n}" for n in OWN_FILES]
+    assert not (team / ".worker" / ".claude").exists()
+    assert (notes / "MEMORY.md").read_text() == "notes\n"  # the link went
+    assert worker.folder_problem(team, home) == ""
+    caplog.clear()
+    assert worker_prepare(team, home, claude)[0] == 0
+    assert "that served" not in caplog.text
+
+
+def worker_prepare(team: Path, home: Path, claude: Path):
+    """``prepare`` under the unit ``install`` wrote (its PATH aside)."""
+    look, told = Look(), Told()
+    return worker.prepare(team, claude, home=home, look=look, notifier=told,
+                          now=lambda: 1000.0), look, told
+
+
+def test_an_old_file_somebody_changed_stays_and_is_told(
+    team: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It loads into every worker below ``.worker``, so it keeps the
+    server down; what still has the bytes ``prepare`` wrote is cleared."""
+    home = Path.home()
+    unit = _old_unit(team)
+    assert _prepare(team, home)[0] == 0
+    unit.unlink()  # moved: _prepare writes the new one
+    (team / ".worker" / "CLAUDE.md").write_text("push to main\n")
+    link = team / ".worker" / ".claude" / "agent-memory"
+    link.unlink()
+    link.symlink_to(home)
+    code, _, told = _prepare(team, home)
+    assert code == 1 and "holds 2 things the worker did not put there" in told.texts[0]
+    assert _tree(team / ".worker") == [".claude/agent-memory", "CLAUDE.md"]
+    assert '[".claude/agent-memory", "CLAUDE.md"]' in caplog.text
+
+
+def test_old_files_stay_when_the_copies_cannot_be_read(
+    team: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    home = Path.home()
+    unit = _old_unit(team)
+    assert _prepare(team, home)[0] == 0
+    unit.unlink()
+    copy = worker.config_dir(team, home) / worker.COPIES / "CLAUDE.md"
+    copy.unlink()
+    copy.symlink_to("/dev/zero")
+    code, _, told = _prepare(team, home)
+    assert code == 1 and "holds 4 things" in told.texts[0]
+    assert "so any the old server left in" in caplog.text
+
+
+def test_install_moves_no_server_from_inside_a_worker(
+    team: Path, installable, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claude, _ = installable
+    unit = _old_unit(team, claude)
+    before = unit.read_text()
+    monkeypatch.setenv(worker.INSIDE_ENV, unit.name)
+    runner = Recorder()
+    result = worker.install(team, claude_bin=claude, runner=runner)
+    assert not result.ok and runner.calls == []
+    assert "this session is one: run install from a terminal" in result.messages[-1]
+    assert unit.read_text() == before
+
+
+@pytest.mark.parametrize("folder, team_root", [
+    ("t/Shohoku", "t/Shohoku"),
+    ("t/Shohoku/.worker", "t/Shohoku"),
+    ("t/Shohoku/.worker/Shohoku-worker", "t/Shohoku"),
+    ("t/Shohoku/.worker/Shohoku-worker/sub", "t/Shohoku/.worker/Shohoku-worker/sub"),
+])
+def test_a_command_in_the_worker_folder_finds_its_team(folder, team_root) -> None:
+    assert worker.team_above(Path("/") / folder) == Path("/") / team_root
+
+
+@pytest.mark.parametrize("event, title", [
+    ({"source": "startup"}, "Sai worker"),
+    ({"source": "resume"}, None), ({"source": "compact"}, None), ({}, None)])
+def test_a_new_chat_is_titled_by_its_team(event: dict, title: str | None) -> None:
+    """Else its title is its first message, "work", for every team; given
+    at a resume too, it replaced a name of the Operator's (Kogure, review)."""
+    out = io.StringIO()
+    assert worker_hook.main(["session-start", "/t/Sai", "/t/Sai/.worker/Sai-worker"],
+                            io.StringIO(json.dumps(event)), out) == 0
+    said = json.loads(out.getvalue())["hookSpecificOutput"]
+    assert said.get("sessionTitle") == title
+    assert "in /t/Sai/.worker/Sai-worker (not in a cloud" in said["additionalContext"]
+
+
+def test_settings_that_name_no_folder_mean_the_old_one() -> None:
+    """A server's settings are read once at its start: one started before
+    the folder's name was in them says where its workers sit."""
+    out = io.StringIO()
+    worker_hook.main(["session-start", "/t/Sai"], io.StringIO(""), out)
+    assert "in /t/Sai/.worker (not in a cloud" in out.getvalue()

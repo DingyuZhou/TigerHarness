@@ -389,7 +389,7 @@ drive's four-hour cap), the task counts as paused from the moment it ends.
 drive's own systemd unit ([drive-timer.md](drive-timer.md#what-the-units-do)),
 or a chat of the team's worker server, through `tigerharness worker end`,
 which ends that chat and what runs below it, never the server or another
-chat ([remote-control.md](remote-control.md#the-worker-server-not-in-use-yet));
+chat ([remote-control.md](remote-control.md#the-worker-server));
 it waits until the session is gone, then pauses the task. It holds the
 task's lock meanwhile, so no journal command on that task is cut in half.
 A session a person opened (a terminal, VS Code, the phone) it never ends,
