@@ -506,6 +506,24 @@ def unknown_message(cfg: Config, why: str, minutes: int) -> str:
             f"line, then start the wait again as before.")
 
 
+def unknown_line(cmd: str, exc: Unknown) -> str:
+    """What the command *cmd* says when GitHub's answer is unknown
+    (exit :data:`UNKNOWN`). ``take`` has read the issue from GitHub's API
+    before git asks GitHub (:func:`where`): when git alone could not ask,
+    the way out of this computer is what failed, and inside Claude Code's
+    sandbox that is the sandbox's proxy."""
+    if cmd == "take" and isinstance(exc, base.NotReached):
+        return (f"tigerharness helper: git could not reach GitHub ({exc}), "
+                f"though GitHub's API answered this same command. In "
+                f"Claude Code's sandbox git goes out through the sandbox's "
+                f"proxy, which may be in the way. Try again in a few "
+                f"minutes; if it says this again, tell the Operator in a "
+                f"line: docs/add-a-computer.md, \"When something goes "
+                f"wrong\", says what to look at.")
+    return (f"tigerharness helper: GitHub's answer is unknown ({exc}). Try "
+            f"again in a few minutes.")
+
+
 def still_waiting(cfg: Config, minutes: float, looked: bool) -> str:
     what = (f"found no order in {minutes:g} minutes" if looked else
             f"did not look at GitHub in {minutes:g} minutes, all outside its "
@@ -2052,11 +2070,21 @@ def asking_env() -> dict[str, str]:
     """The environment git asks a remote in: the home folder the login's
     password entry names (whose git settings deny rules keep), and no
     ``GIT_*`` or ``XDG_CONFIG_HOME`` that a command line sets, which could
-    send the question elsewhere."""
+    send the question elsewhere.
+
+    One ``GIT_*`` it sets itself, to a fixed value: git signs in to a
+    proxy at once (``http.proxyAuthMethod`` basic, curl's own default),
+    as Claude Code's sandbox tells it to in ``GIT_CONFIG_PARAMETERS``.
+    Its proxy drops a ``CONNECT`` that comes without the sign-in, which
+    git's own default (``anyauth``) first sends: every ask then failed
+    (``Proxy CONNECT aborted``), and ``take`` stopped (2026-12-24). It
+    acts only on a proxy whose address names a user, and sends the
+    sign-in only to the proxy that address names."""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
     env["HOME"] = str(github.real_home())
     env["GIT_CONFIG_NOSYSTEM"] = "1"  # a public remote needs none of it
+    env["GIT_HTTP_PROXY_AUTHMETHOD"] = "basic"
     return env
 
 
@@ -3731,6 +3759,5 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
               f"Nothing was done.", file=out)
         return REFUSED
     except Unknown as exc:
-        print(f"tigerharness helper: GitHub's answer is unknown ({exc}). "
-              f"Try again in a few minutes.", file=out)
+        print(unknown_line(args.cmd, exc), file=out)
         return UNKNOWN

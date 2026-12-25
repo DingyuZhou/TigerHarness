@@ -279,7 +279,8 @@ EXEMPT_ENV_VARS = {
     # The push scan (helpers/helper.py _git, asking_env) sets these for the
     # git it runs; it never reads their values.
     **{name: "set for the push scan's git, never read"
-       for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE")},
+       for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE",
+                    "GIT_HTTP_PROXY_AUTHMETHOD")},
     # helpers/project.py (git) leaves these out of the environment of the
     # git it runs in a clone, so that the clone alone names the repository
     # (git sets GIT_DIR for a hook); it never reads their values.
