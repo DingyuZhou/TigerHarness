@@ -30,6 +30,8 @@ Run `tigerharness --help` for the list:
 - `tigerharness memory export` — move a persona's old tiger-memory store
   into its notebook, once.
 - `tigerharness notify` — send Slack messages from a session.
+- `tigerharness report` — a bug in tigerharness itself, made ready for a
+  person to post on GitHub (the `report-bug` skill).
 
 ## `tigerharness init`
 
