@@ -126,7 +126,8 @@ them: on a Mac with private files, leave File Sharing and Remote Login off
   3000:3000,static=true`, and its port 3000 opens on the Mac as
   `http://127.0.0.1:3000`. Only the Mac itself can open it, not other devices,
   and it gives the machine no way into the Mac. No port is passed through unless
-  you list it.
+  you list it. For a machine you have already:
+  [see the project's web page](#see-the-projects-web-page).
 - **All of these, and a script of your own:** a file of yours that builds on ours.
   For example, a browser for tests:
 
@@ -165,15 +166,133 @@ cloud machine, or an Ubuntu computer.
 
 ## A team's computer
 
-The same machine, for a whole team in place of a helper:
+The same kind of machine, for a whole team that works on a project of yours. You
+need [Homebrew](https://brew.sh), a Claude plan, and a GitHub account that may
+push to the project. `my-company/website` below stands for your project, and
+`tigers` for the team's name.
+
+1. **Make the machine.** In the Mac's Terminal:
+
+   ```sh
+   brew install lima
+   limactl start -y --timeout 30m --name team --param role=team --port-forward 3000:3000,static=true https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
+   ```
+
+   `--port-forward` lets you see the project's web page on the Mac
+   ([below](#see-the-projects-web-page)); leave it out if there is none.
+   Trouble here? As [on a Mac](#on-a-mac), step 1, with `team` for `helper`.
+
+2. **Open it:** `limactl shell team`
+
+   **Check:** its first line is `This computer is ready for a team.`
+
+3. **Make the team.** In the machine:
+
+   ```sh
+   team-connect my-company/website
+   ```
+
+   - It shows a link to sign in to Claude: open it on the Mac, sign in, and paste
+     the code it gives you.
+   - It shows a code for GitHub: open `https://github.com/login/device` in a
+     **private window**, sign in as the account the team pushes with, type the
+     code, and follow the page's buttons to **Authorize**.
+   - It asks the team's name, the first teammate's name, and what the team is
+     for. Enter takes what stands in `[ ]`.
+   - Claude Code asks whether to trust the team's folder, and whether to turn on
+     Remote Control: `y` to each. Then press **Ctrl-C**, as it says.
+
+   **Check:** it ends with `Ready:`. If not, it says why; run it again, and it goes
+   on from there.
+
+4. **Give it work.** On [claude.ai/code](https://claude.ai/code), or in the Claude
+   app under **Code**:
+
+   - pick `tigers`, start a chat, and say what you want: `Queue a task: find out
+     how this project is tested.`
+   - pick `tigers-worker`, start a chat there and send `work`. It takes the tasks
+     one after another; a second chat there is a second worker.
+
+   **Check:** the worker chat says that it waits or works, and the first chat
+   tells you when the task is done.
+
+The machine may be closed and opened as you like: after a restart of the Mac,
+`limactl start team` brings the team back.
+
+- **What it can reach.** Of the Mac, what a helper can reach
+  ([above](#on-a-mac)). On GitHub, everything the account you signed in with can,
+  its workflows too, not this project alone. That sign-in does not end by itself,
+  and any program in the machine, the project's own too, can use it. So for a
+  company's work, best take an account that has only what the team needs. To end
+  it: GitHub, Settings, Applications, Authorized OAuth Apps, GitHub CLI, Revoke.
+- **Protect your branches on GitHub.** The team's guard stops its pushes to
+  `main` and `master` only, not to a `release` or `production`.
+- **One more project:** run step 3 again with it, and give the team another name.
+- **A company's Claude plan** (Team, Enterprise): an owner must first turn on
+  **Remote Control** in [Claude Code's admin
+  settings](https://claude.ai/admin-settings/claude-code).
+- **What the project itself needs** (Node, a database): install it in the machine
+  yourself, as the project's own page says, such as `sudo apt install
+  postgresql`. The team's guard refuses it `sudo`. Ubuntu's own Node (`nodejs
+  npm`) is an old one, version 18.
+- **A project that is not on GitHub:** clone it in the machine yourself, then
+  `team-connect ~/website`.
+- **To bring it up to date,** in the machine, while no worker is in a task (the
+  last line closes the worker chats: open new ones):
+
+  ```sh
+  uv tool install --no-config --force 'tigerharness[all]>=0.8'
+  tigerharness init --refresh --team-dir ~/teams/tigers
+  systemctl --user restart claude-worker-tigers
+  ```
+
+- **More about teams:** [new-team-setup.md](new-team-setup.md), from its step 3.
+
+### See the project's web page
+
+For example, a site made with Node that has been installed (`npm install`). Start
+it in the machine, in a window of its own that stays when you leave:
 
 ```sh
-limactl start -y --timeout 30m --name team --param role=team https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
 limactl shell team
+tmux new -s site -c ~/website
+npm run dev -- --port 3000
 ```
 
-In it, sign in to Claude with `claude auth login`, then follow
-[new-team-setup.md](new-team-setup.md). Its timers go on when nobody is signed in.
+Ctrl-b, then d, leaves it running; `tmux attach -t site` opens it again. Now open
+`http://127.0.0.1:3000` in the Mac's browser. No page? The command must say that it
+serves on port 3000, on `localhost` or `127.0.0.1`. Another site? Something on the
+Mac uses that port already: use another, as below.
+
+Only port 3000 is passed through, and only the Mac itself can open it: no other
+device can, and the machine gets no way into the Mac. For another port, or a
+machine made without one:
+
+```sh
+limactl stop team
+limactl edit team --set '.portForwards += [{"guestPort": 5173, "hostPort": 5173, "static": true}]'
+limactl start team
+```
+
+On a cloud machine, no port is opened: `ssh -L 3000:127.0.0.1:3000
+ubuntu@<address>` does the same while it runs.
+
+### Slack messages (optional)
+
+The team can message you on Slack; it reads nothing there. Make a Slack app and
+copy its token and your member ID, as [README step
+8](../README.md#step-8-extra-slack-messages) says. Then, in the machine:
+
+```sh
+nano ~/teams/tigers/configs/.env
+cd ~/teams/tigers && tigerharness notify text "hello"
+```
+
+In the file, put the token after `SLACK_BOT_TOKEN=` and the ID after
+`SLACK_ALLOWED_USER_IDS=`, in place of the examples (Ctrl-O and Enter save, Ctrl-X leaves).
+
+**Check:** it says `Sent to Slack.` and the message is there. Nothing needs a
+restart.
 
 ## AWS, Google Cloud, or any Ubuntu computer
 
@@ -186,7 +305,8 @@ sudo bash ubuntu.sh
 
 It makes a user `tiger` for the helper. Then `sudo -iu tiger`, and go on from
 step 3 above (`helper-connect Kim`). `sudo bash ubuntu.sh --help` lists its
-options: `--role team`, `--user`, `--packages`.
+options: `--role team` (then `team-connect` in place of `helper-connect`), `--user`,
+`--packages`.
 
 A cloud runs the same file by itself at the machine's first start. Give the
 machine **no cloud rights** (a session in it could use them) and no open port but
