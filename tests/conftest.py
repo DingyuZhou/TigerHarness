@@ -31,6 +31,7 @@ and green in CI, and nothing pointed at the cause.
 """
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 import shutil
@@ -373,6 +374,19 @@ def registry(tmp_path_factory: pytest.TempPathFactory,
     return register
 
 
+@contextlib.contextmanager
+def signals_blocked() -> "Iterator[None]":
+    """Block every signal in this thread. A thread or process started
+    inside keeps them blocked for good, so start here any thread that runs
+    beside ``drive_timer.run_drive`` in one process: a SIGCHLD such a
+    thread takes is lost, and ``drive_timer._wait`` waits for ever."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_sessionstart(
     session: pytest.Session,
@@ -391,11 +405,8 @@ def pytest_sessionstart(
     if hasattr(session.config, "workerinput"):  # an xdist worker
         signal.pthread_sigmask(signal.SIG_SETMASK, ())
         return (yield)
-    before = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
-    try:
+    with signals_blocked():
         return (yield)
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
 _SANDBOX_NUMBERS = itertools.count()
