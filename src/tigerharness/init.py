@@ -1749,7 +1749,7 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
     result = SkillSync()
     if refresh:
         _retire_skills(team_dir, result)
-    pkg_skills_dir = Path(__file__).resolve().parent / "_bundled_skills"
+    pkg_skills_dir = _bundled_skills_dir()
     if not pkg_skills_dir.is_dir():
         return result
     for skill_dir in sorted(pkg_skills_dir.iterdir()):
