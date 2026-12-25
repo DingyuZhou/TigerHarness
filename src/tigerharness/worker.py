@@ -53,7 +53,8 @@ plus the worker's own additions, all from this one function:
 - the drive rule and the worker's own words as ``SessionStart`` and
   ``SubagentStart`` hook text (:mod:`tigerharness.worker_hook`), and its
   report hook, which gives the waiting session fixed words in place of a
-  helper's answer (``PostToolUse`` on ``Agent|Task``);
+  helper's answer (``PostToolUse`` on ``Agent|Task``; what the helper hands
+  back in auto mode, :func:`tigerharness.web_check.handed_back`);
 - auto-compact on, set explicitly, and the team's ``autoMemoryDirectory``
   (its ``.claude/settings.local.json`` does not load in the worker folder);
 - ``env``: the worker marker and the team's journal.
@@ -264,7 +265,9 @@ WORKER_TOOLS = {
                         "session that started it (Claude Code's tools "
                         "reference: given to helpers in auto mode, even "
                         "when denied; T1 saw it in a Remote Control chat); "
-                        "it reaches nothing outside the session",
+                        "it reaches nothing outside the session, and a "
+                        "task's reaches the waiting session as fixed words "
+                        "(the web check)",
 }
 #: The deny a look judges a worker by: a drive's and the worker's own.
 #: (Claude Code's own web helper, :data:`~tigerharness.guard_check.WEB_DENY`,

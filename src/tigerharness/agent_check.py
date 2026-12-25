@@ -26,9 +26,20 @@ no sweep can end it. So there the call is blocked too when
   got a key past each try), and with no backslash the key cannot be
   spelled without the word. So the word may stand in a definition's front
   matter only as the line ``background: false``; the body may hold it.
-  None of this computer's 57 definitions had it there (T3).
+  None of this computer's 57 definitions had it there (T3); or
+- the waiting session (a call with no ``agent_id``) starts any helper but
+  a task's (:data:`TASK_AGENT`). A helper's report comes to the session
+  that started it, and in auto mode only the hand-back of a task's helper
+  can be told from those that a task is waiting for, and gets fixed words
+  (:func:`tigerharness.web_check.handed_back`): a task's words must never
+  reach the session that starts the next one. A task's own helpers start
+  whichever they need. This sees Agent calls only: a skill that runs as a
+  helper of its own (Claude Code's ``code-review``; none of the team's)
+  answers the session that called it, whole (measured on 2.1.346). The
+  worker's loop calls none, and no task's report comes that way.
 
-The worker's hook texts announce both. The marker only adds refusals.
+The worker's hook texts announce the first; each refusal says why. The
+marker only adds refusals.
 
 **The team.** ``--team-dir <absolute path>``, given in a worker's
 settings, adds the team root and the folders above it to those read; the
@@ -105,6 +116,9 @@ LOOK_FOR_BACKGROUND = ("the word 'background' (only the line "
 #: this file imports nothing of tigerharness; a test holds the two equal).
 WORKER_ENV = "TIGERHARNESS_WORKER_UNIT"
 TEAM_FLAG = "--team-dir"
+#: The agent that works a worker's task (``tigerharness.worker.WORKER_TASK``
+#: names it; a test holds the two equal).
+TASK_AGENT = "worker-task"
 #: The one ``background`` line a definition may hold in a worker.
 FOREGROUND = "background: false"
 
@@ -326,6 +340,7 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         call = json.load(stdin)
         where = call["tool_input"].get("isolation")
         background = call["tool_input"].get("run_in_background")
+        kind = call["tool_input"].get("subagent_type")
         cwd = Path(call.get("cwd") or os.getcwd())
     except Exception:
         return refuse(stderr, "the call could not be read")
@@ -337,6 +352,15 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
                               "`run_in_background: false`: left out, the "
                               "helper runs in the background, where it would "
                               "outlive its task. Call it again with that")
+    if worker and "agent_id" not in call and kind != TASK_AGENT:
+        return refuse(stderr, f"a worker's waiting session starts no helper "
+                              f"but `{TASK_AGENT}`, for a task it took: "
+                              f"another's report would bring what it read "
+                              f"to the session that starts every later task. "
+                              f"Queue what the Operator asks for here as a "
+                              f"journal task (always, when it needs a web "
+                              f"page), or do it here when it needs no "
+                              f"reading of others' text")
     try:
         project = Path(env.get("CLAUDE_PROJECT_DIR") or cwd)
         config = env.get("CLAUDE_CONFIG_DIR")

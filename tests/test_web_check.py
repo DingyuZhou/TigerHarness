@@ -117,6 +117,44 @@ def test_the_web_reader_hands_nothing_else_back(given: object) -> None:
     assert wc.verdict(call) == wc.READER_ONLY_WEB
 
 
+@pytest.mark.parametrize("given", [
+    {"message": PLANTED}, {"message": PLANTED, "to": "main"}, {},
+    {"message": None}, PLANTED, None])
+def test_a_task_s_report_is_fixed_words(tmp_path: Path, given: object) -> None:
+    """Whatever a worker's task helper hands back, the waiting session gets
+    the fixed words (2026-12-25: it got the task's). The call runs, as the
+    answer says neither yes nor no; a refused helper only tries again."""
+    call = _call(wc.HANDBACK, wc.TASK_AGENT)
+    call["tool_input"] = given
+    run = _run(_hook(), json.dumps(call), tmp_path)
+    assert (run.returncode, run.stderr) == (0, "")
+    out, err = io.StringIO(), io.StringIO()
+    assert wc.main([], io.StringIO(json.dumps(call)), err, out) == 0
+    assert (out.getvalue(), err.getvalue()) == (run.stdout, "")
+    assert json.loads(run.stdout) == {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "updatedInput": {"message": wc.HANDED_BACK}}}
+
+
+def test_only_a_task_s_report_is_replaced() -> None:
+    report = {"message": "What I found."}
+    for agent in (wc.WEB_AGENT, "Sakuragi", "general-purpose", "Worker-task"):
+        assert wc.handed_back(_call(wc.HANDBACK, agent,
+                                    tool_input=report)) is None
+    assert wc.handed_back(_call("Bash", wc.TASK_AGENT)) is None
+    assert wc.handed_back([wc.HANDBACK]) is None
+
+
+def test_a_task_s_report_that_names_no_helper_is_refused() -> None:
+    """An id that is not one: refused, not passed on with its words."""
+    out, err = io.StringIO(), io.StringIO()
+    call = {**_call(wc.HANDBACK, wc.TASK_AGENT,
+                    tool_input={"message": PLANTED}), "agent_id": ""}
+    assert wc.main([], io.StringIO(json.dumps(call)), err, out) == 2
+    assert (out.getvalue(), err.getvalue()) == (
+        "", f"refused: {wc.UNREADABLE} (drive-box A6)\n")
+
+
 @pytest.mark.parametrize("tool", ["Bash", "Read", "Write", "Agent",
                                   "ToolSearch", "mcp__x__y"])
 @pytest.mark.parametrize("agent", [None, "general-purpose", "Sakuragi"])

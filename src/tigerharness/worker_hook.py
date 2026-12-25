@@ -52,6 +52,14 @@ task's text reaches the session that takes the next task (W4). The task id
 in them is the first one in backquotes in the call's own prompt, printed
 only when it has a task id's shape. An event that cannot be read is
 answered so too (fail closed: whose call it was cannot be told).
+This hook alone does not keep a task's text out: in auto mode, as a Remote
+Control chat runs, a helper reports with a tool, ``SubagentHandback``, and its
+caller gets the report as a message of its own beside the Agent tool's
+answer (measured on 2.1.346, 2026-12-25). The web check, which runs before
+that call, puts fixed words in place of a task's helper's
+(:func:`tigerharness.web_check.handed_back`), and the agent check lets the
+waiting session start no other helper with the Agent tool, whose report
+would come through.
 
 Every word is fixed but the team root and the worker folder, which come from
 the hook's command in the worker's settings file (written by ``worker
