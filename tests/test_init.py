@@ -6,10 +6,8 @@ import logging
 import os
 import json
 import runpy
-import shutil
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -613,66 +611,49 @@ class TestScaffoldClaudeDir:
         created = _scaffold_claude_dir(team)
         assert created == []
 
-    def test_no_bundled_skills_dir_is_fine(self, tmp_path: Path):
+    # The next two point the installer at a folder of their own: with the
+    # package's own folder renamed away for a moment, now and then a test
+    # in another process (``-n``) read it just then and failed.
+
+    def test_no_bundled_skills_dir_is_fine(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
         """When _bundled_skills doesn't exist, only settings.json and the
         three hooks are created."""
-        team = tmp_path / "myteam"
-        team.mkdir()
         import tigerharness.init as init_mod
-        real_file = Path(init_mod.__file__).resolve()
-        real_skills = real_file.parent / "_bundled_skills"
-        backup = real_skills.rename(real_skills.with_suffix(".gone"))
-        try:
-            created = _scaffold_claude_dir(team)
-            # settings.json and the guard still created, but no skills
-            assert (team / ".claude" / "settings.json").exists()
-            assert not (team / ".claude" / "skills").exists()
-            assert created == [
-                team / ".claude" / "settings.json",
-                team / ".claude" / "hooks" / "hard-limits.py",
-                team / ".claude" / "hooks" / "board-watch.py",
-                team / ".claude" / "hooks" / "stop-check.py",
-            ]
-        finally:
-            backup.rename(real_skills)
-
-    def test_skill_dir_without_skill_md_skipped(self, tmp_path: Path):
-        """A subdirectory in _bundled_skills with no SKILL.md is skipped."""
         team = tmp_path / "myteam"
         team.mkdir()
-        # Patch the package skills dir to include a bogus entry
+        monkeypatch.setattr(init_mod, "_bundled_skills_dir",
+                            lambda: tmp_path / "gone")
+        created = _scaffold_claude_dir(team)
+        # settings.json and the guard still created, but no skills
+        assert (team / ".claude" / "settings.json").exists()
+        assert not (team / ".claude" / "skills").exists()
+        assert created == [
+            team / ".claude" / "settings.json",
+            team / ".claude" / "hooks" / "hard-limits.py",
+            team / ".claude" / "hooks" / "board-watch.py",
+            team / ".claude" / "hooks" / "stop-check.py",
+        ]
+
+    def test_skill_dir_without_skill_md_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A subdirectory in _bundled_skills with no SKILL.md is skipped."""
+        import tigerharness.init as init_mod
+        team = tmp_path / "myteam"
+        team.mkdir()
         fake_skills = tmp_path / "fake_skills"
-        fake_skills.mkdir()
-        (fake_skills / "real-skill").mkdir()
+        (fake_skills / "real-skill").mkdir(parents=True)
         (fake_skills / "real-skill" / "SKILL.md").write_text("# real\n")
         (fake_skills / "empty-dir").mkdir()  # no SKILL.md
-        with patch("tigerharness.init.Path.__file__", create=True):
-            # Simpler: patch the resolved path directly
-            import tigerharness.init as init_mod
-            original = init_mod.Path
-            with patch.object(init_mod, "Path", wraps=original) as mock_path:
-                # Can't easily patch __file__; just call _scaffold_claude_dir
-                # with a custom bundled skills dir. Refactor: use the real
-                # function but point it at our fake dir.
-                pass
-        # Direct approach: temporarily replace the skills dir
-        import tigerharness.init as init_mod
-        real_file = Path(init_mod.__file__).resolve()
-        real_skills = real_file.parent / "_bundled_skills"
-        # Rename real -> backup, put a copy of the fake in its place: a
-        # copy, since tmp_path may be on another disk (a sandbox's), where
-        # a rename fails, and the restore must not fail with it.
-        backup = real_skills.rename(real_skills.with_suffix(".bak"))
-        try:
-            shutil.copytree(fake_skills, real_skills)
-            created = _scaffold_claude_dir(team)
-            # Should have settings.json + real-skill, NOT empty-dir
-            assert (team / ".claude" / "skills" / "real-skill" / "SKILL.md").exists()
-            assert not (team / ".claude" / "skills" / "empty-dir").exists()
-        finally:
-            # Restore
-            shutil.rmtree(real_skills, ignore_errors=True)
-            backup.rename(real_skills)
+        monkeypatch.setattr(init_mod, "_bundled_skills_dir",
+                            lambda: fake_skills)
+        _scaffold_claude_dir(team)
+        # real-skill, NOT empty-dir (nor any of the package's own)
+        assert [p.name for p in (team / ".claude" / "skills").iterdir()] == [
+            "real-skill"]
+        assert (team / ".claude" / "skills" / "real-skill" / "SKILL.md").exists()
 
 
 # ---------------------------------------------------------------------------
