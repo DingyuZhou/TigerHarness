@@ -109,14 +109,19 @@ class Look:
     refused nor held back unless holding a task (what the next look
     takes as the look before). *refused*: those refused for good, by
     their record name (:attr:`tigerharness.worker_session.Session.key`).
-    *held_back*: why no task is handed out now (fixed words), or ""."""
+    *belted*: those of them the seat belt refused. *held_back*: why no
+    task is handed out now (fixed words), or "". *skipped*: the task ids
+    (of a task id's shape) that every waiting session leaves out (``worker
+    wait --skip``: its claim was refused twice while it stayed due)."""
 
     runs: bool = False
     live: list[Seen] = field(default_factory=list)
     open: list[Seen] = field(default_factory=list)
     active: list[Seen] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
+    belted: list[str] = field(default_factory=list)
     held_back: str = ""
+    skipped: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- the record
@@ -135,6 +140,7 @@ class Record:
     told: list[str] = field(default_factory=list)
     strays: str = ""
     held: str = ""
+    skipped: str = ""
 
 
 def _fingerprint(text: str) -> str:
@@ -177,7 +183,8 @@ def read_record(team_dir: Path, home: Path) -> Record:
                 and all(_key_shape(k) for k in refused)
                 and isinstance(told, list)
                 and all(t in (NONE_OPEN, REFUSED, HELD_BACK) for t in told)
-                and _is_hex(body["strays"]) and _is_hex(body["held"])):
+                and _is_hex(body["strays"]) and _is_hex(body["held"])
+                and _is_hex(body.get("skipped", ""))):
             raise ValueError("a field is not of its shape")
     except FileNotFoundError:
         return Record()
@@ -189,7 +196,7 @@ def read_record(team_dir: Path, home: Path) -> Record:
                     else type(exc).__name__)
         return Record()
     return Record(boot, sessions, refused, list(dict.fromkeys(told)),
-                  body["strays"], body["held"])
+                  body["strays"], body["held"], body.get("skipped", ""))
 
 
 def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
@@ -197,7 +204,8 @@ def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
             "sessions": [{"pid": s.pid, "starttime": s.starttime,
                           "task": s.task} for s in record.sessions[:KEPT_MAX]],
             "refused": record.refused[-KEPT_MAX:], "told": record.told,
-            "strays": record.strays, "held": record.held}
+            "strays": record.strays, "held": record.held,
+            "skipped": record.skipped}
     with worker._state(team_dir, home, make=True) as state:
         worker._write_at(state, LOOK, json.dumps(body).encode("utf-8"))
 
@@ -205,14 +213,22 @@ def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
 # ---------------------------------------------------------------- the look
 
 
-def _waits(root: Path, pid: int) -> bool:
-    """Whether process *pid*'s command line runs ``worker wait``."""
+def _waits(root: Path, pid: int) -> list[str] | None:
+    """The ids process *pid*'s ``worker wait`` leaves out (``--skip``; only
+    those of a task id's shape), or None when its command line is no
+    ``worker wait``."""
+    from . import worker_wait as ww
+
     try:
         with open(root / str(pid) / "cmdline", "rb") as file:
             raw = file.read(CMDLINE_MAX)
     except OSError:
-        return False
-    return WAIT_WORDS in b"\0" + raw + b"\0"
+        return None
+    if WAIT_WORDS not in b"\0" + raw + b"\0":
+        return None
+    words = raw.decode("utf-8", "replace").split("\0")
+    return [b for a, b in zip(words, words[1:])
+            if a == "--skip" and ww.is_task_id(b)]
 
 
 def _session_above(procs: dict[int, we.Proc], pid: int,
@@ -254,9 +270,14 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
         proc = we._session_of(holder, procs, server)
         if proc is not None and proc.pid in sessions:
             sessions[proc.pid] = Seen(proc.pid, proc.starttime, holder.task)
-    waiting = {_session_above(procs, p.pid, sessions) for p in procs.values()
-               if p.pid not in sessions and p.pid != server
-               and _waits(root, p.pid)}
+    waiting: dict[int, set[str]] = {}
+    for p in procs.values():
+        if p.pid in sessions or p.pid == server:
+            continue
+        skips = _waits(root, p.pid)
+        if skips is not None:
+            waiting.setdefault(_session_above(procs, p.pid, sessions),
+                               set()).update(skips)
     held_back = ws.held_back(team_dir, home=home)
     before_ok = before.boot_id == boot
     was_active = {(s.pid, s.starttime) for s in before.sessions} if before_ok else set()
@@ -273,6 +294,8 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
             why = "its record cannot be looked at now"
         if why:
             out.refused.append(session.key)
+            if why == ws.SEAT_BELT:
+                out.belted.append(session.key)
             continue
         if held_back:
             continue
@@ -281,6 +304,9 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
             out.open.append(seen)
         elif (seen.pid, seen.starttime) in was_active:
             out.open.append(seen)
+    waits = [waiting[s.pid] for s in out.active if s.pid in waiting]
+    if waits and len(waits) == len(out.open):
+        out.skipped = sorted(set.intersection(*waits))
     return out
 
 
@@ -353,18 +379,28 @@ def _folder_anew(team_dir: Path, home: Path, record: Record) -> None:
     try:
         with worker._opened(team_dir, worker.FOLDER) as fd, \
                 worker._opened(home.resolve(), *names, worker.COPIES) as copies:
+            try:  # first: it names what may block the writes too
+                _say_strays(team_dir, worker.planted(team_dir, fd), record)
+            except (OSError, worker._Refused) as exc:
+                log.warning("worker check: %s cannot be looked through (%s); "
+                            "a large scratch tree there makes every worker "
+                            "take no task: move it out",
+                            worker.worker_dir(team_dir), worker._said(exc))
             _write_differing(team_dir, fd, copies, files)
-            strays = worker.planted(team_dir, fd)
     except FileNotFoundError:
         log.info("worker check: the worker folder or prepare's copies are "
                  "not there; nothing written")
         return
     except (OSError, worker._Refused) as exc:
         log.error("worker check: the worker's files could not be compared or "
-                  "written anew (%s). If workers take no task, restart the "
-                  "worker server from a terminal: systemctl --user restart %s",
-                  worker._said(exc), worker.unit_name(team_dir))
-        return
+                  "written anew (%s): look at %s and take out what the worker "
+                  "did not put there (a link, or files where its own go)",
+                  worker._said(exc), worker.worker_dir(team_dir))
+
+
+def _say_strays(team_dir: Path, strays: list[str], record: Record) -> None:
+    """Name what is in the worker folder that ``prepare`` did not write,
+    once while it stays the same (*record*'s fingerprint)."""
     said = _fingerprint(json.dumps(strays))
     if said != record.strays:
         record.strays = said
@@ -442,7 +478,7 @@ def what_to_open(team_dir: Path, reason: str, waiting: int) -> str:
                 f"send: work.")
     why = ("Claude Code offered them a tool nobody has reviewed for workers, "
            "so a new chat would stop too" if reason == REFUSED else
-           "something in their folder keeps them from working")
+           "something keeps them from working")
     return (f"The workers of {team} take no task, and {tasks}: {why}. Ask "
             f"your main chat to read the drive check's log and fix it.")
 
@@ -541,6 +577,16 @@ def _say_changes(team_dir: Path, found: Look, record: Record,
                 "takes no task (worker_session.refused says why: the seat "
                 "belt, a window, or a record that cannot be read); it counts "
                 "as closed", key)
+    said = _fingerprint(json.dumps(found.skipped) if found.skipped else "")
+    if said != record.skipped:
+        record.skipped = said
+        if found.skipped:
+            log.warning(
+                "worker check: every open worker skips task(s) %s (each "
+                "one's claim was refused twice while it stayed due), and no "
+                "backup drive starts while a worker is open, so nothing takes "
+                "them: look at each with `tigerharness journal status <id>`",
+                ", ".join(found.skipped))
     said = _fingerprint(found.held_back)
     if said != record.held:
         record.held = said
@@ -561,7 +607,8 @@ def _tell(team_dir: Path, found: Look, record: Record,
     # Held back, a new chat would take no task either: it loads the same
     # folder.
     reason = (HELD_BACK if found.held_back else
-              REFUSED if found.refused and len(found.refused) == len(found.live)
+              REFUSED if found.belted and len(found.belted) == len(found.live)
+              else HELD_BACK if found.live and len(found.refused) == len(found.live)
               else NONE_OPEN)
     if reason in record.told:
         return

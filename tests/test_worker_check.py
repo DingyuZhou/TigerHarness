@@ -421,6 +421,18 @@ class TestWhatToOpen:
             "chat would stop too. Ask your main chat to read the drive "
             "check's log and fix it."]
 
+    def test_an_unreadable_record_is_not_told_as_the_seat_belt(
+            self, world, sandbox_worker_home):
+        session = world.session()
+        world.wait()
+        folder = worker.state_dir(world.team, sandbox_worker_home) / ws.SESSIONS
+        folder.mkdir(parents=True)
+        (folder / session.key).write_text("not a record")
+        task(world.team, TASK)
+        found = world.check()
+        assert found.refused == [session.key] and found.belted == []
+        assert world.sent and "keeps them from working" in world.sent[0]
+
     def test_held_back_workers_are_told_why(self, world, caplog):
         world.session()
         world.wait()
@@ -429,8 +441,8 @@ class TestWhatToOpen:
         world.check()
         assert world.sent == [
             "The workers of team take no task, and 1 task waits: something "
-            "in their folder keeps them from working. Ask your main chat to "
-            "read the drive check's log and fix it."]
+            "keeps them from working. Ask your main chat to read the drive "
+            "check's log and fix it."]
         assert any("the workers take no task: a file in the worker folder"
                    in w for w in warnings(caplog))
         (worker.worker_dir(world.team) / ".mcp.json").unlink()
@@ -615,6 +627,28 @@ class TestWorkerFolder:
         assert any("1 of them load into worker sessions" in w
                    for w in warnings(caplog))
 
+    def test_a_big_scratch_tree_is_said_and_the_rules_still_renew(
+            self, world, caplog):
+        scratch = worker.worker_dir(world.team) / "clone"
+        scratch.mkdir()
+        for n in range(worker.ENTRIES_MAX + 1):
+            (scratch / f"f{n}").write_text("")
+        (world.team / "knowledge" / "team-lessons.md").write_text("- new\n")
+        world.check()
+        assert "- new" in (worker.worker_dir(world.team) / "CLAUDE.md").read_text()
+        assert any("cannot be looked through" in w for w in warnings(caplog))
+
+    def test_a_linked_claude_folder_is_named_with_what_to_do(
+            self, world, tmp_path, caplog):
+        import shutil
+        claude = worker.worker_dir(world.team) / ".claude"
+        shutil.move(claude, tmp_path / "moved")
+        claude.symlink_to(tmp_path / "moved")
+        world.check()
+        said = warnings(caplog)
+        assert any('".claude"' in w for w in said)
+        assert "take out what the worker did not put there" in caplog.text
+
     def test_a_source_that_cannot_be_read_writes_nothing(self, world, caplog):
         lessons = world.team / "knowledge" / "team-lessons.md"
         lessons.unlink()
@@ -644,6 +678,26 @@ class TestLog:
         assert wc.read_record(world.team, sandbox_worker_home).sessions == [
             wc.Seen(S1, START)]
         assert world.open() == 1
+
+    def test_a_task_every_open_worker_skips_is_said_once(self, world, caplog):
+        world.session()
+        world.wait(words=("worker", "wait", "--skip", TASK, "--skip", "x y"))
+        world.session(S2)
+        world.wait(S2, words=("worker", "wait", "--skip", TASK2, "--skip",
+                              TASK))
+        task(world.team, TASK)
+        assert world.check().skipped == [TASK]
+        world.check()
+        said = [w for w in warnings(caplog) if "skips" in w]
+        assert len(said) == 1 and TASK in said[0] and TASK2 not in said[0]
+        assert "x y" not in caplog.text
+        world.stop_waiting(S2)  # a new chat in its place skips nothing
+        world.proc.kill(S2)
+        world.session(S2, start=START + 1)
+        world.wait(S2)
+        caplog.clear()
+        assert world.check().skipped == []
+        assert [w for w in warnings(caplog) if "skips" in w] == []
 
     def test_a_session_gone_while_it_held_a_task(self, world, caplog):
         world.session()
