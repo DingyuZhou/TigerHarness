@@ -980,22 +980,45 @@ def _detect_project_dir(team_dir: Path) -> Path | None:
     return None
 
 
-def _scaffold_repos_yaml(team_dir: Path) -> Path | None:
+def _project_line(team_dir: Path, project: Path) -> str:
+    """The ``project:`` line of ``configs/repos.yaml`` for *project*,
+    relative to the team root, as the file's other paths are."""
+    return f"project: {os.path.relpath(project.resolve(), team_dir.resolve())}"
+
+
+def _project_problem(project: Path) -> str:
+    """Why ``--project`` cannot name *project*, or "". The guard reads the
+    line without YAML: a ``#`` ends the value, and quotes and spaces at its
+    ends go (:func:`tigerharness.hard_limits._repos_read`)."""
+    if not project.is_dir():
+        return f"--project {project}: there is no such folder"
+    path = str(project.resolve())
+    if re.search(r"""[^\w./ @%+=,()-]| $""", path):
+        return (f"--project {path}: configs/repos.yaml takes a path of "
+                f"letters, digits, spaces and . _ - @ % + = , ( ) only")
+    return ""
+
+
+def _scaffold_repos_yaml(team_dir: Path, project: Path | None = None
+                         ) -> Path | None:
     """Write ``configs/repos.yaml`` -- the team's path-indirection map.
 
     Prose and config in a portable team repo reference paths relative
     to the team root (sessions start there); this file is the single
     place a machine-specific layout is recorded. Idempotent: an
     existing file is NEVER rewritten (it may carry hand edits).
+    *project* is the folder ``--project`` named; without it, a TigerHarness
+    checkout nearby is taken.
     Returns the path when created, ``None`` when left alone.
     """
     path = team_dir / "configs" / "repos.yaml"
     if path.exists():
         return None
-    project = _detect_project_dir(team_dir)
     if project is not None:
-        rel = os.path.relpath(project, team_dir.resolve())
-        project_line = f"project: {rel}"
+        project_line = _project_line(team_dir, project)
+    elif (found := _detect_project_dir(team_dir)) is not None:
+        project_line = _project_line(team_dir, found)
+        rel = project_line.partition(" ")[2]
         print(
             f"note: configs/repos.yaml names {rel} as the team's project: "
             f"a TigerHarness checkout found nearby. Change its 'project:' "
@@ -1982,6 +2005,7 @@ def create_team(
     team_dir: Path, *, include_slack: bool,
     initial_goal: str = "",
     default_vendor: str = DEFAULT_VENDOR,
+    project: Path | None = None,
 ) -> list[Path]:
     """Create the empty scaffold for a team. Returns paths created.
 
@@ -1991,7 +2015,8 @@ def create_team(
     *initial_goal* (optional, the Operator's words) seeds the charter's
     Mission section instead of the TODO placeholder. *default_vendor*
     seeds personas.yaml's team-wide model vendor block
-    (``tigerharness.vendors``); it must be a known name.
+    (``tigerharness.vendors``); it must be a known name. *project* is the
+    folder the team works on, for ``configs/repos.yaml`` and the charter.
     """
     created: list[Path] = []
     vendor = normalize_vendor(default_vendor, where="create_team default_vendor")
@@ -2032,6 +2057,11 @@ def create_team(
             f"> (Operator's words at init time -- refine as the team "
             f"learns.)",
         )
+    if project is not None:
+        where = str(project.resolve())
+        charter_text = charter_text.replace(
+            "TODO (path, repo, or product)", f"`{where}`").replace(
+            "TODO: the project repo this team owns.", f"The project, `{where}`.")
     if _write_if_missing(charter, charter_text):
         created.append(charter)
 
@@ -2054,7 +2084,7 @@ def create_team(
 
     # .claude/ directory: settings.json + skills from the package.
     created.extend(_scaffold_claude_dir(team_dir))
-    repos_path = _scaffold_repos_yaml(team_dir)
+    repos_path = _scaffold_repos_yaml(team_dir, project)
     if repos_path is not None:
         created.append(repos_path)
 
@@ -2778,6 +2808,7 @@ def init(
     ask_extras: bool = False,
     search_root: Path | None = None,
     vendor: str | None = None,
+    project: Path | None = None,
 ) -> tuple[Path, str, list[Path]]:
     """Run the init flow.
 
@@ -2792,13 +2823,16 @@ def init(
     team keeps its value untouched -- edit configs/personas.yaml to
     change it. No model is asked for: each agent file says ``model:
     inherit``, and an existing roster that still sets one gets a note
-    (:func:`roster_model_note`).
+    (:func:`roster_model_note`). *project* is the folder a NEW team works
+    on; an existing one keeps its ``configs/repos.yaml``.
     Returns ``(team_dir, persona, created_paths)``.
 
     Raises:
-        ValueError: persona already exists in the team, or *vendor* is
-            not a known vendor name.
+        ValueError: persona already exists in the team, *vendor* is not a
+            known vendor name, or *project* is no folder the team can name.
     """
+    if project is not None and (problem := _project_problem(project)):
+        raise ValueError(problem)
     root = (search_root or Path.cwd()).resolve()
     created: list[Path] = []
 
@@ -2869,6 +2903,12 @@ def init(
             "`default_vendor` there, or `vendor:` on a persona entry).",
             file=sys.stderr,
         )
+    if not is_new_team and project is not None:
+        print(
+            f"note: team {team} already exists, so --project is ignored; its "
+            "project is the 'project:' line of configs/repos.yaml.",
+            file=sys.stderr,
+        )
     if vendor_name is None and is_new_team and ask_extras:
         choices = _vendor_choices()
         idx = _prompt_choice(
@@ -2901,6 +2941,7 @@ def init(
             include_slack=include_slack,
             initial_goal=goal or "",
             default_vendor=vendor_name,
+            project=project,
         ))
         if shutil.which(VENDOR_CLIS[vendor_name]) is None:
             print(
@@ -3399,6 +3440,11 @@ def main(argv: list[str] | None = None) -> int:
              "charter's Mission section. Skips the interactive prompt.",
     )
     parser.add_argument(
+        "--project", default=None, type=Path, metavar="FOLDER",
+        help="The folder a NEW team works on: written to configs/repos.yaml, "
+             "so that its teammates may edit there, and into its charter.",
+    )
+    parser.add_argument(
         "--traits", default=None,
         help="The persona's initial personality traits -- recorded "
              "verbatim in its agent file (.claude/agents/<Name>.md) with "
@@ -3721,6 +3767,7 @@ def main(argv: list[str] | None = None) -> int:
             goal=args.goal,
             traits=args.traits,
             vendor=args.vendor,
+            project=args.project,
             ask_extras=not args.yes,
             search_root=search_root,
         )
@@ -3765,7 +3812,9 @@ def main(argv: list[str] | None = None) -> int:
         # Name only what is left: --goal (or the goal prompt) fills the
         # Mission, and a step that names a TODO the file no longer has
         # sends a new user looking for it.
-        left = "the project the team owns, what it does not own, and its write zone"
+        left = ("what it does not own" if args.project is not None else
+                "the project the team owns, what it does not own, and its "
+                "write zone")
         if "> TODO:" in charter_path.read_text(encoding="utf-8"):
             left = "the Mission, " + left
         steps.append(

@@ -1,16 +1,17 @@
 """The setup of a new computer: ``computer/ubuntu.sh``, ``computer/lima.yaml``
-and the two commands the script writes (docs/add-a-computer.md).
+and the commands a person uses there (docs/add-a-computer.md).
 
 The script itself needs a whole Ubuntu machine (AppArmor, systemd, apt) and was
 run in one; here are the things that would break it without a machine to show
-it, and the two commands with stand-ins for ``gh``, ``claude``,
-``tigerharness`` and ``tmux``."""
+it, and the commands with stand-ins for ``gh``, ``claude``,
+``tigerharness``, ``systemctl`` and ``tmux``."""
 from __future__ import annotations
 
 import os
 import pty
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ yaml = pytest.importorskip("yaml")
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _ROOT / "computer" / "ubuntu.sh"
+_TEAM = _ROOT / "computer" / "team-connect"
 _LIMA = _ROOT / "computer" / "lima.yaml"
 _PAGE = _ROOT / "docs" / "add-a-computer.md"
 
@@ -40,6 +42,7 @@ def lima() -> dict:
 
 def test_bash_reads_the_script_and_the_commands_it_writes():
     for text in (_SCRIPT.read_text(encoding="utf-8"),
+                 _TEAM.read_text(encoding="utf-8"),
                  written("helper-connect"), written("helper-up")):
         done = subprocess.run(["bash", "-n"], input=text, text=True,
                               capture_output=True)
@@ -187,10 +190,11 @@ def box(tmp_path):
         def __init__(self):
             self.home, self.env, self.git = home, env, git
 
-        def run(self, *args: str, terminal: bool = True, **more: str
-                ) -> subprocess.CompletedProcess:
+        def run(self, *args: str, terminal: bool = True,
+                typed: str = "", **more: str) -> subprocess.CompletedProcess:
             main, side = pty.openpty()
             try:
+                os.write(main, typed.encode())
                 return subprocess.run(
                     args, env={**env, **more}, cwd=tmp_path, text=True,
                     stdin=side if terminal else subprocess.DEVNULL,
@@ -322,3 +326,152 @@ def test_helper_up_opens_the_one_that_runs_or_starts_it(box):
                               "auto 'start the helper loop'")
     done = box.run("helper-up", "--ask", str(box.clone))
     assert "tigerharness helper start  'start the helper loop'" in done.stdout
+
+
+# ---------------------------------------------------------- team-connect
+
+
+_TEAM_GH = r"""#!/usr/bin/env bash
+echo "gh $* prompt=${GH_PROMPT_DISABLED:-}" >> "$LOG"
+case "$1 $2" in
+  "auth status") [ -e "$HOME/gh-in" ] ;;
+  "auth login") touch "$HOME/gh-in" ;;
+  "auth setup-git") ;;
+  "api user") case $4 in .login) echo me ;;
+    *) echo 9+me@users.noreply.github.com ;; esac ;;
+  "repo clone") mkdir "$4"; touch "$4/half"; [ -z "${CLONE_FAILS:-}" ] || exit 4
+    git init -q "$4" ;;
+  *) echo "unexpected: gh $*"; exit 9 ;;
+esac
+"""
+_TEAM_CLAUDE = """#!/usr/bin/env bash
+echo "claude $* in $PWD" >> "$LOG"
+case "$1 $2" in "auth status") [ -e "$HOME/claude-in" ] ;;
+  "auth login") touch "$HOME/claude-in" ;; esac
+"""
+# init is the real one; the servers are files that systemctl looks at.
+_TEAM_TIGERHARNESS = """#!/usr/bin/env bash
+echo "tigerharness $* in $PWD" >> "$LOG"
+case "$1 $2" in
+  "init "*) exec "%s" -m tigerharness.cli "$@" ;;
+  "remote-control install") touch "$HOME/up-claude-rc-tigers" ;;
+  "worker install") [ -n "${WORKER_DOWN:-}" ] || touch "$HOME/up-claude-worker-tigers" ;;
+esac
+""" % sys.executable
+_SYSTEMCTL = """#!/usr/bin/env bash
+case " $* " in *" show "*) echo 7 ;; *) [ -e "$HOME/up-${*: -1}" ] ;; esac
+"""
+
+
+@pytest.fixture
+def team(box):
+    """The box, as a team's computer."""
+    for name, text in {"gh": _TEAM_GH, "claude": _TEAM_CLAUDE,
+                       "tigerharness": _TEAM_TIGERHARNESS,
+                       "systemctl": _SYSTEMCTL, "sleep": "#!/bin/sh\n",
+                       "journalctl": "#!/bin/sh\necho no plan for this\n",
+                       "team-connect": _TEAM.read_text(encoding="utf-8"),
+                       }.items():
+        path = box.home / ".local" / "bin" / name
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+    config = Path(box.env["GIT_CONFIG_GLOBAL"])
+    config.write_text("[init]\n\tdefaultBranch = main\n", encoding="utf-8")
+    box.env["USER"] = "tiger"
+    return box
+
+
+_NAMES = ("--team", "tigers", "--persona", "chief", "--goal", "Keep it fast")
+
+
+def test_team_connect_makes_a_team_that_works_on_the_project(team):
+    done = team.run("team-connect", "acme/website", *_NAMES, typed="\n")
+    assert done.returncode == 0, done.stdout
+    said = team.said()
+    login = next(x for x in said.splitlines() if "gh auth login" in x)
+    assert "--no-expiring" in login and "prompt=1" in login
+    assert "claude auth login" in said and "gh auth setup-git" in said
+    root = team.home / "teams" / "tigers"
+    assert "project: ../../website" in (root / "configs" / "repos.yaml"
+                                        ).read_text().splitlines()
+    assert "Keep it fast" in (root / "charter" / "README.md").read_text()
+    # A commit there has a name, without anybody to ask.
+    assert team.git("config", "user.email", cwd=team.home / "website") == (
+        "9+me@users.noreply.github.com")
+    # Trust and Remote Control are asked in the team's folder, before the
+    # servers start, which cannot ask.
+    asked = said.index(f"claude remote-control --spawn=same-dir "
+                       f"--no-create-session-in-dir in {root}")
+    assert asked < said.index("tigerharness remote-control install")
+    assert "tigers-worker" in done.stdout and "Ready:" in done.stdout
+
+
+def test_team_connect_goes_on_after_a_stop(team):
+    done = team.run("team-connect", "acme/website", *_NAMES, CLONE_FAILS="1")
+    assert done.returncode == 4 and not (team.home / "website").exists()
+    done = team.run("team-connect", "https://github.com/acme/website.git",
+                    *_NAMES, typed="\n", WORKER_DOWN="1")
+    assert done.returncode == 2 and "Ready:" not in done.stdout
+    assert "NOT READY YET: claude-worker-tigers does not stay up" in done.stdout
+    assert "no plan for this" in done.stdout
+    team.log.unlink()
+    # Again: Enter takes the team this project has, and nothing is made twice.
+    done = team.run("team-connect", "acme/website", typed="\n")
+    assert done.returncode == 0 and "one word [tigers]" in done.stdout
+    said = team.said()
+    assert "login" not in said and "clone" not in said and " init " not in said
+    assert "claude remote-control" not in said
+
+
+def test_team_connect_takes_a_folder_and_leaves_github_alone(team):
+    here = team.home / "my site"
+    here.mkdir()
+    done = team.run("team-connect", str(here), *_NAMES, typed="Ann\na@b.c\n\n")
+    assert done.returncode == 0, done.stdout
+    assert "gh " not in team.said()
+    assert team.git("config", "--global", "user.name", cwd=here) == "Ann"
+    assert team.git("config", "--global", "user.email", cwd=here) == "a@b.c"
+    # Its team is not another project's.
+    other = team.home / "other"
+    other.mkdir()
+    done = team.run("team-connect", str(other), "--team", "tigers")
+    assert done.returncode == 2 and "give another name" in done.stdout
+
+
+@pytest.mark.parametrize("args", [
+    [], ["website"], ["acme/.."], ["https://gitlab.com/a/b"], ["a/b", "c/d"],
+    ["a/b", "--team"], ["a/b", "--fast"]])
+def test_team_connect_says_what_it_needs(team, args):
+    done = team.run("team-connect", *args)
+    assert done.returncode == 2 and "team-connect:" in done.stdout
+    assert not team.log.exists()
+
+
+def test_team_connect_asks_a_person(team):
+    done = team.run("team-connect", "acme/website", terminal=False)
+    assert done.returncode == 2 and "terminal" in done.stdout
+
+
+@pytest.mark.parametrize("name", ["two words", "-x", "x-", "../up"])
+def test_team_connect_wants_a_plain_team_name(team, name):
+    done = team.run("team-connect", "acme/website", "--team", name)
+    assert done.returncode == 2 and "one word" in done.stdout
+    assert not (team.home / "teams" / name).exists()
+
+
+def test_the_script_puts_team_connect_on_a_teams_computer():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert "develop/computer/team-connect" in text
+    assert "team-connect OWNER/PROJECT" in text
+
+
+def test_the_page_says_what_team_connect_does():
+    page = _PAGE.read_text(encoding="utf-8")
+    page = page[page.index("## A team's computer"):page.index("## AWS, ")]
+    text = _TEAM.read_text(encoding="utf-8")
+    for word in ("Ready:", "Ctrl-C", "claude.ai/admin-settings/claude-code"):
+        assert word in page and word in text
+    # The first port is for a new machine, the other for one that is there:
+    # `limactl edit` has no --port-forward.
+    assert "--port-forward 3000:3000,static=true" in page
+    assert "limactl edit team --set '.portForwards += [" in page

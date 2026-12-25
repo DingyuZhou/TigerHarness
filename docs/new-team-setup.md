@@ -9,6 +9,9 @@
 - **Who:** a persona (or you) runs the commands; the Operator supplies the
   goal, the Slack token, the claude.ai login, and the decision to let a
   timer drive the journal.
+- **On a Mac, or a new Ubuntu machine?** One command there does steps 1, 2 and
+  5, and the project's part of 3: [a team's
+  computer](add-a-computer.md#a-teams-computer).
 - **First time?** The [README](../README.md) is the short version, written
   so an AI can guide you through it.
 - **Coming from 0.6.x?** Use [migrating-to-0.7.md](migrating-to-0.7.md).
@@ -62,6 +65,7 @@ to install the drive timer (default no). Flags answer up front:
 | `--team-dir DIR` | the team folder (default `<--dir>/<team>`) |
 | `--dir DIR` | where to look for existing teams (default `.`) |
 | `--goal`, `--traits` | the charter's Mission sentence; traits recorded in the agent file for the persona to expand |
+| `--project FOLDER` | the folder the team works on, for `configs/repos.yaml` and the charter (step 3) |
 | `--vendor` | a new team's `default_vendor` (there is no model setting: see the agent file below) |
 | `--no-slack` | skip `configs/.env` |
 | `--remote-control` / `--no-remote-control` | install the Remote Control server, or skip it (step 5) |
@@ -189,18 +193,19 @@ does), fill in tokens, or install the drive timer unasked.
 
 A machine can check these files were touched, not that they are good:
 
-- **`charter/README.md`** starts with four `TODO`s; `--goal` fills one.
-  Every session reads the charter first.
-- **`configs/repos.yaml`** names the project the team works on. `init`
-  fills `project:` when it finds a tigerharness checkout nearby, and
-  otherwise leaves it commented out. Set it: the guard treats each path in
-  this file as a write zone, so until then every edit in the project asks.
+- **`charter/README.md`** starts with four `TODO`s; `--goal` fills one, and
+  `--project` two. Every session reads the charter first.
+- **`configs/repos.yaml`** names the project the team works on. `init
+  --project FOLDER` writes it. Without the flag, `init` fills `project:`
+  when it finds a tigerharness checkout nearby, and otherwise leaves it
+  commented out. Set it: the guard treats each path in this file as a write
+  zone, so until then every edit in the project asks.
 - **The agent file.** Describe the role and its boundaries, with the
   reason for each rule; a model follows a reason better than a capitalised
   "never". Keep it near 4 KB, since all of it loads with the persona.
 
 **Check:** `grep -c TODO charter/README.md` prints 0 (4 untouched, 3 with
-only `--goal`), and `grep -n '^project:' configs/repos.yaml` prints a path.
+only `--goal`, 1 with `--project` too), and `grep -n '^project:' configs/repos.yaml` prints a path.
 
 ## 4. Slack notify (optional)
 
