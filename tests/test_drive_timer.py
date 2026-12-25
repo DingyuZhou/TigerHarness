@@ -105,7 +105,8 @@ def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
     install does; return the template."""
     settings = settings or dt.DriveSettings()
     service.write_text(dt.render_service(
-        team_dir=team_dir, tigerharness_bin=tigerharness_bin, path_env=path_env))
+        team_dir=team_dir, tigerharness_bin=tigerharness_bin, path_env=path_env,
+        drives=settings.drives))
     template = dt.template_path(service)
     template.write_text(dt.render_drive(
         team_dir=team_dir, claude_bin=claude_bin,
@@ -145,6 +146,7 @@ WantedBy=timers.target
     ({"max_budget_usd": "-1"}, "positive number"),
     ({"max_turns": 0}, "1 or more"),
     ({"interval_min": 0}, "1 minute or more"),
+    ({"drives": "on"}, "--drives must be backup or off"),
 ])
 def test_settings_refuse_bad_values(kw: dict, match: str) -> None:
     with pytest.raises(ValueError, match=match):
@@ -154,11 +156,15 @@ def test_settings_refuse_bad_values(kw: dict, match: str) -> None:
 def test_settings_describe() -> None:
     assert dt.DriveSettings().describe() == (
         "model the CLI default, budget uncapped, turns uncapped, "
-        "every 10 min after a check ends")
+        "every 10 min after a check ends, drives only while no worker is "
+        "open")
     s = dt.DriveSettings(model="opus[1m]", max_budget_usd="2.5", max_turns=40,
                          interval_min=30)
     assert s.describe() == ("model opus[1m], budget $2.5, turns 40, "
-                            "every 30 min after a check ends")
+                            "every 30 min after a check ends, drives only "
+                            "while no worker is open")
+    assert dt.DriveSettings(drives="off").describe().endswith(
+        "drives off (workers do the work)")
 
 
 def test_read_settings_round_trip(tmp_path: Path) -> None:
@@ -171,6 +177,22 @@ def test_read_settings_round_trip(tmp_path: Path) -> None:
     timer.write_text(dt.render_timer(team_dir=tmp_path, settings=s))
     assert dt.read_settings(service, timer) == s
     assert dt.dispatches(service) and dt.runs_in_slot(service)
+
+
+def test_read_settings_round_trip_with_drives_off(tmp_path: Path) -> None:
+    s = dt.DriveSettings(drives=dt.OFF)
+    service, timer = tmp_path / "a.service", tmp_path / "a.timer"
+    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+                 tigerharness_bin=Path("/t"), settings=s)
+    assert dt.read_settings(service, timer) == s
+    words = dt._exec_words(service, "ExecStart")
+    assert words[2].endswith(" --drives off") and dt.dispatches(service)
+    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+                 tigerharness_bin=Path("/t"))
+    assert dt.read_settings(service, timer).drives == dt.BACKUP
+    # As the backup, the check runs the command it ran before workers.
+    assert dt._exec_words(service, "ExecStart")[2] == (
+        'exec "$1" drive-timer dispatch --team-dir "$2"')
 
 
 def test_read_settings_of_nothing_is_the_default(tmp_path: Path) -> None:
@@ -2463,6 +2485,26 @@ def test_cli_install_keeps_unnamed_settings(
     assert dt.main([*base, "--model", "opus"]) == 0
     assert dt.current_settings(team) == dt.DriveSettings(
         model="opus", max_budget_usd="4", max_turns=50)
+
+
+def test_cli_install_sets_and_keeps_drives_off(
+    tmp_path: Path, linux: None, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _team(tmp_path)
+    base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
+            "--tigerharness", str(_th(tmp_path))]
+    assert dt.main([*base, "--drives", "off"]) == 0
+    assert "--drives off" in (rc.default_unit_dir() / SERVICE).read_text()
+    assert dt.main([*base, "--max-turns", "5"]) == 0
+    assert dt.current_settings(team) == dt.DriveSettings(max_turns=5,
+                                                          drives=dt.OFF)
+    assert dt.main([*base, "--drives", "backup"]) == 0
+    assert dt.current_settings(team).drives == dt.BACKUP
+    assert "--drives" not in (rc.default_unit_dir() / SERVICE).read_text()
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        dt.main([*base, "--drives", "on"])
+    assert "invalid choice" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("extra", [[], ["--force"], ["--max-turns", "3"]])

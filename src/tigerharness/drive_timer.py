@@ -191,8 +191,18 @@ REPORT_SCRIPT = '"$1" drive-timer report --team-dir "$2"'
 #: starts once it holds a drive slot.
 RUN_SCRIPT = 't=$1 d=$2; shift 2; exec "$t" drive-timer run --team-dir "$d" -- "$@"'
 #: The dispatcher's command. ``$1`` is the team's tigerharness, ``$2`` the
-#: team root.
+#: team root. With drives off it ends in :data:`DRIVES_OFF_WORDS`; drives
+#: as the backup (the default) add nothing, so the command of every unit
+#: installed before workers stays as it was.
 DISPATCH_SCRIPT = 'exec "$1" drive-timer dispatch --team-dir "$2"'
+DRIVES_OFF_WORDS = " --drives off"
+#: When the check starts drives (``install --drives``): ``backup``, only
+#: while no worker of the team is open (:func:`tigerharness.worker_check.open_count`;
+#: with no worker server that is always, as before workers); ``off``, never
+#: (the check's other work goes on).
+BACKUP = "backup"
+OFF = "off"
+DRIVES = (BACKUP, OFF)
 #: How ``claude`` exits on a stop signal (SIGTERM, measured), and so does
 #: its drive. Not a failure: somebody stopped it.
 STOPPED_EXIT = 143
@@ -314,8 +324,12 @@ class DriveSettings:
     max_budget_usd: str | None = None
     max_turns: int | None = None
     interval_min: int = DEFAULT_INTERVAL_MIN
+    drives: str = BACKUP
 
     def __post_init__(self) -> None:
+        if self.drives not in DRIVES:
+            raise ValueError(f"--drives must be {' or '.join(DRIVES)}, not "
+                             f"{self.drives!r}")
         if self.model is not None and not _MODEL_RE.match(self.model):
             raise ValueError(f"not a model name: {self.model!r}")
         if self.max_budget_usd is not None and not (
@@ -342,7 +356,19 @@ class DriveSettings:
 
     def describe(self) -> str:
         return (f"{self.describe_drive()}, every {self.interval_min} min "
-                f"after a check ends")
+                f"after a check ends, {describe_drives(self.drives)}")
+
+
+def describe_drives(drives: str) -> str:
+    """When the check starts drives, in words (:data:`DRIVES`)."""
+    if drives == OFF:
+        return "drives off (workers do the work)"
+    return "drives only while no worker is open"
+
+
+def _dispatch_script(drives: str) -> str:
+    """The dispatcher's script for *drives* (:data:`DISPATCH_SCRIPT`)."""
+    return DISPATCH_SCRIPT + (DRIVES_OFF_WORDS if drives == OFF else "")
 
 
 class HandEdited(ValueError):
@@ -500,6 +526,9 @@ def read_settings(
     found.update(values)
     if "max_turns" in found:
         found["max_turns"] = _int(found["max_turns"], "--max-turns")
+    words = _exec_words(service, "ExecStart")
+    if len(words) > 3 and words[3] == DISPATCH_NAME:
+        found["drives"] = OFF if words[2] == _dispatch_script(OFF) else BACKUP
     interval = _exec_line_value(rc._unit_lines(timer), "OnUnitInactiveSec")
     if interval is not None:
         if not interval.endswith("min"):
@@ -619,9 +648,11 @@ def _limit_lines(limits: tuple[tuple[str, str], ...]) -> str:
 
 def render_service(
     *, team_dir: Path, tigerharness_bin: Path, path_env: str,
+    drives: str = BACKUP,
 ) -> str:
-    """The dispatcher's text. Raises ValueError for a path that cannot be
-    written into a unit (control characters, quotes, backslashes)."""
+    """The dispatcher's text, starting drives as *drives* says
+    (:data:`DRIVES`). Raises ValueError for a path that cannot be written
+    into a unit (control characters, quotes, backslashes)."""
     name = service_name(team_dir)
     return _stamped(f"""\
 [Unit]
@@ -654,8 +685,8 @@ TimeoutStartSec=4h
 ExecCondition={gate_command(tigerharness_bin, team_dir / "journal")}
 # Start {template_name(team_dir)} for each task the team works on now:
 # at most `journal parallel` drives of this team at once, and no more than
-# the computer's free drive slots.
-ExecStart={_sh(DISPATCH_SCRIPT, DISPATCH_NAME, tigerharness_bin, team_dir)}
+# the computer's free drive slots; {describe_drives(drives)}.
+ExecStart={_sh(_dispatch_script(drives), DISPATCH_NAME, tigerharness_bin, team_dir)}
 ExecStopPost=-{_sh(REPORT_SCRIPT, REPORT_NAME, tigerharness_bin, team_dir)}
 # Logs: journalctl --user -u {name.removesuffix(".service")}
 StandardOutput=journal
@@ -869,7 +900,7 @@ class _Plan:
                 path_env=self.path_env, settings=self.settings),
             self.service: render_service(
                 team_dir=team_dir, tigerharness_bin=self.tigerharness_bin,
-                path_env=self.path_env),
+                path_env=self.path_env, drives=self.settings.drives),
             self.timer: render_timer(team_dir=team_dir, settings=self.settings),
             self.path: render_path(team_dir=team_dir),
         }
@@ -1841,10 +1872,12 @@ def report(
     Operator when it did not end cleanly (:func:`_report_failure`), or the
     team's log channel (*log_notifier*) when that needs nothing of them; after
     a check, pause the running drives if the Claude plan is nearly used up
-    (:func:`tigerharness.usage_guard.after_check`), and end what workers
+    (:func:`tigerharness.usage_guard.after_check`), end what workers
     left behind and a worker's session past its hard stop
     (:func:`tigerharness.worker_end.check`: it runs even when the gate
-    skipped the check, as this does); and tell the team's log
+    skipped the check, as this does), and do the check's worker duties
+    (:func:`tigerharness.worker_check.check`: the workers' files, and what
+    to open when none is); and tell the team's log
     channel, and the Operator of a task out of tries
     (:func:`tigerharness.drive_feed.unit_ended`). Only the first changes
     the result."""
@@ -1862,9 +1895,10 @@ def report(
                 usage_guard.after_check(team_dir, now)
             except Exception as exc:  # the gate says what needs a person
                 log.warning("report: the usage guard could not run: %r", exc)
-            from . import worker_end
+            from . import worker_check, worker_end
 
             worker_end.check(team_dir, notifier=notifier)  # never raises
+            worker_check.check(team_dir, notifier=notifier)  # never raises
         drive_feed.unit_ended(team_dir, task, env, now)
     return result
 
@@ -2122,9 +2156,18 @@ def _logged(log_notifier: Callable[[], object] | None, text: str) -> bool:
 # ---------------------------------------------------------------- dispatch
 
 
-def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
+def dispatch(team_dir: Path, *, runner: Runner | None = None,
+             drives: str = BACKUP,
+             workers_open: Callable[[Path], int] | None = None) -> int:
     """The dispatcher's ``ExecStart``: start a drive for each task the team
     works on now, and exit.
+
+    Workers come first (*drives*, the unit's ``--drives``): with drives
+    ``off`` it starts none; as the ``backup`` it starts none while a worker
+    of the team is open (*workers_open*:
+    :func:`tigerharness.worker_check.open_count` unless given), so drives
+    never run beside a worker, and carry the work when none is open (after
+    a restart, say). A team with no worker server has no worker open.
 
     The tasks are :meth:`SweepResult.picks
     <tigerharness.journal.sweep.SweepResult.picks>` with the team's
@@ -2154,11 +2197,11 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
     try:
         parallel = board.read_parallel(paths)[0]
         result = sweep(paths, read_only=True)
-        drives = list_drives(team_dir, runner)
+        listed = list_drives(team_dir, runner)
     except (board.BoardError, DriveListError, OSError, ValueError) as exc:
         print(f"drive-timer dispatch: no drive started: {exc}", file=sys.stderr)
         return DISPATCH_FAILED_EXIT
-    running = {t for t, a in drives.items() if a in _RUNNING_STATES}
+    running = {t for t, a in listed.items() if a in _RUNNING_STATES}
     unnamed = [s.id for s in result.resumable() + result.pending
                if drive_unit_name(team_dir, s.id) is None]
     if unnamed:
@@ -2170,6 +2213,16 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
                          in_progress_crashed=keep(result.in_progress_crashed))
     picks = result.picks(parallel, running)
     idle = "none started" if picks else _why_idle(result, parallel, running)
+    if picks and drives == OFF:
+        picks, idle = [], "nothing started: drives are off (workers do the work)"
+    elif picks:
+        if workers_open is None:
+            from .worker_check import open_count as workers_open
+        many = workers_open(team_dir)
+        if many:
+            picks, idle = [], (f"nothing started: {many} worker"
+                               f"{'s are' if many > 1 else ' is'} open, and "
+                               f"drives are only the backup")
     if picks:
         try:
             pool = drive_slots.peek()
@@ -2476,6 +2529,8 @@ def _settings_from_args(args: argparse.Namespace, team_dir: Path) -> DriveSettin
             given[name] = _int(value, "--max-turns") if name == "max_turns" else value
     if args.interval is not None:
         given["interval_min"] = args.interval
+    if args.drives is not None:
+        given["drives"] = args.drives
     try:
         installed = current_settings(team_dir, allow_unknown=True)
     except ValueError as exc:
@@ -2597,6 +2652,10 @@ def main(argv: list[str] | None = None) -> int:
         if name == "run":
             p.add_argument("command", nargs=argparse.REMAINDER,
                            help="-- then the claude command to run")
+        if name == "dispatch":
+            p.add_argument("--drives", choices=DRIVES, default=BACKUP,
+                           help="backup: start drives only while no worker "
+                                "is open (default); off: start none")
         if name not in ("install", "show"):
             continue
         p.add_argument("--claude", default=None, type=Path,
@@ -2618,6 +2677,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--interval", default=None, type=int,
                        help=f"minutes from the end of one check to the "
                             f"next (default: {DEFAULT_INTERVAL_MIN})")
+        p.add_argument("--drives", default=None, choices=DRIVES,
+                       help="backup: the check starts drives only while no "
+                            "worker of the team is open; off: it starts "
+                            "none, and keeps its other work (default: the "
+                            "installed unit's, else backup)")
         p.add_argument("--force", action="store_true",
                        help="repoint a same-named unit that drives another "
                             "folder, and overwrite units edited by hand "
@@ -2660,7 +2724,7 @@ def main(argv: list[str] | None = None) -> int:
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         return run_drive(team_dir, command)
     if args.cmd == "dispatch":
-        return dispatch(team_dir)
+        return dispatch(team_dir, drives=args.drives)
 
     if args.cmd in ("install", "show"):
         try:
