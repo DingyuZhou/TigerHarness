@@ -50,7 +50,7 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    ```
 
    - It shows a link to sign in to Claude: open it on the Mac, sign in to the
-     Claude account the helper is to use, and paste the code it gives you.
+     Claude account whose plan the helper uses, and paste the code it gives you.
    - It shows a code for GitHub: open `https://github.com/login/device` in a
      **private window**, sign in as the **helper's** account, type the code, and
      follow the page's buttons to **Authorize**.
