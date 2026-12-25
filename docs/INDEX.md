@@ -22,6 +22,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
 | Work several tasks at once (`journal parallel`), or make one wait for another (`journal after`) | [drive-timer.md](drive-timer.md#several-tasks-at-once) |
 | Have the board take important tasks first (`journal important`, `journal new --important`), and why a drive may not mark one | [drive-timer.md](drive-timer.md#important-tasks-first) |
+| See what each task cost, in money at API prices, turns and time (`journal cost`) | [journal.md](journal.md#what-a-task-cost) |
 | Stop a running task safely, pause it, end it right now, or let it go on (`tigerharness journal stop` / `resume` / `abort`) | [journal.md](journal.md#stopping-a-task) |
 | Free a task an abandoned session still holds (`tigerharness journal release <id> --force`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
 | Have a session follow up when a task finishes (the board watch), or turn that off | [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) |

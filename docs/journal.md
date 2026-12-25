@@ -80,6 +80,7 @@ safety and the upgrade are in
       worklog/                # persona-stamped work notes (written only by the gates)
       artifacts/              # whatever the task produces
       .done-by.json           # which session released it as done (for the board watch)
+      cost.json               # what each claim's session used, counted at its release (`journal cost`)
       important.json          # the important mark: the board takes the task first (`journal important`)
   done/
     <task-id>/                # finished tasks moved here by the next drive-journal sweep
@@ -262,6 +263,11 @@ tigerharness journal parallel 2
 tigerharness journal usage
 tigerharness journal usage --five-hour 40 --weekly 75
 tigerharness journal usage --five-hour none
+
+# What each task worked on lately cost (money at API prices, turns, time),
+# the costliest first: "What a task cost", below. Reads only.
+tigerharness journal cost
+tigerharness journal cost --days 30
 
 # Quick read-only inspect (no archives, no flags). `list` shows the tasks
 # in active/ and needs_input/; a pending one as `waiting` while a task it
@@ -546,6 +552,38 @@ it, and a refresh then does not add the entry back. To skip it for one
 session, start Claude Code with `TIGERHARNESS_BOARD_WATCH=0` in its
 environment.
 
+## What a task cost
+
+`tigerharness journal cost [--days N]` lists the tasks worked on in the
+last N days (7 unless you say), the costliest first: money, the model's
+turns, and how long sessions worked on each. A release also prints its
+task's cost, and one that marks a task done writes it at the end of the
+done note:
+
+```
+Cost: about $6.10 at API prices, not a bill; 59 model turns in 22 min.
+```
+
+- **Not a bill, nor a share of your plan.** A team on a Claude plan pays
+  the plan. How much of it one task used cannot be measured: your own
+  sessions and other tasks draw on the same plan. The dollars are what the
+  same work would cost at Anthropic's API prices, so that tasks can be
+  compared.
+- **Counted from Claude Code's own transcripts**
+  (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`): what the
+  session that claimed the task, and its helpers, used between the claim
+  and the release, the same for a drive, a worker and a chat. In a chat,
+  whatever else you talked about meanwhile counts too. Not counted:
+  `tigerharness ask` (a session of its own), and a session of another
+  vendor. Each claim's count is kept in the task's `cost.json`, since Claude
+  Code deletes old transcripts.
+- **Prices** are a table in `tigerharness/journal/cost.py`. A model that is
+  not in it is named in the cost ("without claude-..."), until its row is
+  added.
+- **It never stops a release.** When a cost cannot be counted, the log says
+  why and the release goes on. Tasks finished before tigerharness counted
+  are only given as a number under the list.
+
 ## The worklog
 
 Each task keeps a record of who did what in `worklog/`, one markdown
@@ -574,7 +612,9 @@ The commands that write one:
 - **`release --driver <P> --state done --output <note>`**: the assigned
   persona's note for the whole task. With `--driver`, marking a
   `kind=task` done needs a non-empty `--output`, and a refusal happens
-  before any state change, so the task stays resumable.
+  before any state change, so the task stays resumable. The command adds
+  the task's cost as the note's last line ([What a task
+  cost](#what-a-task-cost)).
 - **`step-done --task <id> --step <name> --output <note> [--persona <P>]
   [--verdict pass|fail|n/a]`**: one finished step of a claimed task,
   filed under the assigned persona or under `--persona` when another
