@@ -1,12 +1,14 @@
 """The sample team's skills are the packaged ones, byte for byte.
 
 ``examples/tigers`` shows what ``init`` gives a team, so its skills are
-copies of the packaged ones. Nothing else compares them, and they have
-drifted before: someone changed a packaged skill and forgot the copy.
+copies of the packaged ones. They have drifted before: someone changed a
+packaged skill and forgot the copy.
 """
 from __future__ import annotations
 
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGED = "src/tigerharness/_bundled_skills"
@@ -33,4 +35,5 @@ def test_the_sample_teams_skills_are_the_packaged_ones():
                             f"or copy it to {source}")
         elif packaged[name] != copies[name]:
             problems.append(f"{copy} differs: copy {source} to {copy}")
-    assert not problems, "\n".join(problems)
+    if problems:
+        pytest.fail("\n".join(problems), pytrace=False)
