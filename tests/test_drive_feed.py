@@ -1120,7 +1120,8 @@ class SlackServer:
                 outer.posts.append({
                     "path": self.path, "auth": self.headers["Authorization"],
                     **json.loads(body)})
-                answer = json.dumps({"ok": True, "ts": f"{len(outer.posts)}.0"})
+                answer = json.dumps({"ok": True, "channel": "C0LOG",
+                                     "ts": f"{len(outer.posts)}.0"})
                 try:
                     self.send_response(200)
                     self.end_headers()
@@ -1210,10 +1211,11 @@ def test_out_of_tries_end_to_end(
     assert time.monotonic() - began < 5
     server.answer.set()
     _until(lambda: server.posts)
-    # The post that timed out is counted in this team's journal, where
-    # `drive-timer status` and the board watch read it.
+    # The posts that timed out (this DM, the board message) are counted in
+    # this team's journal, where `drive-timer status` and the board watch
+    # read it.
     health = paths.root / ".notify_health.json"
-    _until(lambda: '"consecutive_failures": 1' in _text(health))
+    _until(lambda: '"consecutive_failures": 2' in _text(health))
     server.posts.clear()
     monkeypatch.setattr(df, "POST_TIMEOUT_S", 30.0)
     for _ in range(2):
@@ -1249,6 +1251,7 @@ def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer
         ("C0LOG", None, f"Shohoku drive started: Task {TASK}\nP, `{TASK}`"),
         ("C0LOG", "1.0", "Done after less than a minute.\nAll done. &lt;!channel&gt;"),
         ("C0LOG", None, "Shohoku's board is empty."),
+        ("C0LOG", None, "Shohoku's board: nothing to show."),
     ]
     assert {(p["path"], p["auth"]) for p in server.posts} == {
         ("/chat.postMessage", "Bearer xoxb-test")}

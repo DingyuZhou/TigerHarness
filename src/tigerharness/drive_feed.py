@@ -13,6 +13,8 @@ And one line in the channel when the board goes empty, when work pauses
 because the Claude plan is nearly used up, and when it goes on, or when how
 far the plan is used cannot be read, and then can
 (:mod:`tigerharness.usage_guard`). An idle, empty board posts nothing.
+Last comes the board message, one message that shows the whole board and is
+posted anew when it changes (:mod:`tigerharness.board_message`).
 
 One thing here is not the feed's: a task that has run out of tries is told
 to the Operator in a DM, whether or not the team has a log channel
@@ -452,6 +454,20 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
         _check_board(team_dir, paths, slack)
     except Exception as exc:
         log.warning("drive feed: after %s: %s", task or "the check", _said(exc))
+    else:
+        _show_board(paths, team_dir.name, slack, now)  # the channel's last
+
+
+def _show_board(paths: "JournalPaths", team: str, slack: "SlackNotifier",
+                now: float) -> None:
+    """Bring the team's board message up to date
+    (:func:`tigerharness.board_message.update`). Never raises."""
+    from . import board_message
+
+    try:
+        board_message.update(paths, team, slack, now)
+    except Exception as exc:
+        log.warning("board message: not brought up to date: %s", _said(exc))
 
 
 def _record_path(paths: "JournalPaths", task: str) -> Path:

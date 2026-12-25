@@ -915,8 +915,31 @@ a session hangs. Each drive gets one thread:
 | Work pauses at the [usage line](#the-usage-line), or goes on | One line in the channel for each: how far the Claude plan is used and, for a pause, when that resets |
 | The plan's usage [cannot be read](#the-usage-line) for half an hour, or can again | One line in the channel for each: that drives do not pause at the line and why, or that they do again |
 | The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, paused, waiting for an answer) |
+| The board changed | [The board message](#the-board-message), posted anew |
 
-An empty, idle board posts nothing. Sessions post a line of their own here
+### The board message
+
+One message shows the board at a glance, near the bottom of the channel:
+which tasks wait for you, which are stuck (blocked, out of tries, or not
+readable), which a session works on, which were done today, and how many
+more are to do, waiting for another task or paused. When the board has
+changed, the new board is posted and its old copy deleted, so there is one.
+Code posts it, with no model. It looks after every check and at each
+drive's end, so it can be ten minutes behind, and midnight alone, which
+empties "Done today", posts nothing.
+
+A task's title is an agent's words, so it goes in as plain text: a link, a
+mention or a heading typed in a title shows as typed. What the
+notification on your phone says is counts only. The bot deletes nothing but
+its own messages, which needs no scope beyond `chat:write`. If Slack
+refuses to delete an old copy, the check's log says so, and that copy is
+yours to delete; the check tries again after an outage. The record is
+`journal/.drive-feed/.board-message.json`; delete it, and the next check
+posts the board anew and leaves the old copy standing.
+
+### What else the feed does
+
+An empty, idle board posts nothing else. Sessions post a line of their own here
 with `notify --log` ([notify.md](notify.md#send)): a task's outcome, when it
 is routine, and a failed drive's note when no later drive is stopped by
 it. The Operator's DMs (a task that waits for them, a failure that stops
@@ -935,7 +958,8 @@ pause or a plan that cannot be read, which then come as a DM, as `notify
 start and the updates from a second thread. `drive-timer report`, which
 systemd runs however a drive ended (a kill or the four-hour cap included),
 posts the ending, and after every check looks whether work paused, whether
-the plan can be read and whether the board went empty. `journal/.drive-feed/` holds what they share: one file per running
+the plan can be read, whether the board went empty and whether the board
+message is up to date. `journal/.drive-feed/` holds what they share: one file per running
 drive (its Slack thread, then its summary), `.board.json`, and
 `.out-of-tries.json`, the tasks the Operator was told are out of tries. To read the
 summary, `run` sends `claude`'s standard output through a temporary file

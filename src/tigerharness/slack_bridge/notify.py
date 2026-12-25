@@ -612,6 +612,42 @@ class SlackNotifier:
         ts = result.get("ts")
         return ts if isinstance(ts, str) else None
 
+    # ---- a message of blocks, and taking one back ----
+
+    def post_blocks(
+        self, blocks: list[dict[str, Any]], text: str, *,
+        timeout: float = 30,
+    ) -> tuple[str, str] | None:
+        """Post a message made of Slack's *blocks* to the default target,
+        with no preview of a link in it, and return its ``(channel id,
+        ts)``, which :meth:`delete` takes; ``None`` on failure. *text* is
+        what a notification shows, and is read as markup
+        (:func:`slack_escape`)."""
+        result = _slack_post_json(
+            "chat.postMessage", self._creds.bot_token,
+            {"channel": self.target, "text": text, "blocks": blocks,
+             "unfurl_links": False, "unfurl_media": False},
+            env_file=self._creds.env_file, timeout=timeout)
+        channel, ts = result.get("channel"), result.get("ts")
+        if (result.get("ok") and isinstance(channel, str)
+                and isinstance(ts, str)):
+            return channel, ts
+        log.warning("notify post failed: error=%s target=%s",
+                    result.get("error"), self.target)
+        return None
+
+    def delete(self, channel: str, ts: str, *, timeout: float = 30) -> str:
+        """Delete the message *ts* of the channel with the id *channel*:
+        ``""`` when it is gone, else Slack's word for why not. A bot can
+        delete its own messages only (``chat:write``)."""
+        result = _slack_post_json(
+            "chat.delete", self._creds.bot_token,
+            {"channel": channel, "ts": ts},
+            env_file=self._creds.env_file, timeout=timeout)
+        if result.get("ok") or result.get("error") == "message_not_found":
+            return ""
+        return str(result.get("error"))
+
     # ---- file upload ----
 
     def dm_file(
@@ -746,6 +782,15 @@ def slack_escape(text: str) -> str:
     none of it can become a link, a mention or ``<!channel>``."""
     return (text.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;"))
+
+
+def slack_words(text: str) -> str:
+    """*text*, words a caller of the command line gave, with ``& < >``
+    escaped (:func:`slack_escape`), and what they escaped themselves
+    (``&amp;``, ``&lt;``, ``&gt;``) left as it is: a script that follows
+    Slack's own rule before it calls ``notify`` shows right too."""
+    return slack_escape(text.replace("&lt;", "<").replace("&gt;", ">")
+                        .replace("&amp;", "&"))
 
 
 def _name(text: object) -> str:
@@ -1196,6 +1241,8 @@ def _cmd_text(args: argparse.Namespace) -> int:
                         "written by tigerharness: `tigerharness notify text "
                         "'<your words>' --kind <kind> --task <task-id>`. A "
                         "message about no task: start it another way.")
+    else:
+        text = slack_words(text)
     n, channel, thread, to_log = _open_send(args)
     if n is None:
         return 2
@@ -1211,7 +1258,7 @@ def _cmd_file(args: argparse.Namespace) -> int:
     if n is None:
         return 2
     ok = n.dm_file(
-        args.file, caption=args.comment or "",
+        args.file, caption=slack_words(args.comment or ""),
         channel=channel, thread_ts=thread,
     )
     return _sent() if ok else 1
@@ -1246,7 +1293,8 @@ def main(argv: list[str] | None = None) -> int:
 
     t = sub.add_parser("text", help="Send a text message.")
     t.add_argument("text", nargs="?", default=None,
-                   help="The message. With --kind it is the sender's own "
+                   help="The message, shown as written (no hidden links or "
+                        "mentions). With --kind it is the sender's own "
                         "words, and may be left out.")
     t.add_argument(
         "--kind", choices=list(KINDS), default=None,
