@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -20,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from tests.journal.test_parallel import _task
-from tests.conftest import claude_shim, guard_team
+from tests.conftest import claude_shim, guard_team, signals_blocked
 from tigerharness import drive_feed as df
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
@@ -1103,7 +1104,8 @@ def test_trouble_there_leaves_the_feed_alone(
 
 class SlackServer:
     """Slack's API on localhost, for the real ``notify`` code to post to.
-    It answers nothing while *answer* is clear."""
+    It answers nothing while *answer* is clear. Its threads take no signal:
+    the child's end is for the ``run_drive`` beside them."""
 
     def __init__(self) -> None:
         self.posts: list[dict] = []
@@ -1132,7 +1134,10 @@ class SlackServer:
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = False  # so server_close waits for them
         self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        with signals_blocked():
+            self.thread.start()
 
 
 @pytest.fixture
@@ -1145,6 +1150,31 @@ def server(monkeypatch: pytest.MonkeyPatch, team: Path):
     server.answer.set()
     server.server.shutdown()
     server.server.server_close()
+
+
+def _takes(task: Path) -> set[signal.Signals]:
+    """The signals ``drive_timer._wait`` waits for that this thread (its
+    folder in ``/proc``) does not block, and so could take from it."""
+    [mask] = [int(line.split()[1], 16) for line in
+              (task / "status").read_text().splitlines()
+              if line.startswith("SigBlk:")]
+    return {signo for signo in dt._WAKE if not mask & 1 << (signo - 1)}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux signals")
+def test_the_slack_servers_threads_take_no_signal(server: SlackServer) -> None:
+    """Neither the one that listens nor the one that answers a post; the
+    test's own thread still takes them all."""
+    def takes(thread: threading.Thread) -> set[signal.Signals]:
+        return _takes(Path(f"/proc/self/task/{thread.native_id}"))
+
+    before = set(threading.enumerate())
+    with socket.create_connection(server.server.server_address):
+        _until(lambda: any(thread.native_id for thread in
+                           set(threading.enumerate()) - before))
+        [answering] = set(threading.enumerate()) - before
+        assert (takes(server.thread), takes(answering)) == (set(), set())
+    assert takes(threading.main_thread()) == dt._WAKE
 
 
 def _claude(team: Path, out: str, code: int = 0, *wait_for: object) -> list[str]:
@@ -1343,11 +1373,7 @@ def test_the_feeds_thread_takes_no_signal(team: Path, paths: JournalPaths,
         # length of its sigwaitinfo.)
         [thread] = [t for t in Path(f"/proc/{wrapper.pid}/task").iterdir()
                     if t.name != str(wrapper.pid)]
-        [mask] = [line.split()[1] for line in
-                  (thread / "status").read_text().splitlines()
-                  if line.startswith("SigBlk:")]
-        for signo in dt._WAKE:
-            assert int(mask, 16) & 1 << (signo - 1), signo
+        assert _takes(thread) == set()
         subprocess.run([sys.executable, "-c",
                         f"import os; os.kill({wrapper.pid}, 15)"], check=True)
         assert wrapper.wait(timeout=30) == -signal.SIGTERM
