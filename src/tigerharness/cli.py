@@ -6,6 +6,7 @@ Dispatches to sub-package CLIs:
     tigerharness drive-timer <subcommand>
     tigerharness worker <subcommand>
     tigerharness units
+    tigerharness schedule <subcommand>
     tigerharness ask <vendor> [PROMPT_FILE|-]
     tigerharness notify text|file ...
     tigerharness memory export ...
@@ -64,6 +65,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "units":
         from .units import main as units_main
         return units_main(rest)
+    elif cmd == "schedule":
+        from .schedule import main as schedule_main
+        return schedule_main(rest)
     elif cmd == "ask":
         from .ask import main as ask_main
         return ask_main(rest)
@@ -103,6 +107,7 @@ def _usage() -> None:
     print("  drive-timer (dt)   Work the queue unattended (claude -p, systemd)")
     print("  worker             The team's worker server (Remote Control, by hand)")
     print("  units              Every timer and service that works in a team's folder")
+    print("  schedule           Tasks that repeat: queue the same brief every week, say")
     print("  ask                One prompt to codex or claude; answer on stdout")
     print("  notify             A Slack message or file: a DM, or --log to the team's channel")
     print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")

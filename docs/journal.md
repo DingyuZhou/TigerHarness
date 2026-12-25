@@ -345,6 +345,43 @@ The driver is **skill-only by design**: there is no
 `drive-journal` skill, either one you start or the
 [drive timer](drive-timer.md)'s `claude -p`.
 
+## Tasks that repeat
+
+```bash
+tigerharness schedule add weekly-tidy --when "Mon 09:00" \
+    --persona Ada --brief tidy.md [--title "..."] [--replace]
+tigerharness schedule list
+tigerharness schedule show weekly-tidy
+tigerharness schedule remove weekly-tidy
+tigerharness schedule run weekly-tidy     # queue it now
+```
+
+`add` sets up a systemd user timer that puts the same brief on the board each
+time, as `journal new` would (with `--autonomy judgement`); a drive or a
+worker then works it like any other task. `--when` is a systemd calendar
+time in the computer's time zone: `"Mon 09:00"` every Monday, `"09:00"`
+every day, `"*-*-01 09:00"` the 1st of each month. `add` prints the next
+three times, so a slip shows at once. A time the computer was off for comes
+at its next start.
+
+- **One at a time.** While the last task of a schedule is not done (waiting,
+  blocked or parked with a question too), its next time is skipped.
+- **The brief is copied** into the service file, at most 32 KB. A later change
+  of `tidy.md` changes nothing: run `add` again with `--replace`. Words of
+  the Operator quoted in it are not kept in `journal/operator/`, so a drive
+  takes them for a teammate's.
+- **Who sets one up:** the Operator, from a terminal or a session they
+  opened. `add` and `remove` refuse in a drive and in a worker (a seat belt,
+  not a wall).
+- **What you hear:** the team's log channel is told when a schedule is set
+  up, changed or removed, and when a time is skipped. A run that fails sends
+  the Operator a message, and its unit fails: `tigerharness units` shows it.
+- The units are `claude-schedule-<team>.<name>.timer` and `.service`;
+  `tigerharness units` lists them, `tigerharness dismiss` removes them with
+  the team, and `journalctl --user -u claude-schedule-<team>.<name>` has
+  each run. The timer runs the team's tigerharness by its path: when that
+  moves, run `add ... --replace`.
+
 ## Stopping a task
 
 A task that is being worked can be stopped before it is done, without
