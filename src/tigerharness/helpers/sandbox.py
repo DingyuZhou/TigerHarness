@@ -11,13 +11,17 @@ computer's folders. From the next session started in the clone:
   included, and the old place's files the scan reads (not a lead's
   sign-in); the helper's notebook, the helper's own GitHub CLI folder,
   Claude Code's records of sessions (``helper watch`` reads when the
-  work moved), git's settings and the programs it runs (and Claude Code
-  opens some of its own files). It writes the clone, uv's cache (in the
+  work moved) and, on Linux, its shell snapshots (each command reads
+  one), git's settings and the programs it runs (and Claude Code opens
+  some of its own files). It writes the clone, uv's cache (in the
   clone, also from a worktree), the notebook, the helper's two lock
   files, its notes in ``working/`` and its temporary folder. It reads,
   and never writes, the plan usage that ``helper start`` keeps read
   beside the session (:mod:`.usage`). Its hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone;
+- Claude Code makes a sub-agent's worktree from the clone's own HEAD
+  (:data:`WORKTREE`), which :mod:`.base` checks: by default it would make
+  it from the fork's default branch;
 - deny rules keep Bash commands, and the Edit and Write tools, which the
   sandbox does not bind, off what decides trust and sign-in in
   TigerHarness's folder (every project's trust file, lead's list and
@@ -67,6 +71,21 @@ UV_CACHE = ".uv-cache"
 #: worktrees Claude Code makes for a sub-agent, and uv's cache.
 IGNORED = ("/.claude/settings.local.json", "/.claude/worktrees/",
            f"/{UV_CACHE}/")
+
+#: Where Claude Code starts the worktree it makes for a sub-agent
+#: (``isolation: "worktree"``): from the clone's own HEAD, which
+#: :func:`.base.choose` checks is a commit of the project's base branch.
+#: Its default, ``fresh``, is the fork's default branch, ``main``, which
+#: lacks what the sandbox keeps a command from writing there: the switch
+#: to the order's branch failed (2026-12-24).
+WORKTREE = {"baseRef": "head"}
+
+#: Claude Code's own folder where it keeps the shell snapshot each
+#: command reads first. Under the home folder, which a command may not
+#: read: on Linux (2.1.346) every command failed without it, with no
+#: output, so it is read there. It holds the PATH and Claude Code's shell
+#: functions. On a Mac commands ran without it (2.1.357, 2026-12-24).
+SNAPSHOTS = "shell-snapshots"
 
 #: git's own settings files under ``~/.config/git``, and not its
 #: ``credentials`` file there.
@@ -305,7 +324,8 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
           installs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
-    ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
+    ``deny`` rules, uv's cache in ``env``, and where a sub-agent's
+    worktree starts (:data:`WORKTREE`). (Not the one that keeps
     Edit and Write in the clone: it takes away the EnterWorktree tool.)
     Of TigerHarness's folder, a command reads the project's folder and
     the *scanned* places, whose private words the scan reads: not the
@@ -316,7 +336,8 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
     the helper's commands write."""
     reads = list(dict.fromkeys([
         clone, trust.parent, *scanned, notebook, gh,
-        usage.reading_folder(home), claude / "projects", home / ".gitconfig",
+        usage.reading_folder(home), claude / "projects",
+        *([] if mac else [claude / SNAPSHOTS]), home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
         *(home / ".local" / "share" / "uv" / name
@@ -362,14 +383,15 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
             *(f"Edit(/{path}/**)" for path in installs),
             f"Edit(/{usage.reading_folder(home)}/**)"])),
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
+        "worktree": dict(WORKTREE),
     }
 
 
 def merged(data: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     """The settings file *data* (:func:`read`) with *settings*
     (:func:`block`) put in, keeping all else it holds: of its own
-    ``sandbox``, the keys setup does not set, also within its
-    ``filesystem`` and ``network``."""
+    ``sandbox`` and ``worktree``, the keys setup does not set, also
+    within its ``filesystem`` and ``network``."""
     perms = data.get("permissions", {})
     deny = perms.get("deny", [])
     had = data.get("sandbox")
@@ -378,8 +400,11 @@ def merged(data: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     for key in ("filesystem", "network"):
         if isinstance(had.get(key), dict):
             walls[key] = {**had[key], **settings["sandbox"][key]}
+    trees = data.get("worktree")
+    trees = trees if isinstance(trees, dict) else {}
     return {**data, "sandbox": walls,
             "env": {**data.get("env", {}), **settings["env"]},
+            "worktree": {**trees, **settings["worktree"]},
             "permissions": {**perms, **settings["permissions"],
                             "deny": deny + [rule for rule in settings["deny"]
                                             if rule not in deny]}}

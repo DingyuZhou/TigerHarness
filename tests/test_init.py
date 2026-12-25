@@ -6,6 +6,7 @@ import logging
 import os
 import json
 import runpy
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -606,17 +607,19 @@ class TestScaffoldClaudeDir:
         import tigerharness.init as init_mod
         real_file = Path(init_mod.__file__).resolve()
         real_skills = real_file.parent / "_bundled_skills"
-        # Rename real -> backup, put fake in its place
+        # Rename real -> backup, put a copy of the fake in its place: a
+        # copy, since tmp_path may be on another disk (a sandbox's), where
+        # a rename fails, and the restore must not fail with it.
         backup = real_skills.rename(real_skills.with_suffix(".bak"))
         try:
-            fake_skills.rename(real_skills)
+            shutil.copytree(fake_skills, real_skills)
             created = _scaffold_claude_dir(team)
             # Should have settings.json + real-skill, NOT empty-dir
             assert (team / ".claude" / "skills" / "real-skill" / "SKILL.md").exists()
             assert not (team / ".claude" / "skills" / "empty-dir").exists()
         finally:
             # Restore
-            real_skills.rename(fake_skills)
+            shutil.rmtree(real_skills, ignore_errors=True)
             backup.rename(real_skills)
 
 

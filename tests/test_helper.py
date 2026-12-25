@@ -145,7 +145,7 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     kw.setdefault("clone", notebook.clone_root)
     kw.setdefault("mac", False)
     out = io.StringIO()
-    if argv[:1] in (("wait",), ("notebook",)):
+    if argv[:1] in (("wait",), ("notebook",), ("update",)):
         # These take no --config: their trust file is the one of the
         # project the clone names, in the login's own home. They read the
         # clone with git.
@@ -1545,7 +1545,7 @@ class TestContinue:
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "V2." in out
         code, out = run(fake, cfg_path, "take", "4")
-        assert code == 0 and "branch helper/issue-4-2, which may" in out
+        assert code == 0 and "branch helper/issue-4-2, which holds" in out
         fake.pulls.append((f"{HELPER[1]}:helper/issue-4-2", False, "open"))
         ended(fake, cfg_path, "take", "4")
         assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
@@ -4843,7 +4843,9 @@ class TestSandbox:
                         root / "forgotten", book, gh,
                         # The plan usage `helper start` keeps read.
                         home / ".local/state/tigerharness",
-                        claude / "projects", home / ".gitconfig",
+                        claude / "projects",
+                        # The shell snapshot each command reads first.
+                        claude / "shell-snapshots", home / ".gitconfig",
                         home / ".config/git/config",
                         home / ".config/git/ignore",
                         home / ".config/git/attributes",
@@ -4903,7 +4905,9 @@ class TestSandbox:
                     ".claude.json") if claude != home / ".claude"),
                 *(f"Edit(/{path}/**)" for path in installs),
                 f"Edit(/{home}/.local/state/tigerharness/**)"])),
-            "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
+            "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")},
+            # A sub-agent's worktree starts from the clone's own HEAD.
+            "worktree": {"baseRef": "head"}}
 
     def test_claude_codes_records_are_where_its_settings_say(self, fake,
                                                              tmp_path):
@@ -4917,6 +4921,13 @@ class TestSandbox:
                 "allowRead"]
         assert str(tmp_path / "cc" / "projects") in reads
         assert str(Path.home() / ".claude" / "projects") not in reads
+
+    @pytest.mark.parametrize("found", ["fresh", None, ["head"]])
+    def test_worktree_settings_of_another_shape_are_replaced(self, found):
+        got = sandbox.merged({"worktree": found}, {
+            "sandbox": {"filesystem": {}, "network": {}}, "env": {},
+            "permissions": {}, "deny": [], "worktree": sandbox.WORKTREE})
+        assert got["worktree"] == {"baseRef": "head"}
 
     def test_the_settings_in_full(self, tmp_path):
         home, clone = tmp_path / "home", tmp_path / "clone"
@@ -4950,6 +4961,14 @@ class TestSandbox:
         files = mac["sandbox"]["filesystem"]
         assert files["denyRead"] == ["~/", "/Users"]
         files["denyRead"] = got["sandbox"]["filesystem"]["denyRead"]
+        # Claude Code's shell snapshots are read on Linux only: a Mac's
+        # commands ran without them.
+        reads = got["sandbox"]["filesystem"]["allowRead"]
+        snapshots = str(claude / "shell-snapshots")
+        assert snapshots in reads and snapshots not in files["allowRead"]
+        assert files["allowRead"] == [read for read in reads
+                                      if read != snapshots]
+        files["allowRead"] = reads
         assert mac == got
 
     def test_setup_writes_them_and_keeps_what_was_there(self, fake,
@@ -4966,7 +4985,8 @@ class TestSandbox:
                                        "allowRead": ["/mine"]},
                         "network": {"deniedDomains": ["example.org"]}},
             "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto",
-                            "deny": ["Bash(curl:*)", "Edit(/.git/config)"]}}))
+                            "deny": ["Bash(curl:*)", "Edit(/.git/config)"]},
+            "worktree": {"baseRef": "fresh", "sparsePaths": ["src"]}}))
         exclude = clone / ".git" / "info" / "exclude"
         exclude.write_text("# git's own\n/.claude/worktrees/")
         for _ in range(2):  # a second run changes nothing more
@@ -4974,6 +4994,10 @@ class TestSandbox:
             assert code == 0 and f"Written: {settings}" in out
             data = json.loads(settings.read_text())
             assert data["model"] == "opus"
+            # A sub-agent's worktree starts from the clone's HEAD; the
+            # file's other worktree settings stay.
+            assert data["worktree"] == {"baseRef": "head",
+                                        "sparsePaths": ["src"]}
             # The notebook is setup's (test_helper_notebook.py).
             assert data["autoMemoryDirectory"] == load_config(path).notebook
             assert data["env"] == {"GH_CONFIG_DIR": "/gh-helper",
@@ -5476,6 +5500,41 @@ class TestSandbox:
         with pytest.raises(github.SetupError, match="cannot be read"):
             helper.clone_root(lambda cmd, **kw: subprocess.CompletedProcess(
                 cmd, 0, f"{broken}\n".encode(), b""))
+
+    @pytest.mark.parametrize("how", ["names a clone", "a dangling link"])
+    def test_a_commondir_in_the_clones_own_git_folder_is_refused(
+            self, tmp_path, how):
+        """A session can write ``.git/commondir`` (the sandbox keeps only
+        ``.git/config`` and ``.git/hooks``): git would then read settings
+        and hooks from the folder it names, also outside the sandbox. No
+        command takes such a clone, from the clone or a worktree."""
+        repo = tmp_path / "repo"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, "-C", str(repo), "commit", "-q",
+                        "--allow-empty", "-m", "base"], check=True)
+        tree = repo / ".claude" / "worktrees" / "a"
+        subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q",
+                        str(tree)], check=True)
+        elsewhere = tmp_path / "elsewhere"
+        subprocess.run([*git, "init", "-q", str(elsewhere)], check=True)
+        planted = repo / ".git" / "commondir"
+        if how == "names a clone":
+            planted.write_text(f"{elsewhere / '.git'}\n")
+        else:
+            planted.symlink_to(tmp_path / "nowhere")
+        for where in (repo, tree):
+            with pytest.raises(github.SetupError) as caught:
+                helper.clone_root(
+                    lambda cmd, **kw: subprocess.run(cmd, cwd=where, **kw))
+            said = str(caught.value)
+            if where == repo and how == "a dangling link":
+                # git itself fails on it there.
+                assert "`git rev-parse` failed" in said
+            else:
+                assert said.startswith(f"{planted.parent.resolve()}/commondir"
+                                       " is there, which git never")
+                assert "Run no git command in this clone" in said
 
 
 # ------------------------------------------------------- the usage lines

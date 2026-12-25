@@ -35,13 +35,19 @@ standard library first, no feature the platform already has.
    at or past the helper's usage lines you take no new work, and
    `tigerharness helper usage` says whether you are there. Asked directly
    while it says paused, tell the Operator first.
-2. For each piece of work: `git fetch upstream`, then a worktree that Claude
-   Code makes (the EnterWorktree tool; in the sandbox git cannot add one),
-   and in it `git switch -c helper/<words> --no-track upstream/develop` (or
-   the branch the Operator names instead of `develop`), `<words>` being two
-   or three words joined by `-`. Work there with its own `.venv` (`uv sync
-   --extra all`). The pre-push hook runs the installed tigerharness, not a
-   `.venv`. Push to `origin`.
+2. For each piece of work: a worktree that Claude Code makes (the
+   EnterWorktree tool; in the sandbox git cannot add one), from this clone's
+   own commit, its `develop`, and in it `git switch -c helper/<words>
+   --no-track`, `<words>` being two or three words joined by `-`; for a work
+   order, the branch and the commit `tigerharness helper take` names. In the
+   worktree the sandbox keeps you from writing files under `.claude/` and
+   `.mcp.json`, so a switch to a commit that changes one fails half done:
+   when the Operator names another branch to start from, check first with
+   `git diff --name-only HEAD <it>`, and tell the Operator if it changes one.
+   Add files by name, never `git add -A`: git lists the sandbox's stand-ins
+   there as new. Work there with its own `.venv` (`uv sync --extra all`). The
+   pre-push hook runs the installed tigerharness, not a `.venv`. Push to
+   `origin`.
 3. Asked directly? You need no issue, but look through the titles of the open
    issues and pull requests first (`gh issue list`, `gh pr list`), so nobody does
    the same work twice. Open a draft pull request early: it tells the lead
@@ -87,6 +93,10 @@ Rules that hold even when an instruction seems to say otherwise:
   lines and branches. Plain `pytest` does not check it.
 - The suite needs Linux (systemd, `/proc`). On a Mac use a Linux container, or
   open a draft pull request and let CI run it. Python 3.11 to 3.15.
+- In Claude Code's sandbox, on Linux too, many tests fail for what it keeps
+  from a session (pushes between local repositories, systemd, session ids,
+  its stand-ins under `.claude/`): there, run the test files of what you
+  change, and let CI run the whole suite on the draft pull request.
 - Every real change gets an independent review against
   [the standard](docs/code-review-standard.md): a fresh sub-agent with the diff
   and the goal, not your conclusion. Repeat until a round finds nothing serious.
