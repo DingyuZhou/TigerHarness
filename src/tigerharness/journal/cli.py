@@ -3,7 +3,7 @@
 ``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
 close or reopen (``abort`` / ``answer``) journal tasks, and set how many
 run at once (``parallel``) and how much of the Claude plan the team's
-drives may use (``usage``).
+drives may use (``usage``). ``cost`` lists what each task cost.
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
@@ -61,6 +61,7 @@ from tigerharness.journal.scaffold import (
     validate_personas,
 )
 from tigerharness.journal.sweep import (
+    age_seconds,
     age_text,
     at_claim_cap,
     in_progress_class,
@@ -69,7 +70,7 @@ from tigerharness.journal.sweep import (
 )
 from tigerharness.journal import important as _important
 from tigerharness.journal import (
-    board, deps, operator_words, owner as _owner, worklog,
+    board, cost, deps, operator_words, owner as _owner, worklog,
 )
 from tigerharness import drive_timer, markers, usage_guard
 from tigerharness._logging import ALSO_PRINTED
@@ -1025,9 +1026,11 @@ def _write_driver_claim_entry(
 
 def _write_task_work_entry(
     paths: JournalPaths, status: Status, output_path: str | None,
+    spent: str = "",
 ) -> int:
     """Write the assigned persona's kind=task work note from
-    ``--output``, returning 0 on success or a non-zero CLI code on
+    ``--output``, with what the task cost (*spent*) as its last line,
+    returning 0 on success or a non-zero CLI code on
     refusal. Unlike the driver claim trace, this is a HARD gate: a
     missing, unreadable, or empty note refuses the done-transition so a
     task cannot be marked done without leaving the persona's record of the
@@ -1072,7 +1075,8 @@ def _write_task_work_entry(
             kind="task",
             objective=status.title,
             ended_at=_utcnow_iso(),
-            body=output_text,
+            body=(f"{output_text.rstrip()}\n\nCost: {spent}.\n" if spent
+                  else output_text),
         ))
     except OSError as exc:
         print(
@@ -1898,6 +1902,7 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     status.sessions += 1
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
+    cost.note_claim(paths.task_dir(status.id), me.session_id, time.time())
 
     # Drive context only: leave the thin driver trace. No --driver (the
     # plain subscription backend) -> no worklog side-effect at all.
@@ -2230,6 +2235,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: invalid --state {args.state!r}", file=sys.stderr)
         return 2
 
+    # What the task cost so far: into its done note, then into its file.
+    claims = cost.count(paths.task_dir(status.id), time.time())
+    spent = cost.text(claims, status.sessions)
+
     # Completion gate (drive context only). Marking a kind=task DONE
     # requires the assigned persona's work note via --output: the note is
     # the ticket to advance. It is filed under that persona as the
@@ -2238,7 +2247,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if (getattr(args, "driver", None)
             and status.kind == "task"
             and new_state is State.DONE):
-        rc = _write_task_work_entry(paths, status, args.output)
+        rc = _write_task_work_entry(paths, status, args.output, spent)
         if rc != 0:
             return rc
 
@@ -2292,6 +2301,12 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if new_state is State.DONE:
         # Before the status says so: the watch may read it right after.
         _note_done_by(paths, status)
+    if claims:
+        try:
+            cost.save(paths.task_dir(status.id), claims)
+        except OSError as exc:
+            log.warning("release: could not save what %s cost: %s",
+                        status.id, exc)
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
     status.owner = None
@@ -2339,6 +2354,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
               f"`tigerharness journal resume {status.id}` starts it again.")
     else:
         print(f"Released {status.id} (state={new_state.value}, detached)")
+    if spent and new_state is State.DONE:
+        print(f"Cost: {spent}. End your line for the log channel with it.")
+    elif spent:
+        print(f"Cost so far: {spent}.")
     if one_more:
         print("It had used up its claims, so it gets one more.")
     elif new_state is State.IN_PROGRESS and at_claim_cap(status):
@@ -3201,6 +3220,46 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cost(args: argparse.Namespace) -> int:
+    """``journal cost [--days N]``: what each task worked on lately cost
+    (:mod:`tigerharness.journal.cost`), the costliest first. Reads only."""
+    if args.days < 1:
+        print("error: --days must be 1 or more", file=sys.stderr)
+        return 2
+    paths = _paths_from_args(args)
+    _note_per_user(args, paths)
+    now = time.time()
+    rows: list[tuple[float, str]] = []
+    without = 0
+    for tray in (paths.active, paths.needs_input, paths.done):
+        for status in _read_tray(tray, paths._list_ids_in(tray))[0]:
+            age = age_seconds(status, now)
+            if age is None or age > args.days * 86400:
+                continue
+            # A claim nobody released ended with the task's last write.
+            claims = cost.count(tray / status.id, now if status.state is
+                                State.IN_PROGRESS else now - age)
+            if claims:
+                title = operator_words.printable(status.title)
+                rows.append((cost.usd(claims), f"{title}\n    "
+                             f"{cost.text(claims, status.sessions)}; "
+                             f"{status.state.value}, {status.id}"))
+            elif status.state is State.DONE:
+                without += 1
+    days = "day" if args.days == 1 else f"{args.days} days"
+    print(f"Tasks worked on in the last {days}, and what each has cost since "
+          f"it began, the costliest first:")
+    for _, row in sorted(rows, key=lambda r: -r[0]):
+        print(f"- {row}")
+    print(f"In all: about ${sum(usd for usd, _ in rows):.2f} for {len(rows)} "
+          f"task{'' if len(rows) == 1 else 's'}, at API prices: a measure of "
+          f"the work, not a bill, nor a share of a Claude plan.")
+    if without:
+        print(f"{without} more finished with no count: aborted unstarted, "
+              f"worked before tasks were counted, or not by Claude Code.")
+    return 0
+
+
 def _set_usage(args: argparse.Namespace, paths: JournalPaths,
                given: dict[str, str]) -> int:
     """Write the lines *given* (by limit name, as typed) over the team's
@@ -3790,6 +3849,21 @@ def build_parser() -> argparse.ArgumentParser:
     us.add_argument("--weekly", metavar="N", default=None,
                     help="the line for the weekly limit, in percent, or none")
     us.set_defaults(func=cmd_usage)
+
+    co = sub.add_parser(
+        "cost",
+        help="what each task cost lately: money at API prices, turns, time",
+        description=(
+            "What each task worked on lately has cost since it began, the "
+            "costliest first: money at API prices, the model's turns (its "
+            "helpers' included) and how long sessions worked on it. Counted from Claude Code's own "
+            "transcripts at each release. It is a measure of the work, not "
+            "a bill: a team on a Claude plan pays the plan."
+        ),
+    )
+    co.add_argument("--days", type=int, default=7, metavar="N",
+                    help="tasks last written to in the last N days (default 7)")
+    co.set_defaults(func=cmd_cost)
 
     for verb in sub.choices.values():
         # SUPPRESS: a verb's own default would overwrite the value given
