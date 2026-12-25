@@ -553,6 +553,7 @@ def test_guard_accepts_real_commands(command, monkeypatch):
 _ENTRY_POINTS = (
     ["init"], ["dismiss"], ["journal"], ["drive-timer"], ["remote-control"],
     ["ask", "codex"], ["memory"], ["notify", "text"], ["worker"],
+    ["report"],
 )
 
 
@@ -572,17 +573,34 @@ def _every_option(monkeypatch) -> set[str]:
     return options
 
 
+def taught_flags(text: str) -> set[str]:
+    """Every flag in the code of *text*. None is fine only for a text with
+    no `--word` anywhere (`report-bug` teaches `tigerharness report <file>`,
+    which takes none); in any other the extractor missed what is there."""
+    flags = {flag for snippet in code_snippets(text)
+             for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", snippet)}
+    assert flags or not re.search(r"--\w", text), (
+        "found no flags in a text that has one; the extractor is broken")
+    return flags
+
+
 @pytest.mark.parametrize("name", ("OPERATING.md",) + _ALL_SKILLS)
 def test_every_taught_flag_exists(name, monkeypatch):
     """A flag quoted on its own (`--state done --output <note.md>`) is not
     a whole command, so the check above cannot place it; it must still be
     a flag some tigerharness command takes."""
     text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
-    known = _every_option(monkeypatch)
-    flags = {flag for snippet in code_snippets(text)
-             for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", snippet)}
-    assert flags, "found no flags; the extractor is broken"
-    assert flags - known == set()
+    assert taught_flags(text) - _every_option(monkeypatch) == set()
+
+
+def test_no_flags_found_is_fine_only_where_none_stands(monkeypatch):
+    text = "---\nname: x\n---\nRun `tigerharness report <file>` -- no flag.\n"
+    assert taught_flags(text) == set()
+    text += "Then `release --state done`.\n"
+    assert taught_flags(text) == {"--state"}
+    monkeypatch.setitem(globals(), "code_snippets", lambda text: [])
+    with pytest.raises(AssertionError, match="the extractor is broken"):
+        taught_flags(text)
 
 
 # ---------------------------------------------------------------------------

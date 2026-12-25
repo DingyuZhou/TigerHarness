@@ -15,6 +15,7 @@ EXPECTED = {
     "agent_sdk/README.md",
     "_bundled_skills/drive-journal/SKILL.md",
     "_bundled_skills/journal-new/SKILL.md",
+    "_bundled_skills/report-bug/SKILL.md",
     "_bundled_skills/slack-notify/SKILL.md",
     "_bundled_skills/tigerharness-basics/SKILL.md",
     "_bundled_skills/worker/SKILL.md",
