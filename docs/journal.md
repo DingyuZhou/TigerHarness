@@ -72,6 +72,7 @@ safety and the upgrade are in
   OPERATING.md                # vendor-neutral protocol (installed by scaffolder)
   board.json                  # the team's setting, {"parallel_tasks": N}; absent means 1
   usage-lines.json            # the team's own usage lines, {"5-hour": 40, "weekly": 75}, either alone; absent means the computer's line
+  work-hours.json             # when the team's unattended work may run (`journal hours`); absent means at any time
   active/
     <task-id>/
       task.md                 # the PRD verbatim
@@ -264,6 +265,15 @@ tigerharness journal usage
 tigerharness journal usage --five-hour 40 --weekly 75
 tigerharness journal usage --five-hour none
 
+# When this team's unattended work may run, by the computer's clock and
+# time zone: show, or set. Days count for the times after them; no days:
+# every day. `none`: at any time. `--anyway`: work now, this once, until
+# the hours next begin. Set them where you set the usage lines; a drive
+# does not (docs/drive-timer.md, "Work hours").
+tigerharness journal hours
+tigerharness journal hours mon-fri 22:00-07:00 sat,sun 00:00-24:00
+tigerharness journal hours --anyway
+
 # What each task worked on lately cost (money at API prices, turns, time),
 # the costliest first: "What a task cost", below. Reads only.
 tigerharness journal cost
@@ -291,9 +301,10 @@ tigerharness journal sweep --format json
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
 # gate: exit 0 work is due, 10 nothing is (or every drive slot on the
-# computer is in use, or the Claude plan is used to the team's usage line), 255 something needs a person: the journal or a
+# computer is in use, or the Claude plan is used to the team's usage line,
+# or it is outside the team's work hours), 255 something needs a person: the journal or a
 # task entry is unreadable or invalid, a session here would bill the API,
-# the drive limit file, a usage line or the team's setting is broken,
+# the drive limit file, a usage line, the work hours or the team's setting is broken,
 # pending work is held back by a busy task unwritten for six hours, or
 # nothing is due or pending and a task waits for one that will never be
 # done (docs/drive-timer.md).
@@ -459,12 +470,13 @@ something else. With a stop asked for, that too leaves the task paused.
 
 **Drives also stop by themselves** when the Claude plan reaches the team's
 usage line (75% of its 5-hour or weekly limit, unless changed: `journal
-usage --five-hour N --weekly N` sets the team's own): the same stop check
+usage --five-hour N --weekly N` sets the team's own), or when the team's
+[work hours](drive-timer.md#work-hours) end: the same stop check
 tells each drive (and each worker: any session with
 `TIGERHARNESS_DRIVE_UNIT` or `TIGERHARNESS_WORKER_UNIT` set, never one you
 opened), which finishes its step and releases its task. That task
 is not `paused` and needs no `resume`: it goes on by itself once the plan
-has room again ([drive-timer.md](drive-timer.md#the-usage-line)).
+has room again, or the hours begin ([drive-timer.md](drive-timer.md#the-usage-line)).
 
 An existing team gets the stop check from `init --refresh`, which installs
 the file and adds its entry to `.claude/settings.json`. A session that was

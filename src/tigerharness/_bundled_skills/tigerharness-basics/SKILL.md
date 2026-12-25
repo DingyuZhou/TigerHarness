@@ -124,6 +124,7 @@ there. To queue and look:
     tigerharness journal abort <task-id> --reason "..." [--now]
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
     tigerharness journal usage [--five-hour N] [--weekly N]   # this team's usage lines
+    tigerharness journal hours [HOURS... | none | --anyway]   # when its unattended work may run
     tigerharness journal after <task-id> [<other-id>...] [--clear]
     tigerharness journal important <task-id> [--clear]   # the board takes it first (not from a drive)
 
@@ -272,7 +273,8 @@ Kept by the tooling:
   notices fail three times in a row, and once more when they get through
   again: tell the Operator in the session, since Slack cannot.
 - `.claude/hooks/stop-check.py` — tells a session at work that the
-  Operator asked to stop its task, or a drive that the Claude plan is nearly used up.
+  Operator asked to stop its task, or a drive that the Claude plan is nearly used up
+  or the team's work hours are over.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
 ## Recruiting a new persona

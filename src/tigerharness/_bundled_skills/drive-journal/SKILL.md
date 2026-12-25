@@ -110,7 +110,8 @@ resumes from.
   even a review round. Commit what is whole, log in `progress.md` what is
   done, half done and next, and release as "work left" (step 5), which
   parks the task as `paused`. Then notify and end. A drive is also asked
-  to stop when **the Claude plan is nearly used up**: do the same, except
+  to stop when **the Claude plan is nearly used up** or **the team's work
+  hours are over** (`journal hours`): do the same, except
   that nothing is parked (a later drive goes on with the task by itself)
   and there is no need to notify.
 - **Work another persona did**, such as a review, recorded under its

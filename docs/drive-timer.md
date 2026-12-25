@@ -27,6 +27,7 @@ tigerharness drive-timer remove  --team-dir <team-root>
 tigerharness drive-timer limit [N]                        # drives at once on this computer, every team
 tigerharness drive-timer usage [N]                        # the Claude plan's usage, and the percent drives pause at on this computer
 tigerharness journal usage [--five-hour N] [--weekly N]   # this team's own lines, which win (run in the team root)
+tigerharness journal hours [HOURS... | none | --anyway]   # when this team's unattended work may run
 tigerharness journal parallel [N]                         # this team's tasks at once (run in the team root)
 journalctl --user -u claude-drive-<team>                  # the checks
 journalctl --user -u 'claude-drive-<team>@*'              # the drives, one unit per task
@@ -189,7 +190,8 @@ For the timer to run without you logged in, run
      computer is in use (see [Drives at
      once on one computer](#drives-at-once-on-one-computer)) or the Claude
      plan is used to one of the team's lines ([The usage
-     line](#the-usage-line)), so the
+     line](#the-usage-line)), or it is outside the team's [work
+     hours](#work-hours), so the
      check is skipped quietly. `due`'s line in the check's log says which:
      `nothing due: 2 busy, and the team works on 2 at once, so 5 pending
      must wait`, say;
@@ -213,8 +215,9 @@ For the timer to run without you logged in, run
        was aborted, or is missing or unreadable, so it never starts by
        itself. While another task is due or pending, drives go on and this
        is not raised;
-     - there is work, but the drive limit file, the drive slots or a
-       usage line (the team's own, or the computer's) cannot be used.
+     - there is work, but the drive limit file, the drive slots, a
+       usage line (the team's own, or the computer's) or the team's work
+       hours cannot be used.
 
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
@@ -260,7 +263,8 @@ For the timer to run without you logged in, run
    <task-id>` gives it one more try.
 5. `ExecStopPost`, in the check and in each drive, runs `tigerharness
    drive-timer report`. After a check it also tells the team's running
-   drives to stop, or to go on, by its [usage lines](#the-usage-line), and
+   drives to stop, or to go on, by its [usage lines](#the-usage-line) and
+   [work hours](#work-hours), and
    DMs the Operator about each task that is out of tries: its title, what
    waits for it and how to give it one more. It says so once each time the
    task runs out, and again at the next check if Slack did not take it.
@@ -838,6 +842,49 @@ The real guard is still to come: a check that notices any change of a
 team's lines, whoever made it, against a copy kept outside the journal,
 and says so in the check's log and the team's log channel. Until then,
 nothing tells you that a line changed.
+
+## Work hours
+
+Teams that share one plan can take turns: each may have hours of its own.
+Outside them its drives and workers start nothing.
+
+```bash
+tigerharness journal hours                                          # the hours, and how they stand now
+tigerharness journal hours 22:00-07:00                              # every night
+tigerharness journal hours mon-fri 22:00-07:00 sat,sun 00:00-24:00  # nights, and the whole weekend
+tigerharness journal hours weekends 8-12                            # weekend mornings
+tigerharness journal hours none                                     # at any time again
+tigerharness journal hours --anyway                                 # work now, this once
+```
+
+Run it in the team root, as `journal usage`. Times are on the computer's own
+clock and in its time zone, in 24 hours; days count for the times after
+them. A range that passes midnight belongs to the day it starts on: `fri
+22:00-07:00` ends on Saturday morning. A team that sets none works at any
+time. They are kept in `journal/work-hours.json`; a file that is there but
+holds anything else stops the drives with a `gate:usage` note, as a broken
+usage line does.
+
+- *Outside the hours* the gate exits 10, a quiet skip, a waiting worker is
+  handed nothing, and `journal due` says why and until when: `due: <task>,
+  but it is outside this team's work hours (every day 22:00-07:00), which
+  begin again Fri 22:00 PST`. `drive-timer status` says it too.
+- *A task at work when they end* makes the same safe stop as [at the usage
+  line](#the-usage-line): within about ten minutes its session is told to
+  finish its step, log where it got to and release the task. It costs the
+  task none of its tries, and goes on by itself when the hours begin.
+- *Nothing is posted* when hours end or begin, and no alarm goes off: quiet
+  hours are planned. The check's log says each once.
+- *The usage lines count too*: work runs when both allow it.
+- *`--anyway`* lets the team work until its hours next begin; then they
+  count as before. Setting the hours again ends it sooner.
+- *Not held back*: a session a person opened, even when it works a task,
+  and an order a [helper on another computer](add-a-computer.md) already
+  has.
+
+A drive or a worker does not set the hours: the command refuses there, a
+seat belt like that of [the usage lines](#who-may-change-a-line). Older
+tigerharness does not read the file: under it the team works at any time.
 
 ## The watcher
 
