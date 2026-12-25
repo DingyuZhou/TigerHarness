@@ -323,7 +323,7 @@ keeps replacing itself (a fork bomb): each of its processes is younger
 than every task held, and one forked after the listing lives on. End it
 as a phone session's, under [Memory and process
 limits](#memory-and-process-limits), with `claude-worker-<team>` for the
-unit; a later part of the workers plan makes the check end it.
+unit: a known gap, left until one happens in a worker.
 
 ## Limits worth knowing
 

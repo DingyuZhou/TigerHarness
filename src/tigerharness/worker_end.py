@@ -82,8 +82,8 @@ once a day, the task named by its id only.
 
 None of these ends a runaway that keeps replacing itself (a fork bomb:
 each of its processes is younger than every take, and one forked after
-the listing lives on; Akagi, T4c review, M1): a later part of the workers
-plan does.
+the listing lives on; Akagi, T4c review, M1): a known gap, left until one
+happens in a worker (``knowledge/workers-plan.md`` 3.6 in the team folder).
 """
 from __future__ import annotations
 
