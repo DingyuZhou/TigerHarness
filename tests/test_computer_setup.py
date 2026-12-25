@@ -339,8 +339,9 @@ case "$1 $2" in
   "auth setup-git") ;;
   "api user") case $4 in .login) echo me ;;
     *) echo 9+me@users.noreply.github.com ;; esac ;;
+  "api repos/"*) [ -n "${CAN_PUSH-true}" ] || exit 1; echo "${CAN_PUSH-true}" ;;
   "repo clone") mkdir "$4"; touch "$4/half"; [ -z "${CLONE_FAILS:-}" ] || exit 4
-    git init -q "$4" ;;
+    git init -q "$4"; git -C "$4" remote add origin "https://github.com/$3.git" ;;
   *) echo "unexpected: gh $*"; exit 9 ;;
 esac
 """
@@ -419,7 +420,7 @@ def test_team_connect_goes_on_after_a_stop(team):
     done = team.run("team-connect", "acme/website", typed="\n")
     assert done.returncode == 0 and "one word [tigers]" in done.stdout
     said = team.said()
-    assert "login" not in said and "clone" not in said and " init " not in said
+    assert "auth login" not in said and "clone" not in said and " init " not in said
     assert "claude remote-control" not in said
 
 
@@ -436,6 +437,46 @@ def test_team_connect_takes_a_folder_and_leaves_github_alone(team):
     other.mkdir()
     done = team.run("team-connect", str(other), "--team", "tigers")
     assert done.returncode == 2 and "give another name" in done.stdout
+
+
+@pytest.mark.parametrize("can, says", [
+    ("", "does not show acme/website to the account me"),
+    ("false", "the account me may not push to acme/website")])
+def test_team_connect_wants_an_account_that_can_push(team, can, says):
+    done = team.run("team-connect", "acme/website", CAN_PUSH=can)
+    assert done.returncode == 2 and says in done.stdout
+    assert "gh auth logout" in done.stdout
+    assert not (team.home / "website").exists()
+
+
+def test_team_connect_tells_a_fork_from_its_original(team):
+    assert team.run("team-connect", "acme/website", *_NAMES,
+                    typed="\n").returncode == 0
+    done = team.run("team-connect", "me/website", *_NAMES)
+    assert done.returncode == 2 and "Ready:" not in done.stdout
+    assert "clone of https://github.com/acme/website, not of me/website" in (
+        done.stdout.replace("\n", " "))
+    # The same project, by ssh and in other letters.
+    team.git("remote", "set-url", "origin", "git@github.com:Acme/Website.git",
+             cwd=team.home / "website")
+    assert team.run("team-connect", "acme/website", typed="\n").returncode == 0
+
+
+def test_team_connect_offers_a_second_project_a_name_of_its_own(team):
+    assert team.run("team-connect", "acme/website", *_NAMES,
+                    typed="\n").returncode == 0
+    done = team.run("team-connect", "acme/shop", typed="\n\n\n\n",
+                    WORKER_DOWN="1")
+    assert "one word [shop]" in done.stdout
+    assert (team.home / "teams" / "shop" / "AGENTS.md").exists()
+    done = team.run("team-connect", "acme/third", "--team", "Tigers")
+    assert done.returncode == 2 and "in other letters" in done.stdout
+
+
+def test_team_connect_does_not_take_the_home_folder(team):
+    for folder in (team.home, team.home.parent):
+        done = team.run("team-connect", str(folder))
+        assert done.returncode == 2 and "everything of yours" in done.stdout
 
 
 @pytest.mark.parametrize("args", [

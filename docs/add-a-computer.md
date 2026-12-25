@@ -190,8 +190,9 @@ push to the project. `my-company/website` below stands for your project, and
 
    - It shows a link to sign in to Claude: open it on the Mac, sign in, and paste
      the code it gives you.
-   - It shows a code for GitHub: open `https://github.com/login/device`, sign in,
-     type the code, and follow the page's buttons to **Authorize**.
+   - It shows a code for GitHub: open `https://github.com/login/device` in a
+     **private window**, sign in as the account the team pushes with, type the
+     code, and follow the page's buttons to **Authorize**.
    - It asks the team's name, the first teammate's name, and what the team is
      for. Enter takes what stands in `[ ]`.
    - Claude Code asks whether to trust the team's folder, and whether to turn on
@@ -216,14 +217,20 @@ The machine may be closed and opened as you like: after a restart of the Mac,
 
 - **What it can reach.** Of the Mac, what a helper can reach
   ([above](#on-a-mac)). On GitHub, everything the account you signed in with can,
-  not this project alone: for a company's work, best an account that has only what
-  the team needs.
+  its workflows too, not this project alone. That sign-in does not end by itself,
+  and any program in the machine, the project's own too, can use it. So for a
+  company's work, best take an account that has only what the team needs. To end
+  it: GitHub, Settings, Applications, Authorized OAuth Apps, GitHub CLI, Revoke.
+- **Protect your branches on GitHub.** The team's guard stops its pushes to
+  `main` and `master` only, not to a `release` or `production`.
+- **One more project:** run step 3 again with it, and give the team another name.
 - **A company's Claude plan** (Team, Enterprise): an owner must first turn on
   **Remote Control** in [Claude Code's admin
   settings](https://claude.ai/admin-settings/claude-code).
 - **What the project itself needs** (Node, a database): install it in the machine
-  yourself, such as `sudo apt install nodejs npm`. The team's guard refuses it
-  `sudo`.
+  yourself, as the project's own page says, such as `sudo apt install
+  postgresql`. The team's guard refuses it `sudo`. Ubuntu's own Node (`nodejs
+  npm`) is an old one, version 18.
 - **A project that is not on GitHub:** clone it in the machine yourself, then
   `team-connect ~/website`.
 - **To bring it up to date,** in the machine, while no worker is in a task (the
@@ -239,8 +246,8 @@ The machine may be closed and opened as you like: after a restart of the Mac,
 
 ### See the project's web page
 
-For example, a site whose own command serves it on port 3000. Start it in the
-machine, in a window of its own that stays when you leave:
+For example, a site made with Node that has been installed (`npm install`). Start
+it in the machine, in a window of its own that stays when you leave:
 
 ```sh
 limactl shell team
@@ -250,7 +257,8 @@ npm run dev -- --port 3000
 
 Ctrl-b, then d, leaves it running; `tmux attach -t site` opens it again. Now open
 `http://127.0.0.1:3000` in the Mac's browser. No page? The command must say that it
-serves on port 3000, on `localhost` or `127.0.0.1`.
+serves on port 3000, on `localhost` or `127.0.0.1`. Another site? Something on the
+Mac uses that port already: use another, as below.
 
 Only port 3000 is passed through, and only the Mac itself can open it: no other
 device can, and the machine gets no way into the Mac. For another port, or a
@@ -277,7 +285,7 @@ cd ~/teams/tigers && tigerharness notify text "hello"
 ```
 
 In the file, put the token after `SLACK_BOT_TOKEN=` and the ID after
-`SLACK_ALLOWED_USER_IDS=` (Ctrl-O and Enter save, Ctrl-X leaves).
+`SLACK_ALLOWED_USER_IDS=`, in place of the examples (Ctrl-O and Enter save, Ctrl-X leaves).
 
 **Check:** it says `Sent to Slack.` and the message is there. Nothing needs a
 restart.

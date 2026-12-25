@@ -27,6 +27,8 @@ done
 repo=''
 if [ -d "$project" ]; then
   dir=$(realpath -- "$project")
+  [[ $HOME/ != "${dir%/}"/* ]] || stop "$dir holds everything of yours: name the
+project's own folder."
 else
   repo=${project#https://github.com/}
   repo=${repo%/}
@@ -61,7 +63,22 @@ if [ -n "$repo" ]; then
       --scopes workflow
   fi
   gh auth setup-git --hostname github.com
-  if [ ! -d "$dir/.git" ]; then
+  login=$(gh api user --jq .login)
+  again="Another account? Run  gh auth logout  and then this again."
+  can_push=$(gh api "repos/$repo" --jq .permissions.push) ||
+    stop "GitHub does not show $repo to the account $login. Is the name right?
+$again
+A company's project? The company may first have to allow GitHub CLI for you."
+  [ "$can_push" = true ] || stop "the account $login may not push to $repo, and
+the team's work goes there as branches. $again"
+  if [ -d "$dir/.git" ]; then
+    # A fork has its original's name.
+    from=$(git -C "$dir" remote get-url origin 2> /dev/null || :)
+    from=${from%/} from=${from%.git}
+    [[ ${from,,} =~ (^|[/:@.])github\.com[/:]"${repo,,}"$ ]] || stop "$dir is a
+clone of ${from:-something else}, not of $repo. Clone yours into another folder,
+then give that folder: team-connect FOLDER"
+  else
     echo "== The project: $repo, into $dir"
     [ ! -e "$dir" ] || stop "$dir is there, but it is no git clone: move it away,
 then run this again."
@@ -73,10 +90,10 @@ then run this again."
 fi
 
 # Every commit needs a name, and a session cannot answer when git asks.
-if [ -z "$(git -C "$dir" config user.email || :)" ]; then
+if [ -z "$(git config --global user.email || :)" ]; then
   name='' email=''
   if [ -n "$repo" ]; then
-    name=$(gh api user --jq .login)
+    name=$login
     email=$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')
   fi
   ask name "The name on the team's commits" "$USER"
@@ -94,14 +111,22 @@ works_here() {
   [ "$(realpath -m "$1/${line#project: }")" = "$dir" ]
 }
 # Run again, it offers the team this project has.
-has=''
+has='' taken=' '
 for config in */configs/repos.yaml; do
+  taken+="${config%%/*} "
   ! works_here "${config%%/*}" || has=${config%%/*}
 done
 echo "== The team"
-ask team "The team's name, one word" "${has:-tigers}"
+if [ -z "$has" ]; then
+  has=tigers
+  [[ ${taken,,} != *' tigers '* ]] || has=${dir##*/}
+fi
+ask team "The team's name, one word" "$has"
 [[ $team =~ ^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?$ ]] ||
   stop "a team's name here is one word of letters, digits, - and _"
+# Their servers are named in small letters.
+[[ $taken == *" $team "* || ${taken,,} != *" ${team,,} "* ]] ||
+  stop "there is a team of that name in other letters: give another name."
 root=$HOME/teams/$team
 if [ -e "$root/configs/personas.yaml" ]; then
   works_here "$root" || stop "there is a team $team already, and it works on
@@ -153,7 +178,8 @@ $installed"
 for server in "$chats" "$workers"; do
   runs "$server" || stop "NOT READY YET: $server does not stay up. It last said:
 $(journalctl --user -u "$server" -n 40 -o cat --no-pager | grep -vF .service: | tail -n 6)
-Once that is mended, run this again. On a company's Claude plan, somebody who
+Once that is mended, run this again. The wrong Claude account? Run
+claude auth logout  first. On a company's Claude plan, somebody who
 runs it may first have to turn on Remote Control:
   https://claude.ai/admin-settings/claude-code"
 done

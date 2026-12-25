@@ -149,8 +149,7 @@ keep_time() {
   systemctl try-restart systemd-timesyncd.service
 }
 
-# Both installers go into the user's own ~/.local/bin and check what they
-# download. Claude Code keeps itself up to date afterwards.
+# Both installers go into the user's own ~/.local/bin and check their downloads.
 install_tools() {
   if [ ! -x "$home/.local/bin/uv" ]; then
     fetch https://astral.sh/uv/install.sh "$tmp/uv.sh"
@@ -281,12 +280,13 @@ EOF
 }
 
 # What a person sees when they open a terminal here. Before it, what the page's
-# lines need in every terminal: a team's timers after `sudo -iu`, and the
-# helper's GitHub sign-in.
+# lines need: a team's timers after `sudo -iu`, the helper's GitHub sign-in, and
+# a terminal's name that tmux knows.
 install_greeting() {
   cat > /etc/profile.d/tigerharness-computer.sh << 'EOF'
 [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 [ ! -d "$HOME/.config/gh-helper" ] || export GH_CONFIG_DIR="$HOME/.config/gh-helper"
+infocmp > /dev/null 2>&1 || export TERM=xterm-256color
 case $- in *i*) computer-setup --status || : ;; esac
 EOF
 }
@@ -313,7 +313,7 @@ status() {
   [ "$me" = "$user" ] || say "First become its user:  sudo -iu $user"
   if [ "$role" = team ]; then
     if compgen -G "$HOME/teams/*/configs/repos.yaml" > /dev/null; then
-      say "The team is on claude.ai/code. To mend it:  team-connect --help"
+      say "Its team is on claude.ai/code. If not:  team-connect OWNER/PROJECT  again"
     else say "Make the team, for your project:  team-connect OWNER/PROJECT"; fi
   elif compgen -G "$HOME/.config/tigerharness/projects/*/*/helper.json" > /dev/null; then
     say "Open the helper:  helper-up   (Ctrl-b, then d, leaves it running)"
