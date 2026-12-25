@@ -250,13 +250,15 @@ tigerharness helper setup --repo "$repo" --name "$name" --trust "$trust" \
 grep -q '"login": "own"' "$trusted" || stop "NOT CONNECTED YET. The first question
 asks whether this machine is the helper's alone: only with a y does the helper
 look for work. Run this again."
+up=helper-up
+[ "$dir" = "$HOME/TigerHarness" ] || up+=" $dir"
 cat << DONE
 
 Connected. Two things are left:
   1. On the lead's computer, in the team's folder:
        tigerharness helpers add $name --account $login --repo $repo
   2. Here:
-       helper-up $dir
+       $up
 DONE
 EOF
   cat > "$tmp/helper-up" << 'EOF'
