@@ -93,6 +93,10 @@ limactl shell --start helper helper-up
 - For another project than TigerHarness, step 3 is `helper-connect Kim --repo
   OWNER/NAME --trust LOGIN`: whose orders count is `LOGIN`. Then `helper-up
   ~/NAME`.
+  The machine runs the newest code from `develop`, which fits TigerHarness's
+  own helpers. For another project, take the release your main computer has:
+  before `helper-connect`, and at each update in place of the first line below,
+  run `uv tool install --no-config --force 'tigerharness[all]>=0.8'`.
 - To bring it up to date, end it first (`/exit`), then in the machine:
 
   ```sh

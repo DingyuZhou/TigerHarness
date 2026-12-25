@@ -557,7 +557,7 @@ limit (their `ExecStart` runs `claude` directly) takes no slot until
 `status` names such a unit. A team whose units were written before
 parallel drives runs one drive at a time, whatever its setting, until the
 same reinstall. A team still on tigerharness 0.6.x (autodrive)
-does not count until it moves to 0.7.
+does not count until it is upgraded.
 
 ## Limits: a runaway stays in its own unit
 

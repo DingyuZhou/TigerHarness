@@ -18,7 +18,15 @@ Do it while no task is at work (`tigerharness journal list` shows none
 `in_progress`), and commit each team folder first if it is in git: that is
 your way back.
 
-1. **Get 0.8 from PyPI.** Your install follows GitHub until you change where
+1. **Note the commit you have,** in case you want to go back: the `commit_id`
+   that this prints (one install per teams folder: the id at the end of the
+   `git+https` address in that folder's `uv.lock`).
+
+   ```bash
+   cat "$(uv tool dir)"/tigerharness/lib/python*/site-packages/tigerharness-*.dist-info/direct_url.json
+   ```
+
+2. **Get 0.8 from PyPI.** Your install follows GitHub until you change where
    it comes from:
 
    - one command for the whole computer:
@@ -35,10 +43,13 @@ your way back.
      uv add 'tigerharness[all]>=0.8'
      ```
 
-   **Check:** `tigerharness --version` (`uv run tigerharness --version` in a
-   teams folder) says `0.8.0` with no commit after it.
+   - a checkout of the project, installed in editable mode: `git checkout
+     v0.8.0` in it, then `uv sync` in the teams folder.
 
-2. **Refresh each team**, and do what its notes say:
+   **Check:** `tigerharness --version` (`uv run tigerharness --version` in a
+   teams folder) says `0.8.0` (from a checkout, a commit follows).
+
+3. **Refresh each team**, and do what its notes say:
 
    ```bash
    tigerharness init --refresh --team-dir <team>
@@ -48,9 +59,9 @@ your way back.
    phone server goes on running. Run it again: it says `Nothing to do`, or
    names what is left for you.
 
-3. **Open new sessions.** A chat that was open keeps the old skills and rules.
+4. **Open new sessions.** A chat that was open keeps the old skills and rules.
 
-4. **Look once:** `tigerharness journal due` prints no error, and
+5. **Look once:** `tigerharness journal due` prints no error, and
    `tigerharness drive-timer status`, if you use the timer, shows `timer:`
    `active`.
 
@@ -90,6 +101,8 @@ What works differently from 0.7:
    ```bash
    uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@<commit>'
    ```
+
+   (One install per teams folder: `uv add`, with the same words in quotes.)
 
 3. Put the team's files back from your own commit (the first line
    deletes what 0.8 wrote that 0.7 would leave), then refresh:
@@ -320,8 +333,8 @@ near-duplicates; treat topic notes as history
   `pip install -U 'tigerharness[all]==0.8.0'`. The `[memory]` and
   `[anthropic]` extras are gone; pip warns about them and installs
   without them.
-- **One install for the whole computer:** `uv tool upgrade tigerharness`,
-  or `pipx upgrade tigerharness`. The commands below are then
+- **One install for the whole computer:** `uv tool install --force
+  'tigerharness[all]>=0.8'`, or `pipx install --force 'tigerharness[all]>=0.8'`. The commands below are then
   `tigerharness ...`, without `uv run`.
 - **An editable install:** check out 0.8 in the checkout (`git checkout
   v0.8.0`, or merge it), then
@@ -573,7 +586,7 @@ To go back to 0.6.2:
 
    ```bash
    git checkout <pre-upgrade> -- .claude AGENTS.md .gitignore ':!.claude/agent-memory'
-   rm journal/OPERATING.md
+   rm -r .claude/skills/worker .claude/skills/report-bug journal/OPERATING.md
    uv run python -c 'from pathlib import Path; from tigerharness.journal.operating_template import OPERATING_MD; Path("journal/OPERATING.md").write_text(OPERATING_MD, encoding="utf-8")'
    uv run tigerharness init --refresh --team-dir <team>
    ```
