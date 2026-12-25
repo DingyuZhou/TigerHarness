@@ -920,9 +920,10 @@ a session hangs. Each drive gets one thread:
 ### The board message
 
 One message shows the board at a glance, near the bottom of the channel:
-which tasks wait for you, which are stuck (blocked, out of tries, or not
-readable), which a session works on, which were done today, and how many
-more are to do, waiting for another task or paused. When the board has
+which tasks wait for you, which are stuck (blocked, out of tries, waiting
+for a task that was aborted, or not readable), which a session works on,
+which were done today, and how many more are to do, waiting for another task
+or paused. When the board has
 changed, the new board is posted and its old copy deleted, so there is one.
 Code posts it, with no model. It looks after every check and at each
 drive's end, so it can be ten minutes behind, and midnight alone, which
@@ -933,7 +934,9 @@ mention or a heading typed in a title shows as typed. What the
 notification on your phone says is counts only. The bot deletes nothing but
 its own messages, which needs no scope beyond `chat:write`. If Slack
 refuses to delete an old copy, the check's log says so, and that copy is
-yours to delete; the check tries again after an outage. The record is
+yours to delete; after an outage the next check tries again. A copy that
+Slack posted but took over ten seconds to answer for is unknown to the check:
+delete that one by hand too. The record is
 `journal/.drive-feed/.board-message.json`; delete it, and the next check
 posts the board anew and leaves the old copy standing.
 

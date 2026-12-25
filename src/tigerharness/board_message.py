@@ -20,8 +20,8 @@ notification shows is fixed words and counts (:func:`_summary`).
 
 **The record**, ``journal/.drive-feed/.board-message.json``, says what the
 last board showed and which message it is. A drive can write it. So the old
-copy is only ever deleted in the channel the new one was just posted to:
-no record can make tigerharness delete a DM.
+copies are only ever deleted in the log channel: a record can cost the team
+a line of the bot's there, never a DM.
 """
 from __future__ import annotations
 
@@ -84,20 +84,26 @@ class Board:
 
 def look(paths: "JournalPaths", now: float) -> Board:
     """The board of the journal *paths*, at *now* (epoch seconds)."""
+    from .journal import deps
     from .journal.sweep import sweep
 
     board = sweep(paths, read_only=True)
     broken = len(board.malformed)
-    rest = [f"{len(tasks)} {what}" for tasks, what in (
-        (board.pending + board.in_progress_idle + board.in_progress_crashed,
-         "to do"),
-        (board.waiting, "waiting for another task"),
-        (board.paused, "paused")) if tasks]
+    never = [task for task in board.waiting
+             if deps.never(board.waits[task.id])]
+    waiting = len(board.waiting) - len(never)
+    rest = [f"{count} {what}" for count, what in (
+        (len(board.pending + board.in_progress_idle
+             + board.in_progress_crashed), "to do"),
+        (waiting, "waiting for another task"),
+        (len(board.paused), "paused")) if count]
     done = _done_today(paths, now)
     return Board(
         waiting=_titles(board.needs_input),
         stuck=(*_titles(board.blocked),
                *(f"{title} (out of tries)" for title in _titles(board.at_cap)),
+               *(f"{title} (waits for a task that is aborted or gone)"
+                 for title in _titles(never)),
                *([f"{broken} task folder{'s' if broken > 1 else ''} that "
                   f"cannot be read"] if broken else [])),
         working=_titles(board.in_progress_busy),
@@ -204,8 +210,9 @@ def update(paths: "JournalPaths", team: str, slack: "SlackNotifier",
     """Post *team*'s board to its log channel, *slack*, when it is not what
     the last message shows, and delete the copies before it. A new day that
     only empties "Done today" is no change: nobody is told at midnight. A
-    post Slack did not take is tried again at the next check. Raises what
-    the journal's reading and the record's writing raise."""
+    post Slack did not take is tried again at the next check, and so is an
+    old copy it did not delete, changed board or not. Raises what the
+    journal's reading and the record's writing raise."""
     from .journal.lock import feed_lock
 
     with feed_lock(paths):
@@ -213,6 +220,7 @@ def update(paths: "JournalPaths", team: str, slack: "SlackNotifier",
         record = _read_record(paths)
         if (board.open_key() == record["open"]
                 and board.done_at <= record["done_at"]):
+            _delete_old(paths, slack, slack.target, record)
             return
         # First, that the record can be written: one that cannot would have
         # the board posted anew at every check, and no old copy deleted.
@@ -222,14 +230,21 @@ def update(paths: "JournalPaths", team: str, slack: "SlackNotifier",
         if sent is None:  # notify's log says why
             return
         channel, ts = sent
-        old = record["messages"]
         record = {"open": board.open_key(),
                   "done_at": max(board.done_at, record["done_at"]),
-                  "messages": [*old, ts][-OLD_MAX:]}
+                  "messages": [*record["messages"], ts][-OLD_MAX:]}
         _write_record(paths, record)
-        left = [one for one in old if not _deleted(slack, channel, one)]
-        if old:
-            _write_record(paths, {**record, "messages": [*left, ts][-OLD_MAX:]})
+        _delete_old(paths, slack, channel, record)
+
+
+def _delete_old(paths: "JournalPaths", slack: "SlackNotifier", channel: str,
+                record: dict[str, Any]) -> None:
+    """Delete every message of *record* but the last from *channel*, and
+    keep in the record those to try again."""
+    old, last = record["messages"][:-1], record["messages"][-1:]
+    if old:
+        left = [ts for ts in old if not _deleted(slack, channel, ts)]
+        _write_record(paths, {**record, "messages": [*left, *last]})
 
 
 def _deleted(slack: "SlackNotifier", channel: str, ts: str) -> bool:
@@ -240,7 +255,7 @@ def _deleted(slack: "SlackNotifier", channel: str, ts: str) -> bool:
     later = why.startswith(_LATER)
     log.warning("board message: an old copy in the log channel was not "
                 "deleted (%.80r). %s", why,
-                "The next one tries again." if later else
+                "The next check tries again." if later else
                 "Slack refuses it, so delete it by hand there.")
     return not later
 

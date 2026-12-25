@@ -30,6 +30,8 @@ class Channel:
     """The log channel: its messages now, by ``ts``. *down*: a post is not
     taken; *refuses*: what a delete answers instead of deleting."""
 
+    target = "C0LOG"
+
     def __init__(self) -> None:
         self.messages: dict[str, tuple[list, str]] = {}
         self.deleted: list[tuple[str, str]] = []
@@ -147,6 +149,22 @@ Also: 3 to do, 1 waiting for another task, 1 paused."""
     (_, text), = channel.messages.values()
     assert text == ("Shohoku's board: 1 waiting for you, 3 stuck, 1 working, "
                     "2 done today.")
+
+
+def test_a_task_that_can_never_start_is_stuck(paths, channel) -> None:
+    """One that waits for an aborted or missing task (Sakuragi, L2)."""
+    _put(paths, "gone", state=State.DONE, tray="done", at=NOW - 86400,
+         next_action=f"{ABORTED_PREFIX}: no")
+    _put(paths, "p1")
+    _put(paths, "w1", after=["gone"])
+    _put(paths, "w2", after=["nosuch", "p1"])
+    _put(paths, "w3", after=["p1"])
+    _update(paths, channel)
+    assert channel.shown.splitlines()[1:] == [
+        "Stuck",
+        "- Title of w1 (waits for a task that is aborted or gone)",
+        "- Title of w2 (waits for a task that is aborted or gone)",
+        "Also: 1 to do, 1 waiting for another task."]
 
 
 def test_an_empty_board(paths, channel) -> None:
@@ -270,11 +288,13 @@ def test_an_old_copy_slack_did_not_answer_for_is_tried_again(
         _put(paths, f"t{n}")
         _update(paths, channel)
     assert len(channel.messages) == 3
-    assert "The next one tries again." in caplog.text
+    assert "The next check tries again." in caplog.text
     channel.refuses = ""
-    _put(paths, "t3")
+    _update(paths, channel)  # the board has not changed (Sakuragi, L1)
+    assert "3 to do" in channel.shown and channel.sent == 3
+    gone = list(channel.deleted)
     _update(paths, channel)
-    assert "4 to do" in channel.shown
+    assert channel.deleted == gone  # and the one that shows it stays
 
 
 def test_an_old_copy_slack_will_not_delete_is_a_persons(
