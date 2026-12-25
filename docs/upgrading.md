@@ -91,9 +91,11 @@ What works differently from 0.7:
    uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@<commit>'
    ```
 
-3. Put the team's files back from your own commit, then refresh:
+3. Put the team's files back from your own commit (the first line
+   deletes what 0.8 wrote that 0.7 would leave), then refresh:
 
    ```bash
+   rm -r .claude/skills/worker .claude/skills/report-bug journal/OPERATING.md
    git checkout <your-commit> -- .claude AGENTS.md .gitignore ':!.claude/agent-memory'
    tigerharness init --refresh
    ```
