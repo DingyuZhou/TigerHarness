@@ -1,0 +1,53 @@
+# A TigerHarness helper's (or team's) own computer, as a virtual machine on a
+# Mac: Lima (https://lima-vm.io) starts plain Ubuntu, and ubuntu.sh beside this
+# file sets it up. docs/add-a-computer.md has the steps, and how to change sizes,
+# ports and packages from a file of your own (`base:`), without editing this one.
+
+# The wall between the machine and the Mac. Before 2.3, Lima only warns about a
+# setting it does not know (hostLoopback) and goes on without it: so it stops.
+minimumLimaVersion: 2.3.0
+vmType: vz
+# No folder of the Mac, no agent, and only the ports listed as static: none.
+plain: true
+mounts: []
+# The machine does not reach the services that run on the Mac for the Mac alone.
+networkOpts:
+  hostLoopback: false
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+
+base:
+- template:_images/ubuntu-24.04
+
+cpus: 4
+memory: 8GiB
+disk: 40GiB
+
+# Else Lima takes the name you sign in to the Mac with, and your full name.
+user:
+  name: tiger
+  comment: TigerHarness
+  home: /home/tiger
+
+param:
+  # helper or team
+  role: helper
+  # More Ubuntu packages, with spaces between
+  packages: ""
+
+# Lima runs these at every start; on a machine set up already it is a short check.
+provision:
+- mode: data
+  path: /usr/local/bin/computer-setup
+  file: ubuntu.sh
+  permissions: 755
+  overwrite: false
+- mode: system
+  script: |
+    #!/bin/bash
+    exec bash /usr/local/bin/computer-setup --role "$PARAM_role" --user "{{.User}}" --packages "$PARAM_packages"
+
+message: |
+  Open it with:  limactl shell {{.Name}}
+  Its first lines say whether the setup finished, and what is next.

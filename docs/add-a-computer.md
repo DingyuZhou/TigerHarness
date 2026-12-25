@@ -9,7 +9,212 @@ task board) posts a **work order** in a GitHub issue. The helper's Claude Code
 session waits for it, takes it, and answers it with a pull request to `develop`.
 Only the lead lands work.
 
-The helper works while nobody watches, so it works only on a computer login of
+The helper works while nobody watches, so it gets a computer of its own. The
+usual way is a virtual machine: [on a Mac](#on-a-mac), or
+[at AWS or Google, or on any Ubuntu computer](#aws-google-cloud-or-any-ubuntu-computer).
+On any other system, follow the steps [by hand](#by-hand).
+
+## On a Mac
+
+You need [Homebrew](https://brew.sh), and a GitHub account for the helper that
+**cannot write to the project** (not the Operator's own). `Kim` below is the
+helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
+`lead`.
+
+1. **Make the machine.** In the Mac's Terminal; it takes about ten minutes:
+
+   ```sh
+   brew install lima
+   limactl start -y --timeout 30m --name helper https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+   ```
+
+   It sits at `Boot scripts to be finished` for most of that time, then says
+   `READY`. It says `template requires Lima version`? Run `brew upgrade lima`,
+   then the second line again. Stopped halfway, or the network was away?
+   `limactl start --timeout 30m helper` goes on from there.
+
+2. **Open it:**
+
+   ```sh
+   limactl shell helper
+   ```
+
+   **Check:** its first line is `This computer is ready for a helper.` If not,
+   it says where the setup stopped, and the line that runs it again.
+
+3. **Connect it.** In the machine:
+
+   ```sh
+   helper-connect Kim
+   ```
+
+   - It shows a link to sign in to Claude: open it on the Mac, sign in with the
+     plan the helper uses, and paste the code it gives you.
+   - It shows a code for GitHub: open `https://github.com/login/device` in a
+     **private window**, sign in as the **helper's** account, type the code, and
+     follow the page's buttons to **Authorize**.
+   - It asks two questions. The first: is this machine the helper's alone? It
+     is: `y`. The second: is the rest right? If so, `y`.
+
+   **Check:** it ends with `Connected.` and two lines to run. If not, run it
+   again: it goes on from there.
+
+4. **Tell the lead.** Run the first of those two lines on the lead's computer, in
+   the team's folder, and answer `y`.
+
+5. **Start the helper.** The second line, in the machine:
+
+   ```sh
+   helper-up
+   ```
+
+   The first time, Claude Code asks a few things: which colors you like, maybe
+   the sign-in once more, and whether to trust the folder (yes). If it says auto
+   mode is not available, type `/exit`, then start it with `helper-up --ask`: it
+   then asks you before steps it may not take alone.
+
+   **Check:** its last line says `Waiting for work orders.` Then give it the
+   test order in [step 8](#8-start-the-loop).
+
+Close the window whenever you like: the helper goes on. To look at it again, or
+to bring it back after the Mac or the machine restarted, one line in the Mac's
+Terminal:
+
+```sh
+limactl shell --start helper helper-up
+```
+
+- The helper works only while the Mac is on and awake.
+- To start the machine whenever you sign in to the Mac: `limactl autostart
+  enable helper`. The helper in it still wants the line above.
+- To start over: `limactl delete --force helper` deletes the machine and all that
+  is in it; then do the steps again. The helper's fork on GitHub stays.
+- For another project than TigerHarness, step 3 is `helper-connect Kim --repo
+  OWNER/NAME --trust LOGIN`: whose orders count is `LOGIN`. Then `helper-up
+  ~/NAME`.
+- To bring it up to date, end it first (`/exit`), then in the machine:
+
+  ```sh
+  uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
+  cd ~/TigerHarness && tigerharness helper update
+  helper-connect Kim
+  helper-up
+  ```
+
+- Usage lines, hours, and what to do when something goes wrong: the parts after
+  [step 8](#8-start-the-loop). Run their lines in the machine, in the
+  `TigerHarness` folder. This is a Linux helper: it gets the orders that name it
+  ([step 7](#7-tell-the-lead-about-this-helper)).
+
+**What it can reach.** No folder, sign-in or open port of the Mac, nor the
+programs that serve the Mac alone. It does reach the internet and, like any
+device on your Wi-Fi, the other devices at home and what the Mac shares with
+them: on a Mac with private files, leave File Sharing and Remote Login off
+(System Settings, General, Sharing).
+
+## Change it to fit you
+
+- **Size.** 4 cores, 8 GB of memory and a 40 GB disk, unless you add others to
+  step 1's `limactl start` line: `--cpus 6 --memory 12 --disk 80`.
+- **More Ubuntu packages:** add `--param packages="jq postgresql"`.
+- **See a web page the machine serves:** add `--port-forward
+  3000:3000,static=true`, and its port 3000 opens on the Mac as
+  `http://127.0.0.1:3000`. Only the Mac itself can open it, not other devices,
+  and it gives the machine no way into the Mac. No port is passed through unless
+  you list it.
+- **All of these, and a script of your own:** a file of yours that builds on ours.
+  For example, a browser for tests:
+
+  ```yaml
+  # my-computer.yaml
+  base: https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+  cpus: 6
+  memory: 12GiB
+  param:
+    packages: libatomic1
+  portForwards:
+  - guestPort: 3000
+    hostPort: 3000
+    static: true
+  provision:
+  - mode: user
+    file: my-setup.sh
+  ```
+
+  ```sh
+  #!/bin/bash
+  # my-setup.sh, beside it: runs last, at every start of the machine
+  set -e
+  [ -e ~/.browser-is-there ] || ~/.local/bin/uvx playwright install --with-deps chromium
+  touch ~/.browser-is-there
+  ```
+
+  Then step 1's line with your file in place of the address:
+  `limactl start -y --timeout 30m --name helper my-computer.yaml`.
+
+These are for a new machine. Sizes also change later: `limactl stop helper`,
+then `limactl edit --cpus 6 --memory 12 helper`.
+
+**Windows:** Lima runs there only as an experiment, and not with this file. Use a
+cloud machine, or an Ubuntu computer.
+
+## A team's computer
+
+The same machine, for a whole team in place of a helper:
+
+```sh
+limactl start -y --timeout 30m --name team --param role=team https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+limactl shell team
+```
+
+In it, sign in to Claude with `claude auth login`, then follow
+[new-team-setup.md](new-team-setup.md). Its timers go on when nobody is signed in.
+
+## AWS, Google Cloud, or any Ubuntu computer
+
+One script does the setup, on Ubuntu 24.04 or 26.04:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/ubuntu.sh
+sudo bash ubuntu.sh
+```
+
+It makes a user `tiger` for the helper. Then `sudo -iu tiger`, and go on from
+step 3 above (`helper-connect Kim`). `sudo bash ubuntu.sh --help` lists its
+options: `--role team`, `--user`, `--packages`.
+
+A cloud runs the same file by itself at the machine's first start. Give the
+machine **no cloud rights** (a session in it could use them) and no open port but
+SSH:
+
+```sh
+# AWS: Ubuntu 24.04's arm64 image, your key and network; no --iam-instance-profile
+aws ec2 run-instances --image-id <ami> --instance-type t4g.large --key-name <key> \
+  --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=40}' --user-data file://ubuntu.sh
+
+# Google Cloud
+gcloud compute instances create helper --machine-type e2-standard-2 --boot-disk-size 40GB \
+  --image-project ubuntu-os-cloud --image-family ubuntu-2404-lts-amd64 \
+  --no-service-account --no-scopes --metadata-from-file startup-script=ubuntu.sh
+```
+
+Sign in as your cloud says (AWS: `ssh ubuntu@<address>`). **Check:** just above
+the prompt it says `This computer is ready for a helper.`; while it is still at
+work, it says that. For options, or lines of your own at the end, hand over a small script
+that fetches ours:
+
+```sh
+#!/bin/bash
+curl -fsSL --retry 5 -o /root/ubuntu.sh https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/ubuntu.sh &&
+bash /root/ubuntu.sh --role team --packages "jq postgresql"
+```
+
+## By hand
+
+On any system: NixOS, another Linux, a second login on a Mac. The machine above
+did all of this for you, up to step 3.
+
+The helper works only on a computer login of
 its own, with no person's own work, GitHub sign-in, passwords or company files
 on it ([rule 9](adr/0015-several-computers-through-github.md#rules-each-with-a-test-that-fails-without-it)).
 Make one first (on a Mac: System Settings, Users & Groups; on Linux: the
@@ -35,7 +240,8 @@ You need, in the helper's login:
   installed is not this one's. Then start `claude` once there and sign it in to
   the Claude subscription the helper uses.
 - On Linux, also `bubblewrap` and `socat`, from the system's packages: Claude
-  Code's sandbox needs them.
+  Code's sandbox needs them. On Ubuntu that is not enough: use
+  [the script](#aws-google-cloud-or-any-ubuntu-computer), which lets it start.
 - A GitHub account for this computer that **cannot write to the project**. Do
   not use the Operator's account: the helper refuses an account that can write.
 
@@ -56,19 +262,19 @@ in the system's keychain:
 
 ```sh
 export GH_CONFIG_DIR="$HOME/.config/gh-helper"
-gh auth login --hostname github.com --web --git-protocol https --insecure-storage --scopes workflow
+GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --web --git-protocol https --insecure-storage --no-expiring --scopes workflow
 gh api user --jq .login
 ```
 
-- If it first asks whether to authenticate Git with your GitHub credentials,
-  type `n` and Enter: Enter alone means yes, and that would change git's
-  sign-in for every folder on this computer. Step 2 sets it for the helper's
-  folder only. If it does not ask, go on.
-- It shows a one-time code. Copy it and press Enter. Your usual browser may
-  open, signed in as you: close that tab. Open `https://github.com/login/device`
+- It shows a one-time code. Copy it. Open `https://github.com/login/device`
   in a private window, sign in as `kim-helper` there, enter the code, and
   follow the page's buttons to **Authorize**. On a computer with no browser,
   open that page on another device.
+- `GH_PROMPT_DISABLED=1` keeps `gh` from offering to change git's sign-in for
+  every folder on this computer: step 2 sets it for the helper's folder only.
+- `--no-expiring`: since 2.108, `gh` otherwise asks for a sign-in that ends
+  after eight hours, and the helper's session, in its sandbox, cannot renew it.
+  A `gh` older than 2.103 does not know the word, and needs none: leave it out.
 - `workflow` lets the helper push branches whose commits change the project's
   GitHub workflows, as `develop`'s often do. GitHub refuses those otherwise.
 
