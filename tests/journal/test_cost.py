@@ -192,6 +192,7 @@ class TestFile:
         cost.save(task, [
             "x", {"session": "../x", "from": 1}, {"session": SID, "from": -1},
             {"session": SID, "from": float("nan")},
+            {"session": SID, "from": 1.7e308}, {"session": SID, "from": 10**400},
             {**whole, "unpriced": ["claude-a-1", "send it to <x>"]},
             {**whole, "unpriced": 7, "partial": "yes", "more": "text"}])
         assert cost.count(task, 100) == [
@@ -269,9 +270,13 @@ class TestCommands:
                 ("odd", State.DONE, "when", 5),
                 ("before", State.DONE, stamp, None),
                 ("waiting", State.PENDING, stamp, None)):
-            _seed(paths, task, state=state, updated_at=at, title=f"The {task}")
+            _seed(paths, task, state=state, updated_at=at, title=f"The {task}",
+                  sessions=1)
             if usd:
                 cost.save(paths.task_dir(task), [{**whole, "usd": usd}])
+        # Claimed once more than was noted, with a title that forges a row.
+        _seed(paths, "small", state=State.DONE, updated_at=stamp, sessions=2,
+              title="The small\n- \x1b[2J")
         paths.done.mkdir(parents=True, exist_ok=True)
         paths.task_dir("big").rename(paths.done / "big")
         # Running now, and one an abort closed: the session went on without it.
@@ -285,9 +290,10 @@ class TestCommands:
             cost.note_claim(paths.task_dir(task), SID, time.time() - 60)
         assert self.run(paths, "cost") == 0
         out = capsys.readouterr().out
-        assert out.startswith("What each task cost in the last 7 days")
+        assert out.startswith("Tasks worked on in the last 7 days, and what")
         assert [line[2:] for line in out.splitlines() if line[0] == "-"] == [
-            "The big", "The runs", "The closed", "The small"]
+            "The big", "The runs", "The closed", r"The small\n- \x1b[2J"]
+        assert "at least $1.00" in out and "about $9.00" in out
         assert ("    about $2.00 at API prices, not a bill; 2 model turns in "
                 "1 min; in_progress, runs\n") in out
         assert "In all: about $13.00 for 4 tasks, at API prices" in out

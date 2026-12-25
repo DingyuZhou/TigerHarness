@@ -555,8 +555,9 @@ environment.
 ## What a task cost
 
 `tigerharness journal cost [--days N]` lists the tasks worked on in the
-last N days (7 unless you say), the costliest first: money, the model's
-turns, and how long sessions worked on each. A release also prints its
+last N days (7 unless you say), each with its whole cost since it began,
+the costliest first: money, the model's turns, and how long sessions
+worked on it. A release also prints its
 task's cost, and one that marks a task done writes it at the end of the
 done note:
 
@@ -574,9 +575,12 @@ Cost: about $6.10 at API prices, not a bill; 59 model turns in 22 min.
   session that claimed the task, and its helpers, used between the claim
   and the release, the same for a drive, a worker and a chat. In a chat,
   whatever else you talked about meanwhile counts too. Not counted:
-  `tigerharness ask` (a session of its own), and a session of another
-  vendor. Each claim's count is kept in the task's `cost.json`, since Claude
-  Code deletes old transcripts.
+  `tigerharness ask` (a session of its own), a session of another vendor,
+  what is said after the release, and a worker's turns between two tasks.
+  A release keeps the count in the task's `cost.json`, since Claude Code
+  deletes old transcripts; a claim that ended without one (a crash, an
+  abort) is counted from the transcripts while they last. "At least" says
+  that a part could not be counted.
 - **Prices** are a table in `tigerharness/journal/cost.py`. A model that is
   not in it is named in the cost ("without claude-..."), until its row is
   added.

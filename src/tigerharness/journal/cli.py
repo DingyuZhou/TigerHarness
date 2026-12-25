@@ -2237,7 +2237,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     # What the task cost so far: into its done note, then into its file.
     claims = cost.count(paths.task_dir(status.id), time.time())
-    spent = cost.text(claims)
+    spent = cost.text(claims, status.sessions)
 
     # Completion gate (drive context only). Marking a kind=task DONE
     # requires the assigned persona's work note via --output: the note is
@@ -3221,7 +3221,7 @@ def cmd_usage(args: argparse.Namespace) -> int:
 
 
 def cmd_cost(args: argparse.Namespace) -> int:
-    """``journal cost [--days N]``: what each task worked lately cost
+    """``journal cost [--days N]``: what each task worked on lately cost
     (:mod:`tigerharness.journal.cost`), the costliest first. Reads only."""
     if args.days < 1:
         print("error: --days must be 1 or more", file=sys.stderr)
@@ -3240,13 +3240,15 @@ def cmd_cost(args: argparse.Namespace) -> int:
             claims = cost.count(tray / status.id, now if status.state is
                                 State.IN_PROGRESS else now - age)
             if claims:
-                rows.append((cost.usd(claims), f"{status.title}\n    "
-                             f"{cost.text(claims)}; {status.state.value}, "
-                             f"{status.id}"))
+                title = operator_words.printable(status.title)
+                rows.append((cost.usd(claims), f"{title}\n    "
+                             f"{cost.text(claims, status.sessions)}; "
+                             f"{status.state.value}, {status.id}"))
             elif status.state is State.DONE:
                 without += 1
     days = "day" if args.days == 1 else f"{args.days} days"
-    print(f"What each task cost in the last {days}, the costliest first:")
+    print(f"Tasks worked on in the last {days}, and what each has cost since "
+          f"it began, the costliest first:")
     for _, row in sorted(rows, key=lambda r: -r[0]):
         print(f"- {row}")
     print(f"In all: about ${sum(usd for usd, _ in rows):.2f} for {len(rows)} "
@@ -3852,9 +3854,9 @@ def build_parser() -> argparse.ArgumentParser:
         "cost",
         help="what each task cost lately: money at API prices, turns, time",
         description=(
-            "What each task worked lately cost, the costliest first: money "
-            "at API prices, the model's turns (its helpers' included) and "
-            "how long sessions worked on it. Counted from Claude Code's own "
+            "What each task worked on lately has cost since it began, the "
+            "costliest first: money at API prices, the model's turns (its "
+            "helpers' included) and how long sessions worked on it. Counted from Claude Code's own "
             "transcripts at each release. It is a measure of the work, not "
             "a bill: a team on a Claude plan pays the plan."
         ),

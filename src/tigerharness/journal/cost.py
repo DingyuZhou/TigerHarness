@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 import stat
 import time
@@ -210,8 +209,10 @@ def _shown(model: object) -> str:
 
 
 def _number(value: object) -> bool:
+    """Whether *value* is a time or a count, small enough to add up (NaN
+    and infinity fail the bounds)."""
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value >= 0)
+            and 0 <= value < 1e12)
 
 
 def _claims(folder: Path) -> list[Claim]:
@@ -286,15 +287,17 @@ def usd(claims: list[Claim]) -> float:
     return sum(c["usd"] for c in claims)
 
 
-def text(claims: list[Claim]) -> str:
-    """What *claims* (:func:`count`) come to, in one line; "" for none."""
+def text(claims: list[Claim], sessions: int = 0) -> str:
+    """What *claims* (:func:`count`) come to, in one line; "" for none.
+    *sessions* is how often the task was claimed: some of those may have
+    left no claim to count."""
     if not claims:
         return ""
     turns = sum(c["turns"] for c in claims)
     if not turns:
         return "not known (no record of the session's work was found)"
-    least = "at least " if any(c["partial"] or not c["turns"]
-                               for c in claims) else "about "
+    least = "at least " if sessions > len(claims) or any(
+        c["partial"] or not c["turns"] for c in claims) else "about "
     unpriced = sorted({m for c in claims for m in c["unpriced"]})
     without = (f", without {', '.join(unpriced)}, whose price tigerharness "
                f"does not know yet" if unpriced else "")
