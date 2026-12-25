@@ -54,8 +54,12 @@ listed. A retired skill (`journal-autodrive`, `workflow-append-steps`,
 skills call `tigerharness` by name, and this puts it on your PATH:
 
 ```bash
-uv tool install 'tigerharness[all]'    # or: pipx install 'tigerharness[all]'
+uv tool install 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
 ```
+
+That is the current code. Plain `'tigerharness[all]'`, here and below, takes the
+newest release on PyPI (the badge in the [README](../README.md) shows which): before
+0.7 it lacks most of what these pages describe. `pipx install` takes the same names.
 
 **One install per teams folder**, when two folders need different versions.
 `tigerharness` then exists only in that folder's `.venv`: run it as
@@ -64,7 +68,7 @@ uv tool install 'tigerharness[all]'    # or: pipx install 'tigerharness[all]'
 ```bash
 mkdir -p ~/teams && cd ~/teams
 uv init --bare --python '>=3.11'
-uv add 'tigerharness[all]'
+uv add 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
 ```
 
 **Into a virtual environment you already use:** `pip install
