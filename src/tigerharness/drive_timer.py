@@ -1423,8 +1423,9 @@ def status(
     legacy = not dispatches(service)
     label = "last drive:  " if legacy else "last check:  "
     if s and not s.get("InactiveEnterTimestamp"):
-        # systemd calls a unit that never ended a success, with exit 0.
-        lines.append(f"{label} none ended yet, "
+        # systemd calls a unit that never ended a success, with exit 0, and
+        # forgets at each restart of the computer.
+        lines.append(f"{label} none ended since this computer started, "
                      f"now {s.get('ActiveState', '?')}")
     elif s:
         lines.append(f"{label} {s.get('Result', '?')} "

@@ -1341,7 +1341,8 @@ def test_status_says_when_no_check_has_ended_yet(tmp_path: Path) -> None:
                                   "ExecMainStatus=0\nInactiveEnterTimestamp=\n"})
     text = "\n".join(dt.status(team, unit_dir=tmp_path / "units",
                                runner=run).messages)
-    assert "last drive:   none ended yet, now inactive" in text
+    assert ("last drive:   none ended since this computer started, "
+            "now inactive") in text
     assert "success" not in text
 
 

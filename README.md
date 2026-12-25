@@ -12,11 +12,12 @@ write down what you want. The team picks it up, whether or not you are at
 the keyboard, and tells you when it is done or needs you.
 
 **Want it set up? Let an AI do it.** You need a Linux computer and a paid
-Claude plan. (On a Mac, first make a small Linux machine in it:
-[A team's computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md).)
+Claude plan. (On a Mac, first make a small Linux machine in it, then go on
+here, inside that machine: [A team's computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).)
 No Claude Code yet? Run `curl -fsSL https://claude.ai/install.sh | bash` in a
 terminal (no `curl`? `sudo apt install curl` first). Then open a new terminal,
-type `claude`, sign in, and paste this:
+type `claude`, sign in, and paste this. (`claude` not found? Sign out of the
+computer and in again.)
 
 > Set up TigerHarness for me. Use curl to save
 > https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/README.md
@@ -145,7 +146,7 @@ systemctl --user show-environment > /dev/null && echo "systemd ok"
 
 | Command | Good | If not |
 |---|---|---|
-| `uname -s` | `Linux` | Stop here. It runs only on Linux. On a Mac, that can be [a small Linux machine in it](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md) ("A team's computer"). Linux inside Windows, WSL 2, has not been tested. |
+| `uname -s` | `Linux` | Stop here. It runs only on Linux. On a Mac, that can be [a small Linux machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer), with all of this done inside it. Linux inside Windows, WSL 2, has not been tested. |
 | `claude --version` | a version | Ask, then install it: see below. |
 | `claude auth status ...` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "Open a new terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
 | `uv --version` | a version | Ask, then install it: see below. |
@@ -274,8 +275,8 @@ Now **👤 ask the person**:
 >
 > It asks if you trust this folder. Say yes. Then type **work the journal**.
 > It asks before it runs things; that is normal. For `tigerharness journal`
-> commands, pick the answer that says it won't ask again. The task takes a
-> few minutes. When it says the task is done, come back here.
+> commands, pick the answer that says it won't ask again: they touch only the
+> team's to-do list. The task takes a few minutes. When it says the task is done, come back here.
 
 ```bash
 cd ~/teams/tigers
@@ -362,11 +363,11 @@ error.
 > claude.ai/code. Start a session on this computer, in the `tigers` folder.
 > Your Claude account is the key to it, so please turn on two-factor login.
 
-**To have a chat in the app work the queue**, in place of the drive timer: ask
-the person step 6's question first (this does not ask before each action
-either), then run `tigerharness worker install`. The app then also lists
+**To have a chat in the app work the queue** as well: do step 6 first (its
+question covers this too, and its timer stops a worker that hangs). Then, in
+the team's folder, `tigerharness worker install`. The app now also lists
 `tigers-worker`: they start a chat there and send `work`, and it takes one task
-after another. While one is open, the drive timer starts no task itself.
+after another. While it is open, the drive timer starts no task itself.
 [More](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md#the-worker-server).
 
 If step 6 did not already cover it, they also run
@@ -428,8 +429,8 @@ Tell the person which extras are on, and then:
 
 > Your team is ready, and there is nothing more to do now. Next time you want
 > something done, open a terminal and run `cd ~/teams/tigers && claude`. Say
-> what you want: "Queue a task: ...". Then say "Work the journal". Changes to
-> your project wait on a branch until you say yes.
+> what you want: "Queue a task: ...". Then say "Work the journal". In a git
+> project, changes should wait on a branch until you say yes.
 
 (With step 6 on, leave out "Work the journal": the task starts by itself.)
 
@@ -463,10 +464,10 @@ and keeps a log. It ends as `done`, as `blocked` (a person needs to look),
 or waiting for your answer. A finished task moves to `journal/done/`, with
 its log and notes inside.
 
-**Where the work lands.** In a git project, changes go on a branch named
-`work/<date>-<what>`; your `main` stays as it is, and the task usually ends
-with a question: may this go on `main`? Say "Yes, put it on main, then work the
-journal."
+**Where the work lands.** In a git project, on a branch named
+`work/<date>-<what>`. The task then usually asks: may this go on `main`? Say
+"Yes, put it on main, then work the journal." (The team is told to leave `main`
+alone. That is an instruction, not a lock.)
 
 **Stopping is safe.** `journal stop` lets the session finish the step it is
 on, then pauses the task until you resume it. In a hurry? Add `--now` to end
