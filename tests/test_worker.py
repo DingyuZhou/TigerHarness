@@ -577,7 +577,8 @@ def test_the_workers_web_reader_is_told_how_to_report() -> None:
     assert before.endswith("---\n")
     assert words.startswith("\n\nOne more tool may be offered to you, "
                             "SubagentHandback, and the check lets it through. "
-                            "When it is, call it once, as your last step, ")
+                            "When it is, call it once, as your last step, "
+                            "with your whole report as its message: ")
     assert "SubagentHandback" not in web_check.agents_json()
 
 

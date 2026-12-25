@@ -81,7 +81,8 @@ def test_the_web_reader_reads_the_web(tool: str) -> None:
 @pytest.mark.parametrize("tool", [
     "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "Agent",
     "Task", "ToolSearch", "Skill", "SendMessage", "CronCreate",
-    "mcp__fetch__fetch", "", "webfetch", "WebFetch ",
+    "mcp__fetch__fetch", "", "webfetch", "WebFetch ", "subagenthandback",
+    "SubagentHandback ", "mcp__x__SubagentHandback",
 ])
 def test_the_web_reader_does_nothing_but_read_the_web(tool: str) -> None:
     """Anything but the two web tools, a name it does not know included:

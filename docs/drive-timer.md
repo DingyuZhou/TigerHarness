@@ -1129,9 +1129,9 @@ reader cannot watch one either), and refuses the web reader every tool
 but those two and `SubagentHandback` with nothing but a `message`, which
 hands its report to its caller (Claude Code offers it in auto mode, as in
 a worker's Remote Control chat, and not in a drive); a call it cannot
-read is refused too (a `Monitor` with no command that is text), and so is one that carries a helper's id without
-its name, or the web reader's name without an id. Any other name without
-an id is the drive's own call,
+read is refused too (a `Monitor` with no command that is text), and so
+is one that carries a helper's id without its name, or the web reader's
+name without an id. Any other name without an id is the drive's own call,
 in a session that runs as an agent (`claude --agent`, measured). Claude
 Code keeps a copy of a binary page a web tool fetched (a PDF's raw
 bytes, `webfetch-*` in the session's `tool-results` folder under
