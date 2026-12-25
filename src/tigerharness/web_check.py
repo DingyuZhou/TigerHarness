@@ -14,7 +14,8 @@ blocked (exit 2) when
   web);
 - anyone's Monitor opens a WebSocket (``ws``), which reads the web too:
   each message is an event in the session;
-- that helper calls anything but a web tool; or
+- that helper calls anything but a web tool, or the tool that hands its
+  report back to its caller (:data:`HANDBACK`); or
 - the call cannot be read.
 
 Claude Code also keeps a copy of what a web tool fetched, beside the
@@ -63,9 +64,10 @@ calls, unless the session itself runs as an agent (``claude --agent``):
 then they carry the name and no id (measured 2026-12-15). A helper defined
 on the command line wins over a ``.claude/agents`` file of the same name,
 and the helper is offered only the tools its definition lists (all
-measured on 2.1.346, drive-box A6). Should a file of that name win after
-all, this check still keeps the helper to the web tools: only its prompt
-would change.
+measured on 2.1.346, drive-box A6), but in auto mode one more,
+:data:`HANDBACK`, whatever the definition lists. Should a file of that
+name win after all, this check still keeps the helper to the web tools:
+only its prompt would change.
 
 What the check says is fixed words, never the call's text: a session
 reads a hook's words as the hook's own (team lessons).
@@ -94,6 +96,17 @@ _TAG = "(drive-box A6)"
 WEB_AGENT = "web-reader"
 #: Its tools: it reads, and does nothing else.
 WEB_TOOLS = ("WebFetch", "WebSearch")
+#: How a helper reports in auto mode (a worker's Remote Control chat):
+#: there Claude Code gives every helper this tool, whatever its definition
+#: lists, tells it to report with it, and gives the caller nothing of what
+#: the helper wrote at its end (measured on 2.1.346, 2026-12-25: the check
+#: refused the web reader the tool, so its reports were lost). It carries
+#: one text, ``message``, to the session that started the helper, as the
+#: last text does in a drive (bypassPermissions), where the tool is not
+#: offered. The check lets through that one key alone: another one, such as
+#: a recipient a later Claude Code adds, could send a page's words
+#: elsewhere.
+HANDBACK = "SubagentHandback"
 #: A tool that reads the web when its input says so: Monitor runs a
 #: command, or opens a WebSocket (``ws``, in its schema since Claude Code
 #: 2.1.243 at the latest) and makes each message an event. The check looks
@@ -241,8 +254,18 @@ def verdict(call: object) -> str | None:
     if not (isinstance(helper, str) and helper and agent):
         return UNREADABLE  # a helper's call carries its id and its name
     if agent == WEB_AGENT:
-        return None if tool in WEB_TOOLS else READER_ONLY_WEB
+        if tool in WEB_TOOLS or _reports(tool, call.get("tool_input")):
+            return None
+        return READER_ONLY_WEB
     return _elsewhere(tool, call, HELPER_ELSEWHERE)
+
+
+def _reports(tool: str, given: object) -> bool:
+    """Whether the web reader's call of *tool* with the input *given* hands
+    its report to its caller and does nothing else (:data:`HANDBACK`)."""
+    return (tool == HANDBACK and isinstance(given, dict)
+            and set(given) == {"message"}
+            and isinstance(given["message"], str))
 
 
 def _elsewhere(tool: str, call: dict, why: str) -> str | None:
