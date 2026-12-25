@@ -7,7 +7,7 @@ server, the main process of the team's worker unit
 on, ``take``, ``done`` and ``end``) finds its own session by walking up its
 own parents to the first one whose parent is that main process, which
 systemd names (``MainPID``), and whose working folder is the team's
-``.worker`` (two teams in folders of one name share a unit name). It never
+worker folder (two teams in folders of one name share a unit name). It never
 takes the session from the
 environment: ``CLAUDE_PID`` is a variable, and any command may set it to
 name another session, or the server. The command must run inside the
@@ -152,7 +152,7 @@ def find(team_dir: Path, *, proc_root: Path | None = None,
         # Two teams in folders of one name share a unit name: the server
         # serves one of them, never the folder a command names.
         raise NotAWorker(f"the team's worker server ({unit}) does not serve "
-                         f"this team's {worker.FOLDER} folder")
+                         f"this team's worker folder")
     for stat in _owner._ancestors(start, root):
         if stat.pid == server:
             break

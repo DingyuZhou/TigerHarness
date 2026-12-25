@@ -1,7 +1,7 @@
 """Workers, part 3: the markers and the team root in every hook (the team's
 ``knowledge/workers-plan.md``, 3.2, 3.3 and 3.5; section 7's T3 row).
 
-A worker is a Remote Control session in ``<team>/.worker`` that works the
+A worker is a Remote Control session in the team's worker folder that works the
 journal by itself. Every check that asks "does this run by itself?" reads
 its marker as it reads a drive's (:mod:`tigerharness.markers`); the guard,
 the stop check and the agent check take the team root as ``--team-dir`` on
@@ -92,9 +92,9 @@ def team(tmp_path: Path) -> Path:
     for tray in bw.TRAYS:
         (team / "journal" / tray).mkdir(parents=True)
     (team / ".claude" / "agent-memory" / "Miyagi").mkdir(parents=True)
-    (team / ".worker" / ".claude").mkdir(parents=True)
-    (team / ".worker" / "CLAUDE.md").write_text("bootstrap\n")
-    (team / ".worker" / ".claude" / "agent-memory").symlink_to(
+    (worker.worker_dir(team) / ".claude").mkdir(parents=True)
+    (worker.worker_dir(team) / "CLAUDE.md").write_text("bootstrap\n")
+    (worker.worker_dir(team) / ".claude" / "agent-memory").symlink_to(
         team / ".claude" / "agent-memory")
     subprocess.run(["git", "init", "-q", "-b", "work/x", str(root)],
                    check=True, env={**os.environ, **GIT})
@@ -232,7 +232,7 @@ def _main_stop_check(argv: list[str], env: dict[str, str], event: dict,
 def test_with_team_dir_a_stop_and_a_pause_are_heard_from_anywhere(
         team: Path, tmp_path: Path, sandbox_proc,
         monkeypatch: pytest.MonkeyPatch, capsys, where: str) -> None:
-    project = {"worker": team / ".worker", "git root": team.parent,
+    project = {"worker": worker.worker_dir(team), "git root": team.parent,
                "outside": tmp_path / "elsewhere"}[where]
     project.mkdir(exist_ok=True)
     paths = JournalPaths(root=team / "journal")
@@ -280,12 +280,12 @@ def test_a_worker_task_hears_a_drivers_message(team: Path,
 @pytest.mark.parametrize("where", ["worker", "git root", "outside"])
 def test_with_team_dir_a_team_file_edit_passes(
         team: Path, tmp_path: Path, home: Path, where: str) -> None:
-    project = {"worker": team / ".worker", "git root": team.parent,
+    project = {"worker": worker.worker_dir(team), "git root": team.parent,
                "outside": tmp_path / "elsewhere"}[where]
     env = {"CLAUDE_PROJECT_DIR": str(project), WORKER: UNIT}
     root = hl.team_root(["--team-dir", str(team)], env)
     assert root == team
-    write = {"tool_name": "Write", "cwd": str(team / ".worker"),
+    write = {"tool_name": "Write", "cwd": str(worker.worker_dir(team)),
              "tool_input": {"file_path": str(team / "knowledge" / "x.md")}}
     assert hl.decide(write, team_root=root, home=home, env=env) is None
     assert team.resolve() in hl.write_zones(root, home)
@@ -394,7 +394,7 @@ def test_a_drives_settings_blank_the_worker_marker(team: Path) -> None:
 
 def _write(team: Path, home: Path, path: Path | str, env: dict,
            tool: str = "Write") -> str:
-    out = hl.decide({"tool_name": tool, "cwd": str(team / ".worker"),
+    out = hl.decide({"tool_name": tool, "cwd": str(worker.worker_dir(team)),
                      "tool_input": {"file_path": str(path)}},
                     team_root=team, home=home, env=env)
     return out["hookSpecificOutput"]["permissionDecision"] if out else "allow"
@@ -404,13 +404,14 @@ def _write(team: Path, home: Path, path: Path | str, env: dict,
 def test_nothing_is_written_into_the_worker_folder_by_itself(
         team: Path, tmp_path: Path, home: Path, marker: str) -> None:
     env = {marker: "x"}
-    w = team / ".worker"
+    w = worker.worker_dir(team)
     # Through prepare's link a persona's note lands in the team's notebook.
     assert _write(team, home, w / ".claude/agent-memory/Miyagi/n.md", env) \
         == "allow"
     for path in (w / "CLAUDE.md", w / "new.md", w / ".claude/agents/x.md",
                  w / ".claude" / "agent-memory",  # replacing the link
-                 w / ".mcp.json"):
+                 w / ".mcp.json", w.parent / "CLAUDE.md",  # beside it
+                 w.parent / "Sai-worker" / "x.md"):
         assert _write(team, home, path, env) == "deny", path
         assert _write(team, home, path, env, "Edit") == "deny", path
     # A link elsewhere that points into it, a file or the folder.
@@ -437,8 +438,8 @@ def test_the_operators_chat_still_writes_the_worker_folder(
         team: Path, home: Path) -> None:
     """No marker, no new refusal: the folder is inside the team root, and
     a hard link is the Operator's own business."""
-    os.link(team / ".worker" / "CLAUDE.md", team / "h")
-    for path in (team / ".worker" / "CLAUDE.md", team / "h"):
+    os.link(worker.worker_dir(team) / "CLAUDE.md", team / "h")
+    for path in (worker.worker_dir(team) / "CLAUDE.md", team / "h"):
         assert _write(team, home, path, {}) == "allow"
 
 
@@ -446,7 +447,8 @@ def test_a_path_with_no_last_name_is_judged_whole(team: Path,
                                                   home: Path) -> None:
     env = {WORKER: UNIT}
     assert _write(team, home, team / ".worker" / "..", env) == "allow"
-    assert _write(team, home, team / ".worker" / ".claude" / "..", env) \
+    assert _write(team, home, worker.worker_dir(team) / "..", env) == "deny"
+    assert _write(team, home, worker.worker_dir(team) / ".claude" / "..", env) \
         == "deny"
     loop = team / "loop"
     loop.symlink_to(loop)
@@ -508,14 +510,14 @@ def registered(team: Path, home: Path):
     would run them: the settings' ``env`` over a plain environment."""
     settings = json.loads(worker.worker_settings(team))
     env = {"PATH": os.environ["PATH"], "HOME": str(home), **GIT,
-           "CLAUDE_PROJECT_DIR": str(team / ".worker"), **settings["env"]}
+           "CLAUDE_PROJECT_DIR": str(worker.worker_dir(team)), **settings["env"]}
 
     def run(tool: str, tool_input: dict, *, event: str = "PreToolUse",
             settings: dict = settings, env: dict = env, **more) -> str:
         call = {"session_id": "me", "hook_event_name": event,
                 "tool_name": tool, "tool_input": tool_input,
-                "cwd": str(team / ".worker"), **more}
-        return _registered(settings, call, env, team / ".worker")
+                "cwd": str(worker.worker_dir(team)), **more}
+        return _registered(settings, call, env, worker.worker_dir(team))
     return run
 
 
@@ -645,7 +647,7 @@ def test_the_stop_check_through_the_registration(
 def test_a_team_file_edit_passes_through_the_registration(
         team: Path, registered) -> None:
     assert registered("Write", {"file_path": str(team / "notes.md")}) == "allow"
-    assert registered("Write", {"file_path": str(team / ".worker" / "x")}) \
+    assert registered("Write", {"file_path": str(worker.worker_dir(team) / "x")}) \
         == "deny"
     assert registered("Write", {"file_path": "/etc/x.conf"}) == "deny"
 
@@ -858,7 +860,7 @@ def test_dotdot_through_the_notebook_link_is_judged_as_the_tools_write(
     ``.worker/CLAUDE.md``, not in the team's ``.claude/``."""
     for marker in (DRIVE, WORKER):
         env = {marker: UNIT}
-        w = team / ".worker"
+        w = worker.worker_dir(team)
         assert _write(team, home, f"{w}/.claude/agent-memory/../settings."
                                   "local.json", env) == "deny"
         assert _write(team, home, ".claude/agent-memory/../../CLAUDE.md",
@@ -866,7 +868,7 @@ def test_dotdot_through_the_notebook_link_is_judged_as_the_tools_write(
         assert _write(team, home, f"{w}/.claude/agent-memory/x/../Miyagi/"
                                   "n.md", env) == "allow"
         assert _write(team, home, f"{w}/.WORKER/x", env) == "deny"  # a Mac's
-    assert _write(team, home, f"{team}/.worker/.claude/agent-memory/../x",
+    assert _write(team, home, f"{worker.worker_dir(team)}/.claude/agent-memory/../x",
                   {}) == "allow"  # the Operator's chat
 
 
@@ -935,7 +937,7 @@ def test_a_name_with_no_utf8_form_is_read_as_the_tools_write_it(
         team: Path, home: Path) -> None:
     """Node writes a lone surrogate as U+FFFD: a link of that name into
     ``.worker`` is where the edit lands (attack 2)."""
-    (team / "\ufffd").symlink_to(team / ".worker" / ".claude")
+    (team / "\ufffd").symlink_to(worker.worker_dir(team) / ".claude")
     for marker in (DRIVE, WORKER):
         assert _write(team, home, f"{team}/\udc80/settings.local.json",
                       {marker: UNIT}) == "deny"
@@ -1060,8 +1062,8 @@ def test_an_aliased_key_stops_the_call_through_the_hook(
     team = tmp_path / "t"
     agents = team / ".claude" / "agents"
     agents.mkdir(parents=True)
-    work = team / ".worker"
-    work.mkdir()
+    work = worker.worker_dir(team)
+    work.mkdir(parents=True)
     call = json.dumps({"cwd": str(work), "tool_input": {
         "subagent_type": "planted", "prompt": "p",
         "run_in_background": False}})

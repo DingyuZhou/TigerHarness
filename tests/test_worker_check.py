@@ -616,7 +616,7 @@ class TestWorkerFolder:
         (folder / "msg.txt").write_text("a commit message\n")
         world.check()
         said = warnings(caplog)
-        assert len(said) == 1 and '"msg.txt"' in said[0]
+        assert len(said) == 1 and '"team-worker/msg.txt"' in said[0]
         assert "load into worker sessions" not in said[0]
         caplog.clear()
         world.check()
@@ -646,7 +646,7 @@ class TestWorkerFolder:
         claude.symlink_to(tmp_path / "moved")
         world.check()
         said = warnings(caplog)
-        assert any('".claude"' in w for w in said)
+        assert any('"team-worker/.claude"' in w for w in said)
         assert "take out what the worker did not put there" in caplog.text
 
     def test_a_source_that_cannot_be_read_writes_nothing(self, world, caplog):
@@ -734,3 +734,59 @@ class TestLog:
         world.check()
         assert wc.read_record(world.team, sandbox_worker_home).boot_id == (
             world.proc.boot_id)
+
+
+# ----------------------------------------------- a restart `install` makes
+
+
+class TestInstall:
+    """``worker install`` restarts a changed unit, which closes every open
+    worker chat: not while one holds a task."""
+
+    def install(self, world, tmp_path, monkeypatch, runner=None):
+        claude = tmp_path / "claude"
+        claude.write_text("#!/bin/sh\n")
+        monkeypatch.setattr(worker.rc, "_is_linux", lambda: True)
+        monkeypatch.setattr(worker, "_tigerharness_bin",
+                            lambda team: Path("/opt/th/bin/tigerharness"))
+        unit = worker.rc.default_unit_dir() / world.unit
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("[Service]\nWorkingDirectory="
+                        f"-{world.team / '.worker'}\n")
+        asked = []
+
+        def run(args):
+            asked.append(args[0])
+            return (runner or world.runner)(args)
+        result = worker.install(world.team, claude_bin=claude, runner=run,
+                                linger_dir=tmp_path, user="nobody")
+        return result, asked, unit
+
+    def old(self, world):
+        cwd = world.proc.root / str(SERVER) / "cwd"
+        cwd.unlink()
+        cwd.symlink_to(world.team / ".worker")
+
+    def test_not_while_a_worker_holds_a_task(self, world, tmp_path,
+                                             monkeypatch):
+        self.old(world)
+        world.session()
+        world.holds()
+        result, asked, unit = self.install(world, tmp_path, monkeypatch)
+        assert not result.ok and "restart" not in asked
+        assert f"1 of them is in the middle of a task ({TASK})" in result.messages[-1]
+        assert "WorkingDirectory=-" + str(world.team / ".worker") + "\n" in unit.read_text()
+
+    def test_while_they_only_wait(self, world, tmp_path, monkeypatch):
+        self.old(world)
+        world.session()
+        world.wait()
+        result, asked, unit = self.install(world, tmp_path, monkeypatch)
+        assert result.ok and asked[-1] == "restart"
+        assert worker.worker_dir(world.team).name == "team-worker"
+
+    def test_not_while_that_cannot_be_told(self, world, tmp_path, monkeypatch):
+        def silent(args):
+            raise subprocess.TimeoutExpired(args, 1)
+        result, asked, unit = self.install(world, tmp_path, monkeypatch, silent)
+        assert not result.ok and "try again in a minute" in result.messages[-1]
