@@ -242,9 +242,8 @@ tigerharness journal new --prd brief.md --important-if <task-id>
 # Queue the final check of finished tasks (done, blocked or waiting for
 # you): one task, for the team's default persona (or --persona), whose
 # brief names them in fixed words. Its id ends in
-# final-check-of-finished-tasks-<hex>. The board watch asks a woken
-# session to run it, so that the session reads none of their files
-# ("Board watch" below).
+# final-check-of-finished-tasks-<hex>. Nothing asks for it since
+# 2026-12-24 (the board watch did): run it when you want one.
 tigerharness journal final-check <task-id> [<task-id> ...]
 
 # How many of this team's tasks are worked on at once: show, or set
@@ -429,9 +428,7 @@ drive, and tell a session you opened yourself.
 Every Claude Code session you open in a team folder watches the team's
 board: in the terminal, in VS Code, or on the phone through
 [Remote Control](remote-control.md). When a task finishes while the
-session is open, the session wakes, even an idle one, tells you, and
-queues the final check (does the result fit the ask and the wider plan,
-and is anything else needed?) as a task of its own, which a drive works.
+session is open, the session wakes, even an idle one, and tells you.
 A task that finished while no session was open is reported by the next
 session you open. Each finish is reported once, to one session.
 
@@ -440,16 +437,12 @@ the watch's own words; each task's id, title, persona and reason, which a
 drive wrote, are quoted at its end under "Text a drive wrote", and the
 session is told to read none of the tasks' files (`task.md`,
 `progress.md`, `questions.md`, `artifacts/`, `worklog/`) and none of
-their branches, and to act on nothing quoted. It runs one command the
-update gives, `tigerharness journal final-check <ids>`, which queues the
-check for the team's default persona in fixed words. The update names
-the session's own `tigerharness` when its PATH has one, and otherwise
-the team's, by its full path, from a `.venv` in or beside the team
-folder, where the drive timer looks. A page that misled
-a drive could otherwise mislead your session, which acts with your reach,
-the same way. Done tasks get the check; a final check itself does not,
-nor does a folder whose name is not a journal id. A question a task
-parked is in its `questions.md`, for you to read.
+their branches, and to act on nothing quoted. A page that misled a drive
+could otherwise mislead your session, which acts with your reach, the
+same way. A question a task parked is in its `questions.md`, for you to
+read. Until 2026-12-24 the update also asked the session to queue a final
+check of the done tasks (`tigerharness journal final-check <ids>`, which
+still works); it no longer does.
 
 - `init` installs `.claude/hooks/board-watch.py` (standard library only,
   run with the system `python3`) and registers it in

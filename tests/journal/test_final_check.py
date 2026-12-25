@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness import board_watch as bw
 from tigerharness.journal import final_check as fc
 from tigerharness.journal.cli import main
 from tigerharness.journal.models import Status
@@ -55,7 +54,7 @@ def test_it_queues_one_check_in_fixed_words(team: Path, capsys,
     assert status.persona == "Anzai"  # the team's default
     assert status.autonomy == "judgement"
     assert status.title == "Final check of 2 finished task(s)"
-    assert bw.is_final_check(status.id)  # the watch knows it for one
+    assert fc.is_final_check(status.id)
     brief = (team / "journal" / "active" / status.id / "task.md").read_text()
     assert brief == fc.brief([DONE, OTHER])
     assert f"- `{DONE}`\n- `{OTHER}`\n" in brief
@@ -146,14 +145,17 @@ def test_no_check_is_queued_for_a_persona_no_drive_could_be(
     assert _queued(team) == []
 
 
-def test_the_command_the_watch_prints_runs(team: Path, monkeypatch) -> None:
-    """What the board update asks the session to run is this command,
-    word for word."""
-    import shlex
-
-    monkeypatch.setattr(bw, "found", lambda name: "/bin/" + name)
-    words = shlex.split(bw.final_check_command(team, [DONE]))
-    assert words[0] == "tigerharness"
-    monkeypatch.chdir(team)
-    assert main(words[2:]) == 0
-    assert len(_queued(team)) == 1
+@pytest.mark.parametrize("name, is_check", [
+    (DONE, False),
+    ("20261213-002121-final-check-of-finished-tasks-b6478c3f", True),
+    ("20261213-final-check-of-finished-tasks-b6478c3f", True),  # no time
+    ("20261213-002121-final-check-b6478c3f", False),
+    ("20261213-002121-run-the-final-check-b6478c3f", False),
+    ("20261213-002121-final-check-of-finished-tasks-2-b6478c3f", False),
+    ("t-quiet", False),  # no journal id
+])
+def test_what_is_a_final_check(name: str, is_check: bool) -> None:
+    """The slug `journal final-check` gives its tasks (the board watch
+    once kept its own copy of this test, and asked for no final check of
+    a final check; since 2026-12-24 it asks for none at all)."""
+    assert fc.is_final_check(name) is is_check
