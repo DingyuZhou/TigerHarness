@@ -12,9 +12,10 @@ reader) and what a worker is: where it runs, that it works tasks with the
 ``worker`` skill, and that every Agent call must say
 ``run_in_background: false`` (the waiting session's own hand-off of a task
 is one), which a check refuses otherwise. Only this text says the session
-is a worker: a task's helpers are never told so. It titles the chat too
-(:func:`session_title`), which else has its first message, "work", for a
-title, whatever its team.
+is a worker: a task's helpers are never told so. A new chat gets its title
+too (:func:`session_title`), which else is its first message, "work",
+whatever its team; a chat resumed does not, or the title would replace a
+name the Operator gave it (Kogure measured on 2.1.346).
 
 ``subagent-start``, beside the web check's own ``--start`` hook (the
 helpers' web rule): the same refusal, no background commands, and where a
@@ -365,10 +366,6 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         log.warning("worker hook: the team root or the worker folder is not "
                     "a plain absolute path")
         return 0
-    if argv[0] == "session-start":
-        print(_context("SessionStart", session_text(team, folder),
-                       sessionTitle=session_title(team)), file=stdout)
-        return 0
     try:
         event = json.load(stdin)
         if not isinstance(event, dict) or not event:
@@ -376,6 +373,12 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     except Exception:  # a helper it cannot name gets the text; a report
         # it cannot read replaces the answer (fail closed)
         event = {}
+    if argv[0] == "session-start":
+        title = ({"sessionTitle": session_title(team)}
+                 if event.get("source") == "startup" else {})
+        print(_context("SessionStart", session_text(team, folder), **title),
+              file=stdout)
+        return 0
     if argv[0] == "report":
         try:
             said = report(event)

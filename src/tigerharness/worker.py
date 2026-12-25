@@ -1914,9 +1914,14 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
     except (OSError, ValueError) as exc:
         return result.fail(f"could not write {target}: {exc}")
     name = target.name
+    # Said when a step after the write fails: run again, install finds the
+    # unit unchanged and only starts it, and a server that still runs goes on
+    # as it was, in the old folder after a move.
+    undone = (f"{name} is written, but its server was not restarted: run "
+              f"`systemctl --user restart {name}` from a terminal")
     if not (rc._run(runner, ["daemon-reload"], result)
             and rc._run(runner, ["enable", name], result)):
-        return result
+        return result.fail(undone) if restart else result
     if inside:
         result.messages.append(
             f"{name} updated, restart deferred: this session runs under it. "
@@ -1928,7 +1933,7 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
             result.messages.append("worker chats that were open are closed: "
                                    "open new ones")
     else:
-        return result
+        return result.fail(undone) if restart else result
     user = user or os.environ.get("USER") or Path.home().name
     if not (linger_dir / user).exists():
         result.messages.append(
@@ -1954,8 +1959,9 @@ def _busy(team_dir: Path, runner: Runner, home: Path | None) -> str:
     if not tasks:
         return ""
     return (f"{len(tasks)} of them {'is' if len(tasks) == 1 else 'are'} in the "
-            f"middle of a task ({', '.join(tasks)}). Write in that chat: \"stop "
-            f"after this task\"; once it says it stopped, run this again")
+            f"middle of a task ({', '.join(tasks)}). Write in each such chat: "
+            f"\"finish this task, then start no new wait\"; once it has "
+            f"stopped, run this again")
 
 
 def remove(team_dir: Path, *, unit_dir: Path | None = None,

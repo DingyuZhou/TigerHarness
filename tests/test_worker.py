@@ -2000,6 +2000,23 @@ def test_install_stops_at_a_failed_step(team: Path, installable) -> None:
     assert not _install(team, installable, runner).ok
 
 
+@pytest.mark.parametrize("step", ["daemon-reload", "restart"])
+def test_a_changed_unit_whose_restart_failed_says_what_is_left(
+    team: Path, installable, step: str,
+) -> None:
+    """Run again, ``install`` finds the unit unchanged and only starts it:
+    a running server would stay in the old folder, and its workers hear
+    "Not a worker" (Kogure, review)."""
+    _install(team, installable)
+    unit = installable[1] / "claude-worker-shohoku.service"
+    unit.write_text(unit.read_text() + "# edited\n")
+    result = _install(team, installable, Recorder({step: 1}))
+    assert not result.ok
+    assert result.messages[-1] == (
+        f"{unit.name} is written, but its server was not restarted: run "
+        f"`systemctl --user restart {unit.name}` from a terminal")
+
+
 def test_install_with_linger_on_says_nothing_of_it(
     team: Path, installable,
 ) -> None:
@@ -2335,13 +2352,17 @@ def test_a_command_in_the_worker_folder_finds_its_team(folder, team_root) -> Non
     assert worker.team_above(Path("/") / folder) == Path("/") / team_root
 
 
-def test_the_chat_is_titled_by_its_team() -> None:
-    """Else its title is its first message, "work", for every team."""
+@pytest.mark.parametrize("event, title", [
+    ({"source": "startup"}, "Sai worker"),
+    ({"source": "resume"}, None), ({"source": "compact"}, None), ({}, None)])
+def test_a_new_chat_is_titled_by_its_team(event: dict, title: str | None) -> None:
+    """Else its title is its first message, "work", for every team; given
+    at a resume too, it replaced a name of the Operator's (Kogure, review)."""
     out = io.StringIO()
     assert worker_hook.main(["session-start", "/t/Sai", "/t/Sai/.worker/Sai-worker"],
-                            io.StringIO(""), out) == 0
+                            io.StringIO(json.dumps(event)), out) == 0
     said = json.loads(out.getvalue())["hookSpecificOutput"]
-    assert said["sessionTitle"] == "Sai worker"
+    assert said.get("sessionTitle") == title
     assert "in /t/Sai/.worker/Sai-worker (not in a cloud" in said["additionalContext"]
 
 

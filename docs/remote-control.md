@@ -205,8 +205,8 @@ itself.
 its folder, so a team's worker server shows as `<Team>-worker`
 (`Shohoku-worker`, `Sai-worker`). To open a worker, pick that name in the
 app, under Code, start a chat there and send `work`; each chat is one more
-worker. The chat names itself `<Team> worker` as it starts, unless you gave
-it a name of your own.
+worker. As it starts, the chat gives Claude Code the title `<Team> worker`
+(else its title is its first message); a name you give it later stays.
 
 A server installed before 2026-12-25 serves `<team>/.worker` itself, shows
 as `.worker` whatever its team, and goes on so until you run `worker
