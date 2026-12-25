@@ -504,18 +504,53 @@ class TestScaffoldClaudeDir:
         self, tmp_path: Path, monkeypatch,
     ):
         from tigerharness.init import _detect_project_dir
+        import os
         team = tmp_path / "projects" / "teams" / "myteam"
         team.mkdir(parents=True)
-        real_iterdir = Path.iterdir
+        real_scandir = os.scandir
 
-        def flaky_iterdir(self):
-            if self.name == "teams":
+        def flaky_scandir(path):
+            if os.path.basename(path) == "teams":
                 raise OSError("denied")
-            return real_iterdir(self)
+            return real_scandir(path)
 
-        monkeypatch.setattr(Path, "iterdir", flaky_iterdir)
+        monkeypatch.setattr(os, "scandir", flaky_scandir)
         # teams/ unlistable -> level skipped; nothing matches above.
         assert _detect_project_dir(team) is None
+
+    def test_detection_probes_only_folders_with_a_pyproject(
+        self, tmp_path: Path, monkeypatch,
+    ):
+        """A crowded level (a /tmp, a test run's base folder) costs one
+        cheap probe per folder: the pathlib checks run only where a
+        pyproject.toml is. Per folder they made init take seconds in
+        the suite. The first hit in sorted order still wins, through a
+        link too."""
+        from tigerharness.init import _detect_project_dir
+        projects = tmp_path / "projects"
+        team = projects / "teams" / "myteam"
+        team.mkdir(parents=True)
+        for i in range(40):
+            (projects / f"empty-{i:02d}").mkdir()
+        checkout = tmp_path / "elsewhere" / "tigerharness"
+        checkout.mkdir(parents=True)
+        (checkout / "pyproject.toml").write_text(
+            '[project]\nname = "tigerharness"\n')
+        (projects / "bb-link").symlink_to(checkout)
+        later = projects / "cc-tigerharness"
+        later.mkdir()
+        (later / "pyproject.toml").write_text(
+            '[project]\nname = "tigerharness"\n')
+        probed = []
+        real_is_file = Path.is_file
+
+        def counting_is_file(self):
+            probed.append(self.parent.name)
+            return real_is_file(self)
+
+        monkeypatch.setattr(Path, "is_file", counting_is_file)
+        assert _detect_project_dir(team) == projects / "bb-link"
+        assert probed == ["bb-link"]
 
     def test_detection_stops_at_filesystem_root(self):
         from tigerharness.init import _detect_project_dir

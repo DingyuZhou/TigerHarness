@@ -490,6 +490,46 @@ class TestTheJournalFallbackIsSandboxed:
         assert list(root.iterdir()) == []
 
 
+class TestEndedSandboxesGo:
+    """``conftest.sandbox_folder``: an ended test's sandbox folders are
+    deleted when the next test starts, and never through a stand-in a
+    test put in place of what the delete calls."""
+
+    def test_earlier_tests_folders_are_gone(self, sandbox_state_home: Path):
+        here = sandbox_state_home.parent
+        assert conftest._FINISHED_SANDBOXES == []
+        assert [p.name for p in here.parent.iterdir() if p != here] == []
+
+    def test_an_ended_folder_goes(self, tmp_path: Path):
+        ended = tmp_path / "ended"
+        (ended / "proc" / "self").mkdir(parents=True)
+        conftest._FINISHED_SANDBOXES.append(ended)
+        conftest.delete_finished_sandboxes()
+        assert not ended.exists()
+        assert conftest._FINISHED_SANDBOXES == []
+
+    @pytest.mark.parametrize("module, name", [
+        (os, "unlink"), (os, "rmdir"), (os, "scandir"),
+        (conftest.shutil, "rmtree")])
+    def test_a_stand_in_keeps_it_for_later(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        module: object, name: str,
+    ):
+        ended = tmp_path / "ended"
+        (ended / "a").mkdir(parents=True)
+        (ended / "a" / "file").write_text("x")
+
+        def stand_in(*args: object, **kwargs: object) -> None:
+            raise AssertionError(f"the delete called a test's {name}")
+
+        monkeypatch.setattr(module, name, stand_in)
+        conftest._FINISHED_SANDBOXES.append(ended)
+        conftest.delete_finished_sandboxes()
+        monkeypatch.undo()
+        assert (ended / "a" / "file").exists()
+        assert conftest._FINISHED_SANDBOXES == [ended]  # the next test's
+
+
 class TestNothingWritesTheProcessEnvironment:
     """The production-side twin of the scrub, and the reason the scrub had
     to run before *every* test rather than once per session.
