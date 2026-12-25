@@ -28,8 +28,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -488,6 +490,26 @@ class TestTheJournalFallbackIsSandboxed:
                 "chat.postMessage", "xoxb-t", {}, timeout=0.1)
         assert result["ok"] is False
         assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(not Path("/proc/self/task").is_dir(), reason="reads /proc")
+def test_only_the_tests_own_threads_take_signals():
+    """``conftest.pytest_sessionstart``: under pytest-xdist the test
+    process has a thread of execnet's, which must leave every signal to
+    the main one. (Run one by one, there is no such thread.)"""
+    ours = {t.native_id for t in threading.enumerate()}
+    seen = 0
+    for task in Path("/proc/self/task").iterdir():
+        if int(task.name) in ours:
+            continue
+        status = (task / "status").read_text(encoding="utf-8")
+        mask = int(status.split("SigBlk:")[1].split()[0], 16)
+        seen += 1
+        for sig in (signal.SIGTERM, signal.SIGCHLD, signal.SIGALRM):
+            assert mask >> (sig - 1) & 1, f"a helper thread takes {sig.name}"
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        assert seen, "execnet's thread is not where this test looks"
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, ()) == set()
 
 
 class TestEndedSandboxesGo:

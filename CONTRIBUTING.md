@@ -11,13 +11,14 @@ uv sync --extra all
 ## Running tests
 
 ```bash
-# All tests
-uv run pytest
+# All tests, on every core (one process a core, pytest-xdist)
+uv run pytest -n auto
 
 # With coverage report
-uv run pytest --cov=tigerharness --cov-report=term-missing
+uv run pytest -n auto --cov=tigerharness --cov-report=term-missing
 
-# Single module
+# Single module (without -n: starting the processes costs more than a
+# short run wins, and -s and --pdb need one process)
 uv run pytest tests/journal/test_worklog.py -v
 
 # The random walks over the journal's task states, for longer: seeds 0
@@ -26,6 +27,13 @@ JOURNAL_FUZZ=0-999 uv run pytest -q tests/journal/test_state_fuzz.py
 ```
 
 Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[tool.coverage.report] fail_under = 100`). Current: **100.00%**.
+
+> **Side by side:** with `-n`, the tests of one file run in several
+> processes, split differently each time. A test must not need what
+> another one left, nor write anywhere but its own `tmp_path`, and a time
+> bound must hold on a busy computer. One `--cov` run per folder at a
+> time: a second one deletes the first one's coverage files, which then
+> fails at, say, 36% with every test passing.
 
 > **Trap:** plain `uv run pytest` does NOT enforce the floor -- the
 > gate only fires with `--cov` (second command above). A green plain
@@ -190,7 +198,7 @@ persona's notebook, which is why it is gitignored and removed here.
 4. If it has optional dependencies, add an extra in `pyproject.toml`.
 5. Write a module README in `docs/<module>.md` and route it from
    `docs/INDEX.md` (`tests/test_docs_refs_guard.py` fails until you do).
-6. Run `uv run pytest --cov=tigerharness --cov-report=term-missing` and verify coverage.
+6. Run `uv run pytest -n auto --cov=tigerharness --cov-report=term-missing` and verify coverage.
 7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
    (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
    `src/tigerharness/agent_sdk/backends/`; everything else (`ask`,

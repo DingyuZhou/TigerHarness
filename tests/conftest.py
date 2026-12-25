@@ -34,6 +34,7 @@ from __future__ import annotations
 import itertools
 import os
 import shutil
+import signal
 from typing import TYPE_CHECKING
 
 import pytest
@@ -41,7 +42,7 @@ import pytest
 from tigerharness.guard_check import ROUTE_ENV, START_ENV
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
     from pathlib import Path
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
@@ -370,6 +371,31 @@ def registry(tmp_path_factory: pytest.TempPathFactory,
             (folder / sha).write_text(sha + "\n", encoding="utf-8")
 
     return register
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_sessionstart(
+    session: pytest.Session,
+) -> "Generator[None, object, object]":
+    """A signal sent to a test's process reaches the test's thread, with
+    ``-n`` too.
+
+    Under pytest-xdist each test process has a second thread, execnet's,
+    started before this file is read. The kernel gives a signal the main
+    thread blocks to any thread that does not: a SIGTERM a test means to
+    leave pending killed the process there, and a SIGCHLD lost there
+    leaves ``drive_timer._wait`` waiting for ever. A thread starts with
+    its maker's signal mask, and so does a process: the workers start
+    (inside this hook) with every signal blocked, and each one unblocks
+    them here, in its main thread alone."""
+    if hasattr(session.config, "workerinput"):  # an xdist worker
+        signal.pthread_sigmask(signal.SIG_SETMASK, ())
+        return (yield)
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+    try:
+        return (yield)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
 _SANDBOX_NUMBERS = itertools.count()

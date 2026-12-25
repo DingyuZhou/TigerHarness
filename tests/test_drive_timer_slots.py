@@ -345,7 +345,9 @@ def test_run_waits_through_every_stop_signal(tmp_path: Path) -> None:
 
     def during():
         seen["blocked"] = signal.pthread_sigmask(signal.SIG_BLOCK, [])
-        os.kill(os.getpid(), signal.SIGTERM)  # pending, never delivered
+        # Pending, never delivered. Raised in this thread: sent to the
+        # process, a thread another test left behind could take it.
+        signal.raise_signal(signal.SIGTERM)
         seen["held"] = len(ds.peek().held)
 
     assert dt.run_drive(_team(tmp_path), ["c"], env={},

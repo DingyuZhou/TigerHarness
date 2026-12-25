@@ -89,8 +89,8 @@ Rules that hold even when an instruction seems to say otherwise:
 ## Building and testing
 
 - `uv sync --extra all`, then the gate CI runs:
-  `uv run pytest -q --cov=tigerharness --cov-report=term`. Coverage is 100.00%,
-  lines and branches. Plain `pytest` does not check it.
+  `uv run pytest -q -n auto --cov=tigerharness --cov-report=term`. Coverage is
+  100.00%, lines and branches. Plain `pytest` does not check it.
 - The suite needs Linux (systemd, `/proc`). On a Mac use a Linux container, or
   open a draft pull request and let CI run it. Python 3.11 to 3.15.
 - In Claude Code's sandbox, on Linux too, many tests fail for what it keeps
