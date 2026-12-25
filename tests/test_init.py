@@ -585,6 +585,47 @@ class TestScaffoldClaudeDir:
         assert "# project:" in text and "set me" in text
         assert "no project yet" in capsys.readouterr().err
 
+    def test_project_is_the_folder_named(self, tmp_path: Path, capsys):
+        """``--project`` beats a checkout nearby, and the guard reads it."""
+        from tigerharness.hard_limits import _repos_paths
+        near = tmp_path / "tigerharness"
+        near.mkdir()
+        (near / "pyproject.toml").write_text('[project]\nname = "TigerHarness"\n')
+        site = tmp_path / "code" / "web site"
+        site.mkdir(parents=True)
+        args = ["--team", "t", "--persona", "a", "--yes", "--no-remote-control",
+                "--dir", str(tmp_path / "teams"), "--project", str(site)]
+        assert main(args) == 0
+        team = tmp_path / "teams" / "t"
+        assert site.resolve() in _repos_paths(team)
+        assert near.resolve() not in _repos_paths(team)
+        charter = (team / "charter" / "README.md").read_text()
+        assert charter.count(f"`{site.resolve()}`") == 2
+        assert charter.count("TODO") == 2  # the mission, what it does not own
+        said = capsys.readouterr()
+        assert "checkout found nearby" not in said.err
+        assert "TODOs: the Mission, what it does not own\n" in said.out
+        # Another persona: the team keeps its project, and says so.
+        args[3] = "b"
+        args[-1] = str(near)
+        assert main(args) == 0
+        assert "--project is ignored" in capsys.readouterr().err
+        assert site.resolve() in _repos_paths(team)
+
+    @pytest.mark.parametrize("name, why", [
+        ("gone", "there is no such folder"), ("a # b", "takes a path of"),
+        ("it's", "takes a path of"), ("end ", "takes a path of")])
+    def test_a_project_the_file_cannot_name_is_refused(
+        self, tmp_path: Path, capsys, name: str, why: str,
+    ):
+        if name != "gone":
+            (tmp_path / name).mkdir()
+        assert main(["--team", "t", "--persona", "a", "--yes",
+                     "--no-remote-control", "--dir", str(tmp_path),
+                     "--project", str(tmp_path / name)]) == 1
+        assert why in capsys.readouterr().err
+        assert not (tmp_path / "t").exists()
+
     def test_repos_yaml_never_clobbers_existing(self, tmp_path: Path):
         team = tmp_path / "myteam"
         (team / "configs").mkdir(parents=True)

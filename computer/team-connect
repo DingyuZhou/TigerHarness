@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# team-connect OWNER/PROJECT | FOLDER [--team NAME] [--persona NAME] [--goal TEXT]
+#
+# Make a team for one project on this computer (docs/add-a-computer.md, "A
+# team's computer"): the sign-ins to Claude and GitHub, the project's clone, the
+# team, and its two servers in the Claude app, one for your chats and one for
+# its workers. FOLDER is a project that is here already. Stopped halfway, run it
+# again: it goes on from there. Again with another --team, it makes one more.
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+stop() { printf 'team-connect: %s\n' "$*" >&2; exit 2; }
+
+project='' team='' persona='' goal=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    --team | --persona | --goal) [ $# -gt 1 ] || stop "$1 needs a value"
+      printf -v "${1#--}" %s "$2"; shift 2 ;;
+    -h | --help) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0"; exit ;;
+    -*) stop "unknown option $1 (--help lists them)" ;;
+    *) [ -z "$project" ] || stop "one project at a time: $project, or $1?"
+      project=$1; shift ;;
+  esac
+done
+[ -n "$project" ] || stop "say which project the team works on, such as:
+  team-connect my-company/website"
+repo=''
+if [ -d "$project" ]; then
+  dir=$(realpath -- "$project")
+  [[ $HOME/ != "${dir%/}"/* ]] || stop "$dir holds everything of yours: name the
+project's own folder."
+else
+  repo=${project#https://github.com/}
+  repo=${repo%/}
+  repo=${repo%.git}
+  [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$ && ${repo#*/} != .* ]] ||
+    stop "$project is neither a folder here nor a GitHub project (OWNER/NAME).
+Kept somewhere else than on GitHub? Clone it here yourself, then give its folder."
+  dir=$HOME/${repo#*/}
+fi
+[ -t 0 ] || stop "run it in a terminal: it asks you things"
+
+# ask VARIABLE QUESTION DEFAULT: Enter takes the default.
+ask() {
+  local said
+  [ -z "${!1}" ] || return 0
+  read -rp "$2${3:+ [$3]}: " said
+  printf -v "$1" %s "${said:-$3}"
+}
+
+if ! claude auth status > /dev/null 2>&1; then
+  echo "== Sign in to Claude, with the plan this team uses"
+  claude auth login
+fi
+
+if [ -n "$repo" ]; then
+  if ! gh auth status --hostname github.com > /dev/null 2>&1; then
+    echo "== Sign in to GitHub, as the account the team pushes its branches with"
+    echo "Open https://github.com/login/device in a browser on any computer."
+    # An expiring sign-in ends when nobody renews it: a team works unwatched.
+    GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --web \
+      --git-protocol https --insecure-storage --no-expiring --clipboard=false \
+      --scopes workflow
+  fi
+  gh auth setup-git --hostname github.com
+  login=$(gh api user --jq .login)
+  again="Another account? Run  gh auth logout  and then this again."
+  can_push=$(gh api "repos/$repo" --jq .permissions.push) ||
+    stop "GitHub does not show $repo to the account $login. Is the name right?
+$again
+A company's project? The company may first have to allow GitHub CLI for you."
+  [ "$can_push" = true ] || stop "the account $login may not push to $repo, and
+the team's work goes there as branches. $again"
+  if [ -d "$dir/.git" ]; then
+    # A fork has its original's name.
+    from=$(git -C "$dir" remote get-url origin 2> /dev/null || :)
+    from=${from%/} from=${from%.git}
+    [[ ${from,,} =~ (^|[/:@.])github\.com[/:]"${repo,,}"$ ]] || stop "$dir is a
+clone of ${from:-something else}, not of $repo. Clone yours into another folder,
+then give that folder: team-connect FOLDER"
+  else
+    echo "== The project: $repo, into $dir"
+    [ ! -e "$dir" ] || stop "$dir is there, but it is no git clone: move it away,
+then run this again."
+    # Cut off halfway, a clone looks whole: only a finished one gets the name.
+    rm -rf "$dir.part"
+    gh repo clone "$repo" "$dir.part"
+    mv "$dir.part" "$dir"
+  fi
+fi
+
+# Every commit needs a name, and a session cannot answer when git asks.
+if [ -z "$(git config --global user.email || :)" ]; then
+  name='' email=''
+  if [ -n "$repo" ]; then
+    name=$login
+    email=$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')
+  fi
+  ask name "The name on the team's commits" "$USER"
+  ask email "The e-mail address on them" "$USER@$(hostname)"
+  git config --global user.name "$name"
+  git config --global user.email "$email"
+fi
+
+mkdir -p "$HOME/teams"
+cd "$HOME/teams"
+# Whether the team $1 works on this project, as `init --project` wrote it.
+works_here() {
+  local line
+  line=$(grep -m 1 '^project: ' "$1/configs/repos.yaml" 2> /dev/null) || return 1
+  [ "$(realpath -m "$1/${line#project: }")" = "$dir" ]
+}
+# Run again, it offers the team this project has.
+has='' taken=' '
+for config in */configs/repos.yaml; do
+  taken+="${config%%/*} "
+  ! works_here "${config%%/*}" || has=${config%%/*}
+done
+echo "== The team"
+if [ -z "$has" ]; then
+  has=tigers
+  [[ ${taken,,} != *' tigers '* ]] || has=${dir##*/}
+fi
+ask team "The team's name, one word" "$has"
+[[ $team =~ ^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?$ ]] ||
+  stop "a team's name here is one word of letters, digits, - and _"
+# Their servers are named in small letters.
+[[ $taken == *" $team "* || ${taken,,} != *" ${team,,} "* ]] ||
+  stop "there is a team of that name in other letters: give another name."
+root=$HOME/teams/$team
+if [ -e "$root/configs/personas.yaml" ]; then
+  works_here "$root" || stop "there is a team $team already, and it works on
+something else. Run this again and give another name."
+  echo "$root is there already."
+else
+  ask persona "The first teammate's name, one word" chief
+  ask goal "In one sentence, what is the team for" "Take care of ${dir##*/}"
+  tigerharness init --team "$team" --persona "$persona" --goal "$goal" \
+    --project "$dir" --no-remote-control --no-drive-timer --yes > /dev/null
+  echo "Made $root"
+fi
+
+cd "$root"
+unit=$(tr '[:upper:]' '[:lower:]' <<< "$team")
+chats=claude-rc-$unit workers=claude-worker-$unit
+# Up, and still the same process ten seconds later: a server that ends at once
+# is "active" for a moment too, and systemd starts it again.
+runs() {
+  local pid
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pid=$(systemctl --user show -p MainPID --value "$1")
+    if systemctl --user --quiet is-active "$1"; then
+      sleep 10
+      [ "$(systemctl --user show -p MainPID --value "$1")" != "$pid" ] || return 0
+    else
+      [ "${2:-}" != once ] || return 1
+      sleep 5
+    fi
+  done
+  return 1
+}
+if ! runs "$chats" once; then
+  echo "== The team in the Claude app"
+  echo "Claude Code now asks up to two things: to trust the team's folder, and to"
+  echo "turn on Remote Control. Answer y to each. When it says it is connected,"
+  echo "or shows a link, press Ctrl-C: the server that stays starts after that."
+  read -rp "Enter goes on. " _
+  trap : INT  # the Ctrl-C ends Claude Code, not this
+  claude remote-control --spawn=same-dir --no-create-session-in-dir || :
+  trap - INT
+  echo
+fi
+echo "== Starting the team's two servers (a minute or two)"
+installed=$(tigerharness remote-control install --team-dir "$root" 2>&1 &&
+  tigerharness worker install --team-dir "$root" 2>&1) ||
+  stop "the servers could not be installed:
+$installed"
+for server in "$chats" "$workers"; do
+  runs "$server" || stop "NOT READY YET: $server does not stay up. It last said:
+$(journalctl --user -u "$server" -n 40 -o cat --no-pager | grep -vF .service: | tail -n 6)
+Once that is mended, run this again. The wrong Claude account? Run
+claude auth logout  first. On a company's Claude plan, somebody who
+runs it may first have to turn on Remote Control:
+  https://claude.ai/admin-settings/claude-code"
+done
+cat << DONE
+
+Ready: the team $team works on $dir.
+
+On claude.ai/code, or in the Claude app under Code:
+  1. Pick $team and start a chat: that is your team. Give it work in your own
+     words, such as:  Queue a task: find out how this project is tested.
+  2. Pick $team-worker, start a chat there and send:  work
+     It takes the tasks, one after another. Each chat there is one more worker.
+
+Slack messages from the team are extra: docs/add-a-computer.md says how.
+DONE

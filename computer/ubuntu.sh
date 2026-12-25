@@ -9,9 +9,9 @@
 #
 # The same file works in a virtual machine on a Mac (lima.yaml beside it), as
 # a cloud machine's startup script (kept under AWS's 16 KB for that), and on
-# any Ubuntu machine. Run it again whenever you like: on a machine that is set
-# up already it only checks that Claude Code's sandbox still starts. --again
-# does every step again, but updates neither uv, Claude Code nor tigerharness.
+# any Ubuntu machine. Run again on a machine that is set up, it only checks that
+# Claude Code's sandbox still starts. --again does every step again, but updates
+# neither uv, Claude Code nor tigerharness.
 # docs/add-a-computer.md has the steps around it.
 set -Eeuo pipefail
 
@@ -140,8 +140,7 @@ EOF
   apparmor_parser --replace /etc/apparmor.d/bwrap
 }
 
-# A virtual machine's clock stands still while a Mac sleeps. Look at the time
-# every few minutes, not every half hour.
+# A virtual machine's clock stands still while a Mac sleeps: look often.
 keep_time() {
   [ -f /etc/systemd/timesyncd.conf ] || return 0
   install -d /etc/systemd/timesyncd.conf.d
@@ -150,8 +149,7 @@ keep_time() {
   systemctl try-restart systemd-timesyncd.service
 }
 
-# Both installers go into the user's own ~/.local/bin and check what they
-# download. Claude Code keeps itself up to date afterwards.
+# Both installers go into the user's own ~/.local/bin and check their downloads.
 install_tools() {
   if [ ! -x "$home/.local/bin/uv" ]; then
     fetch https://astral.sh/uv/install.sh "$tmp/uv.sh"
@@ -162,13 +160,12 @@ install_tools() {
     fetch https://claude.ai/install.sh "$tmp/claude.sh"
     try as_user bash "$tmp/claude.sh"
   fi
-  [ "$role" = helper ] || return 0
   [ -x "$home/.local/bin/tigerharness" ] || try as_user uv tool install \
     --no-config --reinstall \
     "tigerharness[all] @ git+https://github.com/$PROJECT@develop"
 }
 
-# The two commands a person uses on a helper's computer.
+# A helper's two commands. (A team's one, team-connect, does not fit in 16 KB.)
 install_helper_commands() {
   cat > "$tmp/helper-connect" << 'EOF'
 #!/usr/bin/env bash
@@ -283,12 +280,13 @@ EOF
 }
 
 # What a person sees when they open a terminal here. Before it, what the page's
-# lines need in every terminal: a team's timers after `sudo -iu`, and the
-# helper's GitHub sign-in.
+# lines need: a team's timers after `sudo -iu`, the helper's GitHub sign-in, and
+# a terminal's name that tmux knows.
 install_greeting() {
   cat > /etc/profile.d/tigerharness-computer.sh << 'EOF'
 [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 [ ! -d "$HOME/.config/gh-helper" ] || export GH_CONFIG_DIR="$HOME/.config/gh-helper"
+infocmp > /dev/null 2>&1 || export TERM=xterm-256color
 case $- in *i*) computer-setup --status || : ;; esac
 EOF
 }
@@ -314,8 +312,9 @@ status() {
   say "This computer is ready for a $role."
   [ "$me" = "$user" ] || say "First become its user:  sudo -iu $user"
   if [ "$role" = team ]; then
-    say "Sign in to Claude (claude auth login), then make the team:"
-    say "  https://github.com/$PROJECT/blob/main/docs/new-team-setup.md"
+    if compgen -G "$HOME/teams/*/configs/repos.yaml" > /dev/null; then
+      say "Its team is on claude.ai/code. If not:  team-connect OWNER/PROJECT  again"
+    else say "Make the team, for your project:  team-connect OWNER/PROJECT"; fi
   elif compgen -G "$HOME/.config/tigerharness/projects/*/*/helper.json" > /dev/null; then
     say "Open the helper:  helper-up   (Ctrl-b, then d, leaves it running)"
   else
@@ -326,11 +325,10 @@ status() {
 
 check() {
   local tool said
-  for tool in git gh uv claude; do
+  for tool in git gh uv claude tigerharness; do
     said=$(as_user "$tool" --version | sed -n 1p)
     say "$tool: $said"
   done
-  [ "$role" = team ] || as_user tigerharness helper --help > /dev/null
   sandbox_starts || {
     say "Claude Code's sandbox cannot start here: bubblewrap may not make a"
     say "namespace. In a container that is expected: use a whole machine."
@@ -362,8 +360,10 @@ setup() {
   begin "letting Claude Code's sandbox start"; allow_sandbox
   begin "keeping the clock right"; keep_time
   begin "installing uv, Python and Claude Code"; install_tools
-  if [ "$role" = helper ]; then
-    begin "installing the helper's commands"; install_helper_commands
+  begin "installing the $role's commands"
+  if [ "$role" = helper ]; then install_helper_commands; else
+    fetch "https://raw.githubusercontent.com/$PROJECT/develop/computer/team-connect" "$tmp/team-connect"
+    install -m 755 "$tmp/team-connect" /usr/local/bin/
   fi
   begin "checking that it all works"; check
   version > "$STATE/version"
