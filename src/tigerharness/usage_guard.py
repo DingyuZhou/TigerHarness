@@ -159,6 +159,9 @@ TEAM, COMPUTER, DEFAULT = "team", "computer", "default"
 #: Under the journal root while the team's drives are paused. The stop
 #: check reads ``until`` and ``why``.
 PAUSE_FILE = ".usage-pause.json"
+#: The workers' leases in the journal (``worker_wait.LEASES``, which
+#: imports this module).
+LEASES = ".workers"
 #: How long the pause file counts. Each check renews it (every ten minutes,
 #: unless ``--interval`` says otherwise), so one left by a timer somebody
 #: stopped cannot hold a drive for good.
@@ -807,16 +810,19 @@ def off_hours(paths: "JournalPaths", now: float | None = None) -> bool:
 
 
 def hours_changed(paths: "JournalPaths", now: float) -> None:
-    """After ``journal hours``: when the team may work again, end a pause
-    its hours made now, not at the next check, or a task a worker takes
-    before that would be told to stop. A pause for the plan stays, and one
-    to begin waits for the check."""
+    """After ``journal hours``: a pause the old hours made ends now, or
+    when the new ones begin, not at the next check, or a task a worker
+    takes before that would be told to stop. A pause for the plan stays,
+    and one to begin waits for the check."""
     from . import work_hours
 
     pause = _load_pause(paths)
-    if pause.paused and pause.hours and not work_hours.closed(paths, now):
-        _save_pause(paths, replace(pause, paused=False, hours=False,
-                                   until=min(pause.until, now)))
+    if pause.paused and pause.hours:
+        closed = work_hours.closed(paths, now)
+        _save_pause(paths, replace(
+            pause, paused=bool(closed), hours=bool(closed),
+            why=closed[0] if closed else pause.why,
+            until=min(pause.until, closed[1] if closed else now)))
 
 
 def paused_lately(paths: "JournalPaths", now: float | None = None) -> bool:
@@ -828,8 +834,9 @@ def paused_lately(paths: "JournalPaths", now: float | None = None) -> bool:
 
 def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
     """Whether a pause would hold anything back: a drive of the team runs,
-    a session holds a task (a worker has no drive slot), or a drive would
-    start. Yes when that cannot be told."""
+    a worker holds a task (it has no drive slot, but a lease named by its
+    session), or a drive would start. Not for a chat a person opened: it
+    does not pause. Yes when that cannot be told."""
     from .journal import board
     from .journal.sweep import sweep
 
@@ -837,8 +844,10 @@ def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
         if any(h.team == str(team_dir) for h in drive_slots.peek().held):
             return True
         found = sweep(paths, read_only=True)
-        return bool(found.in_progress_busy
-                    or found.actionable(board.read_parallel(paths)[0]))
+        return (any(s.owner is not None and os.path.lexists(
+                        paths.root / LEASES / f"{s.owner.session_id}.json")
+                    for s in found.in_progress_busy)
+                or bool(found.actionable(board.read_parallel(paths)[0])))
     except (drive_slots.SlotError, board.BoardError):
         return True
 

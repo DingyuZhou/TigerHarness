@@ -135,6 +135,8 @@ def _days(word: str) -> frozenset[int]:
 def _times(word: str) -> tuple[int, int]:
     start, _, end = word.partition("-")
     a, b = _minutes(start), _minutes(end)
+    if start.endswith(("am", "pm")) != end.endswith(("am", "pm")):
+        a = None  # "1-5pm": is 1 in the night, or at noon?
     if a is None or b is None or a == 24 * 60:
         raise ValueError(f"{word!r} is no time range. {EXAMPLE}")
     if a == b:
@@ -144,13 +146,20 @@ def _times(word: str) -> tuple[int, int]:
 
 
 def _minutes(text: str) -> int | None:
-    """``7:30`` or ``7`` as minutes after midnight, to 24:00; else None."""
+    """``7:30``, ``7`` or ``7am`` as minutes after midnight, to 24:00;
+    else None."""
+    half = text[-2:] if text.endswith(("am", "pm")) else ""
+    text = text.removesuffix(half)
     hour, colon, minute = text.partition(":")
     if not colon:
         minute = "00"
     if not (text.isascii() and hour.isdigit() and minute.isdigit()
             and len(hour) <= 2 and len(minute) == 2 and int(minute) < 60):
         return None
+    if half:
+        if not 1 <= int(hour) <= 12:
+            return None
+        hour = str(int(hour) % 12 + (12 if half == "pm" else 0))
     total = int(hour) * 60 + int(minute)
     return total if total <= 24 * 60 else None
 

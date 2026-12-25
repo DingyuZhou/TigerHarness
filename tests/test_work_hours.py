@@ -84,12 +84,14 @@ def _set(paths: JournalPaths, text: str, until: float = 0.0) -> None:
 
 
 def _busy(paths: JournalPaths, tid: str = "t1") -> None:
-    """*tid* held by a session that lives: this process."""
+    """*tid* held by a worker whose session lives: this process."""
     from tigerharness.journal import owner
 
     me = owner.current_owner(env={"CLAUDE_PID": str(os.getpid()),
                                   "CLAUDE_CODE_SESSION_ID": SESSION})
     _seed(paths, tid, state=State.IN_PROGRESS, session_ref="ref", owner=me)
+    (paths.root / ww.LEASES).mkdir()
+    (paths.root / ww.LEASES / f"{SESSION}.json").touch()
 
 
 class TestParse:
@@ -102,6 +104,7 @@ class TestParse:
          "mon-fri 22:00-07:00, sat,sun 00:00-24:00"),
         ("weekdays 9-17 and weekends 8:00-12:00",
          "mon-fri 09:00-17:00, sat,sun 08:00-12:00"),
+        ("10pm-7am", NIGHTS), ("12am to 12:30pm", "every day 00:00-12:30"),
         ("saturdays Sunday 8-12", "sat,sun 08:00-12:00"),
         ("mon to wed fri 1-2", "mon,tue,wed,fri 01:00-02:00"),
         ("fri-mon 1-2", "mon,fri,sat,sun 01:00-02:00"),
@@ -123,7 +126,8 @@ class TestParse:
         ("- 1-2", "is no"),
         ("22:00", "'22:00' is no time range"),
         ("22:60-7", "is no time range"),
-        ("10pm-7am", "'10pm-7am' is no time range"),
+        ("1-5pm", "'1-5pm' is no time range"),
+        ("13pm-2pm", "is no time range"),
         ("25-7", "is no time range"),
         ("24:00-7", "is no time range"),
         ("22:-7", "is no time range"),
@@ -298,6 +302,16 @@ class TestASafeStop:
         assert "rests" in guard[0].getMessage()
         assert "have begun" in guard[1].getMessage()
 
+    def test_a_chat_alone_on_the_board_makes_no_pause(
+            self, paths, team, clock) -> None:
+        """It goes on, so "the team pauses its work" would be false."""
+        assert ug.LEASES == ww.LEASES
+        _busy(paths)
+        (paths.root / ww.LEASES / f"{SESSION}.json").unlink()
+        _set(paths, "22-7")
+        ug.after_check(team, clock("fri 12:00"))
+        assert not (paths.root / ug.PAUSE_FILE).exists()
+
     def test_the_hours_begin_at_a_usage_line(
             self, paths, team, clock, sandbox_usage, caplog) -> None:
         _busy(paths)
@@ -363,6 +377,17 @@ class TestTheCommand:
         assert ug.why_paused(paths, _at("sat 07:00"))
         assert self._run(paths, "22-7") == 0  # and set again: it ends
         assert ug.why_paused(paths, now)
+
+    def test_new_hours_that_begin_sooner(self, paths, team, clock) -> None:
+        """The old hours' pause ends when the new ones begin, though no
+        check ran between."""
+        _busy(paths)
+        _set(paths, "22-7")
+        ug.after_check(team, clock("fri 19:05"))
+        assert self._run(paths, "19:10-7:00") == 0
+        assert "begin again Fri 19:10" in ug.asked_to_stop(paths)
+        clock("fri 19:10")
+        assert ug.asked_to_stop(paths) == ""
 
     def test_a_usage_pause_stays(self, paths, clock) -> None:
         now = clock("fri 12:00")

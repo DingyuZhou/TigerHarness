@@ -858,7 +858,7 @@ tigerharness journal hours --anyway                                 # work now, 
 ```
 
 Run it in the team root, as `journal usage`. Times are on the computer's own
-clock and in its time zone, in 24 hours; days count for the times after
+clock and in its time zone (`22:00-07:00` or `10pm-7am`); days count for the times after
 them. A range that passes midnight belongs to the day it starts on: `fri
 22:00-07:00` ends on Saturday morning. A team that sets none works at any
 time. They are kept in `journal/work-hours.json`; a file that is there but
@@ -877,7 +877,8 @@ usage line does.
   hours are planned. The check's log says each once.
 - *The usage lines count too*: work runs when both allow it.
 - *`--anyway`* lets the team work until its hours next begin; then they
-  count as before. Setting the hours again ends it sooner.
+  count as before. Give it once the hours have ended, not before. Setting
+  the hours again ends it sooner.
 - *Not held back*: a session a person opened, even when it works a task,
   and an order a [helper on another computer](add-a-computer.md) already
   has.
