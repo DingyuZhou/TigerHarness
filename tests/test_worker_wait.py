@@ -327,11 +327,11 @@ class TestTheSeatBelt:
         assert {"MarkChapter", "SubagentHandback", "Bash"} <= set(left)
 
     def test_names_split_at_commas_and_spaces(self):
-        assert ww.tool_names(" Bash, Read ,Edit\nWrite,,") == [
+        assert ww.tool_names(" Bash, Read ,Edit\nWrite,,Read") == [
             "Bash", "Read", "Edit", "Write"]
 
     @pytest.mark.parametrize("tools", [
-        "", "Read,Edit", ",".join(["Bash"] * (ww.TOOLS_MAX + 1)),
+        "", "Read,Edit", ",".join(["Bash", *(f"T{i}" for i in range(ww.TOOLS_MAX))]),
         "Bash," + "X" * (ww.TOOL_MAX + 1)])
     def test_a_list_that_is_no_list_is_asked_again(self, team, home, tools):
         code, out, _ = run(team, home, tools=tools)

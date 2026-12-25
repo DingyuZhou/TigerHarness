@@ -157,8 +157,8 @@ def is_session_id(text: object) -> bool:
 
 
 def tool_names(text: str) -> list[str]:
-    """The names in ``--tools``: split at commas and white space."""
-    return [n for n in text.replace(",", " ").split() if n]
+    """The names in ``--tools``: split at commas and white space, each once."""
+    return list(dict.fromkeys(text.replace(",", " ").split()))
 
 
 def belt_problems(names: Iterable[str], *,

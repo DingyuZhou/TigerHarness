@@ -197,7 +197,8 @@ does it, if it has the Claude app's session tools: `list_environments`,
 find the one environment whose name holds `<Team>-worker` (none, or two: say
 so and open nothing), then `create_session` there with the first message
 `work` and the title `<Team> worker <N>`. It works when, within a minute,
-it says `Waiting for work.` or takes a task. Each worker is one more task
+it says `Waiting for work.` or takes a task. If it says `Stopped: ...` or
+nothing, tell the Operator what it said and open no other. Each worker is one more task
 worked at the same time, so open as many as the Operator asked for, never
 more, and none on your own idea.
 
