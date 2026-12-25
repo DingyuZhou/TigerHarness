@@ -30,7 +30,8 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
 
    It sits at `Boot scripts to be finished` for most of that time, then says
    `READY`. It says `template requires Lima version`? Run `brew upgrade lima`,
-   then the second line again.
+   then the second line again. Stopped halfway, or the network was away?
+   `limactl start --timeout 30m helper` goes on from there.
 
 2. **Open it:**
 
@@ -52,10 +53,11 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    - It shows a code for GitHub: open `https://github.com/login/device` in a
      **private window**, sign in as the **helper's** account, type the code, and
      follow the page's buttons to **Authorize**.
-   - It asks two questions. Answer `y` to both if what it shows is right.
+   - It asks two questions. The first: is this machine the helper's alone? It
+     is: `y`. The second: is the rest right? If so, `y`.
 
-   **Check:** it ends with `Connected.` and two lines to run. Stopped halfway?
-   Run it again: it goes on from there.
+   **Check:** it ends with `Connected.` and two lines to run. If not, run it
+   again: it goes on from there.
 
 4. **Tell the lead.** Run the first of those two lines on the lead's computer, in
    the team's folder, and answer `y`.
@@ -66,9 +68,10 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    helper-up
    ```
 
-   The first time, Claude Code asks which colors you like, then whether to trust
-   the folder: say yes. If it says auto mode is not available, start it as
-   [step 8](#8-start-the-loop) says.
+   The first time, Claude Code asks a few things: which colors you like, maybe
+   the sign-in once more, and whether to trust the folder (yes). If it says auto
+   mode is not available, type `/exit`, then start it with `helper-up --ask`: it
+   then asks you before steps it may not take alone.
 
    **Check:** its last line says `Waiting for work orders.` Then give it the
    test order in [step 8](#8-start-the-loop).
@@ -89,10 +92,19 @@ limactl shell --start helper helper-up
 - For another project than TigerHarness, step 3 is `helper-connect Kim --repo
   OWNER/NAME --trust LOGIN`: whose orders count is `LOGIN`. Then `helper-up
   ~/NAME`.
-- To bring its tigerharness up to date, set usage lines or hours, or mend
-  something, the steps [by hand](#by-hand) and the parts after them say how; run
-  them in the machine, in the `TigerHarness` folder. This is a Linux helper: it
-  gets the orders that name it ([step 7](#7-tell-the-lead-about-this-helper)).
+- To bring it up to date, end it first (`/exit`), then in the machine:
+
+  ```sh
+  uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
+  cd ~/TigerHarness && tigerharness helper update
+  helper-connect Kim
+  helper-up
+  ```
+
+- Usage lines, hours, and what to do when something goes wrong: the parts after
+  [step 8](#8-start-the-loop). Run their lines in the machine, in the
+  `TigerHarness` folder. This is a Linux helper: it gets the orders that name it
+  ([step 7](#7-tell-the-lead-about-this-helper)).
 
 **What it can reach.** No folder, sign-in or open port of the Mac, nor the
 programs that serve the Mac alone. It does reach the internet and, like any
@@ -176,7 +188,7 @@ machine **no cloud rights** (a session in it could use them) and no open port bu
 SSH:
 
 ```sh
-# AWS: Ubuntu 24.04's image, your key and network; no --iam-instance-profile
+# AWS: Ubuntu 24.04's arm64 image, your key and network; no --iam-instance-profile
 aws ec2 run-instances --image-id <ami> --instance-type t4g.large --key-name <key> \
   --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=40}' --user-data file://ubuntu.sh
 
@@ -186,9 +198,9 @@ gcloud compute instances create helper --machine-type e2-standard-2 --boot-disk-
   --no-service-account --no-scopes --metadata-from-file startup-script=ubuntu.sh
 ```
 
-Sign in as your cloud says (AWS: `ssh ubuntu@<address>`). **Check:** the first
-line is `This computer is ready for a helper.`; while it is still at work, it
-says so. For options, or lines of your own at the end, hand over a small script
+Sign in as your cloud says (AWS: `ssh ubuntu@<address>`). **Check:** just above
+the prompt it says `This computer is ready for a helper.`; while it is still at
+work, it says that. For options, or lines of your own at the end, hand over a small script
 that fetches ours:
 
 ```sh
@@ -250,19 +262,19 @@ in the system's keychain:
 
 ```sh
 export GH_CONFIG_DIR="$HOME/.config/gh-helper"
-gh auth login --hostname github.com --web --git-protocol https --insecure-storage --scopes workflow
+GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --web --git-protocol https --insecure-storage --no-expiring --scopes workflow
 gh api user --jq .login
 ```
 
-- If it first asks whether to authenticate Git with your GitHub credentials,
-  type `n` and Enter: Enter alone means yes, and that would change git's
-  sign-in for every folder on this computer. Step 2 sets it for the helper's
-  folder only. If it does not ask, go on.
-- It shows a one-time code. Copy it and press Enter. Your usual browser may
-  open, signed in as you: close that tab. Open `https://github.com/login/device`
+- It shows a one-time code. Copy it. Open `https://github.com/login/device`
   in a private window, sign in as `kim-helper` there, enter the code, and
   follow the page's buttons to **Authorize**. On a computer with no browser,
   open that page on another device.
+- `GH_PROMPT_DISABLED=1` keeps `gh` from offering to change git's sign-in for
+  every folder on this computer: step 2 sets it for the helper's folder only.
+- `--no-expiring`: since 2.108, `gh` otherwise asks for a sign-in that ends
+  after eight hours, and the helper's session, in its sandbox, cannot renew it.
+  A `gh` older than 2.103 does not know the word, and needs none: leave it out.
 - `workflow` lets the helper push branches whose commits change the project's
   GitHub workflows, as `develop`'s often do. GitHub refuses those otherwise.
 

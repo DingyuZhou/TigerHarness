@@ -10,8 +10,9 @@
 # The same file works in a virtual machine on a Mac (lima.yaml beside it), as
 # a cloud machine's startup script (kept under AWS's 16 KB for that), and on
 # any Ubuntu machine. Run it again whenever you like: on a machine that is set
-# up already it only checks that Claude Code's sandbox still starts, and
-# --again does every step again. docs/add-a-computer.md has the steps around it.
+# up already it only checks that Claude Code's sandbox still starts. --again
+# does every step again, but updates neither uv, Claude Code nor tigerharness.
+# docs/add-a-computer.md has the steps around it.
 set -Eeuo pipefail
 
 PROJECT=DingyuZhou/TigerHarness
@@ -174,13 +175,15 @@ install_helper_commands() {
 # helper-connect NAME [--repo OWNER/NAME --trust LOGIN --base BRANCH]
 #                     [other options of `tigerharness helper setup`]
 # Steps 1 to 3 of docs/add-a-computer.md: the two sign-ins, the fork and its
-# clone, and the helper's setup. Stopped halfway, run it again.
+# clone, and the helper's setup. Stopped halfway, run it again. Run once it is
+# connected, it does the helper's setup (step 3) again, with what you add.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH" GH_CONFIG_DIR="$HOME/.config/gh-helper"
 stop() { printf 'helper-connect: %s\n' "$*" >&2; exit 2; }
 name=${1:-}
-[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] ||
-  stop "give the helper a name first, such as: helper-connect Kim"
+[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ && ! ${name,,} =~ ^(any|lead)$ ]] ||
+  stop "give the helper a name first, such as: helper-connect Kim
+(not any or lead: those mean something in a work order)"
 shift
 repo=DingyuZhou/TigerHarness trust='' base='' more=()
 while [ $# -gt 0 ]; do
@@ -195,11 +198,6 @@ done
 trust=${trust:-${repo%%/*}}
 dir=$HOME/${repo#*/}
 trusted=$HOME/.config/tigerharness/projects/${repo,,}/helper.json
-if [ -e "$trusted" ]; then
-  echo "This computer is connected to $repo already. Open the helper with:"
-  echo "  helper-up $dir"
-  exit 0
-fi
 if ! claude auth status > /dev/null 2>&1; then
   echo "== Sign in to Claude, with the plan this helper uses"
   claude auth login
@@ -207,9 +205,12 @@ fi
 if ! gh auth status --hostname github.com > /dev/null 2>&1; then
   echo "== Sign in to GitHub as the helper's own account, not yours"
   echo "Open https://github.com/login/device in a private window of a browser on"
-  echo "any computer. Asked about authenticating Git first? Type n and Enter."
-  gh auth login --hostname github.com --web --git-protocol https \
-    --insecure-storage --scopes workflow
+  echo "any computer."
+  # An expiring sign-in lasts eight hours, and the helper's sandboxed session
+  # cannot write the next one. No prompt: git's sign-in is set below.
+  GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --web \
+    --git-protocol https --insecure-storage --no-expiring --clipboard=false \
+    --scopes workflow
 fi
 login=$(gh api user --jq .login)
 can_write=$(gh api "repos/$repo" --jq .permissions.push)
@@ -219,29 +220,36 @@ if [ "$can_write" != false ]; then
 sign-in is gone from this computer. Run this again with another account."
 fi
 base=${base:-$(gh api "repos/$repo" --jq .default_branch)}
-echo "== The fork and its clone"
-cd "$HOME"
-[ -d "$dir/.git" ] || gh repo fork "$repo" --clone
+# Not once it is connected: git runs in this clone what a session may have
+# written there (the page's step 2).
+if [ ! -e "$trusted" ]; then
+  echo "== The fork and its clone"
+  cd "$HOME"
+  [ -d "$dir/.git" ] || gh repo fork "$repo" --clone
+  cd "$dir"
+  git remote get-url upstream > /dev/null 2>&1 ||
+    git remote add upstream "https://github.com/$repo.git"
+  git fetch upstream
+  git switch -C "$base" "refs/remotes/upstream/$base"
+  helper=credential.https://github.com.helper
+  git config --replace-all $helper ''
+  git config --add $helper \
+    '!GH_CONFIG_DIR="$HOME/.config/gh-helper" gh auth git-credential'
+  git config user.name "$login"
+  git config user.email \
+    "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+  mkdir -p .claude
+  [ -e .claude/settings.local.json ] ||
+    printf '{"env": {"GH_CONFIG_DIR": "%s"}}\n' "$GH_CONFIG_DIR" \
+      > .claude/settings.local.json
+fi
 cd "$dir"
-git remote get-url upstream > /dev/null 2>&1 ||
-  git remote add upstream "https://github.com/$repo.git"
-git fetch upstream
-git switch -C "$base" "refs/remotes/upstream/$base"
-helper=credential.https://github.com.helper
-git config --replace-all $helper ''
-git config --add $helper \
-  '!GH_CONFIG_DIR="$HOME/.config/gh-helper" gh auth git-credential'
-git config user.name "$login"
-git config user.email \
-  "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
-mkdir -p .claude
-[ -e .claude/settings.local.json ] ||
-  printf '{"env": {"GH_CONFIG_DIR": "%s"}}\n' "$GH_CONFIG_DIR" \
-    > .claude/settings.local.json
 echo "== The helper's setup"
 tigerharness helper setup --repo "$repo" --name "$name" --trust "$trust" \
   --base "$base" "${more[@]}"
-[ -e "$trusted" ] || stop "setup did not finish: run this again"
+grep -q '"login": "own"' "$trusted" || stop "NOT CONNECTED YET. The first question
+asks whether this machine is the helper's alone: only with a y does the helper
+look for work. Run this again."
 cat << DONE
 
 Connected. Two things are left:
@@ -253,17 +261,19 @@ DONE
 EOF
   cat > "$tmp/helper-up" << 'EOF'
 #!/usr/bin/env bash
-# helper-up [FOLDER]: open the helper, or start it when it does not run. It
-# runs in tmux: Ctrl-b, then d, leaves it running, and so does closing the
-# window.
+# helper-up [--ask] [FOLDER]: open the helper, or start it when it does not run.
+# It runs in tmux: Ctrl-b, then d, leaves it running, and so does closing the
+# window. --ask starts it without Claude Code's auto mode.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
+mode='--permission-mode auto'
+[ "${1:-}" != --ask ] || { mode=''; shift; }
 dir=$(realpath -m "${1:-$HOME/TigerHarness}")
 [ -d "$dir" ] || { echo "helper-up: no folder $dir: run helper-connect first" >&2; exit 2; }
 # A terminal newer than Ubuntu's list of them (Ghostty, kitty) stops tmux.
 infocmp "${TERM:-}" > /dev/null 2>&1 || export TERM=xterm-256color
-start='tigerharness helper start --permission-mode auto "start the helper loop" ||
-  read -rp "The helper ended with an error, above. Enter closes this. "'
+start="tigerharness helper start $mode 'start the helper loop' ||
+  read -rp 'The helper ended with an error, above. Enter closes this. '"
 session=$(basename "$dir" | tr -c '[:alnum:]\n' _)
 exec tmux -u new-session -A -s "$session" -c "$dir" "$start"
 EOF

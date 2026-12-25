@@ -120,7 +120,7 @@ def test_the_page_names_files_that_are_there():
 
 
 _GH = r"""#!/usr/bin/env bash
-echo "gh $*" >> "$LOG"
+echo "gh $* prompt=${GH_PROMPT_DISABLED:-}" >> "$LOG"
 case "$1 $2" in
   "auth status") [ -e "$GH_CONFIG_DIR/hosts.yml" ] ;;
   "auth login") mkdir -p "$GH_CONFIG_DIR"; touch "$GH_CONFIG_DIR/hosts.yml" ;;
@@ -138,10 +138,11 @@ echo "claude $*" >> "$LOG"
 case "$2" in status) [ -e "$HOME/claude-in" ] ;; login) touch "$HOME/claude-in" ;; esac
 """
 _TIGERHARNESS = """#!/usr/bin/env bash
-echo "tigerharness $*" >> "$LOG"
+echo "tigerharness $* in $PWD" >> "$LOG"
 [ -z "${SETUP_FAILS:-}" ] || exit 3
 folder=$HOME/.config/tigerharness/projects/dingyuzhou/tigerharness
-mkdir -p "$folder" && echo '{}' > "$folder/helper.json"
+mkdir -p "$folder"
+printf '{\\n  "login": "%s"\\n}\\n' "${LOGIN_IS-own}" > "$folder/helper.json"
 """
 
 
@@ -225,11 +226,35 @@ def test_helper_connect_does_the_pages_steps(box):
         '{"env": {"GH_CONFIG_DIR": "%s/.config/gh-helper"}}\n' % box.home)
     assert ("tigerharness helpers add Kim --account kim-helper --repo "
             "DingyuZhou/TigerHarness") in done.stdout
-    # Connected already: nothing is asked or changed.
+    # Again, once connected: the setup alone, and no git in the clone, where
+    # a session may have written what git runs.
+    box.git("config", "user.name", "mark", cwd=here)
     box.log.unlink()
-    done = box.run("helper-connect", "Kim")
-    assert done.returncode == 0 and "already" in done.stdout
-    assert not box.log.exists()
+    done = box.run("helper-connect", "Kim", "--five-hour", "40")
+    assert done.returncode == 0 and "Connected." in done.stdout
+    assert f"--base develop --five-hour 40 in {here}" in box.said()
+    assert "auth login" not in box.said() and "fork" not in box.said()
+    assert box.git("config", "user.name", cwd=here) == "mark"
+
+
+def test_the_sign_in_does_not_end_after_eight_hours(box):
+    """gh 2.108 asks for one that does, unless told, and a helper's sandboxed
+    session cannot write the next; and its question about git, a menu since,
+    is not asked."""
+    box.run("helper-connect", "Kim")
+    login = next(x for x in box.said().splitlines() if "gh auth login" in x)
+    assert "--no-expiring" in login and "prompt=1" in login
+    by_hand = next(x for x in _PAGE.read_text(encoding="utf-8").splitlines()
+                   if "gh auth login --" in x)
+    assert "--no-expiring" in by_hand
+    assert by_hand.startswith("GH_PROMPT_DISABLED=1 ")
+
+
+def test_an_n_to_the_first_question_is_not_connected(box):
+    done = box.run("helper-connect", "Kim", LOGIN_IS="")
+    assert done.returncode == 2 and "NOT CONNECTED YET" in done.stdout
+    assert "Connected." not in done.stdout
+    assert "Connected." in box.run("helper-connect", "Kim").stdout
 
 
 def test_another_projects_orders_are_not_ours_to_give(box):
@@ -267,7 +292,8 @@ def test_helper_connect_takes_no_answer_for_no_verdict(box):
     assert not box.clone.exists()
 
 
-@pytest.mark.parametrize("args", [[], ["--repo", "a/b"], ["Kim", "--repo"]])
+@pytest.mark.parametrize("args", [[], ["--repo", "a/b"], ["Kim", "--repo"],
+                                  ["any"], ["Lead"]])
 def test_helper_connect_says_what_it_needs(box, args):
     done = box.run("helper-connect", *args)
     assert done.returncode == 2 and not box.log.exists()
@@ -293,4 +319,6 @@ def test_helper_up_opens_the_one_that_runs_or_starts_it(box):
     assert args[:7] == ["-u", "new-session", "-A", "-s", "TigerHarness", "-c",
                         str(box.clone)]
     assert args[7].startswith("tigerharness helper start --permission-mode "
-                              'auto "start the helper loop"')
+                              "auto 'start the helper loop'")
+    done = box.run("helper-up", "--ask", str(box.clone))
+    assert "tigerharness helper start  'start the helper loop'" in done.stdout
