@@ -522,10 +522,10 @@ class TestEndedSandboxesGo:
         def stand_in(*args: object, **kwargs: object) -> None:
             raise AssertionError(f"the delete called a test's {name}")
 
-        monkeypatch.setattr(module, name, stand_in)
         conftest._FINISHED_SANDBOXES.append(ended)
-        conftest.delete_finished_sandboxes()
-        monkeypatch.undo()
+        with monkeypatch.context() as patch:
+            patch.setattr(module, name, stand_in)
+            conftest.delete_finished_sandboxes()
         assert (ended / "a" / "file").exists()
         assert conftest._FINISHED_SANDBOXES == [ended]  # the next test's
 

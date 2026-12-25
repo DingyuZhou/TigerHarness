@@ -526,12 +526,13 @@ class TestScaffoldClaudeDir:
         pyproject.toml is. Per folder they made init take seconds in
         the suite. The first hit in sorted order still wins, through a
         link too."""
+        import os
         from tigerharness.init import _detect_project_dir
         projects = tmp_path / "projects"
         team = projects / "teams" / "myteam"
         team.mkdir(parents=True)
-        for i in range(40):
-            (projects / f"empty-{i:02d}").mkdir()
+        for i in range(40):  # (sorted before the hit, so all are seen)
+            (projects / f"aa-empty-{i:02d}").mkdir()
         checkout = tmp_path / "elsewhere" / "tigerharness"
         checkout.mkdir(parents=True)
         (checkout / "pyproject.toml").write_text(
@@ -543,12 +544,28 @@ class TestScaffoldClaudeDir:
             '[project]\nname = "tigerharness"\n')
         probed = []
         real_is_file = Path.is_file
+        real_scandir = os.scandir
 
         def counting_is_file(self):
             probed.append(self.parent.name)
             return real_is_file(self)
 
+        class LastNameFirst:
+            """A listing in reverse sorted order: the search sorts."""
+
+            def __init__(self, path):
+                with real_scandir(path) as entries:
+                    self.entries = sorted(entries, key=lambda e: e.name,
+                                          reverse=True)
+
+            def __enter__(self):
+                return iter(self.entries)
+
+            def __exit__(self, *exc):
+                return False
+
         monkeypatch.setattr(Path, "is_file", counting_is_file)
+        monkeypatch.setattr(os, "scandir", LastNameFirst)
         assert _detect_project_dir(team) == projects / "bb-link"
         assert probed == ["bb-link"]
 
