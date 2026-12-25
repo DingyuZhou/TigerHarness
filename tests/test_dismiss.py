@@ -1148,7 +1148,10 @@ class TestExecutePlan:
                             out=out_log.append, err=err_log.append)
         assert calls == ["stop", "disable", "daemon-reload"]
         assert errs == len(err_log) == len(out_log) == 1
-        unit = "" if fails == "daemon-reload" else " x.service"
+        # quiet: a unit another one starts makes `disable` explain itself
+        # for 14 lines
+        unit = {"stop": " x.service", "disable": " --quiet x.service",
+                "daemon-reload": ""}[fails]
         assert err_log[0] == (
             f"  error: systemctl --user {fails}{unit} failed (exit 5)")
         assert ("stopped & disabled" in out_log[0]) == (fails == "daemon-reload")

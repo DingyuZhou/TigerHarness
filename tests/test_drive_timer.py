@@ -1332,6 +1332,20 @@ def test_status_lines(tmp_path: Path) -> None:
     assert ["list-timers", "--all", TIMER, "--no-legend"] in run.calls
 
 
+def test_status_says_when_no_check_has_ended_yet(tmp_path: Path) -> None:
+    """Right after `install`, systemd's defaults (success, exit 0) read as a
+    check that went well."""
+    team = _team(tmp_path)
+    _owned_pair(tmp_path, team)
+    run = Recorder(show={SERVICE: "ActiveState=inactive\nResult=success\n"
+                                  "ExecMainStatus=0\nInactiveEnterTimestamp=\n"})
+    text = "\n".join(dt.status(team, unit_dir=tmp_path / "units",
+                               runner=run).messages)
+    assert ("last drive:   none ended since this computer started, "
+            "now inactive") in text
+    assert "success" not in text
+
+
 @pytest.mark.parametrize("listing, shown", [
     (f"- - Tue 2026-12-08 11:05:55 PST 2ms ago {TIMER} {SERVICE}\n", "not scheduled"),
     (f"n/a n/a n/a n/a {TIMER} {SERVICE}\n", "not scheduled"),

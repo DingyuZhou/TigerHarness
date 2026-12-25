@@ -30,8 +30,11 @@ Install into the **teams root**, the folder your team folders will sit in:
 ```bash
 mkdir -p <teams-root> && cd <teams-root>
 uv init --bare
-uv add 'tigerharness[all]'
+uv add 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
 ```
+
+This takes the current code from GitHub: PyPI may still have a release before
+0.7, which lacks most of what this page uses.
 
 Take `[all]`: its one package, PyYAML, reads the roster
 (`configs/personas.yaml`). Without it aliases do not resolve, every
@@ -42,8 +45,7 @@ from every command below.
 
 **Check:** `uv run tigerharness --help` lists `init`, `dismiss`,
 `journal`, `remote-control`, `drive-timer`, `ask`, `notify` and
-`memory export`. Without `drive-timer`, PyPI gave you a release before 0.7:
-`uv add 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`.
+`memory export`. No `drive-timer`: you have a release before 0.7.
 
 ## 2. Create the team with `init`
 

@@ -1119,7 +1119,9 @@ def execute_plan(
                 # `stop` takes the glob of a template's instances, but
                 # `disable` refuses a glob: it takes the template.
                 name = action.target.replace("@*.", "@.")
-                if systemctl("disable", name) and stopped:
+                # --quiet: most of these units are started by another one,
+                # and systemctl explains that in 14 lines for each.
+                if systemctl("disable", "--quiet", name) and stopped:
                     out(f"  stopped & disabled {action.target}")
                 else:
                     errors += 1
