@@ -1421,11 +1421,16 @@ def status(
     s = _show(runner, service.name, ["ActiveState", "Result", "ExecMainStatus",
                                      "InactiveEnterTimestamp"], result)
     legacy = not dispatches(service)
-    if s:
-        lines.append(f"{'last drive:  ' if legacy else 'last check:  '} "
-                     f"{s.get('Result', '?')} "
+    label = "last drive:  " if legacy else "last check:  "
+    if s and not s.get("InactiveEnterTimestamp"):
+        # systemd calls a unit that never ended a success, with exit 0, and
+        # forgets at each restart of the computer.
+        lines.append(f"{label} none ended since this computer started, "
+                     f"now {s.get('ActiveState', '?')}")
+    elif s:
+        lines.append(f"{label} {s.get('Result', '?')} "
                      f"(exit {s.get('ExecMainStatus', '?')}, ended "
-                     f"{s.get('InactiveEnterTimestamp') or 'never'}), "
+                     f"{s['InactiveEnterTimestamp']}), "
                      f"now {s.get('ActiveState', '?')}")
     if legacy:
         lines.append(
