@@ -10,7 +10,8 @@ see [the last section](#reporting-a-vulnerability).
 - **A session works as you.** It runs as your user, with your files, your
   SSH keys, your Claude and Codex logins and the team's Slack token. A timer
   drive runs `claude -p` with `bypassPermissions`: nobody approves its tool
-  calls one by one.
+  calls one by one. A [worker](remote-control.md#the-worker-server), the chat
+  you send `work`, runs the same way.
 - **The hard-limits guard is a seat belt, not a wall.** It stops the
   mistakes an agent is likely to make (a force-push, a push to `main`, a
   "backup" pushed to a stranger's server, an edit outside your folders). A session that sets out to get past it can.
@@ -116,15 +117,22 @@ TigerHarness has no sandbox of its own. So:
    sessions in your team folder from any device signed in to your account
    ([remote-control.md](remote-control.md)).
 4. **Mind what the drives read.** A task that reads the web or other
-   people's code carries more risk than one that reads your own. A
-   timer drive reads the web only through a helper that can do nothing
-   else, and takes its report as data
-   ([drive-timer.md](drive-timer.md)); that lowers the odds, it is not a
-   wall. Look at
-   what changed in the team's always-loaded files now and then
+   people's code carries more risk than one that reads your own. In a
+   timer drive or a worker, Claude Code's web tools work only in a helper
+   that can do nothing else, and its report is taken as data
+   ([drive-timer.md](drive-timer.md)). The session is told to read no page
+   another way, but its shell still could: that lowers the odds, it is not
+   a wall. Look at what changed in the team's always-loaded files now and then
    (`git log -p -- AGENTS.md .claude/`).
-5. **Want a wall?** Run the drives under a separate user account, in a
-   container or in a virtual machine.
+5. **Want a wall?** Run the drives and workers under a separate user
+   account, in a container or in a virtual machine
+   ([a team's computer](add-a-computer.md#a-teams-computer)).
+6. **Give a helper computer nothing to lose.** A
+   [helper](add-a-computer.md) works on orders from GitHub while nobody
+   watches. It takes them only from the accounts you named, and uses a
+   GitHub account that cannot write to your project. Its wall is a computer
+   login of its own, with none of your own work, passwords or GitHub
+   sign-in; Claude Code's sandbox there is a second layer.
 
 ## Reporting a vulnerability
 

@@ -198,8 +198,9 @@ systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPo
 `tigerharness worker install --team-dir <team>` installs a second server for
 the team, `claude-worker-<team>.service`, beside this one. It serves its own
 folder, `<team>/.worker/<Team>-worker`, where each chat you open works the
-journal's tasks one after another, as a drive does. Nothing installs it by
-itself.
+journal's tasks one after another, as a drive does: it runs with
+`bypassPermissions`, so it does not ask you before each action, and the
+guard is a seat belt ([security.md](security.md)). `init` never installs it.
 
 **Which worker is whose.** The Claude app lists a server by the last name of
 its folder, so a team's worker server shows as `<Team>-worker`

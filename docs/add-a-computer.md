@@ -207,7 +207,10 @@ push to the project. `my-company/website` below stands for your project, and
    - pick `tigers`, start a chat, and say what you want: `Queue a task: find out
      how this project is tested.`
    - pick `tigers-worker`, start a chat there and send `work`. It takes the tasks
-     one after another; a second chat there is a second worker.
+     one after another; a second chat there is a second worker. A worker does
+     not ask you before each action. A guard refuses risky git commands and
+     edits outside the team's and the project's folders, but it cannot catch
+     everything ([security.md](security.md)).
 
    **Check:** the worker chat says that it waits or works, and the first chat
    tells you when the task is done.
