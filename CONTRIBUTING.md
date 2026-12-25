@@ -31,7 +31,9 @@ Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[too
 > **Side by side:** with `-n`, the tests of one file run in several
 > processes, split differently each time. A test must not need what
 > another one left, nor write anywhere but its own `tmp_path`, and a time
-> bound must hold on a busy computer.
+> bound must hold on a busy computer. One `--cov` run per folder at a
+> time: a second one deletes the first one's coverage files, which then
+> fails at, say, 36% with every test passing.
 
 > **Trap:** plain `uv run pytest` does NOT enforce the floor -- the
 > gate only fires with `--cov` (second command above). A green plain
