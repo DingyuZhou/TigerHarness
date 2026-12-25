@@ -269,7 +269,7 @@ held, the most urgent first and the older first among equals:
 
 - **Where it lives:** `~/.config/tigerharness/helpers.json`, on the lead's computer
   only, for example
-  `{"repo": "owner/name", "journal": "/path/to/team/journal", "private_words": [], "waiting": {"P0": 30, "P1": 120, "P2": 480, "P3": 1440}, "helpers": {"Sai": {"account": 123, "login": "sai-bot", "zone": "America/Los_Angeles", "hours": ["fri,sat 22:00-24:00"]}}}`.
+  `{"repo": "owner/name", "journal": "/path/to/team/journal", "private_words": [], "waiting": {"P0": 30, "P1": 120, "P2": 480, "P3": 1440}, "helpers": {"Kim": {"account": 123, "login": "kim-helper", "zone": "Europe/Paris", "hours": ["mon,tue 20:00-23:00"]}}}`.
   - The lead's own posts are those of the account it runs as: only they count, with
     the named helper's.
   - `private_words` are checked before every post of the lead's, as on a helper.

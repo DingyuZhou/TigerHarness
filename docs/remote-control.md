@@ -67,7 +67,7 @@ inside the unit and touches nothing else on the computer. Without them, a
 runaway in a phone session could fill the computer's memory, and when a
 computer runs out the kernel stops other programs too (on 2026-12-15 it
 stopped the Operator's other programs, and one process it stopped in each
-Remote Control unit ended every phone session of both teams).
+Remote Control unit ended every phone session on it).
 
 | Limit | What it means |
 |---|---|
@@ -198,8 +198,10 @@ systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPo
 `tigerharness worker install --team-dir <team>` installs a second server for
 the team, `claude-worker-<team>.service`, beside this one. It serves its own
 folder, `<team>/.worker/<Team>-worker`, where each chat you open works the
-journal's tasks one after another, as a drive does. Nothing installs it by
-itself.
+journal's tasks one after another, as a drive does: it does
+not ask you before each action (its server is started with
+`bypassPermissions`), and the guard is a seat belt
+([security.md](security.md)). `init` never installs it.
 
 **Which worker is whose.** The Claude app lists a server by the last name of
 its folder, so a team's worker server shows as `<Team>-worker`
