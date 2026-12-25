@@ -36,6 +36,11 @@ BLANKET = "git add " + "-A"
 PUSH_MAIN = "git push origin " + "main"
 NEW_TEAM = ["--yes", "--no-slack", "--no-remote-control"]
 
+# A limit on how much work the guard may do counts CPU time here
+# (time.thread_time(), or time.process_time() in a child): on a busy computer
+# the clock also counts what other programs do. The clock is for tests about
+# waiting: the guard's own time budget, a hook's whole run.
+
 
 @pytest.fixture
 def team(tmp_path: Path) -> Path:
@@ -4244,9 +4249,9 @@ def test_nested_lookahead_is_fast() -> None:
     child = ("import sys, time\nfrom pathlib import Path\n"
              "from tigerharness import hard_limits as hl\n"
              "for shape in sys.argv[1:]:\n"
-             "    t = time.monotonic()\n"
+             "    t = time.process_time()\n"
              "    found = hl.git_decision(shape + '; ' + 'su' + 'do id', Path('/'))\n"
-             "    print(time.monotonic() - t, found[0])\n")
+             "    print(time.process_time() - t, found[0])\n")
     src = str(Path(hl.__file__).resolve().parents[1])
     run = subprocess.run([sys.executable, "-B", "-c", child, *shapes],
                          env={"PYTHONPATH": src, "PATH": "/usr/bin:/bin"},
@@ -4485,10 +4490,10 @@ def test_name_patterns(word: str, pattern, spelled: list[str]) -> None:
 def test_name_patterns_are_quick_on_long_words() -> None:
     for word in ("[" * 50_000, "{" * 50_000 + "}", "*a" * 25_000 + "$x",
                  "`" * 50_001, "a" * 50_000 + "$x"):
-        started = time.monotonic()
+        started = time.thread_time()
         hl._spelled(word, hl._RUNNERS)
         hl._spelled_routes(word)
-        assert time.monotonic() - started < 1, word[:10]
+        assert time.thread_time() - started < 1, word[:10]
 
 
 @pytest.mark.parametrize("command, denied", [
@@ -4600,7 +4605,7 @@ def test_crafted_lines_stay_in_little_memory() -> None:
     worked-out name or git word repeated, a long value read over and over,
     later git words) made cf45bd4 fill 1.4 GB, and a memory cap's
     MemoryError let the call through. Judged in a child capped at 400 MB
-    of address space, each is refused within a second."""
+    of address space, each is refused within a second of CPU time."""
     push = "git " + PUSH_HM
     lines = [
         "x=" + "a" * 40000 + "; " + "x+=b; " * 3000 + push,
@@ -4627,12 +4632,12 @@ def test_crafted_lines_stay_in_little_memory() -> None:
              "hl.common_dir = lambda r: Path('/team/.git')\n"
              "hl.current_branch = lambda r: 'work/x'\n"
              "for line in json.load(sys.stdin):\n"
-             "    t = time.monotonic()\n"
+             "    t = time.process_time()\n"
              "    try:\n"
              "        got = hl.git_decision(line, Path('/r'))\n"
-             "        print(got[0] if got else 'allow', time.monotonic() - t)\n"
+             "        print(got[0] if got else 'allow', time.process_time() - t)\n"
              "    except MemoryError:\n"
-             "        print('MemoryError', time.monotonic() - t)\n")
+             "        print('MemoryError', time.process_time() - t)\n")
     src = str(Path(hl.__file__).resolve().parents[1])
     run = subprocess.run([sys.executable, "-B", "-c", child],
                          input=json.dumps(lines), capture_output=True,
@@ -4796,10 +4801,10 @@ def test_brace_and_bracket_patterns_are_quick() -> None:
                  "su" + "[[:a:]" * 9_000 + "o", "su[" + "[:" * 25_000 + "]o",
                  "su[" + "[=[.[:" * 8_000 + "]o", "{a," * 16_000 + "}x",
                  "{" + "$(a)" * 12_000 + "}x", "[!]" * 16_000 + "]"):
-        started = time.monotonic()
+        started = time.thread_time()
         hl._spelled(word, hl._RUNNERS)
         hl._computed_name(word)
-        assert time.monotonic() - started < 1, word[:10]
+        assert time.thread_time() - started < 1, word[:10]
 
 
 def test_computed_names_with_a_brace_before_the_last_part() -> None:
@@ -4906,9 +4911,9 @@ def test_interleaved_braces_and_brackets_are_quick() -> None:
                  "{[,}]" * 12_000, "[{,}]" * 12_000, "[{" * 30_000 + ",}]",
                  "{x,[}" * 12_000 + "]", "{[,}" * 12_000 + "}",
                  "s{u[,}" * 10_000 + "]", "{[,}[:" * 10_000 + ":]]"):
-        started = time.monotonic()
+        started = time.thread_time()
         hl._spelled(word, hl._RUNNERS)
-        assert time.monotonic() - started < 1, word[:10]
+        assert time.thread_time() - started < 1, word[:10]
 
 
 PLANTED = [b"project: /tmp/x" + bytes([0xFF]) + b"y\n",
@@ -5307,12 +5312,12 @@ def test_what_a_helper_is_given_stays_bounded() -> None:
     """A helper given its own name over and over, or more words than the
     guard reads, is refused at once, not read level by level."""
     define = 'run() { "$@"; }; '
-    start = time.monotonic()
+    start = time.thread_time()
     for words in ("run " * 20000, "'a b' " + " ".join(
             f"'a {n}'" for n in range(5000)), "git x " * 20000):
         reason = hl.git_violation(define + "run " + words, Path("/r"))
         assert reason == hl._TOO_MANY_READINGS + hl._GIVEN
-    assert time.monotonic() - start < 20  # (was minutes for the first; 4 s
+    assert time.thread_time() - start < 20  # (was minutes for the first; 4 s
     # on Python 3.12 with coverage)
     tracemalloc.start()
     try:
@@ -5631,11 +5636,11 @@ def test_review_three(command: str, denied: bool, on_branch) -> None:
 def test_review_three_stays_bounded() -> None:
     """Arrays in arrays; wrappers in a variable; arrays that hold each other,
     or run themselves, behind a wrapper."""
-    start = time.monotonic()  # (not under tracemalloc: 5 times as slow)
+    start = time.thread_time()  # (not under tracemalloc: 5 times as slow)
     for line in (f"{SUDO_ID}\n" + "a=(" * 5000,
                  "T='timeout 5'; " + "$T " * 2000 + "$G"):
         assert hl.git_violation(line, Path("/r"))
-    assert time.monotonic() - start < 8
+    assert time.thread_time() - start < 8
     tracemalloc.start()
     try:
         for line in ("a=(timeout 5" + ' "${b[@]}"' * 3 + " x" * 5000 + "); b=("
@@ -5761,9 +5766,9 @@ def test_the_regex_line_is_read_at_once(team: Path, tmp_path: Path) -> None:
     spaces, about 50 s for 64 KiB."""
     assert hl.REPOS_MAX == BOUND
     _plant("regex", team, tmp_path)
-    start = time.monotonic()
+    start = time.thread_time()
     paths, whole = hl._repos_read(team)
-    assert time.monotonic() - start < 1
+    assert time.thread_time() - start < 1
     # One name of 64 KiB, which the system cannot look at (ENAMETOOLONG):
     # no path, as for any value whose links cannot be followed (attack 2).
     assert (paths, whole) == ([], False)
