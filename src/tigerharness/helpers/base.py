@@ -105,6 +105,13 @@ class Start:
         return ", ".join(named) + more
 
 
+class NotReached(Unknown):
+    """git could not ask GitHub: no answer of GitHub's came back to it.
+    Inside Claude Code's sandbox git goes out through the sandbox's
+    proxy, so when GitHub's API has answered the same command, that way
+    out is what failed (:func:`.helper.unknown_line`)."""
+
+
 def _git(run: Run, clone: Path, *args: str) -> str:
     from .helper import _git as git, asking_env
     # The environment a remote is asked in: no GIT_* a command line sets.
@@ -141,7 +148,8 @@ def remote_tip(run: Run, clone: Path, url: str, branch: str) -> str:
         rows = _git(run, clone, "ls-remote", url, ref)
     except SetupError as why:
         log.info("helper: %s was not asked for %s: %s", url, branch, why)
-        raise Unknown(f"{url} could not be asked for {branch}") from None
+        raise NotReached(f"{url} could not be asked for {branch}"
+                         ) from None
     found = {sha for sha, _, name in (row.partition("\t")
                                       for row in rows.split("\n"))
              if name == ref and _COMMIT.fullmatch(sha)}
@@ -154,8 +162,8 @@ def remote_tip(run: Run, clone: Path, url: str, branch: str) -> str:
                  "--no-write-fetch-head", "--no-recurse-submodules", url, ref)
         except SetupError as why:
             log.info("helper: %s not fetched from %s: %s", branch, url, why)
-            raise Unknown(f"{branch} could not be fetched from {url}"
-                          ) from None
+            raise NotReached(f"{branch} could not be fetched from {url}"
+                             ) from None
         if not _have(run, clone, tip):
             raise Unknown(f"{url} moved {branch} while it was fetched")
     return tip

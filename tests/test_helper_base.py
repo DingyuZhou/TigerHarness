@@ -7,10 +7,13 @@ for those addresses (``url.<folder>.insteadOf``), as in
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
+import socket
 import subprocess
+import threading
 import zlib
 from pathlib import Path
 
@@ -94,6 +97,79 @@ class Project:
 @pytest.fixture
 def proj(tmp_path) -> Project:
     return Project(tmp_path)
+
+
+class SandboxProxy:
+    """A proxy on loopback that acts as Claude Code's sandbox proxy did on
+    the Operator's Mac (2026-12-24): a ``CONNECT`` that comes without the
+    sign-in is dropped, with no answer, and git says ``Proxy CONNECT
+    aborted``. One with it gets a 403: there is no network here. It
+    keeps the head of each request it read."""
+
+    USER, PASSWORD = "sandbox", "token-1"
+
+    def __init__(self) -> None:
+        self.heads: list[str] = []
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.server.settimeout(0.2)
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    @property
+    def address(self) -> str:
+        port = self.server.getsockname()[1]
+        return f"http://{self.USER}:{self.PASSWORD}@127.0.0.1:{port}"
+
+    @property
+    def sign_in(self) -> str:
+        pair = f"{self.USER}:{self.PASSWORD}".encode()
+        return f"Proxy-Authorization: Basic {base64.b64encode(pair).decode()}"
+
+    def _serve(self) -> None:
+        while not self.done.is_set():
+            try:
+                conn, _ = self.server.accept()
+            except OSError:  # the timeout, or the server closed
+                continue
+            with conn:
+                conn.settimeout(5)
+                head = b""
+                try:
+                    while b"\r\n\r\n" not in head and len(head) < 65536:
+                        part = conn.recv(4096)
+                        if not part:
+                            break
+                        head += part
+                    text = head.decode("latin-1")
+                    self.heads.append(text)
+                    if self.sign_in in text:
+                        conn.sendall(b"HTTP/1.1 403 Forbidden\r\n"
+                                     b"Content-Length: 0\r\n\r\n")
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self.done.set()
+        self.thread.join(5)
+        self.server.close()
+
+
+@pytest.fixture
+def sandbox_proxy(monkeypatch):
+    """Git's way out goes through :class:`SandboxProxy`, set as Claude
+    Code's sandbox sets it: the proxy's address, with its sign-in, and
+    git told to sign in at once, in ``GIT_CONFIG_PARAMETERS``."""
+    proxy = SandboxProxy()
+    for name in ("https_proxy", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, proxy.address)
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.setenv(name, "localhost,127.0.0.1")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS",
+                       "'http.proxyAuthMethod=basic'")
+    monkeypatch.setattr(helper, "GIT_S", 30)  # broken, it fails, not hangs
+    yield proxy
+    proxy.close()
 
 
 class TestKept:
@@ -418,6 +494,45 @@ class TestTakeSaysWhere:
         self.order(fake)
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and "Taken: issue #4" in out, out
+
+    def test_git_signs_in_to_the_sandbox_proxy(
+            self, fake, cfg_path, here, sandbox_proxy):
+        """Claude Code's sandbox gives git its proxy's sign-in method in
+        a ``GIT_*`` variable, which the choice leaves out: it gives git
+        the same method itself, and git signs in on its first
+        ``CONNECT``. Before, the proxy dropped it, and every take stopped
+        at exit 3 (the Operator's Mac, 2026-12-24). The words then say
+        what may be in the way."""
+        git(here.clone, "config", "--unset-all",
+            f"url.{here.upstream}.insteadOf")
+        self.order(fake)
+        code, out = run(fake, cfg_path, "take", "4")
+        connects = [head for head in sandbox_proxy.heads
+                    if head.startswith("CONNECT github.com:443 ")]
+        assert connects and sandbox_proxy.sign_in in connects[0], (
+            sandbox_proxy.heads)
+        assert code == helper.UNKNOWN and not self.taken(fake)
+        assert out == (
+            f"tigerharness helper: git could not reach GitHub "
+            f"({helper.upstream_url(PROJECT)} could not be asked for "
+            f"develop), though GitHub's API answered this same command. In "
+            f"Claude Code's sandbox git goes out through the sandbox's "
+            f"proxy, which may be in the way. Try again in a few minutes; "
+            f"if it says this again, tell the Operator in a line: "
+            f"docs/add-a-computer.md, \"When something goes wrong\", says "
+            f"what to look at.\n")
+
+    def test_the_push_scan_signs_in_to_the_sandbox_proxy(
+            self, proj, sandbox_proxy, monkeypatch):
+        """The pre-push scan asks GitHub the same way (``ls-remote``)."""
+        git(proj.clone, "config", "--unset-all",
+            f"url.{proj.upstream}.insteadOf")
+        monkeypatch.chdir(proj.clone)
+        with pytest.raises(SetupError, match="`git ls-remote` failed"):
+            helper.remote_commits(helper.upstream_url(PROJECT),
+                                  subprocess.run)
+        assert sandbox_proxy.heads and all(
+            sandbox_proxy.sign_in in head for head in sandbox_proxy.heads)
 
     def test_a_failed_git_command_is_named(self, proj):
         git(proj.clone, "update-ref", "-d", "HEAD")

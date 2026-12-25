@@ -2815,7 +2815,8 @@ class TestHook:
                             ("GIT_CONFIG_VALUE_0", FORK_URL),
                             ("GIT_CONFIG_PARAMETERS", "'url./x.insteadOf'"),
                             ("GIT_DIR", "/decoy"), ("HOME", "/decoy"),
-                            ("XDG_CONFIG_HOME", "/decoy")):
+                            ("XDG_CONFIG_HOME", "/decoy"),
+                            ("GIT_HTTP_PROXY_AUTHMETHOD", "negotiate")):
             monkeypatch.setenv(name, value)
         monkeypatch.setenv("GIT_GRAFT_FILE", "/decoy")
         out = io.StringIO()
@@ -2827,11 +2828,14 @@ class TestHook:
         for cmd, kw in (calls[0], calls[2]):
             assert "PATH" in kw["env"]
             assert kw["env"]["HOME"] == str(sandbox_helper_home)
-            # No setting from a command line, nor the system's.
+            # No setting from a command line, nor the system's; a proxy
+            # is signed in to at once, as Claude Code's sandbox says.
             assert kw["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+            assert kw["env"]["GIT_HTTP_PROXY_AUTHMETHOD"] == "basic"
             assert not [k for k in kw["env"]
                         if k.startswith("GIT_") and k not in (
-                            "GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE")
+                            "GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE",
+                            "GIT_HTTP_PROXY_AUTHMETHOD")
                         or k == "XDG_CONFIG_HOME"]
         # Not fetched: the scan counts what they hold as new, and says so.
         calls.clear()
