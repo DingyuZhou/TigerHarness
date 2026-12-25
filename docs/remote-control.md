@@ -287,7 +287,13 @@ keeps a copy of each beside the settings, so an edit of the team lessons is
 no tampering), and to a chat
 that was open while such a file was changed. The helper's answer never
 reaches the waiting chat: a hook gives it fixed words instead, so no
-task's text reaches the next task. Then `tigerharness worker done <id>`:
+task's text reaches the next task. In auto mode, which a phone chat runs in,
+Claude Code also sends the helper's report as a message of its own: there the
+[web check](drive-timer.md) puts fixed words in its place, and the agent
+check lets the waiting chat start no helper but `worker-task`, since another
+one's report would come through. (Auto mode has a reviewer of its own; when
+it objects to a hand-back, one sentence it wrote stands above the fixed
+words.) Then `tigerharness worker done <id>`:
 a task the helper released means wait again; one it left claimed goes back
 once to a fresh helper, never under a stop, the usage pause, past the
 four hours below or while `take` would hand out nothing, and else `done`

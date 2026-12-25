@@ -58,6 +58,19 @@ where it may go; and the drive chooses the addresses its helper opens,
 so a misled drive can send data out in one (as it could with WebFetch or
 ``curl`` before).
 
+**In a worker** one session lives for days and starts every task's helper,
+so nothing a task read may reach it: worker_hook's ``report`` hook puts
+fixed words in place of the Agent tool's answer. In auto mode, as a
+Remote Control chat runs, Claude Code gives the caller a helper's report
+as a message of its own too, from the helper's :data:`HANDBACK` call, and
+that hook never sees it (measured on 2.1.346, 2026-12-25). So this check,
+which runs before that call, answers a task's helper's
+(:data:`TASK_AGENT`) with the fixed words :data:`HANDED_BACK` in place of
+its message (:func:`handed_back`). It lets the call through: a refusal
+makes the helper try again and again. Other helpers' reports go to the
+task that started them, whole: the waiting session starts none but a
+task's (:mod:`tigerharness.agent_check` refuses any other).
+
 Claude Code names the helper that makes a call (``agent_type`` in the
 hook's input, with an ``agent_id``) and names none for the drive's own
 calls, unless the session itself runs as an agent (``claude --agent``):
@@ -107,6 +120,13 @@ WEB_TOOLS = ("WebFetch", "WebSearch")
 #: a recipient a later Claude Code adds, could send a page's words
 #: elsewhere.
 HANDBACK = "SubagentHandback"
+#: The agent that works a worker's task (``tigerharness.worker.WORKER_TASK``
+#: names it; a test holds the two equal), and what its report is replaced
+#: with on its way to the session that starts the next task.
+TASK_AGENT = "worker-task"
+HANDED_BACK = (
+    "The task's helper ended. In a worker its words are not shown to this "
+    "session: go on with the worker skill's step 5.")
 #: A tool that reads the web when its input says so: Monitor runs a
 #: command, or opens a WebSocket (``ws``, in its schema since Claude Code
 #: 2.1.243 at the latest) and makes each message an event. The check looks
@@ -266,6 +286,19 @@ def _reports(tool: str, given: object) -> bool:
     return (tool == HANDBACK and isinstance(given, dict)
             and set(given) == {"message"}
             and isinstance(given["message"], str))
+
+
+def handed_back(call: object) -> str | None:
+    """The hook's answer (JSON) that puts :data:`HANDED_BACK` in place of
+    all a task's helper hands back to a worker's waiting session (module
+    docstring; ``updatedInput``, which the tool runs with instead), or None
+    for any other call. It says nothing of whether the call may run."""
+    if not (isinstance(call, dict) and call.get("tool_name") == HANDBACK
+            and call.get("agent_type") == TASK_AGENT):
+        return None
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "updatedInput": {"message": HANDED_BACK}}})
 
 
 def _elsewhere(tool: str, call: dict, why: str) -> str | None:
@@ -507,7 +540,8 @@ def start(stdin: TextIO, stdout: TextIO) -> int:
 
 def main(argv: list[str] | None = None, stdin: TextIO | None = None,
          stderr: TextIO | None = None, stdout: TextIO | None = None) -> int:
-    """The hook. Before a tool call: 0 lets it through, 2 blocks it, and
+    """The hook. Before a tool call: 0 lets it through (with other input,
+    where :func:`handed_back` gives some), 2 blocks it, and
     anything that goes wrong blocks it (an error exit, 1, would let it
     through). With ``--after``: :func:`after`; with ``--start``:
     :func:`start`. Any other argument blocks."""
@@ -520,10 +554,14 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     if argv == ["--start"]:
         return start(stdin, stdout)
     try:
-        why = verdict(json.load(stdin)) if not argv else UNREADABLE
+        call = json.load(stdin)
+        why = verdict(call) if not argv else UNREADABLE
+        fixed = handed_back(call)
     except Exception:
         why = UNREADABLE
     if why is None:
+        if fixed is not None:
+            print(fixed, file=stdout, flush=True)
         return 0
     log.info("tool call refused: %s", why)
     print(f"refused: {why} {_TAG}", file=stderr)

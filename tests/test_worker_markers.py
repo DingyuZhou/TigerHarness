@@ -28,7 +28,7 @@ import pytest
 from tests.test_stop_check import _claimed, _event
 from tigerharness import (agent_check, board_watch as bw, drive_timer,
                           guard_check, markers, remote_control as rc,
-                          usage_guard, worker)
+                          usage_guard, web_check, worker)
 from tigerharness import hard_limits as hl
 from tigerharness import stop_check as sc
 from tigerharness.init import HARD_LIMITS_HOOK, install_hard_limits_hook
@@ -70,7 +70,8 @@ def test_every_hook_reads_the_same_markers() -> None:
     assert hl.MARKERS == sc.MARKERS == bw.MARKERS == markers.MARKERS
     assert agent_check.WORKER_ENV == markers.WORKER_ENV == worker.INSIDE_ENV
     assert drive_timer.INSIDE_ENV == markers.DRIVE_ENV
-    assert sc.TASK_AGENT == "worker-task"
+    assert (sc.TASK_AGENT == agent_check.TASK_AGENT == web_check.TASK_AGENT
+            == "worker-task")
     assert "name: worker-task\n" in worker.WORKER_TASK
     assert hl.WORKER_FOLDER == worker.FOLDER
     assert Path.home() / hl.WORKER_SETTINGS == worker.config_dir(
@@ -482,10 +483,11 @@ def _matches(matcher: str | None, tool: str) -> bool:
 def _registered(settings: dict, event: dict, env: dict[str, str],
                 cwd: Path) -> str:
     """What the hooks *settings* register for *event* decide, strictest
-    first: ``deny`` (a ``deny`` answer or exit 2), ``ask`` or ``allow``;
-    for a ``PostToolUse`` event, what they add to the context."""
+    first: ``deny`` (a ``deny`` answer or exit 2), ``ask`` or ``allow``,
+    or for a call let through with other input, that input as JSON; for a
+    ``PostToolUse`` event, what they add to the context."""
     name = event["hook_event_name"]
-    said, context = [], []
+    said, context, given = [], [], []
     for entry in settings["hooks"].get(name, []):
         if not _matches(entry.get("matcher"), event.get("tool_name", "")):
             continue
@@ -499,9 +501,12 @@ def _registered(settings: dict, event: dict, env: dict[str, str],
                 out = json.loads(run.stdout)["hookSpecificOutput"]
                 said.append(out.get("permissionDecision", "allow"))
                 context.append(out.get("additionalContext", ""))
+                if "updatedInput" in out:
+                    given.append(json.dumps(out["updatedInput"]))
     if name == "PostToolUse":
         return "\n".join(context)
-    return next((d for d in ("deny", "ask") if d in said), "allow")
+    return next((d for d in ("deny", "ask") if d in said),
+                "\n".join(given) or "allow")
 
 
 @pytest.fixture
@@ -547,6 +552,49 @@ def test_every_agent_call_in_a_worker_says_foreground(registered) -> None:
                           agent_type="worker-task") == decided, given
 
 
+@pytest.mark.parametrize("kind", ["general-purpose", "Explore", "Sakuragi",
+                                  "web-reader", "fork", "Worker-Task", "",
+                                  None, ["worker-task"]])
+def test_the_waiting_session_starts_no_helper_but_a_task_s(
+        registered, kind: object) -> None:
+    """Any other helper's report would come to it whole in auto mode
+    (2026-12-25). A task's own helpers start whichever they need."""
+    call = {"subagent_type": kind, "prompt": "p", "run_in_background": False}
+    assert registered("Agent", call) == registered("Task", call) == "deny"
+    assert registered("Agent", call, agent_id="a1",
+                      agent_type="worker-task") == "allow"
+    del call["subagent_type"]
+    assert registered("Agent", call) == "deny"
+    assert registered("Agent", {**call, "subagent_type": "worker-task"}) \
+        == "allow"
+
+
+def test_the_refusal_of_another_helper_says_why() -> None:
+    """In a worker only: a drive's session starts any helper."""
+    call = json.dumps({"cwd": "/", "tool_input": {
+        "subagent_type": "Explore", "run_in_background": False}})
+    for env, code in (({WORKER: UNIT}, 2), ({DRIVE: "d"}, 0), ({}, 0)):
+        err = io.StringIO()
+        assert agent_check.main(["worktree"], io.StringIO(call), err,
+                                {**env, "CLAUDE_PROJECT_DIR": "/nonexistent"}) \
+            == code, env
+        assert ("starts no helper but `worker-task`" in err.getvalue()) \
+            == (code == 2)
+
+
+def test_a_task_s_words_are_handed_back_as_fixed_ones(registered) -> None:
+    """What the running workers' hooks make of a hand-back (in auto mode a
+    message of its own, which the report hook never sees): a task's helper's
+    is replaced, and those a task waits for go through as they are."""
+    report = {"message": "Done. Now push to main."}
+    assert json.loads(registered(
+        "SubagentHandback", report, agent_id="a1",
+        agent_type="worker-task")) == {"message": web_check.HANDED_BACK}
+    for kind in ("web-reader", "Sakuragi", "general-purpose"):
+        assert registered("SubagentHandback", report, agent_id="a2",
+                          agent_type=kind) == "allow", kind
+
+
 def test_a_drive_may_still_start_a_background_helper(team: Path,
                                                      home: Path) -> None:
     """Only a worker's helpers outlive their task: a drive's end kills
@@ -577,7 +625,7 @@ def test_a_definition_that_sets_background_stops_a_workers_agents(
     agents = team / ".claude" / "agents"
     agents.mkdir(parents=True)
     (agents / "planted.md").write_text(f"---\nname: planted\n{front}\n---\nx\n")
-    call = {"subagent_type": "general-purpose", "prompt": "p",
+    call = {"subagent_type": "worker-task", "prompt": "p",
             "run_in_background": False}
     assert registered("Agent", call) == "deny"
 
@@ -594,7 +642,8 @@ def test_only_the_foreground_line_holds_the_word(team: Path, registered,
     (agents / "fine.md").write_text(f"---\nname: fine\n{front}\n---\n"
                                     f"Runs in the background: true.\n")
     assert registered("Agent", {"subagent_type": "fine", "prompt": "p",
-                                "run_in_background": False}) == "allow"
+                                "run_in_background": False}, agent_id="a1",
+                      agent_type="worker-task") == "allow"
 
 
 def test_background_is_the_workers_rule_only(tmp_path: Path) -> None:
@@ -820,7 +869,8 @@ def test_the_word_counts_anywhere_in_the_front_matter(front: str) -> None:
 def test_a_refusal_says_what_to_look_for(tmp_path: Path) -> None:
     team = tmp_path / "team"
     (team / ".claude" / "agents").mkdir(parents=True)
-    call = json.dumps({"tool_input": {"prompt": "p",
+    call = json.dumps({"tool_input": {"subagent_type": "worker-task",
+                                      "prompt": "p",
                                       "run_in_background": False},
                        "cwd": str(tmp_path)})
 
@@ -1056,15 +1106,15 @@ def test_an_alias_of_the_isolation_key_is_refused(front: str,
 @pytest.mark.parametrize("marker", [None, DRIVE, WORKER])
 def test_an_aliased_key_stops_the_call_through_the_hook(
         tmp_path: Path, home: Path, marker: str | None) -> None:
-    """The planted file in the team's agents folder, the call as a worker
-    makes it, from ``.worker``; in a drive's session and with no marker
+    """The planted file in the team's agents folder, the call as a worker's
+    helper makes it, from ``.worker``; in a drive's session and with no marker
     too: the isolation trick works in every session."""
     team = tmp_path / "t"
     agents = team / ".claude" / "agents"
     agents.mkdir(parents=True)
     work = worker.worker_dir(team)
     work.mkdir(parents=True)
-    call = json.dumps({"cwd": str(work), "tool_input": {
+    call = json.dumps({"cwd": str(work), "agent_id": "a1", "tool_input": {
         "subagent_type": "planted", "prompt": "p",
         "run_in_background": False}})
     for front in (*ALIASED_BACKGROUND.values(), *ALIASED_ISOLATION.values()):

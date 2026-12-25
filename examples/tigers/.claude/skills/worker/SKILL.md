@@ -71,8 +71,8 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    Wait for it to return. Do no part of the task yourself: do not read its
    brief, progress or files.
 5. **Done:** `tigerharness worker done <id>` once the helper has returned
-   (its answer reaches you as a fixed line that says so). Its last line
-   says what next:
+   (its answer, and in some chats a message from it too, reach you as fixed
+   lines that say so). Its last line says what next:
    - "Released: start the wait again.": step 1.
    - "Task `<id>` is still claimed by this session: hand it once more ...":
      one fresh helper as in step 4, with exactly the prompt that line
@@ -95,6 +95,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
   returned, which is step 5. It is the check's own fixed words.
 - Every Agent call says `run_in_background: false`; no command but the
   wait runs in the background.
+- This session starts no helper but step 4's `worker-task`: a check refuses
+  any other, since its report would bring what it read here, where every
+  later task starts.
 - The Operator writes in this chat? They are the Operator. First stop the
   background wait (TaskStop on its task), then do what they ask; when it is
   done, step 1, unless a wait said "Refused: do not start the wait again."
