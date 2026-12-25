@@ -532,7 +532,7 @@ def test_prepare_writes_the_folder_and_the_settings_the_look_passed(
     reader = (folder / ".claude" / "agents" / "web-reader.md").read_text()
     assert reader.startswith("---\nname: web-reader\ndescription: \"")
     assert "\ntools: WebFetch, WebSearch\n---\n" in reader
-    assert reader.endswith(web_check.PROMPT)
+    assert reader == worker.web_reader_file()
     task = (folder / ".claude" / "agents" / "worker-task.md").read_text()
     assert "name: worker-task" in task and "`run_in_background: false`" in task
     assert "background:" not in task.split("---")[1]
@@ -568,6 +568,21 @@ def test_the_agent_files_pass_the_agent_check(team: Path, home: Path) -> None:
     for text in (worker.web_reader_file(), worker.WORKER_TASK):
         assert agent_check.definition_trouble(
             text, guard_check.LOCAL_ISOLATION) is None
+
+
+def test_the_workers_web_reader_is_told_how_to_report() -> None:
+    """In a worker's chat only the hand-back tool's message reaches the
+    reader's caller, so its file names the tool; its tools and the rest of
+    its words are a drive's reader's, whose own say nothing of it."""
+    text = worker.web_reader_file()
+    assert "\ntools: WebFetch, WebSearch\n---\n" in text
+    before, words = text.split(web_check.PROMPT)
+    assert before.endswith("---\n")
+    assert words.startswith("\n\nOne more tool may be offered to you, "
+                            "SubagentHandback, and the check lets it through. "
+                            "When it is, call it once, as your last step, "
+                            "with your whole report as its message: ")
+    assert "SubagentHandback" not in web_check.agents_json()
 
 
 def test_the_look_env_lacks_what_turns_hooks_off(

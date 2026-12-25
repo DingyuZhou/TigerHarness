@@ -81,12 +81,40 @@ def test_the_web_reader_reads_the_web(tool: str) -> None:
 @pytest.mark.parametrize("tool", [
     "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "Agent",
     "Task", "ToolSearch", "Skill", "SendMessage", "CronCreate",
-    "mcp__fetch__fetch", "", "webfetch", "WebFetch ",
+    "mcp__fetch__fetch", "", "webfetch", "WebFetch ", "subagenthandback",
+    "SubagentHandback ", "mcp__x__SubagentHandback",
 ])
 def test_the_web_reader_does_nothing_but_read_the_web(tool: str) -> None:
     """Anything but the two web tools, a name it does not know included:
-    an allow-list, so a tool a later Claude Code adds is refused too."""
-    assert wc.verdict(_call(tool, wc.WEB_AGENT)) == wc.READER_ONLY_WEB
+    an allow-list, so a tool a later Claude Code adds is refused too, also
+    one whose input looks like a report's."""
+    for given in (None, {"message": PLANTED}):
+        assert wc.verdict(_call(tool, wc.WEB_AGENT, tool_input=given)) == (
+            wc.READER_ONLY_WEB)
+
+
+@pytest.mark.parametrize("report", ["What the page says.", "", PLANTED])
+def test_the_web_reader_hands_its_report_back(report: str) -> None:
+    """In auto mode (a worker's Remote Control chat) only this tool's
+    message reaches the reader's caller: refused, the report was lost
+    (2026-12-25)."""
+    assert wc.verdict(_call("SubagentHandback", wc.WEB_AGENT,
+                            tool_input={"message": report})) is None
+
+
+@pytest.mark.parametrize("given", [
+    {"message": "r", "to": "main"}, {"message": "r", "recipient": None},
+    {"to": "main"}, {}, {"message": None}, {"message": ["r"]},
+    {"message": {"text": "r"}}, ["message"], "message", 1, None,
+])
+def test_the_web_reader_hands_nothing_else_back(given: object) -> None:
+    """The report's text to its caller, and no more: a key a later Claude
+    Code adds (a recipient, say) could send a page's words elsewhere."""
+    call = _call("SubagentHandback", wc.WEB_AGENT)
+    call["tool_input"] = given
+    assert wc.verdict(call) == wc.READER_ONLY_WEB
+    del call["tool_input"]
+    assert wc.verdict(call) == wc.READER_ONLY_WEB
 
 
 @pytest.mark.parametrize("tool", ["Bash", "Read", "Write", "Agent",
@@ -230,6 +258,11 @@ def test_a_drive_run_as_an_agent_can_work(agent: str) -> None:
      wc.READER_ONLY_WEB),
     (_call("WebFetch", wc.WEB_AGENT), 0, None),
     (_call("WebSearch", wc.WEB_AGENT), 0, None),
+    (_call("SubagentHandback", wc.WEB_AGENT,
+           tool_input={"message": PLANTED}), 0, None),
+    (_call("SubagentHandback", wc.WEB_AGENT,
+           tool_input={"message": PLANTED, "to": "main"}), 2,
+     wc.READER_ONLY_WEB),
     (_call("Bash", tool_input={"command": "ls"}), 0, None),
     (_call("Monitor", tool_input=WS), 2, wc.WEBSOCKET),
     (_call("Monitor", "Explore", tool_input=WS), 2, wc.WEBSOCKET),

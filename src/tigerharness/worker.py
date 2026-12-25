@@ -459,7 +459,13 @@ name: web-reader
 description: {description}
 tools: {tools}
 ---
-{prompt}"""
+{prompt}
+
+One more tool may be offered to you, {handback}, and the check lets it \
+through. When it is, call it once, as your last step, with your whole \
+report as its message: only that reaches the drive then, not the text you \
+end with.
+"""
 
 WORKER_TASK = """\
 ---
@@ -481,13 +487,17 @@ worker` command: the waiting session does that once you have returned.
 def web_reader_file() -> str:
     """The web reader as an agent file, from :mod:`tigerharness.web_check`:
     a server takes no ``--agents``. The web check holds an agent of that
-    name to the web tools, and every other agent off them, so an edited
-    file gives it nothing more."""
+    name to the web tools (and the one that hands its report back), and
+    every other agent off them, so an edited file gives it nothing more.
+    Its prompt says one thing more than a drive's reader's: how it reports
+    in a Remote Control chat (:data:`~tigerharness.web_check.HANDBACK`,
+    which Claude Code offers in auto mode whatever ``tools`` lists)."""
     from . import web_check
 
     return WEB_READER.format(description=json.dumps(web_check.DESCRIPTION),
                              tools=", ".join(web_check.WEB_TOOLS),
-                             prompt=web_check.PROMPT)
+                             prompt=web_check.PROMPT,
+                             handback=web_check.HANDBACK)
 
 
 def bootstrap(team_dir: Path) -> str:
