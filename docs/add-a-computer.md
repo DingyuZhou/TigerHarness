@@ -485,10 +485,11 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
 - **`take` says git could not reach GitHub, though GitHub's API answered.**
   Claude Code's sandbox sends git through its own proxy, and git must sign in
   to it at once. The newest `tigerharness` tells git so; an older one does not.
-  Stop the loop (**To stop**), run the last line of step 2 again, and start the
-  loop again (step 8). A clone where `git config --local http.proxyAuthMethod
-  basic` was run works either way; that line can stay. If `take` still says
-  so, do as the line above says.
+  Update it as step 2 says ("To update later": its last line, `tigerharness
+  helper update`, then step 3's command), and start the loop again (step 8). A
+  clone where `git config --local http.proxyAuthMethod basic` was run works
+  either way; that line can stay. If `take` still says so, do as the line
+  above says.
 - **Step 3 says the account can write to the project.** Start over, as step 3
   says under its check.
 - **Step 3 says GitHub shows no fork.** The helper account has no fork of the
