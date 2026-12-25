@@ -341,9 +341,12 @@ def test_dispatch_leaves_out_a_task_no_unit_can_name(
 
 def test_dispatch_cli(team: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen = []
-    monkeypatch.setattr(dt, "dispatch", lambda t: seen.append(t) or 7)
+    monkeypatch.setattr(dt, "dispatch",
+                        lambda t, drives: seen.append((t, drives)) or 7)
     assert dt.main(["dispatch", "--team-dir", str(team)]) == 7
-    assert seen == [team]
+    assert dt.main(["dispatch", "--team-dir", str(team), "--drives",
+                    "off"]) == 7
+    assert seen == [(team, "backup"), (team, "off")]
 
 
 # ---------------------------------------------------------------- remove

@@ -795,26 +795,48 @@ def _write_folder(team_dir: Path, worker: int,
     (:data:`WRITTEN`, from *files* or :func:`folder_files`, and the
     notebook link when it is missing); returns what it wrote."""
     files = folder_files(team_dir) if files is None else files
-    _write_at(worker, ".gitignore", files[".gitignore"], 0o644)
-    _write_at(worker, "CLAUDE.md", files["CLAUDE.md"], 0o644)
+    for name in WRITTEN:
+        write_written(worker, name, files[name])
+    link_notebooks(team_dir, worker)
+    return files
+
+
+def write_written(worker: int, name: str, data: bytes) -> None:
+    """*data* as *name* of :data:`WRITTEN` in the worker folder, open as
+    *worker*: its folders opened (made, 700, when missing) without
+    following a link, the file written whole (:func:`_write_at`, 644)."""
+    *folders, base = name.split("/")
+    fds: list[int] = []
+    try:
+        fd = worker
+        for folder in folders:
+            fd = _open_dir(fd, folder, make=True)
+            fds.append(fd)
+        _write_at(fd, base, data, 0o644)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def link_notebooks(team_dir: Path, worker: int) -> None:
+    """Make the link to the team's notebooks (:data:`NOTEBOOKS`) in the
+    worker folder, open as *worker*, when it is missing, or where a folder
+    of empty folders stands; raises :class:`_Refused` when anything else
+    is there."""
     claude = _open_dir(worker, ".claude", make=True)
     try:
-        agents = _open_dir(claude, "agents", make=True)
-        try:
-            _write_at(agents, "web-reader.md",
-                      files[".claude/agents/web-reader.md"], 0o644)
-            _write_at(agents, "worker-task.md",
-                      files[".claude/agents/worker-task.md"], 0o644)
-        finally:
-            os.close(agents)
         name = NOTEBOOKS.rpartition("/")[2]
         target = str(team_dir / NOTEBOOKS)
         try:
             os.symlink(target, name, dir_fd=claude)
         except FileExistsError:
-            # Ours (planted() said so), or a folder of empty folders, which
-            # goes: Claude Code makes `agent-memory/<Name>/` when a helper
-            # starts without the link.
+            # Ours, a link elsewhere (the check puts it back: plan 3.2), or
+            # a folder of empty folders, which goes: Claude Code makes
+            # `agent-memory/<Name>/` when a helper starts without the link.
+            with contextlib.suppress(OSError, _Refused):
+                if os.readlink(name, dir_fd=claude) != target:
+                    os.unlink(name, dir_fd=claude)
+                    os.symlink(target, name, dir_fd=claude)
             with contextlib.suppress(OSError, _Refused):
                 _remove_empty(claude, name, [0])
                 os.symlink(target, name, dir_fd=claude)
@@ -827,7 +849,6 @@ def _write_folder(team_dir: Path, worker: int,
                            f"to the team's notebooks goes: move it out")
     finally:
         os.close(claude)
-    return files
 
 
 def _remove_empty(parent: int, name: str, seen: list[int],
