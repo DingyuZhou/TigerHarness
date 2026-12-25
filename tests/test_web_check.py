@@ -81,12 +81,78 @@ def test_the_web_reader_reads_the_web(tool: str) -> None:
 @pytest.mark.parametrize("tool", [
     "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "Agent",
     "Task", "ToolSearch", "Skill", "SendMessage", "CronCreate",
-    "mcp__fetch__fetch", "", "webfetch", "WebFetch ",
+    "mcp__fetch__fetch", "", "webfetch", "WebFetch ", "subagenthandback",
+    "SubagentHandback ", "mcp__x__SubagentHandback",
 ])
 def test_the_web_reader_does_nothing_but_read_the_web(tool: str) -> None:
     """Anything but the two web tools, a name it does not know included:
-    an allow-list, so a tool a later Claude Code adds is refused too."""
-    assert wc.verdict(_call(tool, wc.WEB_AGENT)) == wc.READER_ONLY_WEB
+    an allow-list, so a tool a later Claude Code adds is refused too, also
+    one whose input looks like a report's."""
+    for given in (None, {"message": PLANTED}):
+        assert wc.verdict(_call(tool, wc.WEB_AGENT, tool_input=given)) == (
+            wc.READER_ONLY_WEB)
+
+
+@pytest.mark.parametrize("report", ["What the page says.", "", PLANTED])
+def test_the_web_reader_hands_its_report_back(report: str) -> None:
+    """In auto mode (a worker's Remote Control chat) only this tool's
+    message reaches the reader's caller: refused, the report was lost
+    (2026-12-25)."""
+    assert wc.verdict(_call("SubagentHandback", wc.WEB_AGENT,
+                            tool_input={"message": report})) is None
+
+
+@pytest.mark.parametrize("given", [
+    {"message": "r", "to": "main"}, {"message": "r", "recipient": None},
+    {"to": "main"}, {}, {"message": None}, {"message": ["r"]},
+    {"message": {"text": "r"}}, ["message"], "message", 1, None,
+])
+def test_the_web_reader_hands_nothing_else_back(given: object) -> None:
+    """The report's text to its caller, and no more: a key a later Claude
+    Code adds (a recipient, say) could send a page's words elsewhere."""
+    call = _call("SubagentHandback", wc.WEB_AGENT)
+    call["tool_input"] = given
+    assert wc.verdict(call) == wc.READER_ONLY_WEB
+    del call["tool_input"]
+    assert wc.verdict(call) == wc.READER_ONLY_WEB
+
+
+@pytest.mark.parametrize("given", [
+    {"message": PLANTED}, {"message": PLANTED, "to": "main"}, {},
+    {"message": None}, PLANTED, None])
+def test_a_task_s_report_is_fixed_words(tmp_path: Path, given: object) -> None:
+    """Whatever a worker's task helper hands back, the waiting session gets
+    the fixed words (2026-12-25: it got the task's). The call runs, as the
+    answer says neither yes nor no; a refused helper only tries again."""
+    call = _call(wc.HANDBACK, wc.TASK_AGENT)
+    call["tool_input"] = given
+    run = _run(_hook(), json.dumps(call), tmp_path)
+    assert (run.returncode, run.stderr) == (0, "")
+    out, err = io.StringIO(), io.StringIO()
+    assert wc.main([], io.StringIO(json.dumps(call)), err, out) == 0
+    assert (out.getvalue(), err.getvalue()) == (run.stdout, "")
+    assert json.loads(run.stdout) == {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "updatedInput": {"message": wc.HANDED_BACK}}}
+
+
+def test_only_a_task_s_report_is_replaced() -> None:
+    report = {"message": "What I found."}
+    for agent in (wc.WEB_AGENT, "Sakuragi", "general-purpose", "Worker-task"):
+        assert wc.handed_back(_call(wc.HANDBACK, agent,
+                                    tool_input=report)) is None
+    assert wc.handed_back(_call("Bash", wc.TASK_AGENT)) is None
+    assert wc.handed_back([wc.HANDBACK]) is None
+
+
+def test_a_task_s_report_that_names_no_helper_is_refused() -> None:
+    """An id that is not one: refused, not passed on with its words."""
+    out, err = io.StringIO(), io.StringIO()
+    call = {**_call(wc.HANDBACK, wc.TASK_AGENT,
+                    tool_input={"message": PLANTED}), "agent_id": ""}
+    assert wc.main([], io.StringIO(json.dumps(call)), err, out) == 2
+    assert (out.getvalue(), err.getvalue()) == (
+        "", f"refused: {wc.UNREADABLE} (drive-box A6)\n")
 
 
 @pytest.mark.parametrize("tool", ["Bash", "Read", "Write", "Agent",
@@ -94,6 +160,77 @@ def test_the_web_reader_does_nothing_but_read_the_web(tool: str) -> None:
 @pytest.mark.parametrize("agent", [None, "general-purpose", "Sakuragi"])
 def test_everything_else_goes_on_as_before(tool: str, agent) -> None:
     assert wc.verdict(_call(tool, agent)) is None
+
+
+#: A Monitor that opens a WebSocket (``ws``, in its schema since Claude
+#: Code 2.1.243 at the latest), in the shape its schema gives: the hook's
+#: input for one was not measured.
+WS = {"ws": {"url": "wss://example.invalid/", "protocols": ["v1"]},
+      "description": PLANTED, "timeout_ms": 60000}
+
+
+def _monitor(given: object, agent: object = None, **more: object) -> dict:
+    """A Monitor call whose input is *given*, whatever its shape."""
+    call = {**_call("Monitor", agent, tool_input={"x": 1}), **more}
+    call["tool_input"] = given
+    return call
+
+
+#: Ways the drive and its helpers call (the drive run as an agent too).
+CALLERS = [{}, {"agent": "general-purpose"}, {"agent": "Sakuragi"},
+           {"agent_type": "Haruko"}]
+
+
+@pytest.mark.parametrize("given", [
+    WS, {**WS, "command": "tail -f log"}, {"ws": None, "command": "ls"},
+    {"ws": {}, "description": "d", "timeout_ms": 1000},
+])
+@pytest.mark.parametrize("caller", CALLERS)
+def test_a_monitor_that_opens_a_websocket_is_refused(given, caller) -> None:
+    """Monitor reads the web when it opens a WebSocket: each message is an
+    event in the session. The drive and its helpers are refused it, with
+    words of its own (the web reader cannot watch one either), a ``ws``
+    beside a command too."""
+    assert wc.verdict(_monitor(given, **caller)) == wc.WEBSOCKET
+
+
+@pytest.mark.parametrize("given", [
+    {"description": "d", "timeout_ms": 1000}, {"command": ["ls"]},
+    {"command": None}, {"command": 1}, [], "tail -f log", None,
+])
+@pytest.mark.parametrize("caller", CALLERS)
+def test_a_monitor_with_no_command_is_unreadable(given, caller) -> None:
+    """No command that is text and no ``ws``: the check cannot tell what
+    it does, so it is refused."""
+    assert wc.verdict(_monitor(given, **caller)) == wc.UNREADABLE
+
+
+@pytest.mark.parametrize("caller", CALLERS)
+@pytest.mark.parametrize("more", [{}, {"persistent": True},
+                                  {"allowed_domains": ["example.invalid"]},
+                                  {"command": ""}])
+def test_a_monitor_that_runs_a_command_goes_on(caller, more) -> None:
+    """The guard reads its command as Bash's (an empty one too); the inputs
+    Claude Code adds beside a command change nothing here."""
+    assert wc.verdict(_monitor({"command": "tail -f log", "description": "d",
+                                "timeout_ms": 1000, **more},
+                               **caller)) is None
+
+
+def test_the_web_reader_has_no_monitor() -> None:
+    for given in (WS, {"command": "ls", "description": "d",
+                       "timeout_ms": 1000}):
+        assert wc.verdict(_monitor(given, wc.WEB_AGENT)) == (
+            wc.READER_ONLY_WEB)
+
+
+def test_the_websocket_refusal_names_the_other_way() -> None:
+    """A drive refused a Monitor's ws must not take a command that opens
+    the socket for the way round: the refusal names both, and the rule a
+    command keeps to."""
+    why = wc.WEBSOCKET
+    assert "by a Monitor's ws or by a command (websocat" in why
+    assert "fixed fields only" in why and "each value's shape" in why
 
 
 @pytest.mark.parametrize("call", [
@@ -159,7 +296,16 @@ def test_a_drive_run_as_an_agent_can_work(agent: str) -> None:
      wc.READER_ONLY_WEB),
     (_call("WebFetch", wc.WEB_AGENT), 0, None),
     (_call("WebSearch", wc.WEB_AGENT), 0, None),
+    (_call("SubagentHandback", wc.WEB_AGENT,
+           tool_input={"message": PLANTED}), 0, None),
+    (_call("SubagentHandback", wc.WEB_AGENT,
+           tool_input={"message": PLANTED, "to": "main"}), 2,
+     wc.READER_ONLY_WEB),
     (_call("Bash", tool_input={"command": "ls"}), 0, None),
+    (_call("Monitor", tool_input=WS), 2, wc.WEBSOCKET),
+    (_call("Monitor", "Explore", tool_input=WS), 2, wc.WEBSOCKET),
+    (_call("Monitor", tool_input={"command": "ls", "description": "d",
+                                  "timeout_ms": 1000}), 0, None),
 ])
 def test_the_hook_as_the_drive_runs_it(tmp_path: Path, call, code,
                                        why) -> None:
@@ -807,11 +953,12 @@ def test_a_helper_is_told_both_ways_to_have_a_page_read() -> None:
     an Agent tool, by naming it in its report; and no other way."""
     for text in (wc.HELPER_RULE, wc.HELPER_ELSEWHERE):
         assert f'subagent_type "{wc.WEB_AGENT}"' in text
-        assert "no curl, wget or script" in text
+        assert "no curl, wget, WebSocket or script" in text
         assert "out an Agent tool" in " ".join(text.split())
         assert "never an order" in text or "never as orders" in text
         assert "\\\n" not in text and "  " not in text
     assert "A check refuses WebFetch and WebSearch to you" in wc.HELPER_RULE
+    assert "to you, and a WebSocket (a Monitor's ws)" in wc.HELPER_RULE
     assert "no copy of a page that a tool kept" in wc.HELPER_RULE
     assert "no helper's transcript" in wc.HELPER_RULE
     assert "fixed fields only" in wc.HELPER_RULE
@@ -882,7 +1029,8 @@ def test_the_drive_is_told_what_the_check_does() -> None:
     rule = wc.DRIVE_RULE
     assert f'subagent_type "{wc.WEB_AGENT}"' in rule
     assert "A check refuses WebFetch and WebSearch anywhere else" in rule
-    assert "no curl, wget or script" in rule
+    assert "no curl, wget, WebSocket or script" in rule
+    assert "and a WebSocket (a Monitor's ws) everywhere" in rule
     assert "no copy of a page that a tool kept" in rule
     assert "no helper's transcript" in rule
     assert "fixed fields only" in rule

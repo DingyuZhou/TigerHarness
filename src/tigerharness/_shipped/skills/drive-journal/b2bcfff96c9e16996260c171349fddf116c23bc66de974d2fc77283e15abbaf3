@@ -1,0 +1,4 @@
+b2bcfff96c9e16996260c171349fddf116c23bc66de974d2fc77283e15abbaf3
+# 2026-08-03 (slack-bootstrap sweep): miyagi: pre split-gate ship --
+# idle tail described the sweep gate as staleness floor + watermark
+# only (no own-persona/--driver split-gate pointer).

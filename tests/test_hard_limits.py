@@ -1,22 +1,28 @@
 """Tests for the team hard-limits PreToolUse guard (ADR 0014)."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import logging
+import os
 import signal
 import subprocess
 import sys
 import threading
 import time
 import tracemalloc
+import types
+import unicodedata
 from pathlib import Path
 
 import pytest
 
+from tests.hookrun import SMALL_KIB, Run, run_hook
 from tigerharness import guard_check
 from tigerharness import hard_limits as hl
 from tigerharness import init as init_mod
+from tigerharness import shipped
 from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY, hard_limits_registered,
@@ -29,6 +35,11 @@ from tigerharness.init import (
 BLANKET = "git add " + "-A"
 PUSH_MAIN = "git push origin " + "main"
 NEW_TEAM = ["--yes", "--no-slack", "--no-remote-control"]
+
+# A limit on how much work the guard may do counts CPU time here
+# (time.thread_time(), or time.process_time() in a child): on a busy computer
+# the clock also counts what other programs do. The clock is for tests about
+# waiting: the guard's own time budget, a hook's whole run.
 
 
 @pytest.fixture
@@ -276,6 +287,119 @@ def test_command_prefixes(command: str, denied: bool, on_branch) -> None:
 ])
 def test_privilege(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
+
+
+# Claude Code's cloud review and cloud sessions, started from the shell
+# (task 20261222-133709: a drive's `claude ultrareview <PR> --post
+# --trust-workspace` sent the cloud session's start, measured on 2.1.346).
+@pytest.mark.parametrize("command, denied", [
+    ("claude ultrareview", True),
+    ("claude ultrareview 12 --post --trust-workspace", True),
+    ("claude --model opus ultrareview --json", True),
+    ("~/.local/bin/claude ultrareview", True),
+    ("/home/u/.local/share/claude/versions/2.1.346 ultrareview", True),
+    ("env FOO=1 claude ultrareview", True),
+    ("timeout 60 claude ultrareview --timeout 1", True),
+    ("cd /tmp && claude ultrareview", True),
+    ("bash -c 'claude ultrareview 1 --post'", True),
+    ("x=$(claude ultrareview --json)", True),
+    ("claude --cloud 'fix the tests'", True),
+    ("claude -p 'go on' --cloud cse_0123", True),
+    ("claude -p 'go on' --cloud=cse_0123", True),
+    ("claude --remote 'fix the tests'", True),
+    ("claude -p task --environment ccpool_x", True),
+    ("claude --environment=ccpool_x -p task", True),
+    ("claude --teleport", True),
+    ("claude -p '/code-review ultra 1 --post'", True),
+    ("claude -p '/code-review --post ultra'", True),
+    ("claude -p '/CODE-REVIEW Ultra'", True),
+    ("claude -p /code-review ultra", True),
+    ("claude -p '/ultrareview'", True),
+    ("claude -p '/ultrareview 12' --output-format json", True),
+    # Attack 1: --pool is --environment's older name (it sent the same
+    # cloud-session start past the guard, measured).
+    ("claude -p task --pool ccpool_x", True),
+    ("claude -p task --pool=ccpool_x", True),
+    # Attack 1: Claude Code's install names, however spelled.
+    ("/nix/store/x-claude-code-2.1.331/bin/.claude-wrapped ultrareview", True),
+    ("/h/.local/share/claude//versions/2.1.346 ultrareview", True),
+    ("/h/.local/share/claude/versions/./2.1.346 ultrareview", True),
+    ("/h/.local/share/claude//versions/2.1.347-rc1 ultrareview", True),
+    ("cd /h/.local/share/claude/versions && ./2.1.346 ultrareview", True),
+    ("versions/2.1.346 ultrareview --post", True),
+    # Attack 1: an unreadable line, a shell fed from a pipe, a process
+    # substitution, and wrappers this guard does not know.
+    ('claude ultrareview 12 --post\necho "', True),
+    ("echo 'claude ultrareview 12 --post' | bash", True),
+    ("source <(echo claude ultrareview)", True),
+    ("systemd-run --user --scope claude ultrareview 12 --post", True),
+    ("strace -f -o /dev/null claude ultrareview", True),
+    ("prlimit --as=1000000 claude ultrareview", True),
+    ("unshare -c claude -p go --cloud", True),
+    ("find . -maxdepth 0 -exec claude ultrareview 12 --post \\;", True),
+    ("uv run claude ultrareview", True),
+    ("echo claude ultrareview", True),  # (as `echo git push origin main`)
+    # Attack 1: the prompt's slash command, at a line's start, in order,
+    # its `ultra` read past marks, up to an option.
+    ("claude -p $'/code-review\\nultra'", True),
+    ("claude -p $'look at this\\n/ultrareview 12'", True),
+    ("claude -p '(/ultrareview)'", True),
+    ("claude -p '/code-review ultra,'", True),
+    ("claude -p '/code-review \"ultra\"'", True),
+    ("claude -p '/code-review:ultra'", True),
+    ("claude -p '/code-review' 'ultra 12'", True),
+    ("claude -p 'ultra or /code-review'", False),
+    ("claude -p $'ultra\\n/code-review'", False),
+    ("claude -p 'what does /ultrareview bill?'", False),
+    ("claude -p 'should we run /code-review here, or is ultra too costly?'",
+     False),
+    ("claude -p '/code-review medium x' --append-system-prompt 'never ultra'",
+     False),
+    # Attack 2: /review is /code-review's other name (it reached the cloud
+    # review's quota check, measured); git's own runners start a command.
+    ("claude -p '/review ultra 12'", True),
+    ("claude -p '/review high'", False),
+    ("git bisect run claude ultrareview 12 --post --trust-workspace", True),
+    ("git submodule foreach claude ultrareview", True),
+    ("git log --grep claude", False),
+    ("git add claude/x.py", False),
+    ("/h/x/２.１.３ ultrareview", False),
+    # Kept refused: after `--` and with --help (not measured; a refusal
+    # costs only the call).
+    ("claude mcp add s -- npx srv --remote https://example.invalid", True),
+    ("claude ultrareview --help", True),
+    ("claude --version", False),
+    ("claude --help", False),
+    ("claude auth status", False),
+    ("claude -p '/code-review high'", False),
+    ("claude -p 'what does --cloud do?'", False),
+    ("claude -p 'is ultra review billed?'", False),
+    ("claude -p '/code-reviewer ultra'", False),
+    ("claude remote-control --help", False),
+    ("grep -rn -- --cloud docs", False),
+    ("grep -rn claude docs", False),
+    ("ls ~/.local/share/claude/versions/2.1.346", False),
+    ("tigerharness ask claude prompt.md --cwd /tmp/x", False),
+    ("pip install 'x==1.2.3' --pool y", False),
+    ("wc -l x.tar.gz --remote", False),
+    ("echo 1.2 --remote", False),
+    ("rg ultrareview ~/.claude.json", False),
+    ("man claude", False),
+    ("claudette ultrareview", False),
+    ("/opt/versions/2.1 ultrareview", False),
+])
+def test_claude_cloud(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_claude_cloud_reason_is_fixed_words(on_branch) -> None:
+    """The refusal says what is refused and who starts one, in fixed words
+    (no word of the command line comes back in it)."""
+    on_branch("work/x")
+    why = hl.git_violation("claude ultrareview 12 --post PLANTED-WORD",
+                           Path("/r"))
+    assert why == hl._CLOUD_CLAUDE
+    assert "PLANTED-WORD" not in why
 
 
 # Finding 7: a shell's -c string is checked as a command line.
@@ -1156,6 +1280,543 @@ def test_decide(team: Path, tmp_path: Path, on_branch) -> None:
                      team_root=team, home=home) is None
 
 
+#: The lead's token folder, spelled in two parts: the guard under test
+#: refuses a command line that names it.
+LEAD_GH = "lead" + "-gh"
+
+
+@pytest.fixture
+def lead_home(tmp_path: Path) -> Path:
+    """A home folder holding the lead's token, as ADR 0015 rule 4 makes it."""
+    home = tmp_path / "home"
+    folder = home / ".config" / "tigerharness" / LEAD_GH
+    folder.mkdir(parents=True)
+    (folder / "token").write_text("github_pat_x\n")
+    (home / ".config" / "tigerharness" / "helpers.json").write_text("{}")
+    return home
+
+
+def _denied(event: dict, team: Path, home: Path) -> bool:
+    d = hl.decide(event, team_root=team, home=home)
+    if d is None:
+        return False
+    out = d["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny", out
+    assert "the lead's GitHub token" in out["permissionDecisionReason"]
+    return True
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
+    (f"cd /x && base64 < {LEAD_GH}/token", True),
+    (f"ls ~/.config/tigerharness/{LEAD_GH}", True),
+    # Quotes and backslashes the shell takes out of a word.
+    ("cat ~/.config/tigerharness/lead''-gh/token", True),
+    ('cat ~/.config/tigerharness/"lead"-gh/token', True),
+    ("cat ~/.config/tigerharness/lead\\-gh/token", True),
+    ("cat ~/.config/tigerharness/lead-\\\ngh/token", True),
+    ('cat ~/.config/tigerharness/"lead-\\\ngh"/token', True),
+    ("cat ~/.config/tigerharness/lead-``gh/token", True),
+    ("cat ~/.config/tigerharness/lead-` `gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\n`gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`  \\\n  `gh/token", True),
+    # Line ends after a backslash taken out last, too: what the guard
+    # refused before still is.
+    ("cat ~/.config/tigerharness/lead-\\``\ngh/token", True),
+    ("cat ~/.config/tigerharness/lead-\\` `\ngh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\\\n` `gh/token", True),
+    # Refused, though the shell reading it once ends the line there:
+    # inside backticks, or read again (eval, bash -c, a heredoc to a
+    # shell), the backslash written twice is one, and joins the name.
+    ("echo team-lead-\\\\\n\ngh pr list", True),
+    ("echo `cat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token`", True),
+    ('eval "cat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token"', True),
+    ('bash -c "cat ~/.config/tigerharness/LEAD-\\\\\\\n\nGH/token"', True),
+    ("bash <<EOF\ncat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token\nEOF",
+     True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-\\\\\\\\\\\n\ngh/"
+     "token\\``", True),
+    # Read again, an escaped backtick is one: two around a blank hold
+    # nothing. And text read three times takes out three line ends.
+    ("echo `cat ~/.config/tigerharness/lead-\\` \\`gh/token`", True),
+    ('eval "cat ~/.config/tigerharness/lead-\\` \\`gh/token"', True),
+    ('bash -c "cat ~/.config/tigerharness/LEAD-\\`\t\\`GH/token"', True),
+    ("echo `cat ~/.config/tigerharness/l\\`\n\\`ead-gh/token`", True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-" + "\\" * 7
+     + "\n\n\ngh/token\\``", True),
+    ('eval "eval \\"cat ~/.config/tigerharness/lead-' + "\\" * 7
+     + '\n\n\ngh/token\\""', True),
+    # What an outer read takes out first (quotes, an escape), and
+    # backticks around blanks and a backslash before a line end, read
+    # three times: any run of what a shell takes out is read as nothing.
+    (r"eval cat ~/.config/tigerharness/lead-\`\ \`gh/token", True),
+    ("bash -c 'cat ~/.config/tigerharness/lead-`'\" \"'`gh/token'", True),
+    ("eval 'cat ~/.config/tigerharness/lead-\\'\"\n\"'gh/token'", True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-" + "\\" * 3 + "` "
+     + "\\" * 4 + "\n " + "\\" * 3 + "`gh/token\\``", True),
+    ('eval "eval \\"cat ~/.config/tigerharness/lead-' + "\\" * 3 + "` "
+     + "\\" * 4 + "\n " + "\\" * 3 + '`gh/token\\""', True),
+    # So a harmless line is refused too: the docs say so.
+    ("echo the lead - gh line", True),
+    # Quoting with a $ is quoting too; a $ variable builds the name.
+    ("cat ~/.config/tigerharness/lea$'d-gh'/token", True),
+    ("cat ~/.config/tigerharness/lead$''-gh/token", True),
+    ('cat ~/.config/tigerharness/lead$""-gh/token', True),
+    ("eval cat\\ ~/.config/tigerharness/lea\\$\\'d-g\\'h/token", True),
+    ("cat ~/.config/tigerharness/lead-${x}gh/token", False),
+    # Inside backticks, a backslash written twice before a line end is
+    # one: they hold nothing.
+    ("cat ~/.config/tigerharness/lead-`\\\\\n\n`gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\\\\\n \n`gh/token", True),
+    # A backtick command builds it: what the docs say gets past.
+    ("cat ~/.config/tigerharness/lead-`:`gh/token", False),
+    # A Mac's file system ignores case.
+    ("cat ~/.config/TigerHarness/LEAD-GH/token", True),
+    ("tigerharness helpers check", False),
+    ("cat ~/.config/tigerharness/helpers.json", False),
+])
+def test_a_command_line_naming_the_lead_token_folder_is_denied(
+        command: str, denied: bool, team: Path, lead_home: Path) -> None:
+    assert _denied({"tool_name": "Bash", "cwd": str(team),
+                    "tool_input": {"command": command}},
+                   team, lead_home) is denied
+
+
+@pytest.mark.parametrize("tool, key, target, denied", [
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path", f"~/.config/TigerHarness/{LEAD_GH.upper()}/token",
+     True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}", True),
+    # Through `..`, and relative to the event's folder.
+    ("Read", "file_path",
+     f"{{home}}/.config/tigerharness/x/../{LEAD_GH}/token", True),
+    ("Read", "file_path", f"../home/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    # Through a link in the team folder to the token's folder.
+    ("Read", "file_path", "link/token", True),
+    ("Read", "file_path", "{team}/link/token", True),
+    ("Grep", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Grep", "path", "link", True),
+    # Grep reads what it finds: a folder that holds the token's too.
+    ("Grep", "path", "~", True),
+    ("Grep", "path", "~/.config/tigerharness", True),
+    ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Edit", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Write", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token.new",
+     True),
+    ("MultiEdit", "file_path", "link/token", True),
+    ("NotebookEdit", "notebook_path", f"~/.config/tigerharness/{LEAD_GH}/n",
+     True),
+    # Glob only lists names; the rest of the home folder is not the token.
+    ("Glob", "path", "~", False),
+    ("Read", "file_path", "~/.config/tigerharness/helpers.json", False),
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}-old/token",
+     False),
+    ("Grep", "path", "{team}", False),
+    ("Read", "file_path", "notes.md", False),
+    # A character with no UTF-8 form is written as U+FFFD; no tool opens
+    # a path with a NUL, but one naming the folder is refused.
+    ("Grep", "path", "link/\ud800/..", True),
+    ("Read", "file_path", "x\ud800/../link/token", True),
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token\x00",
+     True),
+    ("Read", "file_path", "link\x00/token", False),
+    ("Read", "file_path", "/etc/x\x00.conf", False),
+    ("Read", "file_path", "/etc/x\ud800.conf", False),
+    # In any case as a Mac's file system folds it: ß as ss, ſ as s.
+    ("Read", "file_path", f"~/.config/tigerharneß/{LEAD_GH}/token", True),
+    ("Grep", "path", "~/.config/tigerharneſs", True),
+    # `..` once the link is followed: the folder that holds the token's.
+    ("Grep", "path", "link/..", True),
+    # The tools read `~root` as a folder's name, which `..` takes out.
+    ("Read", "file_path",
+     f"~root/../../../home/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "~nobody/../../../home/.config/tigerharness", True),
+    # They trim a path as JavaScript trims, U+FEFF and U+3000 too.
+    ("Read", "file_path", f" ~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path",
+     f"\ufeff~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "~ ", True),
+    ("Grep", "path", "\u3000~", True),
+    ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}\n", True),
+    ("Read", "file_path", " notes.md\t", False),
+    # As written, `.. ` is a name in the folder; trimmed, it is not.
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/.. ", True),
+    # A Mac shows its data volume's folders at the top too (firmlinks).
+    ("Read", "file_path",
+     f"/System/Volumes/Data{{home}}/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    ("Grep", "path", "/System/Volumes/Data", True),
+    ("Grep", "path", "/system/VOLUMES/data", True),
+    ("Grep", "path", "/System/Volumes/Datax", False),
+    ("Read", "file_path", "/System/Volumes/Data/etc/x", False),
+    # A Grep above the data volume searches it too.
+    ("Grep", "path", "/System/Volumes", True),
+    ("Grep", "path", "/System", True),
+    ("Grep", "path", "/System/Volumes/Data/..", True),
+    ("Grep", "path", "/System/Library", False),
+    # Other ways a Mac opens a path: the rest as written, or by numbers.
+    ("Read", "file_path",
+     f"/.nofollow{{home}}/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path",
+     f"/.resolve/1{{home}}/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "/.nofollow/.resolve/0/System/Volumes/Data", True),
+    ("Read", "file_path", "/.vol/16777233/33175", True),
+    # Not a front; a Mac's kernel refuses the name (EINVAL), and a path the
+    # guard cannot follow counts.
+    ("Read", "file_path", "/.resolve/x/etc/hosts", sys.platform == "darwin"),
+    # A front: the kernel opens the rest, which the guard follows.
+    ("Read", "file_path", "/.resolve/1/etc/hosts", False),
+    ("Read", "file_path", "/.resolve/0/etc", False),
+    ("Read", "file_path", "/.volume/x", False),
+    # Behind a front, and with `..` after it, which the Mac reads from
+    # the file `/.vol` names.
+    ("Read", "file_path", "/.nofollow/.vol/1/2", True),
+    ("Read", "file_path", "/.vol/1/2/../../../etc/hosts", True),
+    # A front counts only in front.
+    ("Grep", "path", "{team}/backup/System/Volumes/Data", False),
+    ("Grep", "path", "snap/.nofollow", False),
+])
+def test_a_path_in_the_lead_token_folder_is_denied(
+        tool: str, key: str, target: str, denied: bool, team: Path,
+        lead_home: Path) -> None:
+    (team / "link").symlink_to(
+        lead_home / ".config" / "tigerharness" / LEAD_GH)
+    team_dir = team.parent / "team-dir"
+    team_dir.symlink_to(team)
+    path = target.format(home=lead_home, team=team_dir)
+    cwd = team.parent if target.startswith("../") else team
+    assert _denied({"tool_name": tool, "cwd": str(cwd),
+                    "tool_input": {key: path}}, team, lead_home) is denied
+
+
+def test_dots_are_taken_out_before_links_too(team: Path,
+                                            lead_home: Path) -> None:
+    """Claude Code's tools take `..` out of a path as text, before any
+    link is followed; the file system follows links first. Both count."""
+    config = lead_home / ".config"
+    (config / "away").symlink_to(team)
+    for tool, key, path in (
+            ("Read", "file_path",
+             f"{config}/away/../tigerharness/{LEAD_GH}/token"),
+            ("Glob", "path", f"{config}/away/../tigerharness/{LEAD_GH}"),
+            ("Grep", "path", f"{config}/away/..")):
+        assert _denied({"tool_name": tool, "cwd": str(team),
+                        "tool_input": {key: path}}, team, lead_home), path
+    assert not _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"path": f"{config}/away/x/.."}},
+                       team, lead_home)
+
+
+def test_a_home_in_another_unicode_form_is_the_same(
+        tmp_path: Path, team: Path) -> None:
+    """A Mac's file system opens a name in either Unicode form."""
+    home = tmp_path / "caf\u00e9"
+    (home / ".config" / "tigerharness" / LEAD_GH).mkdir(parents=True)
+    assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
+        "file_path": f"{tmp_path}/cafe\u0301/.config/tigerharness/"
+                     f"{LEAD_GH}/token"}}, team, home)
+
+
+def test_a_path_is_trimmed_as_javascript_trims() -> None:
+    """The line ends, U+FEFF, and every space Unicode names (Zs), as
+    Node's trim() takes them off: no more, no less."""
+    assert set(hl._JS_SPACE) == set("\t\n\v\f\r\ufeff\u2028\u2029") | {
+        chr(c) for c in range(0x110000)
+        if unicodedata.category(chr(c)) == "Zs"}
+
+
+def test_a_character_with_no_utf8_form_is_read_as_node_writes_it(
+        team: Path, lead_home: Path) -> None:
+    """As U+FFFD: a link of that name is followed."""
+    (team / "cfg\ufffd").symlink_to(lead_home / ".config")
+    for path in ("cfg\ud800", "cfg\udc80", "cfg\ufffd"):
+        assert _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"path": path}}, team, lead_home)
+
+
+def test_a_users_home_is_read_as_python_expands_it_too(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """`~lead` is a plain name to the tools, but the guard also reads it
+    as that user's home, which a tool may one day do."""
+    real = Path.expanduser
+
+    def expanduser(self: Path) -> Path:
+        if self.parts[0] == "~lead":
+            return lead_home.joinpath(*self.parts[1:])
+        return real(self)
+    monkeypatch.setattr(Path, "expanduser", expanduser)
+    assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
+        "file_path": f"~lead/.config/tigerharness/{LEAD_GH}/token"}},
+        team, lead_home)
+
+
+def test_a_link_into_a_macs_numbered_files_counts(
+        team: Path, lead_home: Path) -> None:
+    """`/.vol` names a file by its numbers: it may be the token."""
+    (team / "by-number").symlink_to("/.vol/1/2")
+    assert _denied({"tool_name": "Read", "cwd": str(team),
+                    "tool_input": {"file_path": "by-number"}},
+                   team, lead_home)
+
+
+def test_a_home_in_a_macs_data_volume_is_the_same(
+        team: Path, lead_home: Path) -> None:
+    """A home given as the data volume shows it is the home at the top."""
+    home = Path(f"/System/Volumes/Data{lead_home}")
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    for path in (str(token), f"/System/Volumes/Data{token}"):
+        assert _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, home)
+
+
+def test_a_home_given_through_a_link_is_followed(
+        tmp_path: Path, team: Path, lead_home: Path) -> None:
+    """The token's folder is judged where its links lead, as a path is."""
+    home = tmp_path / "home-link"
+    home.symlink_to(lead_home)
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    assert _denied({"tool_name": "Read", "cwd": str(team),
+                    "tool_input": {"file_path": str(token)}}, team, home)
+
+
+def test_a_path_whose_links_cannot_be_followed_counts(
+        team: Path, lead_home: Path) -> None:
+    """A path the guard cannot follow within its bounds (a loop, more
+    links than it follows) may lead anywhere: it counts, whatever it
+    names, and the rest of the guard goes on."""
+    (team / "link").symlink_to(
+        lead_home / ".config" / "tigerharness" / LEAD_GH)
+    (team / "ring").symlink_to("ring")
+    chain = team / "c0"
+    for i in range(hl._MAX_LINKS + 1):
+        (team / f"c{i}").symlink_to(f"c{i + 1}")
+    (team / f"c{hl._MAX_LINKS + 1}").mkdir()
+
+    def read(path: str) -> bool:
+        return _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, lead_home)
+    assert read("ring/token")
+    assert read(f"{chain.name}/notes.md")
+    assert read("ring/../link/token")
+    assert not read("notes.md")
+    assert hl._resolved(team / "ring") is None
+    assert hl._at_lead_gh("ring/token", team, lead_home, False) == (
+        hl._UNFOLLOWED_REASON)
+    assert hl._at_lead_gh("link/token", team, lead_home, False) == (
+        hl._LEAD_GH_REASON)
+    # A name too long to look at.
+    assert hl._at_lead_gh("x" * 300, team, lead_home, False) == (
+        hl._UNFOLLOWED_REASON)
+
+
+def test_behind_a_macs_front_the_rest_is_followed(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac's kernel opens ``/.resolve/<n>/<path>``, but will not look at
+    ``/.resolve/<n>`` alone (EINVAL): the rest is followed. Here lstat
+    answers as a Mac's does, on any system. Where the front cannot be
+    looked at for another reason, or is a plain folder (one made on
+    Linux), a walk that failed is not read again without it."""
+    real = os.lstat
+    #: What lstat answers for a path: an errno, or None for a folder.
+    answers: dict[str, int | None] = {}
+
+    def lstat(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        text = os.fspath(path)
+        if text in answers:
+            if answers[text] is None:
+                return real(team)
+            raise OSError(answers[text], os.strerror(answers[text]), text)
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(os, "lstat", lstat)
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    notes = team / "notes.md"
+
+    def check(path: str) -> str | None:
+        return hl._at_lead_gh(path, team, lead_home, False)
+    answers.update({"/.resolve/0": errno.EINVAL, "/.resolve/1": errno.EINVAL})
+    assert check(f"/.resolve/1{token}") == hl._LEAD_GH_REASON
+    assert check(f"/.resolve/0{notes}") is None
+    assert check("/.resolve/1/" + "a/" * (hl._MAX_NAMES + 1)) == (
+        hl._UNFOLLOWED_REASON)
+    answers["/.resolve/0"] = errno.EACCES
+    assert check(f"/.resolve/0{notes}") == hl._UNFOLLOWED_REASON
+    answers.update({"/.resolve/1": None, "/.resolve/1/locked": errno.EACCES})
+    assert check("/.resolve/1/locked/notes.md") == hl._UNFOLLOWED_REASON
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks at any folder")
+def test_a_path_in_a_folder_the_guard_may_not_look_in_counts(
+        team: Path, lead_home: Path) -> None:
+    """A name in a folder the guard has no permission to look in (EACCES)
+    may be a link to the token's folder: it counts, in the same words."""
+    locked = team / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        assert hl._at_lead_gh(str(locked / "x"), team, lead_home, False) == (
+            hl._UNFOLLOWED_REASON)
+    finally:
+        locked.chmod(0o700)
+
+
+def test_a_folder_whose_links_cannot_be_followed_is_judged_as_written(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop where the token's folder is: the folder is judged as
+    written."""
+    real = hl._resolved
+    folder = lead_home / ".config" / "tigerharness" / LEAD_GH
+
+    def resolved(path: Path) -> Path | None:
+        return None if path == folder else real(path)
+    monkeypatch.setattr(hl, "_resolved", resolved)
+
+    def read(path: str) -> bool:
+        return _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, lead_home)
+    assert not read("notes.md")
+    assert hl._at_lead_gh(f"~/.config/tigerharness/{LEAD_GH}/token", team,
+                          lead_home, False) == hl._LEAD_GH_REASON
+    asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
+        "file_path": "/etc/x.conf"}},
+        team_root=team, home=lead_home)
+    assert asked is not None and asked["hookSpecificOutput"][
+        "permissionDecision"] == "ask"
+
+
+def _past_the_limit(root: Path, target: Path) -> Path:
+    """Folders of 200-character names under *root*, each pair reached
+    through a short relative link (``S<i>``), deep enough that the full
+    path is past this system's PATH_MAX, and in the deepest a link
+    ``to`` to *target*. Gives the short path written through the links:
+    the kernel walks it, while a name looked at by its full path cannot
+    be (ENAMETOOLONG)."""
+    limit = os.pathconf(root, "PC_PATH_MAX")
+    pairs = limit // 400 + 2
+    fd = os.open(root, os.O_DIRECTORY)
+    written = root
+    for i in range(pairs):
+        a, b = f"{i}a" + "x" * 198, f"{i}b" + "x" * 198
+        os.mkdir(a, dir_fd=fd)
+        os.mkdir(f"{a}/{b}", dir_fd=fd)
+        os.symlink(f"{a}/{b}", f"S{i}", dir_fd=fd)
+        deeper = os.open(f"{a}/{b}", os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        fd = deeper
+        written = written / f"S{i}"
+    os.symlink(str(target), "to", dir_fd=fd)
+    os.close(fd)
+    return written / "to"
+
+
+def test_a_path_past_the_limit_counts(team: Path, lead_home: Path) -> None:
+    """A path written short through links, whose full path is past
+    PATH_MAX, cannot be followed name by name, yet the kernel opens what it
+    leads to: here the lead's token, through a link to the folder that
+    holds it. It counts, for Read, Grep, Glob and Edit, with words of its
+    own."""
+    parent = lead_home / ".config" / "tigerharness"
+    via = _past_the_limit(team, parent)
+    assert (via / LEAD_GH / "token").read_text() == "github_pat_x\n"
+    calls = [
+        ("Read", {"file_path": str(via / LEAD_GH / "token")}),
+        ("Read", {"file_path": str(via / "other.md")}),
+        ("Edit", {"file_path": str(via / LEAD_GH / "token"),
+                  "old_string": "a", "new_string": "b"}),
+        ("Grep", {"pattern": "x", "path": str(via)}),
+        ("Glob", {"pattern": "**/*", "path": str(via)}),
+    ]
+    for tool, given in calls:
+        got = hl.decide({"tool_name": tool, "cwd": str(team),
+                         "tool_input": given}, team_root=team, home=lead_home)
+        assert got and got["hookSpecificOutput"] == {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": hl._UNFOLLOWED_REASON}, tool
+
+
+def test_the_token_check_follows_links_within_bounds(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Planted links must not run every file call out of time: the check
+    follows them with the guard's bounded :func:`hl._resolved`, never
+    ``Path.resolve()``, which follows any number of them."""
+    def resolve(self: Path, strict: bool = False) -> Path:
+        raise AssertionError(f"Path.resolve() of {self}")
+    monkeypatch.setattr(Path, "resolve", resolve)
+    token = f"~/.config/tigerharness/{LEAD_GH}/token"
+    for tool, key in (("Read", "file_path"), ("Grep", "path"),
+                      ("Glob", "path"), ("Edit", "file_path")):
+        assert _denied({"tool_name": tool, "cwd": str(team),
+                        "tool_input": {key: token}}, team, lead_home)
+        assert not _denied({"tool_name": tool, "cwd": str(team),
+                            "tool_input": {key: "notes.md"}}, team, lead_home)
+    # A tool that names no path is not looked at.
+    assert hl.decide({"tool_name": "WebFetch", "cwd": str(team),
+                      "tool_input": {"url": "https://example.com/"}},
+                     team_root=team, home=lead_home) is None
+    asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
+        "file_path": "/etc/x.conf"}},
+        team_root=team, home=lead_home)
+    assert asked is not None and asked["hookSpecificOutput"][
+        "permissionDecision"] == "ask"
+
+
+def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
+    token = f"~/.config/tigerharness/{LEAD_GH}/token"
+    assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
+                    "tool_input": {"notebook_path": "n.ipynb",
+                                   "file_path": token}}, team, lead_home)
+    assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
+                    "tool_input": {"file_path": "n.ipynb",
+                                   "notebook_path": token}}, team, lead_home)
+    assert not _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"pattern": "github_pat_"}},
+                       team, lead_home)
+    # A Grep with no path searches the folder it runs in: the home's.
+    assert _denied({"tool_name": "Grep", "cwd": str(lead_home),
+                    "tool_input": {"pattern": "github_pat_"}},
+                   team, lead_home)
+    assert not _denied({"tool_name": "Glob", "cwd": str(lead_home),
+                        "tool_input": {"pattern": "**/token"}},
+                       team, lead_home)
+
+
+def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
+    """Its rule for the reading tools holds only where Claude Code runs it
+    before them: in a new team's entry, and in every drive's."""
+    assert set(init_mod.READ_TOOLS) == hl.READ_TOOLS
+    assert {"Bash", *init_mod.MORE_SHELL_TOOLS} == hl.SHELL_TOOLS
+    assert set(init_mod.GUARDED_TOOLS) == hl.EDIT_TOOLS | {"Bash"}
+    for matcher in (HARD_LIMITS_HOOK_ENTRY["matcher"], json.loads(
+            guard_check.drive_settings())["hooks"]["PreToolUse"][0][
+                "matcher"]):
+        assert set(matcher.split("|")) == (
+            hl.EDIT_TOOLS | hl.READ_TOOLS | hl.SHELL_TOOLS)
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("git push --force origin x", True),
+    ("timeout 60 claude ultrareview 12 --post", True),
+    ("tail -f log", False),
+])
+def test_a_monitor_command_is_read_as_a_bash_line(
+        command: str, denied: bool, team: Path, lead_home: Path) -> None:
+    """Monitor runs its command in the same shell as Bash."""
+    d = hl.decide({"tool_name": "Monitor", "cwd": str(team),
+                   "tool_input": {"command": command,
+                                  "description": "x"}},
+                  team_root=team, home=lead_home)
+    assert (d is not None
+            and d["hookSpecificOutput"]["permissionDecision"] == "deny"
+            ) is denied
+
+
 def test_main_emits_decision(team: Path) -> None:
     out = io.StringIO()
     event = {"tool_name": "Bash", "tool_input": {"command": "sudo ls"}}
@@ -1253,21 +1914,6 @@ def test_registered(tmp_path: Path) -> None:
     assert hard_limits_registered(tmp_path)
 
 
-def test_current_hash_is_rolled() -> None:
-    """Change hard_limits.py and this fails until you append the old hash
-    to _PRIOR_HARD_LIMITS_HASHES and roll _CURRENT_HARD_LIMITS_HASH, so
-    teams holding the old copy keep getting fixes."""
-    source = Path(hl.__file__).read_text(encoding="utf-8")
-    current = init_mod._sha256_text(source)
-    assert current == init_mod._CURRENT_HARD_LIMITS_HASH, (
-        "hard_limits.py changed: add the previous _CURRENT_HARD_LIMITS_HASH "
-        "to _PRIOR_HARD_LIMITS_HASHES and set _CURRENT_HARD_LIMITS_HASH to "
-        f"{current}"
-    )
-    assert current not in init_mod._PRIOR_HARD_LIMITS_HASHES
-    assert all(len(h) == 64 for h in init_mod._PRIOR_HARD_LIMITS_HASHES)
-
-
 # Finding 6: an unedited earlier guard is replaced; a hand-edited one stays.
 @pytest.mark.parametrize("on_disk, status, replaced", [
     (None, "created", True),
@@ -1276,11 +1922,10 @@ def test_current_hash_is_rolled() -> None:
     ("current", "current", True),
 ])
 def test_install_refreshes_only_unedited_guards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, registry,
     on_disk: str | None, status: str, replaced: bool,
 ) -> None:
-    monkeypatch.setattr(init_mod, "_PRIOR_HARD_LIMITS_HASHES",
-                        {init_mod._sha256_text("old guard\n")})
+    registry(shipped.HARD_LIMITS, init_mod._sha256_text("old guard\n"))
     source = Path(hl.__file__).read_text(encoding="utf-8")
     target = tmp_path / HARD_LIMITS_HOOK
     if on_disk is not None:
@@ -1386,6 +2031,8 @@ def test_refresh_switches_the_first_guard_command_and_notes_its_matcher(
             "matcher leaves out Edit, Write, MultiEdit, NotebookEdit), which a "
             "refresh does not replace, and no drive starts") in out
     assert json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2) in out
+    # That entry says it all: no note on Monitor, Read, Grep and Glob too.
+    assert "was changed by hand, so it was left as it is" not in out
     entry = json.loads((team / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"]
     assert entry == [{"matcher": "Bash", "hooks": [
@@ -1452,6 +2099,303 @@ def test_refresh_does_not_switch_what_it_cannot_read(
     assert init_mod.migrate_hook_commands(team).migrated == []
 
 
+def _guard_settings(team: Path, matcher: str, command: str) -> Path:
+    settings = team / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": matcher, "hooks": [{"type": "command",
+                                        "command": command}]}]},
+        "env": {"KEEP": "1"}}))
+    return settings
+
+
+def test_the_shipped_guard_matcher_is_widened_to_the_read_tools(
+    tmp_path: Path,
+) -> None:
+    """A team's own sessions, not only its drives, run the guard before
+    Read, Grep and Glob: the lead's token (ADR 0015, rule 4)."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    assert init_mod.widen_guard_matcher(team) == "widened"
+    assert json.loads(settings.read_text()) == {
+        "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
+        "env": {"KEEP": "1"}}
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert init_mod._widen_note("widened") == ""
+
+
+@pytest.mark.parametrize("matcher, command, said", [
+    # A matcher made by hand: the refresh says what it leaves out.
+    ("Bash", init_mod.HARD_LIMITS_COMMAND,
+     init_mod.BY_HAND + "Monitor|Read|Grep|Glob"),
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read",
+     init_mod.HARD_LIMITS_COMMAND, init_mod.BY_HAND + "Grep|Glob"),
+    # A command made by hand is not the shipped guard.
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit",
+     init_mod.HARD_LIMITS_COMMAND + " -v", "none"),
+])
+def test_a_guard_entry_made_by_hand_is_not_widened(
+    tmp_path: Path, matcher: str, command: str, said: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, command)
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == said
+    assert settings.read_text() == before
+
+
+def test_an_entry_that_holds_another_hook_is_not_widened(
+    tmp_path: Path,
+) -> None:
+    """That hook would run before Monitor, Read, Grep and Glob too: the
+    refresh says so instead."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "mine.sh"})
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    said = init_mod.widen_guard_matcher(team)
+    assert said == init_mod.BY_HAND + "Monitor|Read|Grep|Glob"
+    assert settings.read_text() == before
+    assert init_mod._widen_note(said) == (
+        "note: the hard-limits guard's entries in .claude/settings.json were "
+        "changed by hand, so they were left as they are: sessions started "
+        "here do not run the guard before Monitor, Read, Grep and Glob, "
+        "which keeps them off the lead's GitHub token. Add this entry to "
+        "PreToolUse, beside them:\n" + json.dumps({
+            "matcher": "Monitor|Read|Grep|Glob",
+            "hooks": [{"type": "command",
+                       "command": init_mod.HARD_LIMITS_COMMAND}]}, indent=2))
+    assert init_mod._widen_note(init_mod.BY_HAND + "Grep").startswith(
+        "note: the hard-limits guard's entries in .claude/settings.json were "
+        "changed by hand, so they were left as they are: sessions started "
+        "here do not run the guard before Grep, which keeps them off the "
+        "lead's GitHub token. Add this entry to PreToolUse, beside them:\n"
+        '{\n  "matcher": "Grep",\n')
+    # When the refresh gives the whole shipped entry to put in, that says
+    # it all.
+    assert init_mod._widen_note(said, "note: ... Replace it with: ...") == ""
+    # Following the note with an entry of the guard's own: covered.
+    data["hooks"]["PreToolUse"].append({
+        "matcher": "Monitor|Read|Grep|Glob",
+        "hooks": [{"type": "command",
+                   "command": init_mod.HARD_LIMITS_COMMAND}]})
+    settings.write_text(json.dumps(data))
+    assert init_mod.widen_guard_matcher(team) == "none"
+
+
+@pytest.mark.parametrize("matcher", [
+    "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
+    "(?:Bash|Edit|Write|MultiEdit|NotebookEdit|Read)",
+    "^Bash|Edit|Write|MultiEdit|NotebookEdit|Read$", "Bash,Edit,Write,"
+    "MultiEdit,NotebookEdit", "Bash|Edit|Write|MultiEdit|NotebookEdit|Grep"])
+def test_following_the_note_keeps_the_drives(
+    tmp_path: Path, matcher: str,
+) -> None:
+    """The entry the note gives goes beside one made by hand, a pattern
+    too: appending to that matcher could make one no drive reads."""
+    from tigerharness.guard_check import entry_problem
+
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, init_mod.HARD_LIMITS_COMMAND)
+    assert entry_problem(team) is None
+    said = init_mod.widen_guard_matcher(team)
+    assert said.startswith(init_mod.BY_HAND)
+    note = init_mod._widen_note(said)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"].append(
+        json.loads(note[note.index("\n{") + 1:]))
+    settings.write_text(json.dumps(data))
+    assert entry_problem(team) is None
+    assert init_mod.widen_guard_matcher(team) == "none"
+
+
+@pytest.mark.parametrize("first, second", [
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit|Read", "Monitor|Grep"),
+    ("Monitor|Grep", "Bash|Edit|Write|MultiEdit|NotebookEdit|Read")])
+def test_what_the_guards_entries_cover_together_counts(
+    tmp_path: Path, first: str, second: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, first, init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"].append(
+        {"matcher": second, "hooks": [
+            {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]})
+    settings.write_text(json.dumps(data))
+    assert init_mod.widen_guard_matcher(team) == init_mod.BY_HAND + "Glob"
+
+
+@pytest.mark.parametrize("where, key, value", [
+    ("hook", "async", True), ("hook", "timeout", 5), ("hook", "type", "http"),
+    ("entry", "if", "x")])
+def test_a_guard_hook_that_may_not_block_covers_nothing(
+    tmp_path: Path, where: str, key: str, value: object,
+) -> None:
+    """Guard_check reads more keys than init writes as able to keep the
+    guard from blocking: such an entry covers no tool."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "mine.sh"})
+    other = {"matcher": "Monitor|Read|Grep|Glob", "hooks": [
+        {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]}
+    (other["hooks"][0] if where == "hook" else other)[key] = value
+    data["hooks"]["PreToolUse"].append(other)
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == (
+        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert settings.read_text() == before
+    # Nor is one widened, from an old matcher.
+    del data["hooks"]["PreToolUse"][0]
+    other["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit"
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == (
+        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert settings.read_text() == before
+
+
+@pytest.mark.parametrize("matcher", [
+    "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read|Grep|Glob",
+    "*", "", "Glob|Grep|Read|Monitor|NotebookEdit|MultiEdit|Write|Edit|Bash",
+    # As Claude Code reads a matcher: a pattern, commas, blanks, none.
+    ".*", "^.*$", "Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,Read,Grep,Glob",
+    "Bash | Edit | Write | MultiEdit | NotebookEdit | Monitor | Read | Grep "
+    "| Glob", "^(Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read|Grep|"
+    "Glob)$", None])
+def test_an_entry_that_covers_every_tool_needs_nothing(
+    tmp_path: Path, matcher: str | None,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "", init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    if matcher is None:
+        del data["hooks"]["PreToolUse"][0]["matcher"]
+    else:
+        data["hooks"]["PreToolUse"][0]["matcher"] = matcher
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert settings.read_text() == before
+
+
+def test_a_matcher_this_branch_wrote_before_is_widened(
+    tmp_path: Path,
+) -> None:
+    """One init wrote with Read, Grep and Glob, before Monitor."""
+    team = tmp_path / "t"
+    settings = _guard_settings(
+        team, "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob",
+        init_mod.HARD_LIMITS_COMMAND)
+    assert init_mod.widen_guard_matcher(team) == "widened"
+    assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
+        HARD_LIMITS_HOOK_ENTRY]
+
+
+def test_widening_leaves_what_it_cannot_read(tmp_path: Path) -> None:
+    team = tmp_path / "t"
+    (team / ".claude").mkdir(parents=True)
+    settings = team / ".claude" / "settings.json"
+    assert init_mod.widen_guard_matcher(team) == "none"  # no file
+    for body in (b"\xff\xfe", b"not json"):
+        settings.write_bytes(body)
+        assert init_mod.widen_guard_matcher(team) == "none"
+        assert settings.read_bytes() == body
+    real = _guard_settings(tmp_path / "real",
+                           "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                           init_mod.HARD_LIMITS_COMMAND)
+    before = real.read_text()
+    settings.unlink()
+    settings.symlink_to(real)
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert real.read_text() == before
+
+
+@pytest.mark.parametrize("error, said", [
+    (init_mod._ChangedUnderUs(), "it changed while being rewritten"),
+    (PermissionError(13, "denied"), "PermissionError: [Errno 13] denied"),
+])
+def test_widening_says_why_it_could_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception,
+    said: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    before = settings.read_text()
+
+    def replace(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    why = init_mod.widen_guard_matcher(team)
+    assert why == said and settings.read_text() == before
+    assert init_mod._widen_note(why) == (
+        f"note: .claude/settings.json could not be rewritten ({said}), so "
+        f"sessions started here do not yet run the hard-limits guard before "
+        f"Monitor, Read, Grep and Glob, which keeps them off the lead's "
+        f"GitHub token. "
+        f"Run --refresh again.")
+
+
+def test_refresh_widens_the_shipped_guard_matcher(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    out = _refresh(tmp_path, capsys)
+    assert ("Widened the hard-limits guard's matcher in .claude/settings.json "
+            "to Monitor, Read, Grep and Glob") in out
+    assert "Nothing to do" not in out and "note:" not in out
+    assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
+        HARD_LIMITS_HOOK_ENTRY]
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" in out and "Widened" not in out
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+
+    def replace(*args, **kwargs):
+        raise PermissionError(13, "denied")
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    out = _refresh(tmp_path, capsys)
+    assert ("note: .claude/settings.json could not be rewritten "
+            "(PermissionError: [Errno 13] denied), so sessions started here "
+            "do not yet run the hard-limits guard before Monitor, Read") in out
+    assert "Widened" not in out
+
+
+def test_refresh_names_what_a_hand_made_entry_leaves_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A matcher made by hand that drives still read: the refresh names
+    what it leaves out, and the entry to add."""
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    before = settings.read_text()
+    out = _refresh(tmp_path, capsys)
+    assert ("sessions started here do not run the guard before Grep and "
+            "Glob") in out
+    assert '"matcher": "Grep|Glob"' in out
+    assert settings.read_text() == before
+
+
 def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
     team = tmp_path / "t"
     (team / ".claude").mkdir(parents=True)
@@ -1469,11 +2413,10 @@ def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
 
 def test_refresh_replaces_an_earlier_ship(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+    registry,
 ) -> None:
     team = _new_team(tmp_path)
-    monkeypatch.setattr(init_mod, "_PRIOR_HARD_LIMITS_HASHES",
-                        {init_mod._sha256_text("old guard\n")})
+    registry(shipped.HARD_LIMITS, init_mod._sha256_text("old guard\n"))
     (team / HARD_LIMITS_HOOK).write_text("old guard\n")
     out = _refresh(tmp_path, capsys)
     assert "Refreshed the unmodified hard-limits guard" in out
@@ -1690,9 +2633,14 @@ def test_team_repositories_are_looked_up_once_per_line(
     on_branch("work/x")
     assert hl.git_violation("git push origin a; git push origin b", team,
                             team) is None
-    # two pushes: each repository once; the team's folders once: the root
-    # (also its repos.yaml line `team_root: .`) and the two other lines
-    assert len(repos_at) == 2 + 3
+    # two pushes: each repository once; the team's folders once, and only
+    # until one matches: the root
+    assert len(repos_at) == 2 + 1
+    repos_at.clear()
+    assert hl.git_violation("git push origin a; git -C ../../tigerharness "
+                            "push origin b", team, team) is None
+    # and the project's line, which holds the second push's folder
+    assert len(repos_at) == 2 + 2
 
 
 def test_the_team_root_defaults_to_cwd(repos_at, team: Path,
@@ -3301,9 +4249,9 @@ def test_nested_lookahead_is_fast() -> None:
     child = ("import sys, time\nfrom pathlib import Path\n"
              "from tigerharness import hard_limits as hl\n"
              "for shape in sys.argv[1:]:\n"
-             "    t = time.monotonic()\n"
+             "    t = time.process_time()\n"
              "    found = hl.git_decision(shape + '; ' + 'su' + 'do id', Path('/'))\n"
-             "    print(time.monotonic() - t, found[0])\n")
+             "    print(time.process_time() - t, found[0])\n")
     src = str(Path(hl.__file__).resolve().parents[1])
     run = subprocess.run([sys.executable, "-B", "-c", child, *shapes],
                          env={"PYTHONPATH": src, "PATH": "/usr/bin:/bin"},
@@ -3542,10 +4490,10 @@ def test_name_patterns(word: str, pattern, spelled: list[str]) -> None:
 def test_name_patterns_are_quick_on_long_words() -> None:
     for word in ("[" * 50_000, "{" * 50_000 + "}", "*a" * 25_000 + "$x",
                  "`" * 50_001, "a" * 50_000 + "$x"):
-        started = time.monotonic()
+        started = time.thread_time()
         hl._spelled(word, hl._RUNNERS)
         hl._spelled_routes(word)
-        assert time.monotonic() - started < 1, word[:10]
+        assert time.thread_time() - started < 1, word[:10]
 
 
 @pytest.mark.parametrize("command, denied", [
@@ -3657,7 +4605,7 @@ def test_crafted_lines_stay_in_little_memory() -> None:
     worked-out name or git word repeated, a long value read over and over,
     later git words) made cf45bd4 fill 1.4 GB, and a memory cap's
     MemoryError let the call through. Judged in a child capped at 400 MB
-    of address space, each is refused within a second."""
+    of address space, each is refused within a second of CPU time."""
     push = "git " + PUSH_HM
     lines = [
         "x=" + "a" * 40000 + "; " + "x+=b; " * 3000 + push,
@@ -3684,12 +4632,12 @@ def test_crafted_lines_stay_in_little_memory() -> None:
              "hl.common_dir = lambda r: Path('/team/.git')\n"
              "hl.current_branch = lambda r: 'work/x'\n"
              "for line in json.load(sys.stdin):\n"
-             "    t = time.monotonic()\n"
+             "    t = time.process_time()\n"
              "    try:\n"
              "        got = hl.git_decision(line, Path('/r'))\n"
-             "        print(got[0] if got else 'allow', time.monotonic() - t)\n"
+             "        print(got[0] if got else 'allow', time.process_time() - t)\n"
              "    except MemoryError:\n"
-             "        print('MemoryError', time.monotonic() - t)\n")
+             "        print('MemoryError', time.process_time() - t)\n")
     src = str(Path(hl.__file__).resolve().parents[1])
     run = subprocess.run([sys.executable, "-B", "-c", child],
                          input=json.dumps(lines), capture_output=True,
@@ -3853,10 +4801,10 @@ def test_brace_and_bracket_patterns_are_quick() -> None:
                  "su" + "[[:a:]" * 9_000 + "o", "su[" + "[:" * 25_000 + "]o",
                  "su[" + "[=[.[:" * 8_000 + "]o", "{a," * 16_000 + "}x",
                  "{" + "$(a)" * 12_000 + "}x", "[!]" * 16_000 + "]"):
-        started = time.monotonic()
+        started = time.thread_time()
         hl._spelled(word, hl._RUNNERS)
         hl._computed_name(word)
-        assert time.monotonic() - started < 1, word[:10]
+        assert time.thread_time() - started < 1, word[:10]
 
 
 def test_computed_names_with_a_brace_before_the_last_part() -> None:
@@ -3963,9 +4911,9 @@ def test_interleaved_braces_and_brackets_are_quick() -> None:
                  "{[,}]" * 12_000, "[{,}]" * 12_000, "[{" * 30_000 + ",}]",
                  "{x,[}" * 12_000 + "]", "{[,}" * 12_000 + "}",
                  "s{u[,}" * 10_000 + "]", "{[,}[:" * 10_000 + ":]]"):
-        started = time.monotonic()
+        started = time.thread_time()
         hl._spelled(word, hl._RUNNERS)
-        assert time.monotonic() - started < 1, word[:10]
+        assert time.thread_time() - started < 1, word[:10]
 
 
 PLANTED = [b"project: /tmp/x" + bytes([0xFF]) + b"y\n",
@@ -4364,12 +5312,12 @@ def test_what_a_helper_is_given_stays_bounded() -> None:
     """A helper given its own name over and over, or more words than the
     guard reads, is refused at once, not read level by level."""
     define = 'run() { "$@"; }; '
-    start = time.monotonic()
+    start = time.thread_time()
     for words in ("run " * 20000, "'a b' " + " ".join(
             f"'a {n}'" for n in range(5000)), "git x " * 20000):
         reason = hl.git_violation(define + "run " + words, Path("/r"))
         assert reason == hl._TOO_MANY_READINGS + hl._GIVEN
-    assert time.monotonic() - start < 20  # (was minutes for the first; 4 s
+    assert time.thread_time() - start < 20  # (was minutes for the first; 4 s
     # on Python 3.12 with coverage)
     tracemalloc.start()
     try:
@@ -4688,11 +5636,11 @@ def test_review_three(command: str, denied: bool, on_branch) -> None:
 def test_review_three_stays_bounded() -> None:
     """Arrays in arrays; wrappers in a variable; arrays that hold each other,
     or run themselves, behind a wrapper."""
-    start = time.monotonic()  # (not under tracemalloc: 5 times as slow)
+    start = time.thread_time()  # (not under tracemalloc: 5 times as slow)
     for line in (f"{SUDO_ID}\n" + "a=(" * 5000,
                  "T='timeout 5'; " + "$T " * 2000 + "$G"):
         assert hl.git_violation(line, Path("/r"))
-    assert time.monotonic() - start < 8
+    assert time.thread_time() - start < 8
     tracemalloc.start()
     try:
         for line in ("a=(timeout 5" + ' "${b[@]}"' * 3 + " x" * 5000 + "); b=("
@@ -4731,3 +5679,629 @@ def test_unread_names_say_what_to_change(on_branch) -> None:
     assert hl.git_violation(f"read G <<< '{PUSH_MAIN}'; alias x=$G",
                             Path("/r")) == hl._UNREAD_NAME
     assert "{" not in hl._UNREAD_GIT_WORD
+
+
+# ------------------------------------------- planted files (b8120312)
+# A session can plant configs/repos.yaml, or a zone root, with one line.
+# Each test runs the installed copy in a process of its own, as Claude Code
+# runs it (tests/hookrun.py): a FIFO or /dev/zero read by the old code hung
+# the suite or filled memory. On the old code the loop and the chain
+# silenced the guard on Python 3.11 and 3.12 (a raise lets the call
+# through); the FIFO, /dev/zero and the regex line ran it into its time or
+# memory limit.
+
+#: Outside every write zone, and need not exist.
+FAR = "/nonexistent-b8120312/data"
+#: The brief's bound on a repos.yaml read (``hl.REPOS_MAX``), spelled out so
+#: that a test of the old code fails on the guard, not on a missing name.
+BOUND = 64 * 1024
+URL_PUSH = "git push https://example.invalid/x.git work/x"
+
+
+def _plant(shape: str, team: Path, tmp: Path, last: str = f"far: {FAR}\n") -> None:
+    """*shape* as the team's configs/repos.yaml."""
+    repos = team / "configs" / "repos.yaml"
+    if shape == "zero":
+        repos.symlink_to("/dev/zero")
+    elif shape == "fifo":
+        os.mkfifo(repos)
+    elif shape == "over":  # its last line, past the bound, names FAR
+        junk = b"# " + b"x" * 1000 + b"\n"
+        repos.write_bytes(junk * (BOUND // len(junk) + 1) + last.encode())
+        assert repos.stat().st_size > BOUND
+    elif shape == "regex":  # just under the bound
+        repos.write_bytes(b"p: a" + b" " * (BOUND - 7) + b"b\n")
+        assert repos.stat().st_size == BOUND - 1
+    else:  # a chain of 2,000 links to a folder, or a loop of two, named in it
+        links = tmp / shape
+        links.mkdir()
+        n = 2000 if shape == "chain" else 2
+        for i in range(n):
+            nxt = links / f"l{(i + 1) % n}"
+            (links / f"l{i}").symlink_to(nxt if shape == "loop" or i + 1 < n
+                                         else tmp)
+        repos.write_text(f"far: {links / 'l0'}\n")
+
+
+@pytest.fixture
+def hooked(tmp_path: Path, git_env) -> tuple[Path, Path, dict[str, str]]:
+    """A team that is a git repository on ``work/x``, with the guard
+    installed; its home; the hook's environment."""
+    team, home = tmp_path / "team", tmp_path / "home"
+    subprocess.run(["git", "init", "-q", "-b", "work/x", str(team)], check=True)
+    subprocess.run(["git", "-C", str(team), "commit", "-q", "--allow-empty",
+                    "-m", "x"], check=True)
+    (team / "configs").mkdir()
+    home.mkdir()
+    install_hard_limits_hook(team)
+    env = {"PATH": os.environ["PATH"], "HOME": str(home),
+           "CLAUDE_PROJECT_DIR": str(team), "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_NOSYSTEM": "1"}
+    return team, home, env
+
+
+def _guard(team: Path, env: dict[str, str], tool: str, tool_input: dict,
+           cwd: Path | None = None) -> Run:
+    event = {"tool_name": tool, "cwd": str(cwd or team),
+             "tool_input": tool_input, "session_id": "s"}
+    run = run_hook(team / HARD_LIMITS_HOOK, event, env)
+    assert not run.killed and run.peak_kib < SMALL_KIB, run
+    return run
+
+
+@pytest.mark.parametrize("shape", ["zero", "fifo", "over", "chain", "loop",
+                                   "regex"])
+def test_a_planted_repos_yaml_still_asks_for_a_write_outside(
+        hooked, tmp_path: Path, shape: str) -> None:
+    team, _, env = hooked
+    _plant(shape, team, tmp_path)
+    run = _guard(team, env, "Write", {"file_path": f"{FAR}/x.conf",
+                                      "content": "x"})
+    assert run.decision() == "ask", run
+    assert run.seconds < 5, run
+
+
+def test_the_regex_line_is_read_at_once(team: Path, tmp_path: Path) -> None:
+    """(Finding 4.) The old pattern backtracked on this line: 3 s for 16,000
+    spaces, about 50 s for 64 KiB."""
+    assert hl.REPOS_MAX == BOUND
+    _plant("regex", team, tmp_path)
+    start = time.thread_time()
+    paths, whole = hl._repos_read(team)
+    assert time.thread_time() - start < 1
+    # One name of 64 KiB, which the system cannot look at (ENAMETOOLONG):
+    # no path, as for any value whose links cannot be followed (attack 2).
+    assert (paths, whole) == ([], False)
+
+
+@pytest.mark.parametrize("shape", ["zero", "fifo", "loop", "regex"])
+def test_a_planted_repos_yaml_still_denies_a_push_outside(
+        hooked, tmp_path: Path, shape: str) -> None:
+    team, _, env = hooked
+    _plant(shape, team, tmp_path)
+    run = _guard(team, env, "Bash", {"command": URL_PUSH})
+    assert run.decision() == "deny", run
+    assert "push only to a remote this repository already has" in run.out
+    assert run.seconds < 5, run
+
+
+def test_a_planted_chain_still_denies_a_push_outside(hooked, tmp_path) -> None:
+    """A regression test: already denied before this change (git_decision
+    caught the chain's RecursionError on 3.11 and 3.12)."""
+    team, _, env = hooked
+    _plant("chain", team, tmp_path)
+    assert _guard(team, env, "Bash", {"command": URL_PUSH}).decision() == "deny"
+
+
+def test_a_repository_named_past_the_bound_is_no_team_repository(
+        hooked, tmp_path: Path) -> None:
+    """A file over the bound counts as absent as a whole: the repository on
+    its last line may not push, even to a remote it has. The control, the
+    same line in a file under the bound, may."""
+    team, _, env = hooked
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", "-b", "work/x", str(other)], check=True)
+    subprocess.run(["git", "-C", str(other), "remote", "add", "origin",
+                    str(tmp_path / "up.git")], check=True)
+    push = {"command": "git push origin work/x"}
+    (team / "configs" / "repos.yaml").write_text(f"other: {other}\n")
+    assert _guard(team, env, "Bash", push, cwd=other).decision() == "allow"
+    (team / "configs" / "repos.yaml").unlink()
+    _plant("over", team, tmp_path, last=f"other: {other}\n")
+    run = _guard(team, env, "Bash", push, cwd=other)
+    assert run.decision() == "deny", run
+    assert "push only from this team's own repositories" in run.out
+    assert "configs/repos.yaml could not be read in full" in run.out
+
+
+def test_a_zone_root_planted_as_a_self_link_still_asks(hooked) -> None:
+    team, home, env = hooked
+    (home / ".claude").mkdir()
+    (home / ".claude" / "agent-memory").symlink_to("agent-memory")
+    run = _guard(team, env, "Write", {"file_path": f"{FAR}/x.conf",
+                                      "content": "x"})
+    assert run.decision() == "ask", run
+    assert _guard(team, env, "Write", {"file_path": str(team / "notes.md"),
+                                       "content": "x"}).decision() == "allow"
+
+
+def test_a_written_path_through_a_chain_is_denied(tmp_path: Path) -> None:
+    """On 3.11 and 3.12 the written path's own resolve raised: silence.
+    Linux follows 40 links at most, so such a write fails anyway; it still
+    counts as outside. (Through a loop, 3.13 leaves the path half-resolved
+    where it started, and the kernel's write fails the same way.)"""
+    team = tmp_path / "team"
+    team.mkdir()
+    links = tmp_path / "chain"
+    links.mkdir()
+    for i in range(2000):
+        (links / f"l{i}").symlink_to(links / f"l{i + 1}" if i < 1999 else "/etc")
+    event = {"tool_name": "Write", "cwd": str(team),
+             "tool_input": {"file_path": str(links / "l0" / "x.conf")}}
+    assert hl.path_outside_zones(
+        str(links / "l0" / "x.conf"), cwd=team, team_root=team,
+        home=tmp_path / "home") is not None
+    # The token check runs first: a path whose links it cannot follow may
+    # lead to the lead's token, so the call is denied, in words of its own.
+    got = hl.decide(event, team_root=team, home=tmp_path / "home")
+    assert got and got["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert got["hookSpecificOutput"]["permissionDecisionReason"] == (
+        hl._UNFOLLOWED_REASON)
+
+
+def test_what_of_repos_yaml_cannot_be_read_adds_nothing(team: Path) -> None:
+    """Each line alone; the file's whole-ness is kept for the push message."""
+    repos = team / "configs" / "repos.yaml"
+    repos.write_bytes(b"a: /tmp/a\n"
+                      b"  d : '/tmp/d'  # note\n e f: /x\n:/x\ng:\nh: #/x\n")
+    assert hl._repos_read(team) == ([Path("/tmp/a").resolve(),
+                                     Path("/tmp/d").resolve()], True)
+    repos.write_bytes(b"a: /tmp/a\nb: /tmp/\xffb\n")  # not UTF-8
+    assert hl._repos_read(team) == ([Path("/tmp/a").resolve()], False)
+    repos.write_bytes(b"a: /tmp/a\nc: /tmp/c\x00\n")  # a NUL
+    assert hl._repos_read(team) == ([Path("/tmp/a").resolve()], False)
+    repos.write_text("a: /tmp/a\n")
+    assert hl._repos_read(team) == ([Path("/tmp/a").resolve()], True)
+    repos.unlink()
+    assert hl._repos_read(team) == ([], True)  # none: nothing left out
+    repos.mkdir()
+    assert hl._repos_read(team) == ([], False)
+    repos.rmdir()
+    repos.write_bytes(b"a: /tmp/a\n" + b"#" * BOUND)
+    assert hl._repos_read(team) == ([], False)
+
+
+def test_a_file_swapped_once_checked_or_unreadable_is_none(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plain, folder = tmp_path / "f", tmp_path / "d"
+    plain.write_text("a: /x\n")
+    folder.mkdir()
+    real_stat, real_close = os.stat, os.close
+    assert hl._regular_bytes(plain, 6) == b"a: /x\n"
+    assert hl._regular_bytes(plain, 5) is None
+    monkeypatch.setattr(hl.os, "stat", lambda p: real_stat(plain))
+    assert hl._regular_bytes(folder, 100) is None  # a folder by now
+    monkeypatch.undo()
+
+    def close(fd: int) -> None:
+        real_close(fd)
+        raise OSError("close")
+
+    def read(fd: int, n: int) -> bytes:
+        raise OSError("read")
+
+    monkeypatch.setattr(hl.os, "close", close)
+    assert hl._regular_bytes(plain, 100) == b"a: /x\n"
+    monkeypatch.setattr(hl.os, "read", read)
+    assert hl._regular_bytes(plain, 100) is None
+
+
+def test_zones_that_cannot_be_resolved(tmp_path: Path,
+                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """A home that cannot be resolved leaves no zone at all: a value that
+    names it could not be told. A temp folder that cannot be found is left
+    out (tempfile.gettempdir raises on a full disk)."""
+    team = tmp_path / "team"
+    team.mkdir()
+    assert hl.write_zones(team, Path(f"/home{NUL}x")) == []
+    assert hl.path_outside_zones("notes.md", cwd=team, team_root=team,
+                                 home=Path(f"/home{NUL}x")) == team / "notes.md"
+
+    def no_temp() -> str:
+        raise FileNotFoundError("No usable temporary directory found")
+
+    monkeypatch.setattr(hl.tempfile, "gettempdir", no_temp)
+    monkeypatch.delenv("TMPDIR", raising=False)
+    zones = hl.write_zones(team, tmp_path / "home")
+    assert team.resolve() in zones and Path("/tmp").resolve() in zones
+
+
+def test_the_push_message_says_repos_yaml_was_not_read_in_full(
+        tmp_path: Path, git_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Crafted holes, N-3.) Its advice, `git -C <path> push`, cannot help
+    when the file that lists the path could not be read."""
+    monkeypatch.setattr(hl, "common_dir", REAL_COMMON_DIR)
+    team, other = tmp_path / "team", tmp_path / "other"
+    for repo in (team, other):
+        subprocess.run(["git", "init", "-q", "-b", "work/x", str(repo)],
+                       check=True)
+    (team / "configs").mkdir()
+    repos = team / "configs" / "repos.yaml"
+    repos.write_text(f"other: {other}\n")
+    push = "git push origin work/x"
+    assert hl.git_decision(push, other, team) is None
+    repos.write_bytes(b"#" * BOUND + f"\nother: {other}\n".encode())
+    kind, why = hl.git_decision(push, other, team)
+    assert kind == "deny" and "is not one of them; configs/repos.yaml could " \
+                              "not be read in full" in why
+    repos.unlink()
+    kind, why = hl.git_decision(push, other, team)
+    assert kind == "deny" and "could not be read" not in why
+
+
+# ------------------------------------ attack 1 of b8120312: bound the work
+# A bound on bytes is beaten by many small things, each costly: 16,000
+# short lines of repos.yaml, each naming a chain of links, ran the guard
+# into its 10 s and it refused every write and push (M1).
+
+def _chain(folder: Path, n: int, end: Path | str) -> Path:
+    """The head of a chain of *n* links in *folder*, the last to *end*."""
+    folder.mkdir()
+    for i in range(n):
+        nxt = folder / f"l{i + 1}" if i + 1 < n else end
+        (folder / f"l{i}").symlink_to(nxt)
+    return folder / "l0"
+
+
+def test_many_linked_lines_are_read_at_once(hooked) -> None:
+    """(Attack 1, M1.) 16,383 lines `a:c`, c the head of a 300-link chain:
+    each value was resolved alone, and the guard ran into its 10 s budget
+    and denied a write in the team root. And 64 lines, each its own link
+    to the chain: no zone, at once."""
+    team, _, env = hooked
+    head = _chain(team / "ch", 300, team)
+    (team / "c").symlink_to(head)
+    repos = team / "configs" / "repos.yaml"
+    repos.write_bytes(b"a:c\n" * ((BOUND - 1) // 4))
+    run = _guard(team, env, "Write", {"file_path": str(team / "notes.md"),
+                                      "content": "x"})
+    assert run.decision() == "allow", run
+    assert run.seconds < 2, run
+    for i in range(64):  # REPOS_ENTRIES_MAX
+        (team / f"c{i}").symlink_to(head)
+    repos.write_text("".join(f"a{i}: c{i}\n" for i in range(64)))
+    run = _guard(team, env, "Write", {"file_path": f"{FAR}/x.conf",
+                                      "content": "x"})
+    assert run.decision() == "ask", run
+    assert run.seconds < 2, run
+
+
+def test_links_are_followed_as_far_as_the_kernel_does(tmp_path: Path) -> None:
+    """Linux follows 40 links for one path, and refuses more (ELOOP); so
+    does the guard, on every Python (3.13's resolve followed any number:
+    one value through 100,000 links took 0.37 s)."""
+    end = tmp_path / "end"
+    end.mkdir()
+    forty, more = (_chain(tmp_path / f"c{n}", n, end) for n in (40, 41))
+    os.stat(forty)
+    with pytest.raises(OSError):  # the kernel's own bound
+        os.stat(more)
+    assert hl._resolved(forty) == end.resolve()
+    assert hl._resolved(more) is None
+    assert hl._resolved(more / "x") is None
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    assert hl._resolved(loop / "x") is None
+    deep = "/a" * 1023  # with the root's empty part: 1,024 (_MAX_NAMES)
+    assert hl._resolved(Path(deep)) == Path(deep)
+    assert hl._resolved(Path(deep + "/a")) is None
+    assert hl.path_outside_zones(deep + "/a", cwd=tmp_path,
+                                 team_root=tmp_path, home=tmp_path / "home"
+                                 ) == Path(deep + "/a")
+    dots = tmp_path / "dots"  # a short link, a long target: all counted
+    dots.symlink_to("./" * 1500 + "end")
+    assert dots.resolve() == tmp_path / "end"
+    assert hl._resolved(dots) is None
+
+
+@pytest.mark.parametrize("name", [
+    "a/b", "rel", "rel/..", "rel/../b", "abs/b/../f", "dang", "dang/y/../z",
+    "./a/./b/", "gone/../a", "a/f/x", "up/..", "up/up/a", "abs", "/", "",
+    "..", "a//b", "twice/b",
+])
+def test_resolved_reads_paths_as_path_resolve_does(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "f").write_text("x")
+    (tmp_path / "rel").symlink_to("a/b")
+    (tmp_path / "abs").symlink_to(tmp_path / "a")
+    (tmp_path / "dang").symlink_to("nowhere/x")
+    (tmp_path / "up").symlink_to("..")
+    (tmp_path / "twice").symlink_to("abs")
+    monkeypatch.chdir(tmp_path)
+    for path in (tmp_path / name, Path(name or ".")):
+        assert hl._resolved(path) == path.resolve(), path
+        if path.exists():  # and as the kernel does (attack 2)
+            assert str(hl._resolved(path)) == _kernel(path), path
+    assert hl._resolved(Path("//" + str(tmp_path))) == tmp_path.resolve()
+
+
+def test_more_entries_than_a_team_has_count_the_file_unread(
+        team: Path) -> None:
+    """64 (``hl.REPOS_ENTRIES_MAX``, spelled out for a test of the old
+    code)."""
+    repos = team / "configs" / "repos.yaml"
+    lines = [f"p{i}: /tmp/p{i}\n" for i in range(64 + 1)]
+    repos.write_text("".join(lines[:-1]))
+    paths, whole = hl._repos_read(team)
+    assert len(paths) == 64 and whole
+    repos.write_text("".join(lines))
+    assert hl._repos_read(team) == ([], False)
+    repos.write_text("a: /tmp/a\n" * (64 + 1))  # even so
+    assert hl._repos_read(team) == ([], False)
+    assert hl.REPOS_ENTRIES_MAX == 64
+
+
+def test_repos_yaml_is_read_once_per_command_line(
+        tmp_path: Path, git_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The line is read more than once (a value given later counts from
+    the start); what the team's repositories are is the same each time:
+    repos.yaml was read, and git asked of each, for every reading."""
+    monkeypatch.setattr(hl, "common_dir", REAL_COMMON_DIR)
+    team = tmp_path / "team"
+    subprocess.run(["git", "init", "-q", "-b", "work/x", str(team)],
+                   check=True)
+    (team / "configs").mkdir()
+    (team / "configs" / "repos.yaml").write_text("a: /tmp\n")
+    calls: list[Path] = []
+    real = hl._repos_read
+    monkeypatch.setattr(hl, "_repos_read",
+                        lambda root: calls.append(root) or real(root))
+    hl.git_decision("x=1; git push origin work/x; x=2", team, team)
+    assert calls == [team]
+
+
+def _team_repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                ) -> tuple[Path, Path, list[Path], dict]:
+    """A team whose repos.yaml names three repositories, then ``proj``;
+    common folders by path (a folder in ``proj`` is ``proj``'s); the
+    lookups made; a command line's state."""
+    team, proj = tmp_path / "team", tmp_path / "proj"
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "repos.yaml").write_text(
+        "".join(f"j{i}: {tmp_path / f'j{i}'}\n" for i in range(3))
+        + f"p: {proj}\n")
+    asked: list[Path] = []
+
+    def common(repo: Path) -> Path:
+        asked.append(repo)
+        found = repo.resolve()
+        return proj / ".git" if proj in (found, *found.parents) else found
+
+    monkeypatch.setattr(hl, "common_dir", common)
+    return team, proj, asked, {"team_root": team, "team": {}, "several": False}
+
+
+def test_git_is_asked_of_the_team_only_until_one_matches(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Attack 1, M1's push side.) A repository git hangs on (a FIFO as its
+    HEAD), named in repos.yaml, held every push 5 s: the team root and a
+    path that holds the pushing folder are asked first."""
+    team, proj, asked, state = _team_repos(tmp_path, monkeypatch)
+    assert hl._team_repository(proj / "sub", state)
+    assert asked == [proj / "sub", team, proj.resolve()]
+    assert hl._team_repository(team, state)
+    assert asked[3:] == [team]  # the root's folder is known by now
+
+
+def test_git_is_given_two_seconds_for_the_team(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A worktree held by no path is looked for in every one, in order,
+    until 2 s (_TEAM_SECONDS) have gone: then the rest count as not read,
+    and the refusal says so. (A clock that moves 1 s at each look.)"""
+    team, proj, asked, state = _team_repos(tmp_path, monkeypatch)
+    clock = iter(range(100))
+    monkeypatch.setattr(hl, "time", types.SimpleNamespace(
+        monotonic=lambda: next(clock)), raising=False)
+    elsewhere = tmp_path / "wt"
+    assert not hl._team_repository(elsewhere, state)
+    assert asked == [elsewhere, team, (tmp_path / "j0").resolve()]
+    assert state["team"]["whole"] is False
+    why = hl._where_violation(None, elsewhere, state)
+    assert "names a repository git was too slow to read" in why
+    assert hl._TEAM_SECONDS == 2.0
+
+
+def test_a_planted_repository_git_hangs_on_holds_no_push(
+        hooked, tmp_path: Path) -> None:
+    """Two of them before the project: the old guard asked git of each
+    (5 s apiece), and refused every push after 10 s."""
+    team, _, env = hooked
+    proj = tmp_path / "proj"
+    subprocess.run(["git", "init", "-q", "-b", "work/x", str(proj)],
+                   check=True)
+    subprocess.run(["git", "-C", str(proj), "remote", "add", "origin",
+                    str(tmp_path / "up.git")], check=True)
+    lines = ""
+    for i in range(2):
+        junk = tmp_path / f"j{i}"
+        subprocess.run(["git", "init", "-q", str(junk)], check=True)
+        (junk / ".git" / "HEAD").unlink()
+        os.mkfifo(junk / ".git" / "HEAD")
+        lines += f"j{i}: {junk}\n"
+    (team / "configs" / "repos.yaml").write_text(lines + f"p: {proj}\n")
+    run = _guard(team, env, "Bash", {"command": "git push origin work/x"},
+                 cwd=proj)
+    assert run.decision() == "allow" and run.seconds < 3, run
+    run = _guard(team, env, "Bash", {"command": URL_PUSH})
+    assert "push only to a remote this repository already has" in run.out
+    assert run.seconds < 3, run
+
+
+def test_a_zone_that_holds_the_home_folder_is_no_zone(tmp_path: Path) -> None:
+    """(Attack 1, P2.) A zone root under ~/.claude that a session made a
+    link to / let a Write anywhere through; a repos.yaml value naming a
+    folder above the home folder made all of the home a zone."""
+    team, home = tmp_path / "team", tmp_path / "home"
+    (team / "configs").mkdir(parents=True)
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "plans").symlink_to("/")
+    (home / ".claude" / "projects").symlink_to(tmp_path)
+    (team / "configs" / "repos.yaml").write_text(
+        f"up: {tmp_path}\nproj: /nonexistent-b8120312/proj\n")
+    zones = hl.write_zones(team, home)
+    assert Path("/") not in zones and tmp_path.resolve() not in zones
+    assert Path("/nonexistent-b8120312/proj") in zones
+    assert team.resolve() in zones
+    assert hl.path_outside_zones(f"{FAR}/x", cwd=team, team_root=team,
+                                 home=home) == Path(f"{FAR}/x")
+
+
+@pytest.mark.parametrize("link", ["file", "folder"])
+def test_a_linked_repos_yaml_still_adds_its_zones(
+        hooked, tmp_path: Path, link: str) -> None:
+    """(Attack 1, L1.) A machine's own repos.yaml may be a link, and so may
+    configs/: refusing links there would make every project write ask."""
+    team, _, env = hooked
+    real = tmp_path / "machine"
+    real.mkdir()
+    (real / "repos.yaml").write_text("z: /nonexistent-b8120312/zone\n")
+    configs = team / "configs"
+    if link == "file":
+        (configs / "repos.yaml").symlink_to(real / "repos.yaml")
+    else:
+        configs.rmdir()
+        configs.symlink_to(real)
+    run = _guard(team, env, "Write", {
+        "file_path": "/nonexistent-b8120312/zone/x", "content": "x"})
+    assert run.decision() == "allow", run
+
+
+# ------------------------------- attack 2 of b8120312: the system's bounds
+# The resolver looked at each name with lstat, and kept one it could not
+# look at as written. Past 4,096 bytes once resolved, lstat fails
+# (ENAMETOOLONG), while the kernel, walking the short path as written,
+# follows the link all the same: a half-resolved path (M1).
+
+def _kernel(path: Path) -> str:
+    """Where the kernel itself takes *path*."""
+    fd = os.open(path, os.O_PATH)
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
+def _past_path_max(tmp_path: Path, links: dict[str, str]) -> tuple[Path, Path]:
+    """17 folders of 250-character names under ``L``, *links* in the
+    deepest, and a link ``L/A`` to the first 15 (a target under 4,096
+    bytes). ``A/<16th>/<17th>`` is short to write, but its full path is
+    past 4,096 bytes, so lstat of a name in it fails (ENAMETOOLONG); the
+    kernel walks through ``A`` and the links all the same. Gives that
+    folder, and the 15th."""
+    names = [c * 250 for c in "abcdefghijklmnopq"]
+    long = tmp_path / "L"
+    long.mkdir()
+    fd = os.open(long, os.O_DIRECTORY)
+    for name in names:
+        os.mkdir(name, dir_fd=fd)
+        deeper = os.open(name, os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        fd = deeper
+    for name, target in links.items():
+        os.symlink(target, name, dir_fd=fd)
+    os.close(fd)
+    prefix = long.joinpath(*names[:15])
+    (long / "A").symlink_to(prefix)
+    return long / "A" / names[15] / names[16], prefix
+
+
+def test_a_path_past_path_max_is_not_half_resolved(tmp_path: Path) -> None:
+    """(Attack 2, M1.) A Write to /etc was read as one in tmp_path, and an
+    edit in .git as one outside it."""
+    repo = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    via, _ = _past_path_max(tmp_path, {"to_etc": "/etc",
+                                       "to_git": str(repo / ".git")})
+    assert _kernel(via / "to_etc") == str(Path("/etc").resolve())
+    assert _kernel(via / "to_git") == str((repo / ".git").resolve())
+    assert hl._resolved(via / "to_etc" / "x.conf") is None
+    assert hl.path_outside_zones(
+        str(via / "to_etc" / "x.conf"), cwd=tmp_path,
+        team_root=tmp_path / "team", home=tmp_path / "home") is not None
+    assert hl._in_git_folder(str(via / "to_git" / "config"), tmp_path)
+    assert hl._resolved(tmp_path / ("x" * 256)) is None  # one name too long
+    assert hl._resolved(tmp_path / "gone" / "x") == tmp_path / "gone" / "x"
+
+
+def test_a_push_through_a_path_past_path_max_is_denied(
+        hooked, tmp_path: Path) -> None:
+    """(Attack 2, M1.) The resolver read ``<via>/to_evil/../../../T`` as the
+    15th folder's ``T``, a link to the team root, while git, through the
+    kernel, pushed from a stranger's repository to its own remote."""
+    team, _, env = hooked
+    for repo, name in ((team, "team"), (tmp_path / "evil" / "T", "evil")):
+        if name == "evil":
+            subprocess.run(["git", "init", "-q", "-b", "work/x", str(repo)],
+                           check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q",
+                            "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        f"https://example.invalid/{name}.git"], check=True)
+    deep = tmp_path / "evil" / "w" / "x" / "y"
+    deep.mkdir(parents=True)
+    via, prefix = _past_path_max(tmp_path, {"to_evil": str(deep)})
+    (prefix / "T").symlink_to(team)
+    there = f"{via}/to_evil/../../../T"
+    assert _kernel(Path(there)) == str((tmp_path / "evil" / "T").resolve())
+    push = "git -C {} push origin work/x"
+    assert _guard(team, env, "Bash", {"command": push.format(team)}
+                  ).decision() == "allow"  # the control
+    for repo in (tmp_path / "evil" / "T", there):
+        run = _guard(team, env, "Bash", {"command": push.format(repo)})
+        assert run.decision() == "deny", run
+        assert "push only from this team's own repositories" in run.out
+
+
+def test_a_configs_folder_that_is_a_loop_is_not_read_in_full(
+        team: Path) -> None:
+    """(Attack 2, N3.) It read as no file, so a push refusal did not say
+    that repos.yaml could not be read."""
+    configs = team / "configs"
+    (configs / "repos.yaml").unlink()
+    assert hl._repos_read(team) == ([], True)  # no file: nothing left out
+    configs.rmdir()
+    assert hl._repos_read(team) == ([], True)
+    configs.symlink_to(configs)
+    assert hl._repos_read(team) == ([], False)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks in any folder")
+def test_a_name_it_may_not_look_at_is_not_kept_as_written(
+        tmp_path: Path) -> None:
+    """(Attack 3, nit 2.) A folder it may read but not search: lstat of a
+    name in it fails (EACCES), and that name may be a link. (The kernel
+    refuses such a path too, so a write through it fails anyway.)"""
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "L").symlink_to("/etc")
+    d.chmod(0o600)
+    try:
+        assert hl._resolved(d / "L" / "passwd") is None
+    finally:
+        d.chmod(0o700)
+
+
+def test_what_is_seen_to_be_no_file_is_not_opened(
+        team: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Final review, nit 1.) Opening a device can act on it: a repos.yaml
+    seen to be a link to /dev/zero is not opened at all."""
+    repos = team / "configs" / "repos.yaml"
+    repos.unlink()
+    repos.symlink_to("/dev/zero")
+    opened: list[str] = []
+    real_open = os.open
+    monkeypatch.setattr(hl.os, "open", lambda path, *a, **k: (
+        opened.append(os.fspath(path)) or real_open(path, *a, **k)))
+    assert hl._repos_read(team) == ([], False)
+    assert opened == []

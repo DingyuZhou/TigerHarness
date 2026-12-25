@@ -440,6 +440,36 @@ def _huge(good: dict, digits: int) -> str:
 PLANTED = ["fifo", "zero", "link", "folder", "big", "list", "deep", "huge"]
 
 
+class TestAnEarlyReset:
+    """2026-12-24: the Operator reset the plan's limit early. While a
+    reading holds the team at a line, ``journal usage`` asks again for
+    one a minute old, and the team's next check reads that one; the
+    checks themselves keep a reading five minutes (``usage_guard.
+    why_paused``)."""
+
+    def test_journal_usage_shows_it_and_the_next_check_goes_on(
+        self, team, paths, plan, sandbox_usage, monkeypatch, capsys,
+    ) -> None:
+        _seed(paths, "t1")
+        ug.write_team_lines(paths, {"5-hour": 40})
+        plan(45, 20)
+        ug.after_check(team, NOW)
+        assert ug.asked_to_stop(paths, NOW)
+        plan(0, 0)  # reset, long before its time
+        later = NOW + 60
+        ug.after_check(team, later)  # the check keeps five minutes
+        assert ug.asked_to_stop(paths, later)
+        assert len(sandbox_usage.calls) == 1
+        monkeypatch.setattr(ug.time, "time", lambda: later)
+        assert _usage(paths) == 0
+        out = capsys.readouterr().out
+        assert "5-hour 0%" in out and "paused:" not in out
+        ug.after_check(team, later)
+        assert ug.asked_to_stop(paths, later) == ""
+        assert due.check(paths, team, now=later).code == due.DUE_YES
+        assert len(sandbox_usage.calls) == 2
+
+
 class TestThePauseFile:
     """``journal/.usage-pause.json``: a drive can write it, and the end of
     every check, ``journal claim``, ``release`` and the Slack line read
@@ -752,7 +782,7 @@ class TestTheSharedReading:
         assert (paths.root / ug.PAUSE_FILE).stat().st_size < 1024
         why = ug.asked_to_stop(paths, NOW + 60)
         assert why.count("limit (resets ") == 2 and len(why) < 300
-        assert stop_check.usage_pause(paths.root) == why
+        assert why and stop_check.usage_pause(paths.root) is True
 
     def test_why_it_failed_is_short_and_printable(self, team, paths,
                                                   plan) -> None:
@@ -1079,16 +1109,16 @@ class TestJournalUsage:
         monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
         assert _usage(paths, "--five-hour", "100", "--weekly", "100") == 1
         assert capsys.readouterr().err == (
-            "error: a drive does not set a usage line: how much of the Claude "
-            "plan drives spend is for the Operator to decide, in a session "
-            "they opened. Nothing was changed.\n")
+            "error: a drive or a worker does not set a usage line: how much "
+            "of the Claude plan drives and workers spend is for the Operator "
+            "to decide, in a session they opened. Nothing was changed.\n")
         assert not ug.team_file(paths).exists()
         assert _usage(paths) == 0  # it may look
 
     def test_nor_the_computers(self, capsys, monkeypatch) -> None:
         monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
         assert dt.main(["usage", "100"]) == 1
-        assert "error: a drive does not set a usage line" in (
+        assert "error: a drive or a worker does not set a usage line" in (
             capsys.readouterr().err)
         assert not ug.line_file().exists()
 
@@ -1100,9 +1130,10 @@ class TestJournalUsage:
         journal = ["--journal-dir", str(paths.root), "parallel"]
         assert cli.main([*journal, "4"]) == 1
         assert capsys.readouterr().err == (
-            "error: a drive does not set the parallel setting: how much of "
-            "the Claude plan drives spend is for the Operator to decide, in a "
-            "session they opened. Nothing was changed.\n")
+            "error: a drive or a worker does not set the parallel setting: "
+            "how much of the Claude plan drives and workers spend is for the "
+            "Operator to decide, in a session they opened. Nothing was "
+            "changed.\n")
         assert not board.board_file(paths).exists()
         assert cli.main(journal) == 0  # it may look
 
@@ -1110,7 +1141,7 @@ class TestJournalUsage:
                                                      monkeypatch) -> None:
         monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
         assert dt.main(["limit", "9"]) == 1
-        assert "error: a drive does not set the drive limit: how much " in (
+        assert "error: a drive or a worker does not set the drive limit: " in (
             capsys.readouterr().err)
         assert not drive_slots.limit_file().exists()
         assert dt.main(["limit"]) == 0

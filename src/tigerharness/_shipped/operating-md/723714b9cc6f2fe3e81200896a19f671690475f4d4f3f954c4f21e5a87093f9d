@@ -1,0 +1,4 @@
+723714b9cc6f2fe3e81200896a19f671690475f4d4f3f954c4f21e5a87093f9d
+# 2026-09-13 (e81cb3c, shipped in v0.6.0-v0.6.2): the last render with
+# the Slack rail rule (ADR 0013), before ADR 0014 replaced it with the
+# billing guard.

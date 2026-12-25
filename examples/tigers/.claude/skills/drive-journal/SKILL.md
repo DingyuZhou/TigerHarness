@@ -35,14 +35,18 @@ the claim fails, stop.
 
 Otherwise, finish before starting:
 
-1. an idle or crashed task, the one updated longest ago first;
+1. an idle or crashed task: an important one first, then the one
+   updated longest ago;
 2. else, if the team's busy tasks have reached its setting (`journal
    parallel`; 1 unless the Operator set more), stop: running work comes
    first;
-3. else the oldest pending task.
+3. else a pending task: an important one first, then the oldest.
 
 The sweep's "Actionable" list already applies these rules: take its
-first task.
+first task. `[important]` before an id is the Operator's mark (`journal
+important`), which a drive never sets or clears. Queuing the approval of
+your own task, pass `journal new --important-if <your-task-id>`: it is
+important when your task is (a drive copies no other task's mark).
 
 `blocked`, `paused` (the Operator stopped it) and parked (`needs_input`)
 tasks are never picked, nor is one at the claim cap (out of tries: too
@@ -183,28 +187,22 @@ Release with the same `--driver` you claimed with:
 ## 6. Notify and end
 
 When nobody is watching (the drive timer, or a session left to run on its
-own), say how the drive ended in one Slack message. Most drives end with
-routine news, which goes to the team's log channel:
+own), say how the drive ended in one Slack message.
 
-    tigerharness notify text "<task>: <outcome>" --log
+A DM goes to the Operator only when something waits for them:
+`tigerharness notify text '<two short sentences>' --kind <kind> --task <id>`,
+the kind `question` (parked first), `blocked` (only they can clear it),
+`broken`, `paused` (waiting for their `journal resume`) or `risk` (say what
+they must do); tigerharness adds the task's title. Anything else, done and
+news too, goes to the team's log channel:
+`tigerharness notify text "<what happened>" --log`. In a drive or a worker
+the tool holds to this: done and news go to the log channel, and a message
+with neither `--kind` nor `--log` sends nothing.
 
-Send the Operator a DM instead (no `--log`) only when:
-
-- the task needs them: it is blocked, paused, needs input, or waits for
-  their own review or approval, or something is broken;
-- something they asked for, or will notice, is finished: all of it, and
-  live if it is a change. While it waits for a teammate's review or
-  approval it is routine, a milestone too: whoever makes it live tells
-  them, once; or
-- there is a risk, a security hole or big news they should know now.
-
-(A task out of tries: step 5 says who tells them.)
-
-A DM is read on a phone: plain words, what it means for them first, then
-what you need; no task ids, hashes, branch names or test counts, except in
-a command they need to run. The `slack-notify` skill has examples. The
-question itself lives in `questions.md`; a Slack reply is not how it gets
-answered.
+Write for a phone: what it means for them, then what they do; no ids,
+hashes, branch names or test counts. The question itself lives in
+`questions.md`; a Slack reply is not how it gets answered. (A task out
+of tries: step 5 says who tells them.)
 
 Then say what happened in a line or two and end the turn, without
 sweeping again.

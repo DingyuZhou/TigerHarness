@@ -9,15 +9,17 @@ found:
 1. **the team's own**, in its journal (:func:`team_file`,
    ``journal/usage-lines.json``: ``{"5-hour": 40, "weekly": 75}``, either
    alone), written by ``tigerharness journal usage --five-hour N --weekly
-   N``. Only this version reads it: an older one (0.7.0, or an undo) uses
-   the next two, so the file never breaks it;
+   N``. Only code with that command reads it: an older 0.7 build (GitHub's
+   ``main`` of 2026-12-10 to 2026-12-20, or an undo) uses the next two, so
+   the file never breaks it;
 2. **the computer's**, one line for both limits of every team that sets
    none (:func:`line_file`, ``{"pause_at_percent": N}``), written by
-   ``tigerharness drive-timer usage N``; its shape is the one 0.7.0 reads;
+   ``tigerharness drive-timer usage N``; its shape is the one that older
+   build reads;
 3. :data:`DEFAULT_LINE` percent.
 
 The usage reading stays one for the computer: every team draws on the same
-plan. Neither command sets a line when run as typed in a drive
+plan. Neither command sets a line when run as typed in a drive or a worker
 (:func:`refuse_in_drive`): a seat belt, not a wall.
 
 Every file here is one a drive can write or plant (the journal, and today
@@ -43,8 +45,11 @@ Only drives pause: a session a person opened is theirs to spend.
 **The reading** comes from Claude Code itself (:func:`_ask`), through its
 own sign-in, with no prompt and so no tokens. It takes about a second, and
 is kept in :func:`usage_file` for every team on the computer, and reused
-for :data:`FRESH_S`. The answer's shape is not a published interface: any
-surprise in it is a failed reading.
+for :data:`FRESH_S`; for a caller that asks with its lines (a helper's
+reader, ``journal usage``), while it holds that work at one of them, only
+for :data:`AT_LINE_S`, so that a limit reset early (before its time)
+shows within a minute or two. The answer's shape is not a published
+interface: any surprise in it is a failed reading.
 
 **A failed reading never stops work.** The last good one still counts for
 :data:`TRUST_S`, since usage only goes up until its limit resets, so a
@@ -86,6 +91,18 @@ LINE_KEY = "pause_at_percent"
 #: drive timer's ten minutes, so each of its checks reads afresh; the
 #: watcher's, several in a row perhaps, share one.
 FRESH_S = 300.0
+#: How long a reading is reused while it holds the work of a caller that
+#: gives its lines (:func:`read`) at one of them, and its last try worked:
+#: a limit reset early shows within about two minutes, not five. Shorter
+#: than a helper's reader's look (a minute and the ask), so each look asks
+#: again, and no caller asks more than about once a minute. Asking costs no
+#: tokens: a second and one ``claude`` process of about 150 MiB (measured
+#: 2026-12-24, Claude Code 2.1.346), which answers from its own copy for
+#: about 60 s. Tools that ask that endpoint each 30 to 60 s have been
+#: refused with HTTP 429: after a failed try the reading waits
+#: :data:`FRESH_S` again. The team's gate and check give no lines, and keep
+#: :data:`FRESH_S` (:func:`why_paused`).
+AT_LINE_S = 55.0
 #: How long the last good reading counts while newer ones fail.
 TRUST_S = 3600.0
 #: The team is told that the plan cannot be read after this long, and this
@@ -231,18 +248,18 @@ def _write(path: Path, data: dict[str, Any]) -> None:
 
 def refuse_in_drive(what: str = "a usage line") -> str:
     """Why this process may not set *what* (a usage line, ``journal
-    parallel``, ``drive-timer limit``), or "" when it may. A drive may not:
-    how much of the plan drives spend is the Operator's call. A seat belt,
-    not a wall: it refuses the command as typed in a drive, by the drive
-    unit's variable, and stops no drive that means to get around it
-    (``TIGERHARNESS_DRIVE_UNIT=`` before the command, or a file written by
-    hand)."""
-    from .drive_timer import INSIDE_ENV
+    parallel``, ``drive-timer limit``), or "" when it may. A drive or a
+    worker may not (:func:`tigerharness.markers.by_itself`): how much of
+    the plan they spend is the Operator's call. A seat belt, not a wall: it
+    refuses the command as typed there, by the unit's variable, and stops
+    none that means to get around it (``TIGERHARNESS_DRIVE_UNIT=`` before
+    the command, or a file written by hand)."""
+    from . import markers
 
-    if os.environ.get(INSIDE_ENV):
-        return (f"a drive does not set {what}: how much of the Claude "
-                f"plan drives spend is for the Operator to decide, in a "
-                f"session they opened. Nothing was changed.")
+    if markers.by_itself():
+        return (f"a drive or a worker does not set {what}: how much of the "
+                f"Claude plan drives and workers spend is for the Operator "
+                f"to decide, in a session they opened. Nothing was changed.")
     return ""
 
 
@@ -269,19 +286,20 @@ def _team_fix(paths: "JournalPaths") -> str:
             f"usage --five-hour N --weekly N` to write it again.")
 
 
-def _read_small(path: Path, limit: int = TEAM_FILE_MAX, *,
-                follow: bool = False) -> bytes:
+def _read_small(path: Path | str, limit: int = TEAM_FILE_MAX, *,
+                follow: bool = False, dir_fd: int | None = None) -> bytes:
     """The bytes of *path*, a regular file of at most *limit* bytes. Never
     waits: a FIFO or a device is refused once open (``O_NONBLOCK``). A link
     is refused at once (``O_NOFOLLOW``), unless *follow*, for a file of a
     person's own settings; then what it leads to must be a regular file
-    too. Raises FileNotFoundError when there is none, :class:`LineError`
-    with fixed words for anything else."""
+    too. A relative *path* is in the folder open as *dir_fd*, when given.
+    Raises FileNotFoundError when there is none, :class:`LineError` with
+    fixed words for anything else."""
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
     if not follow:
         flags |= os.O_NOFOLLOW
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, flags, dir_fd=dir_fd)
     except FileNotFoundError:
         raise
     except OSError as exc:
@@ -505,15 +523,15 @@ def usage_file() -> Path:
             / "plan-usage.json")
 
 
-def last() -> Reading:
-    """The reading on file; an empty one when there is none or it cannot
-    be read. Every team's drives can write the file, so only what
-    :func:`read` itself could have written is kept (:func:`_kept`): times
-    that are numbers, and why it failed only as :func:`_printable` makes
-    it. A record with a time that is not a number (``1e400`` reads as
-    infinity) counts as none."""
+def last(path: Path | None = None) -> Reading:
+    """The reading on file (at *path*, else :func:`usage_file`); an empty
+    one when there is none or it cannot be read. Every team's drives can
+    write the file, so only what :func:`read` itself could have written
+    is kept (:func:`_kept`): times that are numbers, and why it failed
+    only as :func:`_printable` makes it. A record with a time that is not
+    a number (``1e400`` reads as infinity) counts as none."""
     try:
-        data = _json_object(_read_small(usage_file(), STATE_FILE_MAX))
+        data = _json_object(_read_small(path or usage_file(), STATE_FILE_MAX))
         times = (float(data["tried_at"]), float(data["read_at"]),
                  # Not in a record an earlier version left.
                  float(data.get("failing_since", 0)))
@@ -567,15 +585,18 @@ def _printable(text: str, limit: int) -> str:
                    for c in text[:limit])
 
 
-def read(now: float | None = None, *,
-         caller_says_why: bool = False) -> Reading:
+def read(now: float | None = None, *, caller_says_why: bool = False,
+         lines: Mapping[str, Line] | None = None) -> Reading:
     """How far the plan is used: the reading on file while it is fresh
-    (:data:`FRESH_S`), else a new one. Never raises. A caller that prints
-    the reading's error itself passes *caller_says_why*, so that the
-    console shows it once (:data:`tigerharness._logging.ALSO_PRINTED`)."""
+    (:data:`FRESH_S`; :data:`AT_LINE_S` while it is at or past one of the
+    caller's *lines*, by limit name, and its last try worked), else a new
+    one. Never raises. A caller that prints the reading's error itself
+    passes *caller_says_why*, so that the console shows it once
+    (:data:`tigerharness._logging.ALSO_PRINTED`)."""
     now = time.time() if now is None else now
     reading = last()
-    if 0 <= now - reading.tried_at < FRESH_S:
+    held = bool(lines) and not reading.error and bool(reading.over(lines, now))
+    if 0 <= now - reading.tried_at < (AT_LINE_S if held else FRESH_S):
         return reading
     try:
         reading = Reading(tried_at=now, read_at=now, limits=_ask())
@@ -678,6 +699,12 @@ def why_paused(paths: "JournalPaths", now: float | None = None) -> str:
     may. Raises :class:`LineError` as :func:`read_lines` does."""
     now = time.time() if now is None else now
     lines = read_lines(paths)
+    # At a line too, a reading is kept FRESH_S, not AT_LINE_S: each worker's
+    # wait asks this every minute, a team may sit at its weekly line for
+    # days, and a reading the endpoint refuses for an hour lets drives
+    # start (TRUST_S), so asking more often would be a risk, not only a
+    # cost. The timer's checks are ten minutes apart, and `journal usage`
+    # asks sooner, for the team's next check too.
     over = read(now).over(lines, now)
     return _why(over, lines) if over else ""
 
@@ -791,7 +818,7 @@ def after_check(team_dir: Path, now: float) -> None:
     if before.idle() and not _has_work(team_dir, paths):
         return
     lines = read_lines(paths)
-    reading = read(now)
+    reading = read(now)  # FRESH_S, as the gate (why_paused)
     over = reading.over(lines, now)
     pause = before
     if over:

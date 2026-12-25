@@ -78,5 +78,6 @@ jobs:
 
       - name: Run tests with the coverage gate
         # Plain pytest does NOT enforce the floor (see CONTRIBUTING's
-        # trap note) -- the gate only fires with --cov.
-        run: uv run pytest --cov=tigerharness --cov-report=term
+        # trap note) -- the gate only fires with --cov. `-n auto` runs one
+        # test process per core of the runner (pytest-xdist).
+        run: uv run pytest -n auto --cov=tigerharness --cov-report=term

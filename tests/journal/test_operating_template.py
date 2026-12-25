@@ -12,7 +12,6 @@ they use. Prose may change freely around those pins.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import shlex
 from pathlib import Path
@@ -54,9 +53,10 @@ def test_template_stays_under_10_kb():
     keeps it from growing back one paragraph at a time; raise it only
     with a reason (9 KB to 10: what a drive does when its task is asked to
     stop; 10 to 11: the Operator's words live in operator/, drive-box
-    A5)."""
+    A5; 11 to 12: important tasks go first, and a drive never marks
+    one)."""
     size = len(OPERATING_MD.encode("utf-8"))
-    assert 4000 < size < 11 * 1024, size
+    assert 4000 < size < 12 * 1024, size
 
 
 def test_required_headings_present():
@@ -106,13 +106,16 @@ def test_busy_means_a_live_owner_process():
 
 def test_pick_order_finishes_before_starting():
     """The order ``journal due`` mirrors: resumable first, then stop once
-    the busy tasks fill the team's setting, then the oldest pending task
-    that waits for nothing."""
+    the busy tasks fill the team's setting, then a pending task that waits
+    for nothing; in each, the Operator's important tasks first."""
     assert "finishing before starting" in FLAT
     a = FLAT.index("a. an idle or crashed task")
     b = FLAT.index("b. else, if the busy tasks fill the team's setting, stop")
     c = FLAT.index("c. else the oldest pending task that is not waiting")
-    assert a < b < c
+    assert a < b < c < FLAT.index(
+        "In a and c, a task marked `[important]` goes first.")
+    assert "(the Operator's, never a drive's) marks a task important" in FLAT
+    assert "`journal new --important-if <its id>`" in FLAT
 
 
 def test_one_task_per_drive_and_compaction():
@@ -165,15 +168,23 @@ def test_review_rule():
 
 
 def test_notify_rule():
+    """The same words as the slack-notify and drive-journal skills: a DM
+    only for what waits for the Operator (2026-12-24)."""
     assert "`slack-notify` skill" in FLAT
-    assert ("Routine news goes to the team's log channel, or to a DM when it "
-            "has none: `tigerharness notify text \"<message>\" --log`") in FLAT
-    assert ("only when the task needs the Operator (blocked, paused, needs "
-            "input, their approval), when all of something they asked for or "
-            "will notice is finished and live") in FLAT
-    assert "A DM has plain words, no ids." in FLAT
-    assert ("Questions themselves go through `needs_input/` and "
-            "`journal answer`") in FLAT
+    rule = ("A DM goes to the Operator only when something waits for them: "
+            "`tigerharness notify text '<two short sentences>' --kind <kind> "
+            "--task <id>`, the kind `question` (parked first), `blocked` "
+            "(only they can clear it), `broken`, `paused` (waiting for their `journal resume`) or "
+            "`risk` (say what they must do); tigerharness adds the task's "
+            "title. Anything else, done and news too, goes to the team's log "
+            "channel: `tigerharness notify text \"<what happened>\" --log`. "
+            "In a drive or a worker the tool holds to this: done and news go "
+            "to the log channel, and a message with neither `--kind` nor "
+            "`--log` sends nothing.")
+    assert rule in FLAT
+    for skill in ("slack-notify", "drive-journal"):
+        assert rule in _flat(_skill(skill)), skill
+    assert "answers come through `journal answer`" in FLAT
     assert "send-only" in FLAT
 
 
@@ -227,28 +238,6 @@ def test_no_workflow_sub_protocols_remain():
 # Hash manifest
 # ---------------------------------------------------------------------------
 
-def test_current_template_not_in_prior_hash_manifest():
-    from tigerharness.journal import scaffold
-    current = hashlib.sha256(OPERATING_MD.encode("utf-8")).hexdigest()
-    assert current not in scaffold._PRIOR_OPERATING_HASHES
-
-
-def test_current_template_matches_the_current_hash_manifest():
-    """Edit OPERATING_MD without rolling the manifest and every existing
-    journal silently stops getting protocol updates; this turns that into
-    a failure that says what to do."""
-    from tigerharness.journal import scaffold
-    current = hashlib.sha256(OPERATING_MD.encode("utf-8")).hexdigest()
-    assert current == scaffold._CURRENT_OPERATING_HASH, (
-        f"OPERATING_MD changed: it now hashes to {current} but "
-        f"scaffold._CURRENT_OPERATING_HASH says "
-        f"{scaffold._CURRENT_OPERATING_HASH}. Fix in scaffold.py: "
-        f"(i) add the OLD hash {scaffold._CURRENT_OPERATING_HASH!r} to "
-        f"_PRIOR_OPERATING_HASHES so existing journals auto-refresh, and "
-        f"(ii) set _CURRENT_OPERATING_HASH = {current!r}."
-    )
-
-
 @pytest.mark.parametrize(
     "pre_edit",
     [
@@ -263,10 +252,10 @@ def test_current_template_matches_the_current_hash_manifest():
     ],
 )
 def test_pre_edit_render_registered_as_prior(pre_edit):
-    """Each render that shipped is on some journal's disk; it must stay in
-    _PRIOR_OPERATING_HASHES or that journal stops being refreshed."""
-    from tigerharness.journal import scaffold
-    assert pre_edit in scaffold._PRIOR_OPERATING_HASHES
+    """Each render that shipped is on some journal's disk; it must stay
+    registered or that journal stops being refreshed."""
+    from tigerharness import shipped
+    assert pre_edit in shipped.known(shipped.OPERATING_MD)
 
 
 # ---------------------------------------------------------------------------
@@ -475,13 +464,30 @@ def command_errors(command: str, monkeypatch) -> list[str]:
     return errors
 
 
+#: Commands a skill teaches that the very next task of a plan builds, so
+#: that the skill lands whole: (skill, command).
+#: :func:`test_what_comes_next_is_still_to_come` fails once a command
+#: exists: delete its row then (the workers plan's T4b deleted the worker's
+#: ``take`` and ``done``).
+_BUILT_NEXT: frozenset[tuple[str, str]] = frozenset()
+
+
 @pytest.mark.parametrize("name", ("OPERATING.md",) + _ALL_SKILLS)
 def test_every_taught_command_exists(name, monkeypatch):
     text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
     commands = taught_commands(text)
     assert commands, "the extractor found no commands; it is broken"
-    bad = {c: e for c in commands if (e := command_errors(c, monkeypatch))}
+    bad = {c: e for c in commands if (e := command_errors(c, monkeypatch))
+           and (name, c) not in _BUILT_NEXT}
     assert bad == {}
+
+
+@pytest.mark.parametrize("name, command", sorted(_BUILT_NEXT))
+def test_what_comes_next_is_still_to_come(name, command, monkeypatch):
+    """Each row of :data:`_BUILT_NEXT` is still taught, and still names a
+    command that does not exist: once it does, delete the row."""
+    assert command in taught_commands(_skill(name))
+    assert command_errors(command, monkeypatch)
 
 
 def test_extractor_reads_every_form():
@@ -546,7 +552,8 @@ def test_guard_accepts_real_commands(command, monkeypatch):
 #: parser; their sub-parsers are walked from there.
 _ENTRY_POINTS = (
     ["init"], ["dismiss"], ["journal"], ["drive-timer"], ["remote-control"],
-    ["ask", "codex"], ["memory"], ["notify", "text"],
+    ["ask", "codex"], ["memory"], ["notify", "text"], ["worker"],
+    ["report"],
 )
 
 
@@ -566,17 +573,34 @@ def _every_option(monkeypatch) -> set[str]:
     return options
 
 
+def taught_flags(text: str) -> set[str]:
+    """Every flag in the code of *text*. None is fine only for a text with
+    no `--word` anywhere (`report-bug` teaches `tigerharness report <file>`,
+    which takes none); in any other the extractor missed what is there."""
+    flags = {flag for snippet in code_snippets(text)
+             for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", snippet)}
+    assert flags or not re.search(r"--\w", text), (
+        "found no flags in a text that has one; the extractor is broken")
+    return flags
+
+
 @pytest.mark.parametrize("name", ("OPERATING.md",) + _ALL_SKILLS)
 def test_every_taught_flag_exists(name, monkeypatch):
     """A flag quoted on its own (`--state done --output <note.md>`) is not
     a whole command, so the check above cannot place it; it must still be
     a flag some tigerharness command takes."""
     text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
-    known = _every_option(monkeypatch)
-    flags = {flag for snippet in code_snippets(text)
-             for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", snippet)}
-    assert flags, "found no flags; the extractor is broken"
-    assert flags - known == set()
+    assert taught_flags(text) - _every_option(monkeypatch) == set()
+
+
+def test_no_flags_found_is_fine_only_where_none_stands(monkeypatch):
+    text = "---\nname: x\n---\nRun `tigerharness report <file>` -- no flag.\n"
+    assert taught_flags(text) == set()
+    text += "Then `release --state done`.\n"
+    assert taught_flags(text) == {"--state"}
+    monkeypatch.setitem(globals(), "code_snippets", lambda text: [])
+    with pytest.raises(AssertionError, match="the extractor is broken"):
+        taught_flags(text)
 
 
 # ---------------------------------------------------------------------------

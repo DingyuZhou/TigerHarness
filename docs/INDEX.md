@@ -21,6 +21,9 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
 | Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
 | Work several tasks at once (`journal parallel`), or make one wait for another (`journal after`) | [drive-timer.md](drive-timer.md#several-tasks-at-once) |
+| Have the board take important tasks first (`journal important`, `journal new --important`), and why a drive may not mark one | [drive-timer.md](drive-timer.md#important-tasks-first) |
+| See what each task cost, in money at API prices, turns and time (`journal cost`) | [journal.md](journal.md#what-a-task-cost) |
+| Have a task come back every week or month by itself (`tigerharness schedule`) | [journal.md](journal.md#tasks-that-repeat) |
 | Stop a running task safely, pause it, end it right now, or let it go on (`tigerharness journal stop` / `resume` / `abort`) | [journal.md](journal.md#stopping-a-task) |
 | Free a task an abandoned session still holds (`tigerharness journal release <id> --force`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
 | Have a session follow up when a task finishes (the board watch), or turn that off | [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) |
@@ -28,14 +31,19 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
 | Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), set how much of the Claude plan drives may use (`drive-timer usage` for the computer, `journal usage --five-hour N --weekly N` for one team), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
 | Follow what the drives are doing from a Slack channel | [drive-timer.md](drive-timer.md#the-status-feed) |
+| See or change a drive's memory and process limits, or read why a limit stopped one | [drive-timer.md](drive-timer.md#limits-a-runaway-stays-in-its-own-unit) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
+| See or change the memory and process limits of a team's phone sessions, or end a runaway in one | [remote-control.md](remote-control.md#memory-and-process-limits) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
 | Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
 | Know which model a persona runs on (the session's, or its agent file's `model:`, `inherit` by default; the roster names none), or pin one | [native-personas.md](native-personas.md#which-model-a-persona-uses) |
 | Bring an existing team current (`tigerharness init --refresh`): what it changes, and the leftovers it only names | [new-team-setup.md](new-team-setup.md#9-keep-the-team-current-init---refresh) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
+| Report a bug in tigerharness (`tigerharness report`) | [reference.md](reference.md#commands) |
 | Know what a session can do as you, what TigerHarness guards and what it leaves to you; report a vulnerability | [security.md](security.md) |
 | Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |
+| Work on this repository as an AI session, or from a second computer | [AGENTS.md](../AGENTS.md), then [adr/0015](adr/0015-several-computers-through-github.md) (proposed; the helper is `tigerharness helper` and the lead `tigerharness helpers` in [reference.md](reference.md#commands), with the repository's `helper-loop` skill); an order any free helper can do, and who is around: [adr/0016](adr/0016-orders-for-any-helper.md); a helper's notebook, and a team that leads or helps per project: [adr/0017](adr/0017-a-helpers-notebook-and-roles-per-project.md) (part 1 accepted); several projects on one computer, the helper's plugin, and a team that helps: [adr/0018](adr/0018-several-projects-and-a-team-that-helps.md) (accepted) |
+| Add a computer as a helper, or set one up for a team, every step with a check: a virtual machine on a Mac, AWS, Google Cloud, any Ubuntu computer (`computer/ubuntu.sh`, `computer/lima.yaml`), or by hand | [add-a-computer.md](add-a-computer.md) |
 | Contribute: setup, tests, the commit and review rules, cutting a release (the version lives only in `pyproject.toml`) | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
 | Know why the harness is shaped this way | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) (the 0.7 slim-down) and the earlier [adr/](adr/) |
 
@@ -46,8 +54,9 @@ Remote Control server per team, Slack notify, and a notebook per persona
   exits 255, and `journal claim` inside the timer's unit exits 2, when
   `claude auth status` does not show the claude.ai login, when an API key,
   profile or cloud-provider switch would override it, or when that cannot
-  be checked. Every failure DMs the Operator, at most once a day per kind
-  (a failed drive: per kind and task);
+  be checked. Every failure is told, at most once a day per kind (a
+  failed drive: per kind and task): a DM, or the log channel for a failed
+  drive that stops no later one;
   exit 10 (nothing due, no drive slot free, the plan used to the team's
   usage line) is a
   quiet skip. See
@@ -104,8 +113,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
   session through `autoMemoryDirectory`.
 - **Slack is send-only.** `tigerharness notify text|file`, also callable as
   `python -m tigerharness.slack_bridge.notify` for outside services. A team
-  that sets a log channel gets its routine news (`--log`) and the drive
-  timer's status feed there.
+  that sets a log channel gets its routine news (`--log`), the drive
+  timer's status feed and one message that shows the board there.
 - **Hard limits.** `init` installs `.claude/hooks/hard-limits.py` and
   registers it in `.claude/settings.json`; it denies force-pushes, pushes
   to `main`, pushes to a remote the repository did not have, tags pushed
@@ -114,7 +123,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
   drive starts while it is not in force.
 - **Board watch.** `init` also installs `.claude/hooks/board-watch.py`, a
   `SessionStart` hook: each session in the team folder wakes when a task
-  on the board finishes, and queues the final check as a task.
+  on the board finishes, and tells you.
 - **Stop check.** `init` also installs `.claude/hooks/stop-check.py`, a
   `PostToolUse` hook: it tells a session at work that the Operator asked
   to stop its task, or a drive that the Claude plan is nearly used up.

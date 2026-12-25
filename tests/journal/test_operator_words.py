@@ -292,12 +292,14 @@ class TestAnswer:
         assert entry.text == ""
         assert run(paths, "claim", "t1") == 0
 
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_DRIVE_UNIT",
+                                        "TIGERHARNESS_WORKER_UNIT"])
     def test_a_drive_does_not_answer(self, paths, tmp_path, monkeypatch,
-                                     capsys):
+                                     capsys, marker):
         park(paths, tmp_path)
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", DRIVE)
+        monkeypatch.setenv(marker, DRIVE)
         assert run(paths, "answer", "t1") == 1
-        assert "a drive does not answer for the Operator" in \
+        assert "a drive or a worker does not answer for the Operator" in \
             capsys.readouterr().err
         assert status(paths).state is State.NEEDS_INPUT
         assert not words.words_file(paths, "t1").exists()
@@ -536,7 +538,9 @@ class TestAskedToLand:
     def test_the_park_gives_both_commands(self, paths, tmp_path, capsys):
         park(paths, tmp_path, question=LAND)
         yes = f"`tigerharness journal answer t1 --ok {TIP}`"
-        assert yes in capsys.readouterr().out
+        out = capsys.readouterr().out
+        # The drive's DM carries none of it: their chat runs it.
+        assert yes in out and "the DM names no command" in out
         hint = (paths.needs_input_dir("t1") / "questions.md").read_text()
         assert yes in hint and "which lands nothing" in hint
         park(paths, tmp_path, "t2", question="Blue or red?\n")
@@ -836,10 +840,12 @@ class TestTakeBack:
         assert run(paths, verb[0], "../x", *verb[1:], confirm=False) == 1
         assert "unsafe task id" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_DRIVE_UNIT",
+                                        "TIGERHARNESS_WORKER_UNIT"])
     def test_a_drives_abort_writes_no_words(self, paths, tmp_path, capsys,
-                                            monkeypatch):
+                                            monkeypatch, marker):
         self.given(paths, tmp_path, capsys)
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", DRIVE)
+        monkeypatch.setenv(marker, DRIVE)
         assert run(paths, "abort", "t1") == 0
         assert len(ok_id(paths, capsys)) == 1
 
@@ -872,10 +878,12 @@ class TestTakeBack:
         assert "has no question waiting" in capsys.readouterr().err
         assert ok_id(paths, capsys) == [first]
 
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_DRIVE_UNIT",
+                                        "TIGERHARNESS_WORKER_UNIT"])
     def test_a_drive_takes_nothing_back(self, paths, tmp_path, capsys,
-                                        monkeypatch):
+                                        monkeypatch, marker):
         self.given(paths, tmp_path, capsys)
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", DRIVE)
+        monkeypatch.setenv(marker, DRIVE)
         assert run(paths, "answer", "t1", "--say", "no") == 1
         assert len(ok_id(paths, capsys)) == 1
 
@@ -1170,9 +1178,11 @@ class TestNew:
                 "Operator's words") in capsys.readouterr().out
         assert not words.words_file(paths, task).exists()
 
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_DRIVE_UNIT",
+                                        "TIGERHARNESS_WORKER_UNIT"])
     def test_a_drive_queues_no_words(self, paths, tmp_path, monkeypatch,
-                                     capsys):
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", DRIVE)
+                                     capsys, marker):
+        monkeypatch.setenv(marker, DRIVE)
         code, task = self.new(paths, tmp_path, BRIEF, "--operator-words")
         assert code == 0
         assert "operator:     none: queued by a drive" in \
@@ -1802,11 +1812,14 @@ class TestOnlyPlainSections:
         [task] = [p.name for p in paths.active.iterdir()]
         assert words.read(paths, task)[0].text == "go"
 
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_DRIVE_UNIT",
+                                        "TIGERHARNESS_WORKER_UNIT"])
     def test_in_a_drive_the_rule_not_the_hint(self, paths, tmp_path,
-                                              monkeypatch, capsys):
+                                              monkeypatch, capsys, marker):
         """A drive's flag keeps nothing whatever the quote: it is queued,
-        with the drive rule, not refused with a hint about Markdown."""
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", DRIVE)
+        with the drive rule, not refused with a hint about Markdown (a
+        worker's alike)."""
+        monkeypatch.setenv(marker, DRIVE)
         prd = tmp_path / "brief.md"
         prd.write_text(HEAD6 + "> go\n- note\n")
         assert run(paths, "new", "--prd", str(prd), "--persona", "P",

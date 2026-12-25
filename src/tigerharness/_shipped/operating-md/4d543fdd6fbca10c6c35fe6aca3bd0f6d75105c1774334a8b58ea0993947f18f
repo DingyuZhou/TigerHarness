@@ -1,0 +1,4 @@
+4d543fdd6fbca10c6c35fe6aca3bd0f6d75105c1774334a8b58ea0993947f18f
+# 2026-12-08 (5948134, phase 6 review fixes): one task at a time --
+# any busy task held pending work back, no `after` waits, no drive
+# started for a named task.

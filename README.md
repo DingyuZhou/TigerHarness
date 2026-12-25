@@ -34,7 +34,8 @@ everything around the sitting:
 | If a session crashes, you work out where it was. | Each task keeps a log. The next session reads it and goes on from there. |
 | The AI that wrote the code also says the code is fine. | A second teammate, who did not write it, tries to break it first. Codex can give an outside opinion too. |
 | You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
-| It needs you there to say yes or no. | You set the limits once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
+| It needs you there to say yes or no. | You set the rules once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
+| A long job can use up the Claude plan you need for yourself. | You pick a number, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits. It goes on by itself when the limit resets. If Claude Code cannot say how much of the plan is used, the work does not wait; Slack, or `tigerharness drive-timer status`, tells you why. |
 | You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
 It is deliberately thin: files in a folder and one small command, with no
@@ -44,8 +45,8 @@ lines to about 22,500.
 
 ## Real examples
 
-These come from the team that builds TigerHarness, using it on itself on
-8–10 December 2026.
+These come from the team that builds TigerHarness, using it on itself in
+December 2026.
 
 - **Eight tasks in under twelve hours.** The timer ran ten sessions and
   finished all eight. For each, one teammate built it and another tried to
@@ -67,6 +68,25 @@ These come from the team that builds TigerHarness, using it on itself on
   took 18 steps and $2.67. It missed two small things, but found a serious
   bug that the first had missed. The leaner way went into the team's
   instructions, and later sessions start with it.
+- **Keeping part of the plan for yourself.** The team shares one Claude
+  plan with the person it works for. One week that person needed the plan
+  for other work too, and said so in one chat message. The team's work
+  that runs by itself was then set to wait at 30% of the plan's 5-hour
+  limit or 40% of its weekly one. At either number, work finishes the step
+  it is on and then waits, so use can go a little past the number. Once
+  that limit resets, the work goes on by itself, with nobody there. To do
+  the same, tell Claude in the team's folder "pause the team's work when my
+  plan reaches 30% of the 5-hour limit or 40% of the week", or type this
+  there: `tigerharness journal usage --five-hour 30 --weekly 40`. Each team
+  can have its own numbers. Three things to know: the numbers count the
+  whole plan, your own use included, so on a day you use a lot of it
+  yourself, the team stops sooner. Only work that runs by itself stops,
+  never a chat you opened. And the pause needs Claude Code to say how much
+  of the plan is used, which it does not promise to keep doing: if it
+  cannot (after a Claude Code update, say), work goes on past your numbers.
+  You then get a Slack message saying so (in the team's Slack channel, or
+  as a direct message if it has none); with no Slack,
+  `tigerharness drive-timer status` shows why.
 
 ## Is it for you?
 
@@ -76,8 +96,9 @@ questions: plain Claude Code does that well.
 
 TigerHarness is free (MIT license). The work runs on your Claude
 subscription. Before an unattended session starts, TigerHarness checks that
-it will not bill you per use, and it pauses when 75% of your plan's limit is
-used.
+it will not bill you per use. As long as Claude Code can say how much of
+your plan is used, unattended work pauses at 75% of either limit (5-hour
+or weekly), or at the numbers you choose.
 
 ---
 
@@ -298,7 +319,8 @@ tigerharness drive-timer show
 **👤 Ask the person**, and go on only after a clear yes:
 
 > This lets Claude work on queued tasks without you. It uses your Claude
-> plan, and waits when it sees that 75% of your limit is used. It does not
+> plan, and waits when it sees that 75% of either of your limits (5-hour or
+> weekly) is used. It does not
 > ask before each action. A guard refuses risky git commands, such as a
 > force-push, a push to the main branch or to someone else's server, and
 > file edits outside your team
@@ -461,7 +483,7 @@ what is running, and how much of your plan is used.
 | You want to | Do this |
 |---|---|
 | Work on two tasks at once | `tigerharness journal parallel 2` |
-| Pause unattended work at 70% of your plan | `tigerharness drive-timer usage 70` |
+| Pause unattended work at 70% of either limit (5-hour or weekly), for every team on this computer | `tigerharness drive-timer usage 70` (a team's own numbers, set as below, win) |
 | Pause one team's work at 40% of the 5-hour limit and 75% of the weekly one | `tigerharness journal usage --five-hour 40 --weekly 75`, in the team's folder |
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
@@ -486,6 +508,7 @@ what is running, and how much of your plan is used.
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
 | Moving from 0.6 | [migrating to 0.7](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md) |
 | What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
+| Found a bug? `tigerharness report` prints a link to a filled-in issue | [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#commands) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
 | Helping build it | [contributing](https://github.com/DingyuZhou/TigerHarness/blob/main/CONTRIBUTING.md) |
 

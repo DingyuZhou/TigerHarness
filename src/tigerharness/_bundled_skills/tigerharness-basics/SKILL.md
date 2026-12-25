@@ -23,6 +23,9 @@ Run `tigerharness --help` for the list:
   watcher that work the journal unattended through `claude -p`.
 - `tigerharness units` — every timer and service that works in the team's
   folder: when each runs next, how its last run ended. Read-only.
+- `tigerharness schedule` — tasks that repeat: a timer puts the same brief
+  on the board every Monday, say. The Operator sets one up (`add`); a drive
+  or a worker cannot.
 - `tigerharness remote-control` (alias: `rc`) — the team's always-on
   Remote Control server, so the Claude apps can open sessions here.
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
@@ -30,6 +33,8 @@ Run `tigerharness --help` for the list:
 - `tigerharness memory export` — move a persona's old tiger-memory store
   into its notebook, once.
 - `tigerharness notify` — send Slack messages from a session.
+- `tigerharness report` — a bug in tigerharness itself, made ready for a
+  person to post on GitHub (the `report-bug` skill).
 
 ## `tigerharness init`
 
@@ -120,6 +125,7 @@ there. To queue and look:
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
     tigerharness journal usage [--five-hour N] [--weekly N]   # this team's usage lines
     tigerharness journal after <task-id> [<other-id>...] [--clear]
+    tigerharness journal important <task-id> [--clear]   # the board takes it first (not from a drive)
 
 **When the Operator says "stop task X"** (or pause, resume, cancel), find
 the id with `journal list`, run the command and pass on what it prints:
@@ -187,13 +193,15 @@ claude.ai login.
     tigerharness ask codex review-prompt.md
     git diff main | tigerharness ask codex -
 
-Sends one prompt to `codex exec` or `claude -p` in `--cwd` (default: here)
+Sends one prompt to `codex exec` or `claude -p` in `--cwd` (default: here;
+name the folder under review, since a team's own holds `configs/.env`)
 and prints the answer on stdout and the cost on stderr. Read-only unless
-`--write`; codex runs without the ChatGPT account's apps or a web tool, so
-put any page it should check into the prompt. Exit 3 means it refused
-because that CLI would bill the API (`OPENAI_API_KEY` or `CODEX_API_KEY`
-for codex). The journal's `OPERATING.md` says when a task needs an
-independent reviewer.
+`--write`; claude gets file tools only, inside `--cwd` (no shell, web or
+account tools), so put the diff in its prompt; codex runs without the
+ChatGPT account's apps or a web tool, so put any page it should check into
+the prompt. Exit 3 means it refused because that CLI would bill the API
+(`OPENAI_API_KEY` or `CODEX_API_KEY` for codex). The journal's
+`OPERATING.md` says when a task needs an independent reviewer.
 
 ## A persona and its memory
 
@@ -221,11 +229,12 @@ persona's notebook. A team moving from tiger-memory runs
 ## `tigerharness notify`
 
 Sends Slack messages from a session; the `slack-notify` skill says when to
-DM the Operator and when to use the team's log channel:
+DM the Operator (only what waits for them) and when to use the team's log
+channel (the rest):
 
-    tigerharness notify text "The nightly report is fixed."     # a DM
     tigerharness notify text "Docs task done." --log   # the log channel
-    tigerharness notify file --file report.pdf --comment "Q2 numbers"
+    tigerharness notify text 'Which old pages may go?' --kind question --task <id>   # a DM
+    tigerharness notify file --file report.pdf --comment "Q2 numbers" --log
 
 `--thread <ts>` replies in a thread. Tokens, and the log channel
 (`SLACK_NOTIFY_CHANNEL`), come from `configs/.env`.
@@ -259,9 +268,8 @@ Kept by the tooling:
   pushes to `main`, blanket `git add` and the like.
 - `.claude/hooks/board-watch.py` — the board watch: every session in the
   team folder (terminal, VS Code or phone) wakes when a task finishes,
-  and queues the final check as a task of its own (`journal
-  final-check`): it reads none of the task's files, since drives wrote
-  them. It also wakes one when the team's Slack
+  and tells the Operator: it reads none of the task's files, since
+  drives wrote them. It also wakes one when the team's Slack
   notices fail three times in a row, and once more when they get through
   again: tell the Operator in the session, since Slack cannot.
 - `.claude/hooks/stop-check.py` — tells a session at work that the

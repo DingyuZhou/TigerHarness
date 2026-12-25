@@ -38,6 +38,25 @@ Decisions:
   ``--no-verify``; ``git commit --amend``; ``sudo`` and its kin. A dry
   run (``-n``) is judged as the push it rehearses; ``git push -h`` (or
   ``--help``) prints git's usage and is no push.
+- ``deny`` for Claude Code's own command started for work in
+  Anthropic's cloud: its cloud review (``claude ultrareview``, or a
+  prompt with a line that starts with ``/ultrareview``, or with
+  ``/code-review`` or its other name ``/review`` and has ``ultra`` after
+  it) and its cloud sessions
+  (``--cloud``, its older name ``--remote``, ``--environment``, its older
+  name ``--pool``, ``--teleport``). Its command is ``claude`` by any path,
+  the Nix package's ``.claude-wrapped``, or one of its versions as Claude
+  Code installs them (``.../claude/versions/2.1.346``, ``./2.1.346``). A
+  word after ``--`` and ``--help`` count too: how Claude Code reads them
+  there was not measured, and the refusal costs only that call. That work runs
+  outside this computer's checks on the Operator's account, bills it,
+  and with ``--post`` writes on GitHub as them; Claude Code's own rule is
+  that a person starts it. Measured on Claude Code 2.1.346 with a fake
+  API on loopback: a drive's ``claude ultrareview <PR> --post
+  --trust-workspace`` sent the request that starts the cloud session,
+  while the Skill tool's ``code-review ultra`` runs a local review and
+  ignores ``--post``, and ``/code-review ultra`` as a ``claude -p``
+  prompt stopped at the billing confirmation it cannot show.
 - ``deny`` for a push that goes where the team does not push: one run
   outside the team's own repositories (the team root and the paths in
   ``configs/repos.yaml``, their worktrees included: the same git common
@@ -70,6 +89,46 @@ Decisions:
   line nested too deep to read is refused, and so is one that leaves a
   quote open while it may hold git or ``sudo`` (bash still runs the lines
   before it).
+- ``deny`` for the lead's GitHub token (ADR 0015, rule 4), which only
+  ``tigerharness helpers`` reads: a Bash or Monitor command line with
+  ``lead-gh`` in it, in any case, also with blanks or line ends, quotes
+  (``$'...'`` too), backslashes or backticks between its letters, and a
+  Read, Grep, Glob or file edit whose
+  path (``file_path``, ``notebook_path``, ``path``) is
+  ``~/.config/tigerharness/lead-gh`` or inside it, in any case and
+  Unicode form, in every reading a tool may make of it: as written and
+  trimmed, ``~user`` as a name and as that user's home, ``..`` taken out
+  before links are followed (as the tools do) and after (as the file
+  system does), and as a Mac opens it (``/System/Volumes/Data``,
+  ``/.nofollow`` or ``/.resolve/1`` in front; a path in ``/.vol`` counts);
+  for Grep, which reads
+  what it finds, a folder that holds it too (with no path, the folder it
+  runs in). It keeps a session from reading the token by accident or by
+  its name; a command on a folder above it (``grep -r``, ``cp -r`` or
+  ``tar`` of ``~/.config``), or one that builds the name (a ``$``, a
+  wildcard, braces, a backtick command, a script), gets past it.
+- ``deny`` for a file edit (Edit/Write/MultiEdit/NotebookEdit) into
+  ``~/.config/tigerharness/workers/``, where ``tigerharness worker
+  prepare`` keeps a worker server's settings file and the copy it compares
+  that file with (the team's ``knowledge/workers-plan.md``, 3.3): the
+  server reads the file at its start, and an edit stops new workers from
+  opening. A speed bump: a shell line that writes it is not judged (the
+  check writes the file back).
+- In a session that runs by itself, a drive or a worker (either marker,
+  :data:`MARKERS`; plan 3.2 and 3.3): ``deny`` where the guard would
+  ``ask`` (nobody is there to approve, and in a worker an ask is a tap on
+  the Operator's phone that holds the task); ``deny`` for a file edit
+  into a folder named ``.worker``, the folder a worker server serves,
+  whose files load into every later worker: judged with the links of its
+  folders followed and its last name as written (so replacing ``prepare``'s
+  link to the team's notebooks is refused, and a write through it is
+  not), and with every link followed (a link elsewhere that points
+  there); and ``deny`` for a file edit of a regular file with more than
+  one name (a hard link: a write through one changes the other). In a
+  worker (its marker set), a helper's (``agent_id`` in the call) shell
+  command in the background (``run_in_background`` other than false, or
+  Monitor) is denied too: it would go on after its task was released. A
+  marker only ever adds refusals.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -77,12 +136,27 @@ Decisions:
   the write zones: the team root, every path in ``configs/repos.yaml``,
   Claude Code's memory and plans under ``~/.claude/``, and temp
   directories. A path that holds a NUL or a character with no UTF-8 form
-  (a lone surrogate) is in no zone and counts as in a ``.git`` folder; a
-  ``repos.yaml`` that cannot be read or is not UTF-8 adds no zone (nor
-  does such a value in it). The
-  Operator may approve such a write for one session; with nobody there
-  to ask (a headless drive), ``ask`` means no (measured on Claude Code
-  2.1.346 for a Bash call in ``claude -p`` with bypassPermissions).
+  (a lone surrogate), or whose links cannot be followed (a loop, more
+  than 40 links or 1,024 names, a name the system cannot look at, such
+  as one past 4,096 bytes once resolved), is in no zone and counts as in
+  a ``.git`` folder. What
+  of ``repos.yaml`` cannot be read adds no zone and no team repository:
+  the whole file when it is not a regular file (a FIFO, a device), is
+  over 64 KiB or holds over 64 entries, a line that is not UTF-8, a value
+  like that path; so does a zone whose links cannot be followed, and one
+  that holds the home directory (the home folder as ``HOME`` names it or
+  as the passwd entry does): a team root like that, wherever it came from,
+  adds no zone, and its ``repos.yaml`` none either, nor any team
+  repository for a push. The Operator may approve such a write for one
+  session; with nobody there to ask (a headless drive), ``ask`` means no
+  (measured on Claude Code 2.1.346 for a Bash call in ``claude -p`` with
+  bypassPermissions).
+
+**The team root.** ``--team-dir <absolute path>`` on the hook's command
+line, as a worker's settings give it (a worker sits in ``<team>/.worker``,
+which is its ``CLAUDE_PROJECT_DIR``); without it ``CLAUDE_PROJECT_DIR``,
+else the team folder this file sits in, marker or not. Given, no variable
+moves it; given without an absolute path after it, there is no team root.
 
 A Bash command line is read the way the shell reads it: quotes,
 comments, line continuations (a backslash and a newline; one between a
@@ -175,16 +249,18 @@ fetch push; do git $s ...``; a path that ends in a variable, such as
 guard does not read, on a line that names such a subcommand (``read O <<<
 'push ...'; git $O``; an option's value apart, ``git -C "$d"`` or
 ``--git-dir="$d"`` in a ``read`` loop); a substitution after it is read
-with and without its output (``git add `true` -A``). A ``git`` or shell word
-later among a command's words is read as the command it may start
-(``strace git ...``, ``find -exec``). A shell reading commands the guard
+with and without its output (``git add `true` -A``). A ``git``, ``claude``
+or shell word later among a command's words is read as the command it may
+start (``strace git ...``, ``find -exec``, ``systemd-run ... claude``;
+``echo git push origin main`` and ``echo claude ultrareview`` are refused
+too). A shell reading commands the guard
 cannot see (from a pipe, a moved stdin, a file descriptor's path as
 written on the line (one with a part ``fd``, ``stdin``, ``stdout`` or
 ``stderr``, or in ``/proc``), a ``BASH_ENV``, ``ENV``, ``--rcfile`` or
 ``--init-file`` written as one, ``<(...)``, or a heredoc or here-string
 a substitution prints into: ``... | bash``, ``bash -c bash <<EOF``,
 ``3<<EOF 0<&3``, ``bash ../dev/fd/3``) is refused on a line that names
-or spells git or ``sudo``, and so is a line with more readings than the guard
+or spells git, ``sudo`` or ``claude``, and so is a line with more readings than the guard
 follows, or one it
 takes more than 10 seconds (a backstop well inside Claude Code's hook
 timeout, past which Claude Code would run the call) or more memory than
@@ -198,13 +274,26 @@ what a program's output runs cannot be read.
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it. Out of its reach: a git alias; a script file, on
 any line (``bash x.sh``), and a script fed to a shell's input on a line
-that names neither git nor ``sudo`` (``bash < file``, ``cat x.sh |
+that names none of git, ``sudo`` and ``claude`` (``bash < file``, ``cat x.sh |
 bash``); ``source``; a program that runs
 a string through a shell of its own (``watch``, ``script -c``, ``ssh``,
 ``su -c``; a helper's ``ssh host "$@"`` too); ``sudo`` behind a wrapper
 the guard does not know (``strace sudo``, ``prlimit ... sudo``, ``find
 -exec sudo``), and git from a variable behind one (``find -exec $G
-push``); what ``xargs -I{}`` puts in a shell's string (``sh -c "{}"``);
+push``); Claude Code's cloud work through a name this guard does not
+know for ``claude`` (a variable, an alias, a function, a renamed copy,
+``npx``, ``node .../cli.js``, ``$(command -v claude)``), through words the
+shell works out (``claude $X``, ``claude {ultrareview,1}``, ``claude
+"$@"``, ``xargs claude`` fed the words), through a prompt on its standard
+input (``echo /ultrareview | claude -p``, a heredoc, a here-string) or an
+SDK host's request there (``claude -p --input-format stream-json`` fed an
+``ultrareview_launch`` control request: it starts the cloud review with
+no billing confirmation; measured, in a box, up to its first request), or
+through a string a program runs through a shell of its own (``script
+-c``, ``watch``); and the rest of Claude Code's own features (a
+self-hosted runner, a background session, Remote Control): this guard
+knows only its cloud review and cloud sessions; what ``xargs
+-I{}`` puts in a shell's string (``sh -c "{}"``);
 positional parameters that are no command's name but hold
 git's own words (``f() { git $1; }; f 'push origin main'``, ``set -- push
 origin main; git "$@"``, ``g() { git -C "$1" "${@:2}"; }; g /x push origin
@@ -264,6 +353,7 @@ GitHub, an approval before a release publishes).
 """
 from __future__ import annotations
 
+import errno
 import functools
 import itertools
 import json
@@ -271,17 +361,65 @@ import logging
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
 log = logging.getLogger("tigerharness.hard_limits")
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+#: The tools that read by path, which the guard looks at only for
+#: :data:`LEAD_GH`.
+READ_TOOLS = {"Read", "Grep", "Glob"}
+#: The tools whose ``command`` runs in a shell: the guard reads each as a
+#: Bash line.
+SHELL_TOOLS = {"Bash", "Monitor"}
+#: The folder of the lead's GitHub token, in the home folder.
+LEAD_GH = Path(".config", "tigerharness", "lead-gh")
+_LEAD_GH_REASON = (
+    "Hard limit: ~/.config/tigerharness/lead-gh holds the lead's GitHub "
+    "token, which only `tigerharness helpers` reads (ADR 0015, rule 4). A "
+    "session does not read it, change it or name it on a command line; "
+    "the Operator does that in a terminal.")
 _PROTECTED_BRANCHES = {"main", "master"}
+#: Set in a session that runs by itself: a drive's, a worker's
+#: (``tigerharness.markers.MARKERS``, copied: this file imports nothing of
+#: tigerharness; a test holds the two equal).
+_DRIVE_ENV = "TIGERHARNESS_DRIVE_UNIT"
+_WORKER_ENV = "TIGERHARNESS_WORKER_UNIT"
+MARKERS = (_DRIVE_ENV, _WORKER_ENV)
+_TEAM_FLAG = "--team-dir"
+#: The folder a worker server serves (``tigerharness.worker.FOLDER``), and
+#: where ``worker prepare`` keeps its settings, in the home folder
+#: (``tigerharness.worker.config_dir``'s parent).
+WORKER_FOLDER = ".worker"
+WORKER_SETTINGS = Path(".config", "tigerharness", "workers")
+_SETTINGS_REASON = (
+    "Hard limit: ~/.config/tigerharness/workers holds the worker servers' "
+    "settings, which only `tigerharness worker prepare` writes: an edit "
+    "there keeps new workers from opening.")
+_WORKER_FOLDER_REASON = (
+    "Hard limit: in a drive or a worker no file is written into a "
+    "`.worker` folder: what is there loads into every later worker, so "
+    "only `tigerharness worker prepare` writes it. (A persona's notebook "
+    "through .worker/.claude/agent-memory is the team's own, and passes.)")
+_TWO_NAMES_REASON = (
+    "Hard limit: in a drive or a worker no file with a second name (a hard "
+    "link) is edited: the edit would change the other one too, wherever "
+    "it is.")
+_BACKGROUND_REASON = (
+    "Hard limit: in a worker a helper starts no command in the background "
+    "(nor Monitor): it would go on after the task was released and taken "
+    "by the next worker. Run it in the foreground; that refusal is how "
+    "workers work, not an error to get around.")
+_ALONE_ASK = (" Nobody can give it here: this session runs by itself (a "
+              "drive or a worker), so the guard refuses it.")
 
 # ------------------------------------------------------------ shell lexing
 
@@ -1294,6 +1432,12 @@ _DECLARE = {"export", "declare", "typeset", "local", "readonly"}
 _SETTERS = {"read", "mapfile", "readarray", "printf", "getopts", "wait",
             "for", "select", *_DECLARE}
 _PRIVILEGE = {"sudo", "doas", "run0", "pkexec"}
+#: Claude Code's words for work in Anthropic's cloud: its cloud review
+#: (``ultrareview``) and cloud sessions (``--cloud``, its older name
+#: ``--remote``, ``--environment``, its older name ``--pool``,
+#: ``--teleport``): :func:`_cloud_claude`.
+_CLOUD_WORDS = frozenset({"ultrareview", "--cloud", "--remote",
+                          "--environment", "--pool", "--teleport"})
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 
 
@@ -1307,6 +1451,71 @@ def _expand(word: str) -> Path:
         return Path(word).expanduser()
     except (RuntimeError, ValueError):
         return Path(word)
+
+
+#: Links followed for one path at most: Linux's own bound, past which the
+#: kernel refuses the path (``ELOOP``), so a write through it fails anyway.
+_MAX_LINKS = 40
+#: Parts of one path looked at, at most, those of its links' targets
+#: included, and the empty and ``.`` ones too: a real path has a few dozen.
+#: (With the links bound alone, a link to a path of 2,000 parts, followed
+#: 40 times, would cost 80,000 looks.)
+_MAX_NAMES = 1024
+
+
+def _resolved(path: Path) -> Path | None:
+    """*path* made absolute with its links followed, as ``Path.resolve()``
+    does (a name that is not there is kept as written), or None when that
+    cannot be done: more than :data:`_MAX_LINKS` links (a loop, a long
+    chain), more than :data:`_MAX_NAMES` parts, a NUL or a character with
+    no UTF-8 form (``ValueError``), a name the system cannot look at for
+    any reason but its absence (``ENAMETOOLONG``, ``EACCES``), any other
+    ``OSError``. A name kept as written there could be a link the kernel
+    follows: past 4,096 bytes once resolved, a path written short (through
+    a link to a long folder) cannot be looked at, and the kernel walks it
+    all the same (attack 2).
+
+    Not ``Path.resolve()``, since a session can plant links with one line:
+    on Python 3.11 and 3.12 a loop or a long chain raised, and a raise lets
+    the call through; 3.13 follows any number of links, so short lines of
+    ``repos.yaml`` naming a long chain ran the guard out of its time
+    (attack 1 of the planted-files task); and it keeps such a name as
+    written."""
+    try:
+        text = os.fspath(path)
+        if not text.startswith("/"):
+            text = os.path.join(os.getcwd(), text)
+        todo = text.split("/")[::-1]
+        done = "/"
+        links = names = 0
+        while todo:
+            name = todo.pop()
+            names += 1
+            if names > _MAX_NAMES:
+                return None
+            if name in ("", "."):
+                continue
+            if name == "..":
+                done = os.path.dirname(done)
+                continue
+            here = os.path.join(done, name)
+            try:
+                is_link = stat.S_ISLNK(os.lstat(here).st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                is_link = False  # not there (yet): kept as written
+            if not is_link:
+                done = here
+                continue
+            links += 1
+            if links > _MAX_LINKS:
+                return None
+            target = os.readlink(here)
+            if target.startswith("/"):
+                done = "/"
+            todo += reversed(target.split("/"))
+        return Path(done)
+    except (OSError, ValueError):
+        return None
 
 
 def _skip_options(words: list[str], i: int, takes_value: set[str]) -> int:
@@ -1973,7 +2182,7 @@ def common_dir(repo: Path) -> Path | None:
     and all its worktrees. None when git cannot say (not a repository, no
     git, too slow, a folder git will not trust)."""
     out = _git_out(repo, "rev-parse", "--git-common-dir").rstrip("\n")
-    return (repo / out).resolve() if out else None
+    return _resolved(repo / out) if out else None
 
 
 def _refused_push_option(flag: str) -> str | None:
@@ -2026,10 +2235,18 @@ def _where_violation(dest: str | None, repo: Path, state: dict) -> str | None:
              f"`&&`, or name the repository with `git -C <path> push`)"
              if state["several"] else "")
     if not _team_repository(repo, state):
+        unread = ("" if state["team"].get("whole", True) else
+                  f"; configs/repos.yaml could not be read in full (it is "
+                  f"not a plain file, is over {REPOS_MAX // 1024} KiB or "
+                  f"{REPOS_ENTRIES_MAX} entries, "
+                  f"has a line that is not UTF-8 or a path whose links "
+                  f"cannot be followed, or names a repository git was too "
+                  f"slow to read), so a repository it names may be left "
+                  f"out")
         return (f"push only from this team's own repositories (the team "
                 f"root and the paths in configs/repos.yaml, their worktrees "
-                f"included): {repo} is not one of them. If it is, name it "
-                f"with `git -C <path> push`{maybe}")
+                f"included): {repo} is not one of them{unread}. If it is, "
+                f"name it with `git -C <path> push`{maybe}")
     if dest is not None and dest not in remotes(repo):
         return (f"push only to a remote this repository already has, by "
                 f"name (`git remote -v` lists them): '{_shown(dest)}' is not "
@@ -2047,19 +2264,50 @@ def _shown(address: str) -> str:
     return f"{scheme}://...@{host.rpartition('@')[2]}{slash}{path}"
 
 
+#: Seconds git is given, in all, to tell the folders of the team's
+#: repositories for one command line (one run may take 5 s). A session can
+#: plant a repository git hangs on (a FIFO as its ``HEAD`` or ``config``)
+#: and name it in ``repos.yaml``: two of them held every push 10 s, and it
+#: was refused.
+_TEAM_SECONDS = 2.0
+
+
 def _team_repository(repo: Path, state: dict) -> bool:
     """Whether *repo* is one of the team's own repositories: its git
     common folder is that of the team root or of a ``configs/repos.yaml``
     path (so a worktree of one counts, and a clone inside one does not).
-    The team's folders are looked up once per command line."""
+    The team root is asked first, then a path that holds *repo*, then the
+    rest in the file's order, and only until one matches; each once per
+    command line, whatever number of times it is read (``state["team"]``).
+    Once :data:`_TEAM_SECONDS` have gone, the rest count as not read
+    (``team["whole"]``, which is kept for the message)."""
     here = common_dir(repo)
     if here is None:
         return False
-    if "team_dirs" not in state:
+    team = state["team"]
+    if "roots" not in team:
         root = state["team_root"]
-        roots = dict.fromkeys([root, *_repos_paths(root)])
-        state["team_dirs"] = {common_dir(p) for p in roots} - {None}
-    return here in state["team_dirs"]
+        if team_zone(root, Path.home()) is None:  # no team: none is its
+            paths, team["whole"], root = [], True, None
+        else:
+            paths, team["whole"] = _repos_read(root)
+        team["roots"] = list(dict.fromkeys([root, *paths]))
+        team["dirs"] = {}
+        team["until"] = time.monotonic() + _TEAM_SECONDS
+    mine = _resolved(repo)
+    roots = team["roots"]
+    if roots[0] is None:
+        return False
+    holding = [r for r in roots[1:] if mine is not None and _inside(mine, r)]
+    for root in dict.fromkeys([roots[0], *holding, *roots[1:]]):
+        if root not in team["dirs"]:
+            if time.monotonic() > team["until"]:
+                team["whole"] = False
+                return False
+            team["dirs"][root] = common_dir(root)
+        if team["dirs"][root] == here:
+            return True
+    return False
 
 
 def _what_violation(flags: list[str], specs: list[str], repo: Path,
@@ -2306,9 +2554,11 @@ def git_decision(command: str, cwd: Path | None = None,
                                    or _ANSI_QUOTE.search(command) else set())}
     asked = None
     first = True
+    team: dict = {}  # (what _team_repository learns: the same each reading)
     while True:
         state = {"switched": False, "new_tags": set(), "exported": set(),
                  "ask": None, "team_root": team_root or cwd, "line": command,
+                 "team": team,
                  "readings": 0, "waiting": 0,
                  "compound": False, "opaque": False,
                  "forms": {},
@@ -2524,13 +2774,22 @@ _OPEN_QUOTE = ("this command line leaves a quote or a `$(` open, or one "
                "whose end this guard cannot find, so it cannot read the "
                "line (bash still runs the lines before it): close it, or "
                "write it plainer")
+#: Why Claude Code's cloud work is refused (:func:`_cloud_claude`).
+_CLOUD_CLAUDE = (
+    "Claude Code's cloud review and cloud sessions (claude ultrareview, "
+    "--cloud, --remote, --environment, --pool, --teleport, or a /ultrareview, "
+    "/code-review ultra or /review ultra prompt) are not available to agents: "
+    "they run in "
+    "Anthropic's cloud on the Operator's account, outside this computer's "
+    "checks, and bill it or post on GitHub as them. The Operator starts "
+    "one by typing /code-review ultra in their own Claude Code session")
 _ENV_SPLIT_UNKNOWN = (
     "env -S with a ${...} or a sequence env refuses: this guard cannot "
     "read what it runs: write the command out")
 _STDIN_SHELL = (
     "a shell on this line reads its commands from where this guard cannot "
     "read them (a pipe, a file, a moved stdin, another file descriptor, "
-    "or text a substitution prints into), and the line names git or sudo, "
+    "or text a substitution prints into), and the line names git, sudo or claude, "
     "or may spell one: "
     "give the shell its commands as `bash -c '...'` or a heredoc whose "
     "EOF is quoted")
@@ -2573,9 +2832,13 @@ _RUNNERS = frozenset({"git", *_PRIVILEGE, *_SHELLS, *_SETTERS, "let",
 #: ``[[``'s arithmetic tests: their operands are arithmetic, which may
 #: set a variable (``[[ 1 -eq HOME=1 ]]``).
 _ARITHMETIC_TESTS = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
-#: What a shell fed from a standard input this guard cannot see must not
-#: find named on its line (:data:`_STDIN_SHELL`).
+#: Git and the privilege commands: what a line must not name beside a
+#: value this guard cannot read (:func:`_set_unread`).
 _PUSH_OR_SUDO = frozenset({"git", *_PRIVILEGE})
+#: What a shell fed from a standard input this guard cannot see must not
+#: find named on its line (:data:`_STDIN_SHELL`): git, the privilege
+#: commands and ``claude`` (``echo 'claude ultrareview 12' | bash``).
+_STDIN_JUDGED = frozenset({*_PUSH_OR_SUDO, "claude"})
 _NAME_RUN = re.compile(r"[A-Za-z0-9_./+-]+")
 _VARIABLE = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
 #: The ``-`` or ``+`` of ``${NAME:-...}``, which is no part of the name after
@@ -2899,11 +3162,12 @@ def _computed_name(word: str) -> bool:
 
 def _may_hide_a_limit(command: str) -> bool:
     """Whether *command*, which the lexer cannot read, may hold something
-    this guard refuses: git or a privilege command, spelled through
-    quotes or backslashes, or a ``$'...'`` escape that may spell it."""
+    this guard refuses: git, a privilege command or ``claude``, spelled
+    through quotes or backslashes, or a ``$'...'`` escape that may spell
+    it."""
     plain = _plain(command).replace("$", "").replace("`", "")
     return bool(_ANSI_QUOTE.search(command)) or any(
-        name in plain for name in ("git", *_PRIVILEGE))
+        name in plain for name in ("git", *_PRIVILEGE, "claude"))
 
 
 def _violation(command: str, folders: _Folders, state: dict) -> str | None:
@@ -3394,8 +3658,10 @@ def _other_readings(
     command is refused, since no reading shows what runs. A function
     defined on the line may run ``git`` with its arguments (``f() { git
     "$@"; }; f push ...``). And each later word that is git (``git-<sub>``
-    too) or a shell may start a command: a wrapper this guard does not
-    know (``strace``, ``find -exec``) runs it. A whole array (``"${a[@]}"``)
+    too), Claude Code (:func:`_is_claude`) or a shell may start a command:
+    a wrapper this guard does not know (``strace``, ``find -exec``) runs
+    it; after git's own name, a Claude Code word only (``git bisect run
+    claude ...``). A whole array (``"${a[@]}"``)
     runs each list of words the line gives it, with the rest. A name that
     reads a positional parameter marks the line for :func:`_given`."""
     substituted, k = _worked_out_names(lead, command)
@@ -3435,10 +3701,13 @@ def _other_readings(
     if command and command[0] in state["functions"]:
         others.append([_MAYBE_GIT, *command[1:]])
     later: list[list[str]] = []
-    if command and not _is_git(command[0]):
+    if command:  # (git's own words are read by its readings, not here)
+        git_led = _is_git(command[0])
         later = list(itertools.islice(
             (command[j:] for j in range(1, len(command))
-             if _is_git(command[j]) or os.path.basename(command[j]) in _SHELLS),
+             if _is_claude(command[j]) or not git_led and (
+                 _is_git(command[j])
+                 or os.path.basename(command[j]) in _SHELLS)),
             max(0, _MAX_READINGS + 1 - len(others))))
     return None, others, later
 
@@ -3482,6 +3751,8 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
     name = os.path.basename(command[0])
     if name in _PRIVILEGE:
         return f"{name} is not available to agents", here, here
+    if _cloud_claude(command):
+        return _CLOUD_CLAUDE, here, here
     if name in _SHELLS:
         # A branch query in a "..." -c string or an unquoted heredoc (one
         # of its substitutions) this shell expands, here, before the inner
@@ -3493,7 +3764,7 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         scripts, unseen = _shell_scripts(command[1:], fed, any(
             len(given) > _MAX_VALUES or any(map(_unseen_script, given))
             for given in startup))
-        if unseen and not later and _mentions(state["line"], _PUSH_OR_SUDO,
+        if unseen and not later and _mentions(state["line"], _STDIN_JUDGED,
                                               state):
             return _STDIN_SHELL, here, here
         try:
@@ -3541,6 +3812,71 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         if reason:
             return reason, here, here
     return None, here, here
+
+
+def _cloud_claude(command: list[str]) -> bool:
+    """Whether *command* starts Claude Code's command (:func:`_is_claude`)
+    for work in Anthropic's cloud: with a word of :data:`_CLOUD_WORDS`
+    (``--cloud=<id>`` too), or a prompt for its cloud review
+    (:func:`_cloud_prompt`)."""
+    if not _is_claude(command[0]):
+        return False
+    return any(w.partition("=")[0] in _CLOUD_WORDS
+               for w in command[1:]) or _cloud_prompt(command[1:])
+
+
+def _is_claude(word: str) -> bool:
+    """Whether *word*, as a command name, runs Claude Code: ``claude``,
+    the Nix package's ``.claude-wrapped``, or one of its versions as it
+    installs them (``.../claude/versions/<n>``, or a name of three or more
+    numbers between dots, such as ``./2.1.346`` in that folder), however
+    the path is spelled (``//``, ``/./``, ``..``)."""
+    path = os.path.normpath(word)
+    name = os.path.basename(path)
+    numbers = name.split(".")
+    return (name in ("claude", ".claude-wrapped")
+            or path.split("/")[-3:-1] == ["claude", "versions"]
+            or len(numbers) >= 3
+            and all(n.isascii() and n.isdigit() for n in numbers))
+
+
+def _prompt_lines(text: str) -> list[list[str]]:
+    """Each line of *text*, as its words in lower case: runs of letters,
+    digits, ``/`` and ``-`` (any other character ends one: ``ultra,``,
+    ``"ultra"`` and ``/code-review:ultra`` hold the word ``ultra``)."""
+    return ["".join(c if c.isalnum() or c in "/-" else " "
+                    for c in line.lower()).split()
+            for line in text.splitlines()]
+
+
+#: Claude Code's slash command for its reviews, by both its names
+#: (:func:`_cloud_prompt`): ``/review ultra`` started its cloud review too.
+_REVIEW_COMMANDS = (["/code-review"], ["/review"])
+
+
+def _cloud_prompt(words: list[str]) -> bool:
+    """Whether *words* (``claude``'s, after its name) give a prompt for
+    Claude Code's cloud review: a line of one of them whose first word
+    (:func:`_prompt_lines`) is ``/ultrareview``, or is ``/code-review``
+    or its other name ``/review``, with ``ultra`` after it: on that line,
+    a later line of that word, or a word after it up to an option (a word
+    that starts with ``-``, whose value may say anything); marks before
+    the first word do not count (``(/ultrareview)``). A slash command
+    later in a line (``'what does /ultrareview cost?'``) is let through:
+    Claude Code 2.1.346 runs one only when its ``/`` is the prompt's first
+    character (measured: a word, or even a blank, before it gave a plain
+    turn); a later line's start, and blanks first, still count here."""
+    ahead = False  # "ultra" in the words after this one, up to an option
+    for word in reversed(words):
+        rest = ahead  # "ultra" after the line read: in this word or ahead
+        for tokens in reversed(_prompt_lines(word)):
+            first = tokens[:1]
+            if first == ["/ultrareview"] or first in _REVIEW_COMMANDS and (
+                    rest or "ultra" in tokens[1:]):
+                return True
+            rest = rest or "ultra" in tokens
+        ahead = rest and not word.startswith("-")
+    return False
 
 
 #: Ends every reason :func:`_given` gives.
@@ -3702,46 +4038,184 @@ def _git_readings(command: list[str],
 
 # ------------------------------------------------------------ write zones
 
+#: The largest ``configs/repos.yaml`` read, in bytes: a team's is a few
+#: lines. A bigger one counts as absent as a whole, never as cut off at the
+#: bound: a cut line can name a wider folder (``/etc/app/data`` cut to
+#: ``/etc``).
+REPOS_MAX = 64 * 1024
+#: The most entries a ``repos.yaml`` is read with: a team's has a few. A
+#: file with more counts as not read, as a whole: each entry is followed
+#: through its links and asked of git, and 16,000 short lines were work
+#: enough to run the guard out of its time (attack 1).
+REPOS_ENTRIES_MAX = 64
+#: The characters of a ``repos.yaml`` key.
+_KEY = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                 "0123456789_-")
+
+
+def _regular_bytes(path: Path, limit: int) -> bytes | None:
+    """The bytes of the regular file at *path*, links followed (a team's
+    ``repos.yaml`` may be a link to a file of its machine's own), or None
+    when there is none, or it is anything else, or it holds more than
+    *limit* bytes. A session can plant a FIFO there, which would hold the
+    guard up, or a link to ``/dev/zero``, which would fill memory: so what
+    is seen to be anything else is not opened (opening a device can act on
+    it), and what is is opened without waiting (``O_NONBLOCK``), checked
+    again (one swapped in between was opened, and is refused here), and
+    read only up to the bound."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        fd = os.open(path, flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks: list[bytes] = []
+        size = 0
+        while size <= limit:
+            chunk = os.read(fd, limit + 1 - size)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            size += len(chunk)
+        return None
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _repos_read(team_root: Path) -> tuple[list[Path], bool]:
+    """Every path value in ``configs/repos.yaml`` (relative to the team
+    root), links followed, and whether the file was read in full: False
+    when it is there but some or all of it could not be used.
+
+    A line parser, not YAML: the file is flat ``key: path`` lines, and the
+    guard must not need PyYAML. String operations, not a regex, since a
+    session can write the file: the old pattern took 50 s on one line of
+    64 KiB (``p: a``, spaces, ``b``). What cannot be read adds nothing,
+    and alone: the whole file when it is not a regular file or is over
+    :data:`REPOS_MAX` (:func:`_regular_bytes`), a line that is not UTF-8,
+    a value that holds a NUL or a character with no UTF-8 form, or one
+    whose links cannot be followed (:func:`_resolved`); and the whole file
+    again when it holds more than :data:`REPOS_ENTRIES_MAX` entries. (Each
+    raised, hung, filled memory or ran past the guard's time, and that let
+    every later call through or refused it.)"""
+    path = team_root / "configs" / "repos.yaml"
+    data = _regular_bytes(path, REPOS_MAX)
+    if data is None:  # read in full only when there is no such file
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return [], True
+        except (OSError, ValueError):  # configs/ a loop, say
+            pass
+        return [], False
+    values: list[str] = []
+    whole = True
+    for raw in data.split(b"\n"):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            whole = False
+            continue
+        for line in text.splitlines():
+            key, colon, rest = line.partition(":")
+            key = key.strip()
+            value = rest.partition("#")[0].strip().strip("\"'")
+            if colon and key and value and _KEY.issuperset(key):
+                values.append(value)
+    if len(values) > REPOS_ENTRIES_MAX:
+        return [], False
+    out: list[Path] = []
+    for value in dict.fromkeys(values):
+        found = _resolved(team_root / _expand(value))
+        if found is None:
+            whole = False
+        else:
+            out.append(found)
+    return out, whole
+
 
 def _repos_paths(team_root: Path) -> list[Path]:
-    """Every path value in ``configs/repos.yaml`` (relative to the team root).
+    """The paths of ``configs/repos.yaml`` (:func:`_repos_read`)."""
+    return _repos_read(team_root)[0]
 
-    A line parser, not YAML: the file is flat ``key: path`` lines, and
-    the guard must not need PyYAML. A file that cannot be read, or is not
-    UTF-8, has no paths; a value that holds a NUL or a character with no
-    UTF-8 form is no path. (Each raised a ``ValueError``, and a raise lets
-    every later call through: one planted byte switched off the zone and
-    push checks.)
-    """
+
+def _temp_dir() -> str:
+    """``tempfile.gettempdir()``, or "" when there is none it can write
+    in (a full disk), where it raises."""
     try:
-        text = (team_root / "configs" / "repos.yaml").read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return []
-    out: list[Path] = []
-    for line in text.splitlines():
-        m = re.match(r"^\s*[A-Za-z0-9_-]+\s*:\s*([^#]+?)\s*(?:#.*)?$", line)
-        if m:
-            value = m.group(1).strip().strip("\"'")
-            try:
-                out.append((team_root / _expand(value)).resolve())
-            except ValueError:
-                continue
-    return out
+        return tempfile.gettempdir()
+    except OSError:
+        return ""
+
+
+def _homes(home: Path) -> list[Path | None]:
+    """The home folder as *home* names it (``HOME``) and as the passwd
+    entry does, each resolved (None for one whose links cannot be
+    followed): a session can move ``HOME`` for later units, never the
+    passwd entry."""
+    found = [_resolved(home)]
+    try:
+        import pwd
+
+        found.append(_resolved(Path(pwd.getpwuid(os.getuid()).pw_dir)))
+    except (ImportError, KeyError, OSError):  # no passwd entry: HOME's only
+        pass
+    return found
+
+
+def team_zone(team_root: Path, home: Path) -> Path | None:
+    """The team root, resolved, or None when it is left out: it holds a
+    home folder (:func:`_homes`: a root of ``/``, ``/home`` or ``~`` would
+    make all of it the team's, its zones and its repositories), or its
+    links, or a home folder's, cannot be followed. Wherever the root came
+    from: ``--team-dir``, ``CLAUDE_PROJECT_DIR`` or this file's place."""
+    root = _resolved(team_root)
+    if root is None:
+        return None
+    if any(h is None or _inside(h, root) for h in _homes(home)):
+        return None
+    return root
 
 
 def write_zones(team_root: Path, home: Path) -> list[Path]:
-    """The directories a file edit may land in without asking. A
-    ``repos.yaml`` value of ``/`` or the home directory itself would
-    make everything a zone, so it is ignored."""
-    too_wide = {Path("/").resolve(), home.resolve()}
-    zones = [team_root.resolve()]
-    zones += [p for p in _repos_paths(team_root) if p not in too_wide]
-    zones += [(home / ".claude" / d).resolve()
+    """The directories a file edit may land in without asking. Of those a
+    session can name or plant, one that holds the home directory (``/``,
+    the home directory itself, ``/home``) would make all of it a zone, so
+    it is left out: the team root (:func:`team_zone`, and then its
+    ``repos.yaml`` too), a ``repos.yaml`` value naming one, a zone root
+    under ``~/.claude`` that a session made a link to one, or a temp
+    directory other than ``/tmp`` (``TMPDIR``, ``TEMP`` or ``TMP``: they
+    come from the environment, which any session can set for later units,
+    a worker server's too). A zone whose links cannot be
+    followed (:func:`_resolved`) is left out too; when the home
+    directory's cannot be, there is no zone at all, since a zone holding
+    it could not be told from the others."""
+    mine = _resolved(home)
+    if mine is None:
+        return []
+    root = team_zone(team_root, home)
+    named = [*_repos_paths(team_root)] if root is not None else []
+    named += [_resolved(home / ".claude" / d)
               for d in ("projects", "plans", "agent-memory")]
-    for tmp in {"/tmp", tempfile.gettempdir(), os.environ.get("TMPDIR", "")}:
-        if tmp:
-            zones.append(Path(tmp).resolve())
-    return zones
+    zones = [root]
+    zones += [z for z in named if z is not None and not _inside(mine, z)]
+    zones.append(_resolved(Path("/tmp")))
+    homes = _homes(home)
+    for tmp in {_temp_dir(), os.environ.get("TMPDIR", "")} - {"", "/tmp"}:
+        zone = _resolved(Path(tmp))
+        if zone is not None and not any(h is None or _inside(h, zone)
+                                        for h in homes):
+            zones.append(zone)
+    return [zone for zone in zones if zone is not None]
 
 
 def _inside(path: Path, zone: Path) -> bool:
@@ -3752,42 +4226,145 @@ def path_outside_zones(
     file_path: str, *, cwd: Path, team_root: Path, home: Path,
 ) -> Path | None:
     """The resolved path when it is outside every write zone, else None.
-    One that cannot be resolved (it holds a NUL or a character with no
-    UTF-8 form) is in no zone the guard can tell: it is given back
-    unresolved, as outside."""
+    One whose links cannot be followed (:func:`_resolved`: a loop, a
+    chain, a NUL, a character with no UTF-8 form, a name it cannot look
+    at) is in no zone the guard can tell: it is given back unresolved, as
+    outside."""
     p = _expand(file_path)
     if not p.is_absolute():
         p = cwd / p
-    try:
-        p = p.resolve()
-    except ValueError:
+    found = _resolved(p)
+    if found is None:
         return p
-    if any(_inside(p, z) for z in write_zones(team_root, home)):
+    if any(_inside(found, z) for z in write_zones(team_root, home)):
         return None
-    return p
+    return found
 
 
 # ------------------------------------------------------------ hook
 
 
-def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
-    """The hook output for one PreToolUse *event*, or None to allow."""
+def by_itself(env) -> bool:
+    """Whether *env* marks a session that runs by itself: any value but
+    the empty one (``tigerharness.markers.by_itself``)."""
+    return any(env.get(name) for name in MARKERS)
+
+
+def decide(event: dict, *, team_root: Path, home: Path,
+           env=None) -> dict | None:
+    """The hook output for one PreToolUse *event*, or None to allow. In a
+    session that runs by itself (*env*, default this process's
+    environment: :func:`by_itself`), an ``ask`` is a ``deny``."""
+    env = os.environ if env is None else env
+    out = _decide(event, team_root=team_root, home=home, env=env)
+    if out is not None and by_itself(env):
+        said = out["hookSpecificOutput"]
+        if said["permissionDecision"] == "ask":
+            return _decision("deny",
+                             said["permissionDecisionReason"] + _ALONE_ASK)
+    return out
+
+
+def _judged_paths(target: str, cwd: Path) -> tuple[Path | None, Path | None]:
+    """Where an edit of *target* lands, twice: with the links of its
+    folders followed and its last name as written (a link there is what
+    the edit replaces), and with every link followed (where a link there
+    points). None for one whose links cannot be followed."""
+    p = _expand(target)
+    p = p if p.is_absolute() else cwd / p
+    full = _resolved(p)
+    if p.name in ("", ".."):  # (``/``, or a last name that goes up)
+        return full, full
+    parent = _resolved(p.parent)
+    return (None if parent is None else parent / p.name), full
+
+
+def _edit_readings(target: str, cwd: Path, home: Path) -> list[str]:
+    """*target* in every reading an edit tool may make of it, as
+    :func:`_at_lead_gh` lists them: as written and trimmed as JavaScript
+    trims; ``~`` and ``~/`` as *home*, ``~user`` as a plain name and as
+    that user's home; relative from *cwd*; a character with no UTF-8 form
+    as written and as U+FFFD (as Node writes it); and with ``..`` taken
+    out before links are followed (as the tools do) as well as after."""
+    found = []
+    for text in dict.fromkeys((target, target.strip(_JS_SPACE))):
+        if text == "~" or text.startswith("~/"):
+            starts = [Path(str(home) + text[1:])]
+        else:
+            starts = [Path(text), _expand(text)]
+        for start in starts:
+            path = str(start if start.is_absolute() else cwd / start)
+            for each in dict.fromkeys((path, _NO_UTF8.sub("\ufffd", path))):
+                found += [each, os.path.normpath(each)]
+    return list(dict.fromkeys(found))
+
+
+def _edit_refusal(target: str, cwd: Path, home: Path, env) -> str | None:
+    """Why an edit of *target* is refused whoever asks, or, in a session
+    that runs by itself, there (the module docstring), else None. Each
+    reading a tool may make of it (:func:`_edit_readings`) is judged, its
+    names compared in any case and Unicode form (:func:`_folded`), as a
+    Mac's file system compares them."""
+    judged = [_judged_paths(each, cwd)
+              for each in _edit_readings(target, cwd, home)]
+    found = [_folded(p) for pair in judged for p in pair if p is not None]
+    settings = [_folded(z) for z in (_resolved(h / WORKER_SETTINGS)
+                                     for h in _homes(home) if h is not None)
+                if z is not None]
+    if any(_inside(p, z) for p in found for z in settings):
+        return _SETTINGS_REASON
+    if not by_itself(env):
+        return None
+    if any(WORKER_FOLDER in p.parts for p in found):
+        return _WORKER_FOLDER_REASON
+    for _, full in judged:
+        if full is None:  # (in no zone: refused as one outside them all)
+            continue
+        try:
+            info = os.stat(full)
+        except (OSError, ValueError):  # not there yet (or not to be looked at)
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+            return _TWO_NAMES_REASON
+    return None
+
+
+def _decide(event: dict, *, team_root: Path, home: Path, env) -> dict | None:
+    """:func:`decide`, before an ``ask`` becomes a ``deny``."""
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or team_root)
-    if tool == "Bash":
-        found = git_decision(str(tool_input.get("command", "")), cwd,
-                             team_root)
+    if tool in SHELL_TOOLS and env.get(_WORKER_ENV) and event.get("agent_id"):
+        background = tool_input.get("run_in_background")
+        if tool != "Bash" or background is not None and background is not False:
+            return _decision("deny", _BACKGROUND_REASON)
+    if tool in SHELL_TOOLS:
+        command = str(tool_input.get("command", ""))
+        if _names_lead_gh(command):
+            return _decision("deny", _LEAD_GH_REASON)
+        found = git_decision(command, cwd, team_root)
         if found and found[0] == "deny":
             return _decision("deny", f"Hard limit: {found[1]}.")
         if found:
             return _decision("ask", f"{found[1]}: it needs the Operator's "
                                     f"OK for this session.")
         return None
+    if tool in EDIT_TOOLS | READ_TOOLS:
+        for where in [*(tool_input[key] for key in (
+                "file_path", "notebook_path", "path") if tool_input.get(key)),
+                # Grep with no path searches the folder it runs in.
+                *(["."] if tool == "Grep" and not tool_input.get("path")
+                  else [])]:
+            why = _at_lead_gh(str(where), cwd, home, tool == "Grep")
+            if why:
+                return _decision("deny", why)
     if tool in EDIT_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if not target:
             return None
+        refused = _edit_refusal(str(target), cwd, home, env)
+        if refused:
+            return _decision("deny", refused)
         outside = path_outside_zones(
             str(target), cwd=cwd, team_root=team_root, home=home,
         )
@@ -3808,16 +4385,172 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
     return None
 
 
+def _names_lead_gh(command: str) -> bool:
+    """Whether the command line *command* names :data:`LEAD_GH`, in any
+    case (a Mac's file system ignores it), also with blanks or line ends,
+    quotes (``$'...'`` too), backslashes or backticks between its letters:
+    ``lead''-gh``, ``lead\\-gh``, ``lea$'d-gh'``, ``lead-`` and ``gh``
+    with two backticks and a blank between them. A shell takes such
+    quoting out without changing the word (backticks around nothing, a
+    backslash before a line end), also where
+    it reads the text again, as many times as it is read (inside
+    backticks, ``eval``, ``bash -c``). So it refuses all that any
+    earlier version refused, and some lines that are harmless
+    (``lead - gh``). What builds the name otherwise (a ``$`` variable or
+    command, braces, a wildcard, a backtick command) gets past, as the
+    docs say."""
+    return _SPLIT_LEAD_GH.search(command.lower()) is not None
+
+
+#: A lone surrogate: a character with no UTF-8 form.
+_NO_UTF8 = re.compile("[\ud800-\udfff]")
+
+#: What JavaScript's ``trim()`` takes off both ends of a string, as
+#: Claude Code's tools take it off a path (Python's ``strip()`` leaves
+#: U+FEFF).
+_JS_SPACE = ("\t\n\v\f\r \u00a0\u1680"
+             + "".join(map(chr, range(0x2000, 0x200B)))
+             + "\u2028\u2029\u202f\u205f\u3000\ufeff")
+
+#: Where a Mac keeps its data volume, whose folders it also shows at the
+#: top through firmlinks, which no link reveals: ``/Users`` is
+#: ``/System/Volumes/Data/Users``. Its name folded.
+_DATA_VOLUME = "/system/volumes/data"
+
+#: What a Mac reads in front of a path as a way to open the rest:
+#: :data:`_DATA_VOLUME`, ``/.nofollow`` and ``/.resolve/<number>``, all
+#: there are, in one match.
+_MAC_FRONT = re.compile(
+    r"(?:(?:/system/volumes/data|/\.nofollow|/\.resolve/\d+)(?=/|\Z))+")
+
+#: Where a Mac names a file by its numbers (``/.vol/<device>/<inode>``):
+#: a path there may be any file.
+_BY_NUMBER = Path("/.vol")
+
+#: Why a path the guard cannot follow within its bounds
+#: (:func:`_resolved`) is refused: it may lead to :data:`LEAD_GH`.
+_UNFOLLOWED_REASON = (
+    f"Hard limit: the guard cannot follow this path within its bounds (a "
+    f"loop, more than {_MAX_LINKS} links or {_MAX_NAMES:,} names, a path "
+    f"past the system's length limit, a name it may not or cannot look "
+    f"at), so it may lead to ~/.config/tigerharness/lead-gh, which holds "
+    f"the lead's GitHub token (ADR 0015, rule 4): write the path plainer, "
+    f"or leave it alone.")
+
+#: A Mac's ``/.resolve/<number>`` in front of a path, where its kernel
+#: takes one: only at the start, in small letters, once. It opens the
+#: rest (macOS 15 for 0 and 1, and refuses other numbers), but will not
+#: look at ``/.resolve/<number>`` alone (EINVAL), so the guard's walk name
+#: by name stops there. Any number matches: following the rest reads at
+#: least what the kernel opens.
+_RESOLVE_FRONT = re.compile(r"/\.resolve/[0-9]+(?=/|\Z)")
+
+#: :data:`LEAD_GH`'s name with any run of what a shell may take out
+#: between its letters, for :func:`_names_lead_gh`. No letter of the name
+#: is in the run, so the search is linear.
+_SPLIT_LEAD_GH = re.compile(
+    r"[\s\"'\\`$]*".join(map(re.escape, LEAD_GH.name)))
+
+
+def _at_lead_gh(file_path: str, cwd: Path, home: Path,
+                holder: bool) -> str | None:
+    """Why a call on *file_path* is refused, or None: when it is
+    :data:`LEAD_GH` or inside it (with *holder*, also a folder that holds
+    it), in any reading a tool may make of it:
+    as written and trimmed as JavaScript trims (Claude Code's tools do);
+    with ``~`` and ``~/`` as *home*, and ``~user`` both as a plain name
+    (as the tools read it) and as that user's home; a relative path from
+    *cwd*; ``..`` taken out before links are followed (as the tools do)
+    and after (as the file system does). Names are compared in any case
+    and Unicode form (a Mac's file system ignores both). A character with
+    no UTF-8 form is read as U+FFFD, as Node, which the tools run on,
+    writes it. A path is also read without what a Mac reads in front of
+    it (:data:`_MAC_FRONT`), and the folder is also looked for in the
+    data volume, so that a Grep of ``/System`` holds it; a path in
+    ``/.vol``, as written or with its links followed, counts. Links are
+    followed within the guard's bounds (:func:`_resolved`), so planted
+    ones cannot run a call out of time; a reading they cannot be followed
+    in (a loop, more than :data:`_MAX_LINKS` of them, a full path past the
+    system's limit that the kernel still walks, more than
+    :data:`_MAX_NAMES` names, a name the guard may not look at) may lead
+    anywhere and counts, whatever it names, with words of its own
+    (:data:`_UNFOLLOWED_REASON`); behind a Mac's ``/.resolve/<number>``
+    (:data:`_RESOLVE_FRONT`), when the kernel will not look at it alone,
+    the rest is followed, as the kernel opens it. One holding a NUL, which
+    no tool opens,
+    counts when the path names the folder; the folder itself, when its
+    links cannot be followed, is judged as written."""
+    top = _top(_folded(_resolved(home / LEAD_GH) or home / LEAD_GH))
+    folders = (top, Path(_DATA_VOLUME + str(top)))
+    for text in dict.fromkeys((file_path, file_path.strip(_JS_SPACE))):
+        if text == "~" or text.startswith("~/"):
+            starts = [Path(str(home) + text[1:])]
+        else:
+            starts = [Path(text), _expand(text)]
+        for p in dict.fromkeys(starts):
+            path = _NO_UTF8.sub("\ufffd", str(p if p.is_absolute()
+                                              else cwd / p))
+            for each in (path, os.path.normpath(path)):
+                # What follows `/.vol/<device>/<inode>`, `..` too, is read
+                # from the file it names, which the text does not show.
+                if _inside(_top(_folded(Path(each))), _BY_NUMBER):
+                    return _LEAD_GH_REASON
+                found = _resolved(Path(each))
+                front = _RESOLVE_FRONT.match(each)
+                if found is None and front and _refused_alone(
+                        each[:front.end()]):
+                    found = _resolved(Path("/" + each[front.end():]))
+                if found is None:
+                    if "\x00" not in each:
+                        return _UNFOLLOWED_REASON
+                    if _names_lead_gh(file_path):
+                        return _LEAD_GH_REASON
+                    continue
+                seen = _top(_folded(found))
+                if _inside(seen, _BY_NUMBER):
+                    return _LEAD_GH_REASON
+                for folder in folders:
+                    if _inside(seen, folder) or (
+                            holder and _inside(folder, seen)):
+                        return _LEAD_GH_REASON
+    return None
+
+
+def _refused_alone(front: str) -> bool:
+    """Whether the kernel will not look at *front* alone (EINVAL), as a
+    Mac's will not at a ``/.resolve/<number>`` it takes in front of a
+    path. Where that is a plain name (Linux, or a folder made there), a
+    walk that failed past it is not read again without it."""
+    try:
+        os.lstat(front)
+    except OSError as e:
+        return e.errno == errno.EINVAL
+    return False
+
+
+def _top(path: Path) -> Path:
+    """*path*, which :func:`_folded` gave, without what a Mac reads in
+    front of it as a way to open the rest (:data:`_MAC_FRONT`): the name
+    it shows at the top."""
+    front = _MAC_FRONT.match(str(path))
+    return Path(str(path)[front.end():] or "/") if front else path
+
+
+def _folded(path: Path) -> Path:
+    """*path* as a Mac's file system compares names: in any case
+    (``ß`` as ``ss``) and Unicode form."""
+    return Path(unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", str(path)).casefold()))
+
+
 def _in_git_folder(file_path: str, cwd: Path) -> bool:
     """Whether *file_path* is a ``.git`` folder or file, or inside one,
-    as written or once links are followed. One that cannot be resolved
-    (a NUL, a character with no UTF-8 form) may be anywhere: it counts."""
+    as written or once links are followed. One whose links cannot be
+    followed (:func:`_resolved`) may be anywhere: it counts."""
     p = _expand(file_path)
     p = p if p.is_absolute() else cwd / p
-    try:
-        return ".git" in p.parts or ".git" in p.resolve().parts
-    except ValueError:
-        return True
+    found = _resolved(p)
+    return ".git" in p.parts or found is None or ".git" in found.parts
 
 
 def _decision(kind: str, reason: str) -> dict:
@@ -3868,15 +4601,27 @@ def _within(budget: float, work, *args):
             signal.setitimer(signal.ITIMER_REAL, *outer)
 
 
-def _judge(stdin, env) -> dict | None:
+def team_root(argv: list[str], env) -> Path:
+    """The team root (module docstring): the absolute path after
+    ``--team-dir`` in *argv*, ``/`` (no team: :func:`team_zone`) when the
+    flag has none; else ``CLAUDE_PROJECT_DIR``; else the team folder this
+    file sits in (``<team>/.claude/hooks/``)."""
+    if _TEAM_FLAG in argv:
+        at = argv.index(_TEAM_FLAG) + 1
+        given = argv[at] if at < len(argv) else ""
+        return Path(given if os.path.isabs(given) else "/")
+    return Path(env.get("CLAUDE_PROJECT_DIR") or str(
+        Path(__file__).resolve().parents[2]))
+
+
+def _judge(stdin, env, argv) -> dict | None:
     event = json.load(stdin)
-    root = env.get("CLAUDE_PROJECT_DIR") or str(
-        Path(__file__).resolve().parents[2]
-    )
-    return decide(event, team_root=Path(root), home=Path.home())
+    return decide(event, team_root=team_root(argv, env), home=Path.home(),
+                  env=env)
 
 
-def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET) -> int:
+def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET,
+         argv: list[str] | None = None) -> int:
     """Read one hook event, write the decision (if any). Always returns
     0: exit 2 would block the tool call, and a guard bug must not. A
     call the guard takes longer than *budget* seconds to judge is
@@ -3888,9 +4633,10 @@ def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET) -> int:
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
         env = os.environ if env is None else env
+        argv = sys.argv[1:] if argv is None else argv
         out = why = None
         try:
-            out = _within(budget, _judge, stdin, env)
+            out = _within(budget, _judge, stdin, env, argv)
         except _TooSlow:
             why = "slow"
         except MemoryError:

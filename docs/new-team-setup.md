@@ -93,7 +93,7 @@ when the vendor's CLI is not on `PATH`.
 │   ├── hooks/stop-check.py    # the stop check
 │   ├── agents/<Name>.md       # the persona: its agent file
 │   ├── agent-memory/<Name>/   # its notebook (appears with the first note)
-│   └── skills/                # drive-journal, journal-new, slack-notify, tigerharness-basics
+│   └── skills/                # drive-journal, journal-new, report-bug, slack-notify, tigerharness-basics, worker
 ├── .agents/skills -> ../.claude/skills   # the same skills, for Codex
 ├── configs/
 │   ├── personas.yaml          # roster, default_persona, default_vendor
@@ -143,8 +143,17 @@ when the vendor's CLI is not on `PATH`.
   file edit outside the write zones (the team folder, each path in
   `configs/repos.yaml`, Claude Code's memory under `~/.claude/`, temp
   folders). With nobody there to answer, as in a timer drive, asking means
-  no. It runs on the system `python3` and lets a call through when it
-  cannot run, so a broken guard never locks a session. It is a seat belt
+  no. It denies a command line that names `lead-gh`, and a Read, Grep,
+  Glob or edit of a path in `~/.config/tigerharness/lead-gh`, where the
+  lead keeps its GitHub token, or of one whose links it cannot follow,
+  which may lead there
+  ([ADR 0015](adr/0015-several-computers-through-github.md), rule 4); for
+  that it also runs before Monitor (whose command it reads as a Bash
+  line), Read, Grep and Glob. A command on a folder above the token
+  (`grep -r ~/.config`), or one that builds its name, gets past it. It
+  runs on the system
+  `python3` and lets a call through when it cannot run, so a broken guard
+  never locks a session. It is a seat belt
   against mistakes, not a wall: a git alias, a script or another
   language gets past it. Each hook runs as `python3 -I`, so a `.py` file
   put next to it cannot run in place of a module it imports. A timer drive
@@ -157,9 +166,8 @@ when the vendor's CLI is not on `PATH`.
 - **The board watch** starts with every session you open in the team
   folder, in the terminal, VS Code or on the phone. When a task on the
   board finishes (done, blocked or needing your answer), the session
-  wakes, tells you, and queues the final check as a task a drive works,
-  reading none of the task's files itself; a task that finished while no
-  session was open is reported by the next one. It also says when the team's
+  wakes and tells you, reading none of the task's files itself; a task
+  that finished while no session was open is reported by the next one. It also says when the team's
   Slack notices keep failing, and when they work again. It costs no
   tokens while it waits and skips timer drives. See
   [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes).
@@ -281,7 +289,10 @@ switch would override it, or that cannot be checked, `journal due` exits
 inside the unit ([drive-timer.md](drive-timer.md#billing-guard)).
 
 **The usage line.** When the Claude plan's 5-hour or weekly limit is 75%
-used, drives pause, and go on by themselves after the reset.
+used, drives pause, and go on by themselves after the reset. If Claude
+Code cannot say how far the plan is used, drives do not pause: one Slack
+line says so (in the log channel, else as a DM), and
+`uv run tigerharness drive-timer status` says why.
 `uv run tigerharness journal usage --five-hour N --weekly N`, in the team
 root, sets this team's own lines (either alone works too);
 `uv run tigerharness drive-timer usage N` changes the line for every team

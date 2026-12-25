@@ -10,7 +10,7 @@ one prompt to the vendor's own CLI and prints the answer.
 ```bash
 tigerharness ask codex review-prompt.md          # prompt from a file
 git diff main | tigerharness ask codex -         # prompt from stdin
-tigerharness ask claude --model opus brief.md    # a second Claude session
+tigerharness ask claude --model opus --cwd ../repo brief.md  # a second Claude session on that folder
 ```
 
 ```
@@ -22,10 +22,11 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
 - **Output:** the answer on stdout, and one line on stderr with the
   CLI, the mode, the time taken, the stop reason, the cost when the CLI
   reports one (Codex does not), and the token counts.
-- **Read-only by default.** The session runs in Claude's plan mode or
-  Codex's read-only sandbox, so a reviewer cannot change the tree it is
-  reviewing. `--write` allows edits in `--cwd` (Claude `acceptEdits`,
-  Codex `workspace-write`); it never bypasses the sandbox.
+- **Read-only by default.** A Claude session is offered no edit tool
+  (and runs in plan mode); a Codex one runs in its read-only sandbox. So
+  a reviewer cannot change the tree it is reviewing. `--write` allows
+  edits in `--cwd` (Claude `acceptEdits`, Codex `workspace-write`); it
+  never bypasses the sandbox.
 - **Codex gets no account apps and no web.** Codex 0.154 offers its
   model, by default, the ChatGPT account's connected apps (GitHub file
   writes, pull requests, site deploys, acting through OpenAI's servers
@@ -50,13 +51,33 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   still starts and offers its tools, so name none there for a reviewer;
   and a Codex plugin your account syncs can carry an MCP server too.
 - **`--cwd DIR`:** where the session runs and what it can read. Default:
-  the current directory.
-- **The folder's own Claude settings never load.** `DIR` is often a
-  repository somebody else wrote, so every `claude` call (read-only or
-  `--write`) gets `--setting-sources user --strict-mcp-config`: its
+  the current directory, so name the folder under review: a team's own
+  folder holds `configs/.env`, which a reviewer told to by text it reads
+  could quote in its answer.
+- **Claude gets file tools only.** Plan mode alone is no wall: it ran any
+  shell line it was handed, and offered the web's and the account's tools
+  (Claude Code 2.1.346). So every `claude` call is offered `Read`, `Grep`
+  and `Glob`, plus `Edit` and `Write` with `--write` (`--tools`, an
+  allow-list): no shell, no helper agents, no tool search or skills, no
+  web and none of the account's tools, a built-in tool Claude Code adds
+  later included. No flag turns one back on. `--restricted` keeps those tools
+  inside `--cwd`: a path outside it, or a link in it that leads out, is
+  refused. A Claude reviewer cannot run the tests or `git`, so put the
+  diff in the prompt, or the files it should read in `--cwd`.
+- **No settings file loads, the folder's or yours, and no command
+  runs.** `DIR` is often a repository somebody else wrote, so every
+  `claude` call (read-only or `--write`) gets `--setting-sources user
+  --strict-mcp-config --restricted --disable-slash-commands`: its
   `.claude/settings.json` and `.claude/settings.local.json` (hooks, which
-  would run as you, permissions, plugins) and its MCP servers
-  (`.mcp.json`) are skipped; your own user settings load. Its `CLAUDE.md`
+  would run as you, permissions, plugins), its MCP servers (`.mcp.json`),
+  skills and commands are skipped. `--restricted` skips your own settings
+  files too: `--model` names the model, else Claude Code's default model
+  and effort level apply, not the ones your settings name. The prompt may be somebody
+  else's text too, and one that started with `/` ran a built-in command
+  that needs no tool (`/heapdump` wrote the whole environment into your
+  home folder). Now none runs, and `ask` refuses every `claude` prompt
+  that starts with `/` (exit 2), since claude may take one for a command:
+  start yours with the question. Its `CLAUDE.md`
   does not load either (measured on Claude Code 2.1.341); the session can
   still read any file there with its tools. `codex exec` needs no flag for
   this: it loads a
@@ -71,7 +92,7 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
 |---|---|
 | 0 | An answer was printed. |
 | 1 | The CLI failed, timed out, or finished without an answer. Nothing goes to stdout. |
-| 2 | Usage error: unknown vendor, unreadable or empty prompt, bad `--cwd` or `--timeout`. |
+| 2 | Usage error: unknown vendor, unreadable or empty prompt, a `claude` prompt that starts with `/`, bad `--cwd` or `--timeout`. |
 | 3 | Refused: the CLI would bill the API instead of the subscription. |
 
 ## Billing refusal
@@ -103,3 +124,9 @@ belongs to a journal task, save the answer and record it with
 `tigerharness journal step-done --task <id> --step review --output
 <answer.md>`; the journal's `OPERATING.md` says when one reviewer is
 enough and when to ask for three.
+
+A Claude reviewer has no shell: it cannot run `git diff` or the tests.
+Write the diff into the prompt file, under the question, or point it at
+the files in `--cwd`; anything outside `--cwd` it cannot open. Its search
+skips what the folder's `.gitignore`, `.ignore` or `.rgignore` names,
+and the folder's author writes those: the diff in the prompt is what it cannot miss.

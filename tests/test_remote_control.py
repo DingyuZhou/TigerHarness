@@ -519,7 +519,8 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str],
     monkeypatch.setattr(rc, "find_claude", lambda: Path("/c/claude"))
     assert cli_main(["remote-control", "show", "--team-dir", str(team)]) == 0
     out, err = capsys.readouterr()
-    assert out.startswith("[Unit]") and "/c/claude remote-control" in out
+    assert out.startswith(rc.STAMP_PREFIX) and "/c/claude remote-control" in out
+    assert out.partition("\n")[2].startswith("[Unit]")
     assert "claude-rc-shohoku.service" in err
 
 
@@ -674,8 +675,10 @@ def test_upgrade_changes_only_the_path_line(
     res = rc.install(team, runner=run, **kw)
     after = res.unit_path.read_text()
     assert res.changed and run.calls[-1] == ["restart", "claude-rc-shohoku.service"]
-    assert after == before.replace('PATH=/old:/usr/bin"',
-                                   f'PATH=/old:/usr/bin:{th.parent}"')
+    # The body under the render stamp; the stamp follows the body.
+    assert rc.stamp_matches(after)
+    assert after.partition("\n")[2] == before.partition("\n")[2].replace(
+        'PATH=/old:/usr/bin"', f'PATH=/old:/usr/bin:{th.parent}"')
     run = Recorder()
     assert not rc.install(team, runner=run, **kw).changed
     assert run.calls[-1][0] == "start"

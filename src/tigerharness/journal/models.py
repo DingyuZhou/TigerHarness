@@ -191,7 +191,7 @@ class Status:
     # The tasks this one waits for: a pending task starts only once every
     # one is done and was not aborted (``journal.deps``). Suppressed from
     # JSON when empty, so a task without one is exactly what tigerharness
-    # 0.7.0, which rejects unknown keys, reads.
+    # 0.6.2, which rejects unknown keys, reads.
     after: list[str] = field(default_factory=list)
     # When the Operator asked for this task to stop (``journal stop``)
     # while a session was on it; None when nobody has, and again once the
@@ -319,6 +319,18 @@ class Status:
             raise JournalModelError(
                 f"status.json has unknown keys: {sorted(unknown)}"
             )
+        # Text where this module writes text. A list there loaded, and a
+        # deep one raised RecursionError wherever it was printed (from
+        # Python 3.14 json.loads parses deeper than repr() prints); a
+        # list as the kind raised TypeError out of the check below.
+        for key in ("id", "title", "kind", "created_at", "updated_at",
+                    "next_action", "session_ref"):
+            value = data.get(key)
+            if not isinstance(value, str) and (
+                    key in required or value is not None):
+                raise JournalModelError(
+                    f"{key} must be a string; got {type(value).__name__}"
+                )
         try:
             state = State(data["state"])
         except ValueError as exc:
@@ -335,7 +347,7 @@ class Status:
         try:
             sessions = int(data["sessions"])
             max_sessions = int(data["max_sessions"])
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:  # 1e400: inf
             raise JournalModelError(
                 f"sessions / max_sessions must be ints; got "
                 f"{data['sessions']!r} / {data['max_sessions']!r}"
@@ -382,6 +394,13 @@ class Status:
             )
         after = check_after(after, data["id"])
 
+        journal_root = data.get("journal_root")
+        if journal_root is not None and not isinstance(journal_root, str):
+            raise JournalModelError(
+                f"journal_root must be a string; got "
+                f"{type(journal_root).__name__}"
+            )
+
         stop_asked = data.get("stop_asked")
         if stop_asked is not None and parse_utc(stop_asked) is None:
             raise JournalModelError(
@@ -403,16 +422,29 @@ class Status:
             session_ref=data.get("session_ref"),
             owner=owner,
             autonomy=autonomy_val,
-            journal_root=data.get("journal_root"),
+            journal_root=journal_root,
             after=after,
             stop_asked=stop_asked,
         )
 
     @classmethod
     def from_json(cls, text: str) -> "Status":
+        """Parse and check one ``status.json``. What the file holds is
+        refused with :class:`JournalModelError`, never another raise: a
+        drive can write it, and any other raise stopped :func:`sweep`.
+
+        A value nested too deep raises ``RecursionError`` in the parse, or,
+        once parsed, in :meth:`from_dict`, where the message that refuses
+        it prints it (``{value!r}``). Which of the two depends on the
+        machine: from Python 3.14 how deep ``json.loads`` goes is set by
+        the C stack, not by the recursion limit (with 8 MiB of it, about
+        65,000 levels on one aarch64 computer; other machines differ).
+        Both are refused alike."""
         try:
             data = json.loads(text)
-        except json.JSONDecodeError as exc:
+        except RecursionError:
+            raise JournalModelError(_TOO_DEEP) from None
+        except ValueError as exc:  # not JSON, or a number past 4,300 digits
             raise JournalModelError(
                 f"status.json is not valid JSON: {exc}"
             ) from exc
@@ -420,7 +452,13 @@ class Status:
             raise JournalModelError(
                 f"status.json must be a JSON object; got {type(data).__name__}"
             )
-        return cls.from_dict(data)
+        try:
+            return cls.from_dict(data)
+        except RecursionError:
+            raise JournalModelError(_TOO_DEEP) from None
+
+
+_TOO_DEEP = "status.json is nested too deep"
 
 
 def check_after(after: list[object], task_id: object) -> list[str]:

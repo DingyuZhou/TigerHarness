@@ -871,18 +871,21 @@ class TestResolveTaskOrigin:
         self._write_origin(root, "active", "t-3", {"thread_ts": "9.9"})
         assert resolve_task_origin("t-3") == ("9.9", "")
 
-    def test_missing_sidecar_warns_and_falls_back(
+    def test_missing_sidecar_falls_back_quietly(
         self, tmp_path, monkeypatch, caplog
     ):
+        """No task since 0.7 has one, and every --kind message names its
+        task: a warning on each would teach drives to ignore warnings."""
         import logging
         from tigerharness.slack_bridge.notify import resolve_task_origin
         self._journal(tmp_path, monkeypatch)
         with caplog.at_level(
-            logging.WARNING, logger="tigerharness.slack_bridge.notify"
+            logging.DEBUG, logger="tigerharness.slack_bridge.notify"
         ):
             assert resolve_task_origin("ghost") == ("", "")
-        assert any("no deferred_origin.json" in r.message
-                   for r in caplog.records)
+        said = [r for r in caplog.records
+                if "no deferred_origin.json" in r.message]
+        assert [r.levelno for r in said] == [logging.DEBUG]
 
     def test_corrupt_sidecar_warns_and_falls_back(
         self, tmp_path, monkeypatch, caplog

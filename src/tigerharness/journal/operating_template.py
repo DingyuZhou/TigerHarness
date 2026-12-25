@@ -6,14 +6,13 @@ The scaffolder installs this to ``<journal>/OPERATING.md`` through
 - no file on disk -> write the current template;
 - on-disk content byte-identical to the current template -> no-op;
 - on-disk content byte-identical to a *previously shipped* template
-  (its sha256 is in ``scaffold._PRIOR_OPERATING_HASHES``) -> **refresh**
+  (its sha256 is in ``shipped.known(shipped.OPERATING_MD)``) -> **refresh**
   it to the current template, so an upgrade reaches an existing journal
   on its next ``journal new`` or ``init --refresh``;
 - otherwise (a hand-edited file) -> leave it untouched.
 
-When you change this string, move ``scaffold._CURRENT_OPERATING_HASH``
-into ``_PRIOR_OPERATING_HASHES`` and set it to the new hash;
-``tests/journal/test_operating_template.py`` fails until you do.
+A change to this string registers nothing by hand: the landing registers
+each version it puts live (:mod:`tigerharness.shipped`).
 
 It is the contract a drive reads, written for a strong model: what the
 states mean, which command changes which, and why. History (removed
@@ -105,6 +104,7 @@ asking for the `drive-journal` skill.
    a. an idle or crashed task, the one updated longest ago first;
    b. else, if the busy tasks fill the team's setting, stop;
    c. else the oldest pending task that is not waiting.
+   In a and c, a task marked `[important]` goes first.
 3. **Claim it** before any work:
    `tigerharness journal claim <task-id> --driver <you>`.
    `--driver` is the persona this session runs as; it records who drove.
@@ -173,6 +173,9 @@ asking for the `drive-journal` skill.
   (`--now` ends its drive first).
   It names each task waiting for it; run `tigerharness journal after
   <that-id> --clear` to let one start.
+- `tigerharness journal important <task-id> [--clear]` (the Operator's,
+  never a drive's) marks a task important. A drive queuing the approval
+  of its own task passes `journal new --important-if <its id>`.
 
 ## Review
 
@@ -217,14 +220,18 @@ them the claim says what of the brief's quote and old answer stands.
 ## Notify
 
 An unattended drive says how it ended in one Slack message (the
-`slack-notify` skill). Routine news goes to the team's log channel, or
-to a DM when it has none: `tigerharness notify text "<message>" --log`.
-Leave out `--log`, for a DM, only when the task needs the Operator
-(blocked, paused, needs input, their approval), when all of something
-they asked for or will notice is finished and live, or for a risk, a
-security hole or big news. A DM has plain words, no ids. Questions
-themselves go through `needs_input/` and `journal answer`: Slack is
-send-only. Without Slack, the `needs_input/` folder is the signal.
+`slack-notify` skill); Slack is send-only, answers come through `journal
+answer`, and without Slack the `needs_input/` folder is the signal.
+
+A DM goes to the Operator only when something waits for them:
+`tigerharness notify text '<two short sentences>' --kind <kind> --task <id>`,
+the kind `question` (parked first), `blocked` (only they can clear it),
+`broken`, `paused` (waiting for their `journal resume`) or `risk` (say what
+they must do); tigerharness adds the task's title. Anything else, done and
+news too, goes to the team's log channel:
+`tigerharness notify text "<what happened>" --log`. In a drive or a worker
+the tool holds to this: done and news go to the log channel, and a message
+with neither `--kind` nor `--log` sends nothing.
 
 ## Billing
 

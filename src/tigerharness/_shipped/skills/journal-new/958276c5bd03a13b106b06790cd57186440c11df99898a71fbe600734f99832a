@@ -1,0 +1,4 @@
+958276c5bd03a13b106b06790cd57186440c11df99898a71fbe600734f99832a
+# 2026-08-12 (self-driving journal, ADR 0010): anzai: pre defer-test
+# ship -- the skill only triggered on explicit "scaffold this"
+# phrasing, so an ask that was simply too big never reached it.

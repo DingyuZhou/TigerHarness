@@ -47,6 +47,7 @@ from typing import Callable, Iterable
 from . import dismiss
 from . import drive_timer as dt
 from . import remote_control as rc
+from . import schedule
 
 log = logging.getLogger("tigerharness.units")
 
@@ -482,7 +483,8 @@ def _made_by(team_dir: Path, unit_dir: Path) -> dict[str, str]:
         *dismiss.bridge_units_of_root(team_dir, unit_dir)]}
     made.update((p.name, "tigerharness") for p in [
         *rc.owned_units(team_dir, unit_dir),
-        *dt.owned_units(team_dir, unit_dir)])
+        *dt.owned_units(team_dir, unit_dir),
+        *schedule.owned_units(team_dir, unit_dir)])
     return made
 
 

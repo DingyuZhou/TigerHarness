@@ -1,0 +1,2 @@
+bf479dd90c1dce7dd3b68022a3089f56997c2fe44dcded585895f05f8661a582
+# 2026-12-22 (91f59cf): fix: the token check follows links within the guard's bounds
