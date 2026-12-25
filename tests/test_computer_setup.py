@@ -108,7 +108,7 @@ def test_lima_runs_the_script_beside_it():
 
 def test_the_page_names_files_that_are_there():
     raw = re.findall(r"https://raw\.githubusercontent\.com/DingyuZhou/"
-                     r"TigerHarness/develop/([^\s`)]+)",
+                     r"TigerHarness/main/([^\s`)]+)",
                      _PAGE.read_text(encoding="utf-8"))
     assert {"computer/lima.yaml", "computer/ubuntu.sh"} == set(raw)
     # Lima 2.3.0 with --progress shows nothing here, and `limactl start` comes

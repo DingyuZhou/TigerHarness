@@ -26,7 +26,7 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
 
    ```sh
    brew install lima
-   limactl start -y --timeout 30m --name helper https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+   limactl start -y --timeout 30m --name helper https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
    ```
 
    It sits at `Boot scripts to be finished` for most of that time, then says
@@ -128,7 +128,7 @@ them: on a Mac with private files, leave File Sharing and Remote Login off
 
   ```yaml
   # my-computer.yaml
-  base: https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+  base: https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
   cpus: 6
   memory: 12GiB
   param:
@@ -164,7 +164,7 @@ cloud machine, or an Ubuntu computer.
 The same machine, for a whole team in place of a helper:
 
 ```sh
-limactl start -y --timeout 30m --name team --param role=team https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+limactl start -y --timeout 30m --name team --param role=team https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
 limactl shell team
 ```
 
@@ -176,7 +176,7 @@ In it, sign in to Claude with `claude auth login`, then follow
 One script does the setup, on Ubuntu 24.04 or 26.04:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/ubuntu.sh
+curl -fsSLO https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/ubuntu.sh
 sudo bash ubuntu.sh
 ```
 
@@ -206,7 +206,7 @@ that fetches ours:
 
 ```sh
 #!/bin/bash
-curl -fsSL --retry 5 -o /root/ubuntu.sh https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/ubuntu.sh &&
+curl -fsSL --retry 5 -o /root/ubuntu.sh https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/ubuntu.sh &&
 bash /root/ubuntu.sh --role team --packages "jq postgresql"
 ```
 
@@ -305,7 +305,8 @@ git switch -C develop refs/remotes/upstream/develop
 uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
 ```
 
-The helper's commands are on `develop`, not on `main`; the switch names the
+The clone and the program both come from `develop`, where this project's work
+lands, so that they match; the switch names the
 project's branch in full, as git would read a tag of the fork's named
 `upstream/develop` first. The last line installs the
 `tigerharness` command from the project, not from this clone, into a folder of

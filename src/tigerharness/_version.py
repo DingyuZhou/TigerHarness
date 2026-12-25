@@ -24,7 +24,7 @@ GIT_WAIT_S = 5.0
 
 
 def describe(package: Path = Path(__file__).resolve().parent) -> str:
-    """One line, ``tigerharness 0.7.0, commit 1a2b3c4d``; ``with uncommitted
+    """One line, ``tigerharness 0.8.0, commit 1a2b3c4d``; ``with uncommitted
     edits`` when the code differs from that commit, and no commit for an
     install that is no checkout. Never raises: a line for the log must not
     stop a drive."""

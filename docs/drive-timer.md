@@ -40,7 +40,7 @@ Each check and each drive logs, as it starts, which code it runs on: the
 version, and for a git checkout (an editable install) the commit.
 
 ```text
-claude-drive-shohoku[4711]: tigerharness 0.7.0, commit 1a2b3c4d
+claude-drive-shohoku[4711]: tigerharness 0.8.0, commit 1a2b3c4d
 ```
 
 So when something goes wrong after an update, the log says which runs were on
@@ -1566,7 +1566,7 @@ The drive timer replaces `tigerharness autodrive` and its
 the daemon with 0.6.x (`tigerharness autodrive stop`) *before* upgrading,
 since 0.7 has no such command; install the timer after. The
 full order, with the checks that prove the timer works, is in
-[migrating-to-0.7.md](migrating-to-0.7.md) (steps 1 and 8).
+[upgrading.md](upgrading.md) (steps 1 and 8).
 
 ## Rolling back
 
@@ -1593,7 +1593,7 @@ To go back to tigerharness 0.6.2 and its autodrive:
    `tigerharness journal after <id> --clear` empties each. 0.6.2 rejects
    the `after` key too.
 3. Put 0.6.2 back and restore the team files, as
-   [migrating-to-0.7.md](migrating-to-0.7.md#rolling-back) lays out (a
+   [upgrading.md](upgrading.md#rolling-back) lays out (a
    PyPI install pins `tigerharness[all]==0.6.2`; an editable one checks
    the old code out, since a pin changes nothing there). Then restore
    the `TIGERHARNESS_AUTODRIVE_*` lines in `configs/.env` and run

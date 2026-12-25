@@ -616,15 +616,13 @@ _NAMED_AS_GONE = frozenset({
     ("drive-timer.md", "tigerharness autodrive start"),
     # journal.md: "there is no `tigerharness journal drive` CLI".
     ("journal.md", "tigerharness journal drive"),
-    # The release notes, "With 0.6 still installed".
-    ("migrating-to-0.7.md", "tigerharness autodrive stop"),
     # notify.md: the sidecar "only the retired `journal materialize` wrote".
     ("notify.md", "tigerharness journal materialize"),
 })
 
 #: The migration page runs 0.6.x commands before the upgrade, when rolling
 #: back and in its table of what changed; these sections run on 0.7.
-_RUNS_ON_1_0 = ("## Upgrade", "## After you upgrade", "## Release notes")
+_RUNS_ON_1_0 = ("## From 0.7", "## Upgrade", "## After you upgrade")
 
 
 def _documents() -> list[Path]:
@@ -636,7 +634,7 @@ def _documents() -> list[Path]:
 def documented_text(doc: Path) -> str:
     """The part of *doc* whose commands must run on this version."""
     text = doc.read_text(encoding="utf-8")
-    if doc.name != "migrating-to-0.7.md":
+    if doc.name != "upgrading.md":
         return text
     return "".join(part for part in re.split(r"(?m)^(?=## )", text)
                    if part.startswith(_RUNS_ON_1_0))
@@ -669,7 +667,7 @@ def test_the_docs_teach_commands():
     """The extractor finds commands in the docs that teach the CLI, so a
     change to it cannot pass the guard above by finding none."""
     for name in ("README.md", "new-team-setup.md", "journal.md",
-                 "migrating-to-0.7.md"):
+                 "upgrading.md"):
         doc = next(d for d in _documents() if d.name == name)
         assert taught_commands(documented_text(doc)), name
 
@@ -685,9 +683,9 @@ def test_named_as_gone_is_still_named():
 
 def test_migration_page_checks_only_what_runs_on_1_0():
     text = documented_text(next(d for d in _documents()
-                                if d.name == "migrating-to-0.7.md"))
+                                if d.name == "upgrading.md"))
     assert "## After you upgrade" in text
-    assert "## Release notes" in text
+    assert "## From 0.7" in text
     assert "## Before you upgrade" not in text
     assert "## Rolling back" not in text
 

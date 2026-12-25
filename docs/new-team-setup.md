@@ -11,7 +11,7 @@
   timer drive the journal.
 - **First time?** The [README](../README.md) is the short version, written
   so an AI can guide you through it.
-- **Coming from 0.6.x?** Use [migrating-to-0.7.md](migrating-to-0.7.md).
+- **Coming from 0.6 or 0.7?** Use [upgrading.md](upgrading.md).
 
 ## 1. Install
 
@@ -27,11 +27,8 @@ Install into the **teams root**, the folder your team folders will sit in:
 ```bash
 mkdir -p <teams-root> && cd <teams-root>
 uv init --bare
-uv add 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
+uv add 'tigerharness[all]>=0.8'
 ```
-
-This takes the current code from GitHub: PyPI may still have a release before
-0.7, which lacks most of what this page uses.
 
 Take `[all]`: its one package, PyYAML, reads the roster
 (`configs/personas.yaml`). Without it aliases do not resolve, every
@@ -393,8 +390,8 @@ uv run tigerharness init --refresh --team-dir <team-folder>
 ```
 
 Upgrading from 0.6.x? Finish the
-[before-you-upgrade checklist](migrating-to-0.7.md#at-a-glance) before
-you install or merge 0.7; this refresh is that page's step 5.
+[before-you-upgrade checklist](upgrading.md#at-a-glance) before
+you install 0.8; this refresh is that page's step 5.
 
 It brings shipped files current and keeps your edits:
 

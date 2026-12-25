@@ -2364,7 +2364,7 @@ def roster_model_note(team_dir: Path) -> str:
         return ""
     one = len(who) == 1
     return (f"note: configs/personas.yaml sets a model for {', '.join(who)}; "
-            f"tigerharness 0.7 does not read {'it' if one else 'them'}. A "
+            f"tigerharness no longer reads {'it' if one else 'them'}. A "
             f"persona uses the calling session's model (`model: inherit` in "
             f"its agent file); to pin one, set `model:` in "
             f".claude/agents/<Name>.md. Delete "
@@ -3060,7 +3060,7 @@ _RETIRED_ENV_KEYS = ("TIGERHARNESS_JOURNAL_SLACK_DRIVES",)
 _BRIDGE_ENV_KEYS = ("SLACK_APP_TOKEN", "TIGER_MEMORY_CLI")
 #: Where a leftover note points for retiring the bridge, the tiger-memory
 #: doctor and the rest by hand.
-_MIGRATION_DOC = "docs/migrating-to-0.7.md in the tigerharness repo"
+_MIGRATION_DOC = "docs/upgrading.md in the tigerharness repo"
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 

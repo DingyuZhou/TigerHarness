@@ -15,8 +15,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Know what TigerHarness is for, set up a first team with an AI's help, use it day to day | [README](../README.md) |
 | Look up a command, an install option, an extra or a setting (environment variable, `configs/.env` key) | [reference.md](reference.md) |
 | Stand up a **new team**, every step in full with a check per step; see the team folder's layout | [new-team-setup.md](new-team-setup.md) |
-| Move a **0.6.x team** to 0.7, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [migrating-to-0.7.md](migrating-to-0.7.md) |
-| Read the 0.7.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-0.7.md](migrating-to-0.7.md#release-notes-tigerharness-070) |
+| **Upgrade** to 0.8, from 0.7 (short) or from **0.6.x**, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [upgrading.md](upgrading.md) (its old name, [migrating-to-0.7.md](migrating-to-0.7.md), leads there) |
+| Read what is new in the newest release (there is no CHANGELOG; releases are on GitHub) | [release-notes.md](release-notes.md) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
 | Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
@@ -65,17 +65,17 @@ Remote Control server per team, Slack notify, and a notebook per persona
   venv installs a tigerharness checkout in editable mode, merging into that
   checkout is the deploy. Stop the old autodrive, the Slack bridge unit,
   the tiger-memory doctor's timer and the SessionStart sweep hook, and
-  export the memory stores, *before* merging 0.7, or they restart into
+  export the memory stores, *before* merging a newer version, or they restart into
   code that no longer exists. Then `uv sync`, which removes the stale
   `tiger-memory` script. See the checklist in
-  [migrating-to-0.7.md](migrating-to-0.7.md#at-a-glance).
+  [upgrading.md](upgrading.md#at-a-glance).
 - **Release every claimed task before rolling back to 0.6.2.** A claim
   records an `owner` key that 0.6.2 rejects, so a claimed task does not
   load there. Clear every wait (`journal after <id> --clear`) and resume
   or abort every paused task too. An editable install rolls back by
   checking out the old
   code, not by pinning a version. See
-  [migrating-to-0.7.md](migrating-to-0.7.md#rolling-back).
+  [upgrading.md](upgrading.md#rolling-back).
 - **Phone sessions run in the live team folder with its own settings.**
   Remote Control uses `--spawn=same-dir`, never `worktree`, which would
   split `journal/` and the notebooks across copies. The hard limits live

@@ -164,15 +164,15 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ## Step 2. Install TigerHarness
 
 ```bash
-uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
+uv tool install --force 'tigerharness[all]>=0.8'
 uv tool update-shell
 export PATH="$HOME/.local/bin:$PATH"
 tigerharness --help
 ```
 
-(The first line takes the current code from GitHub: PyPI may still have 0.6,
-and this page needs 0.7. The second lets the person's own new terminals find
-`tigerharness`; the third does the same for this shell.)
+(The first line takes the newest release from PyPI. The second lets the
+person's own new terminals find `tigerharness`; the third does the same for
+this shell.)
 
 **Good:** a list of commands that includes `drive-timer`.
 (`tigerharness --version` names the version, from 0.7.0 on.)
@@ -495,7 +495,7 @@ what is running, and how much of your plan is used.
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
-| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md).) |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6 or 0.7, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md).) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run
 `git init` in the team's folder. Secrets are already ignored.
@@ -513,7 +513,7 @@ what is running, and how much of your plan is used.
 | Unattended work | [the drive timer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md) |
 | Your phone | [Remote Control](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md) |
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
-| Moving from 0.6 | [migrating to 0.7](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md) |
+| Moving from 0.6 or 0.7, and what is new | [upgrading](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md), [release notes](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/release-notes.md) |
 | What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
 | Found a bug? `tigerharness report` prints a link to a filled-in issue | [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#commands) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |

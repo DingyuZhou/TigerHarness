@@ -142,7 +142,8 @@ docs/
     journal-operator-questions.md  Parking a task on an Operator question
     subscription-backend.md  Rails / billing + the status.json schema
     notify.md                Outbound Slack: `tigerharness notify`
-    migrating-to-0.7.md      Moving a 0.6.x team to 0.7 (+ the 0.7 release notes)
+    upgrading.md             Moving a team from 0.6.x or 0.7 to the newest release
+    release-notes.md         What is new in the newest release (the GitHub Release's text)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
     adr/                     Architecture Decision Records 0001-0014
@@ -366,35 +367,40 @@ order:
 # 1. Bump the version in pyproject.toml (the only place it lives:
 #    tigerharness.__version__ reads the installed metadata, and uv.lock
 #    is not tracked).
-$EDITOR pyproject.toml          # e.g. 0.7.0 -> 0.7.1
+$EDITOR pyproject.toml          # e.g. 0.8.0 -> 0.8.1
 
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only
 
 # 3. Tag the merge commit (it must be on main). The tag name must match `v*`.
-git tag -a v0.7.1 -m "v0.7.1 -- short summary"
-git push origin v0.7.1          # this one tag, never --tags
+git tag -a v0.8.1 -m "v0.8.1 -- short summary"
+git push origin v0.8.1          # this one tag, never --tags
 
 # 4. Approve the run (the Operator): Actions -> the run -> Review
 #    deployments -> pypi -> Approve. Then watch it:
 # https://github.com/DingyuZhou/TigerHarness/actions/workflows/release.yml
 
 # 5. Once green, confirm on PyPI:
-curl -fsS https://pypi.org/pypi/tigerharness/0.7.1/json >/dev/null && echo OK
+curl -fsS https://pypi.org/pypi/tigerharness/0.8.1/json >/dev/null && echo OK
 
 # 6. Publish the release notes: on GitHub, Releases -> Draft a new release ->
 #    choose the tag, and paste them in.
 ```
 
 Release notes go in the GitHub Release for the tag (pyproject's
-`Changelog` URL points there); there is no CHANGELOG file. A release that
-needs team-side steps also gets a migration doc, as 0.7 did
-([docs/migrating-to-0.7.md](docs/migrating-to-0.7.md)). That page ends with
-the text of the 0.7.0 release, ready to paste:
+`Changelog` URL points there); there is no CHANGELOG file. Their text is
+[docs/release-notes.md](docs/release-notes.md), written anew for each release,
+with full links and one line per paragraph, since GitHub shows every line end.
+Ready to paste:
 
 ```bash
-sed '1,/^## Release notes/d' docs/migrating-to-0.7.md
+sed '1,/^# /d' docs/release-notes.md
 ```
+
+A release that needs team-side steps also gets them in
+[docs/upgrading.md](docs/upgrading.md). The README and the docs name an install
+from PyPI (`'tigerharness[all]>=0.8'`): when `main` tells a newcomer to use
+something that release lacks, release first, and raise the number.
 
 The workflow takes ~1-2 minutes. After it lands, downstream consumers
 can bump with `uv lock --upgrade-package tigerharness` (or
@@ -403,10 +409,10 @@ can bump with `uv lock --upgrade-package tigerharness` (or
 ### Versioning policy
 
 SemVer, in its 0.x form: tigerharness has not reached 1.0, so the minor
-number is the one that breaks. A downstream pin of `~=0.7.0` allows only
-`0.7.x`, which is the safe pin; `~=0.7` would also take a breaking 0.8.
+number is the one that breaks. A downstream pin of `~=0.8.0` allows only
+`0.8.x`, which is the safe pin; `~=0.8` would also take a breaking 0.9.
 
-- **Patch** (`0.7.x`): bug fixes, doc improvements, and new commands,
+- **Patch** (`0.8.x`): bug fixes, doc improvements, and new commands,
   flags or sub-packages that change nothing existing.
 - **Minor** (`0.x.0`): breaking changes to the CLI surface, the
   generated team layout, `status.json`, or the roster schema. A minor
