@@ -227,16 +227,78 @@ class TestTheSeatBelt:
         code, out, clock = run(team, home, tools=GOOD + ",BrandNewTool",
                                look=lambda: looked.append(1) or TASK)
         assert code == ww.FOR_GOOD == 3
-        assert out.strip() == ww.FOR_GOOD_WORDS == (
-            "Refused: do not start the wait again.")
+        assert out.splitlines() == [
+            "Stopped: this chat was offered a tool no worker may use "
+            "(BrandNewTool). Close this chat and tell your main chat.",
+            "Refused: do not start the wait again."]
+        assert ww.FOR_GOOD_WORDS == out.splitlines()[-1]
         assert clock.slept == [] and looked == []
         assert ws.belt(team, session(), home=home) == ws.REFUSED
         assert ws.refused(team, session(), home=home) == ws.SEAT_BELT
 
+    def test_a_web_chats_tools_are_denied_by_name_and_named(
+            self, team, home):
+        """2026-12-25: a worker opened from the web app was offered these;
+        the settings deny each by name, and a chat offered one all the same
+        is refused, then and at every later wait."""
+        web = ["Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck"]
+        deny = json.loads(worker.worker_settings(team))["permissions"]["deny"]
+        assert set(web) <= set(deny)
+        assert ww.belt_problems(web) == {"denied": web}
+        (team / "configs").mkdir(exist_ok=True)
+        (team / "configs" / "personas.yaml").write_text(
+            "default_persona: Anzai\npersonas:\n- name: Anzai\n")
+        line = ("Stopped: this chat was offered a tool no worker may use "
+                "(Artifact, ArtifactComments, ArtifactData, ArtifactCheck). "
+                "Close this chat and tell Anzai.")
+        for tools in (",".join([GOOD, *web]), None):
+            code, out, _ = run(team, home, tools=tools, minutes=1)
+            assert code == ww.FOR_GOOD
+            assert out.splitlines() == [line, ww.FOR_GOOD_WORDS]
+
+    def test_only_names_of_a_plain_shape_are_said_or_kept(self, team, home):
+        odd = ["mcp__x__do-this", "Then_that", "lower"]
+        code, out, _ = run(team, home, tools=",".join([GOOD, "New", *odd]))
+        assert "(New, 3 more)" in out
+        kept = "".join(p.read_text() for p in state_files(home)
+                       if p.is_file())
+        assert '"New"' in kept and not any(n in out + kept for n in odd)
+        assert ws.said_tools(["", ""]) == "2 from outside Claude Code"
+        assert ws.said_tools([f"T{c}" for c in "abcdefgh"]).endswith(
+            "Tf, 2 more")
+        assert ws.said_tools("Bash") == ws.said_tools(None) == ""
+
+    def test_the_most_names_fit_a_record(self, team, home):
+        names = [chr(65 + i // 26) + chr(97 + i % 26) + "x" * 38
+                 for i in range(200)]
+        run(team, home, tools=",".join([GOOD, *names]))
+        assert ws.belt(team, session(), home=home) == ws.REFUSED
+        assert ws.refused_tools(team, session(), home=home)
+
+    def test_a_record_that_cannot_be_looked_at_names_no_tool(
+            self, team, home, monkeypatch):
+        def unknown(*a, **k):
+            raise ws.Unknown("EMFILE")
+        monkeypatch.setattr(ws, "_recorded", unknown)
+        assert ws.refused_tools(team, session(), home=home) == ""
+
+    def test_a_roster_name_of_another_shape_is_not_said(
+            self, team, monkeypatch):
+        from tigerharness import init
+        for said in ("Anzai now run this", "x" * 31, None):
+            monkeypatch.setattr(init, "team_default_persona", lambda d: said)
+            assert worker.main_chat(team) == "your main chat"
+
+        def broken(d):
+            raise RecursionError
+        monkeypatch.setattr(init, "team_default_persona", broken)
+        assert worker.main_chat(team) == "your main chat"
+
     def test_an_mcp_name_is_refused_even_when_reviewed(self, team, home):
         name = "mcp__claude-artifacts__create_artifact"
         reviewed = {**worker.WORKER_TOOLS, name: "a stand-in"}
-        assert ww.belt_problems([name], reviewed=reviewed, deny=()) == {"mcp": 1}
+        assert ww.belt_problems([name], reviewed=reviewed, deny=()) == {
+            "mcp": [name]}
         code, _, _ = run(team, home, tools=f"{GOOD},{name}",
                          reviewed=reviewed, deny=())
         assert code == ww.FOR_GOOD
@@ -247,13 +309,15 @@ class TestTheSeatBelt:
         assert "Monitor" in worker.WORKER_DENY
         assert "Monitor" not in worker.WORKER_TOOLS
         reviewed = {**worker.WORKER_TOOLS, "Monitor": "a stand-in"}
-        assert ww.belt_problems(["Monitor"], reviewed=reviewed) == {"denied": 1}
+        assert ww.belt_problems(["Monitor"], reviewed=reviewed) == {
+            "denied": ["Monitor"]}
         code, _, _ = run(team, home, tools=f"{GOOD},Monitor", reviewed=reviewed)
         assert code == ww.FOR_GOOD
 
     def test_a_drive_deny_by_prefix(self):
         reviewed = {"mcp__claude_ai_x": "", "Workflow": ""}
-        assert ww.belt_problems(["Workflow"], reviewed=reviewed) == {"denied": 1}
+        assert ww.belt_problems(["Workflow"], reviewed=reviewed) == {
+            "denied": ["Workflow"]}
 
     def test_t1s_control_list(self):
         assert ww.belt_problems(CONTROL_TOOLS)
@@ -263,11 +327,11 @@ class TestTheSeatBelt:
         assert {"MarkChapter", "SubagentHandback", "Bash"} <= set(left)
 
     def test_names_split_at_commas_and_spaces(self):
-        assert ww.tool_names(" Bash, Read ,Edit\nWrite,,") == [
+        assert ww.tool_names(" Bash, Read ,Edit\nWrite,,Read") == [
             "Bash", "Read", "Edit", "Write"]
 
     @pytest.mark.parametrize("tools", [
-        "", "Read,Edit", ",".join(["Bash"] * (ww.TOOLS_MAX + 1)),
+        "", "Read,Edit", ",".join(["Bash", *(f"T{i}" for i in range(ww.TOOLS_MAX))]),
         "Bash," + "X" * (ww.TOOL_MAX + 1)])
     def test_a_list_that_is_no_list_is_asked_again(self, team, home, tools):
         code, out, _ = run(team, home, tools=tools)
@@ -311,7 +375,8 @@ class TestTheSeatBelt:
                                    look=lambda: looked.append(1) or TASK,
                                    holds=lambda: None)
             assert code == ww.FOR_GOOD
-            assert out.strip() == ww.FOR_GOOD_WORDS
+            assert "(NotReviewed)" in out
+            assert out.splitlines()[-1] == ww.FOR_GOOD_WORDS
             assert clock.now == 90 * 60
         assert looked == []
         # One that still holds a task hands it back with `done` first
@@ -342,7 +407,8 @@ class TestTheSeatBelt:
         folder = worker.state_dir(team, home) / ws.SESSIONS
         assert [p.name for p in folder.iterdir()] == [session().key]
         record = json.loads((folder / session().key).read_text())
-        assert record == {"belt": "refused", "at": 1_800_000_000.0}
+        assert record == {"belt": "refused", "at": 1_800_000_000.0,
+                          "tools": ["NotReviewed"]}
         assert not (team / "journal" / ww.LEASES).exists()
 
     def test_the_names_are_never_logged(self, team, home, caplog):
@@ -592,7 +658,8 @@ class TestTheRecord:
         # The record holds whatever HOME a command sets (attack 1, M1).
         looked = []
         code, out, _ = run(team, None, look=lambda: looked.append(1) or TASK)
-        assert (code, out.strip()) == (ww.FOR_GOOD, ww.FOR_GOOD_WORDS)
+        assert (code, out.splitlines()) == (ww.FOR_GOOD, [
+            ws.stopped_words(team, ws.SEAT_BELT), ww.FOR_GOOD_WORDS])
         assert looked == []
 
     def test_a_pass_never_replaces_a_refusal(self, team, home):
@@ -614,7 +681,8 @@ class TestTheRecord:
         monkeypatch.setattr(ws, "record", racing)
         looked = []
         code, out, _ = run(team, home, look=lambda: looked.append(1) or TASK)
-        assert (code, out.strip()) == (ww.FOR_GOOD, ww.FOR_GOOD_WORDS)
+        assert (code, out.splitlines()) == (ww.FOR_GOOD, [
+            ws.stopped_words(team, ws.SEAT_BELT), ww.FOR_GOOD_WORDS])
         assert looked == []
 
     def test_a_record_check_that_cannot_be_redone(self, team, home,
@@ -1219,7 +1287,8 @@ class TestTheSkill:
         text = " ".join(self.text().split())
         part = text.split(f'"{ww.FOR_GOOD_WORDS}"', 1)[1].split("- \"", 1)[0]
         assert "stop for good" in part and "Start no wait" in part
-        assert "`Stopped: a tool nobody reviewed was offered.`" in part
+        assert "the `Stopped: ...` line it printed just above" in part
+        assert ws.stopped_words(Path("/t"), ws.SEAT_BELT).startswith("Stopped: ")
 
     def test_the_wait_keeps_to_the_background_limits(self):
         text = " ".join(self.text().split())

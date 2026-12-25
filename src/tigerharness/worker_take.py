@@ -399,6 +399,9 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
             # (no send-back to a refused session; Akagi, T4b review)
             print(ww.HOLDS.format(id=held), file=out)
             return REFUSED
+        if why != ws.WINDOW:
+            print(ws.stopped_words(team_dir, why, ws.refused_tools(
+                team_dir, session)), file=out)
         print(FOR_GOOD_LINES.get(why, ww.FOR_GOOD_WORDS), file=out)
         return FOR_GOOD
     back = ws.held_back(team_dir)

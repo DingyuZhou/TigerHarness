@@ -52,6 +52,7 @@ from pathlib import Path
 from . import remote_control as rc
 from . import worker
 from .journal import owner as _owner
+from .tool_check import _plain
 
 log = logging.getLogger("tigerharness.worker_session")
 
@@ -65,6 +66,10 @@ REFUSED = "refused"
 #: :func:`refused`'s reasons, in fixed words.
 SEAT_BELT = "a tool nobody reviewed was offered to it (the --tools seat belt)"
 UNREAD = "its record in the worker's state folder cannot be read"
+#: The most tools a message about a refused worker names.
+TOOLS_SAID = 6
+#: The most a record keeps (each at most 64 letters: below RECORD_MAX).
+TOOLS_KEPT = 50
 #: The longest ``MainPID`` systemd's answer may hold.
 PID_DIGITS = 10
 
@@ -246,13 +251,10 @@ def _read_record(folder: int, name: str) -> bytes | None:
     return data
 
 
-def belt(team_dir: Path, session: Session, *, home: Path | None = None
-         ) -> str | None:
-    """The seat belt's verdict on *session* as recorded: :data:`PASSED`,
-    :data:`REFUSED`, None when there is no record, or ``""`` when there is
-    one that is no good record (a link, not a regular file, a second
-    name, too big, not a record). Raises :class:`Unknown` when the records
-    cannot be looked at now."""
+def _recorded(team_dir: Path, session: Session, home: Path | None
+              ) -> dict | None:
+    """The record of *session*, None when there is none, or ``{}`` when it
+    is no good record. Raises :class:`Unknown` as :func:`belt` does."""
     home = home or passwd_home()
     try:
         with worker._state(team_dir, home, make=False) as state:
@@ -261,7 +263,7 @@ def belt(team_dir: Path, session: Session, *, home: Path | None = None
                 data = _read_record(folder, session.key)
             except worker._Refused as exc:
                 log.warning("worker session: a record %s", exc)
-                return ""
+                return {}
             finally:
                 os.close(folder)
     except FileNotFoundError:
@@ -273,13 +275,61 @@ def belt(team_dir: Path, session: Session, *, home: Path | None = None
     if data is None:
         return None
     try:
-        verdict = json.loads(data.decode("utf-8")).get("belt")
+        body = json.loads(data.decode("utf-8"))
+        verdict = body.get("belt")
     except (ValueError, AttributeError, RecursionError):
         verdict = None
     if verdict not in (PASSED, REFUSED):
         log.warning("worker session: a record is not one")
+        return {}
+    return body
+
+
+def belt(team_dir: Path, session: Session, *, home: Path | None = None
+         ) -> str | None:
+    """The seat belt's verdict on *session* as recorded: :data:`PASSED`,
+    :data:`REFUSED`, None when there is no record, or ``""`` when there is
+    one that is no good record (a link, not a regular file, a second
+    name, too big, not a record). Raises :class:`Unknown` when the records
+    cannot be looked at now."""
+    body = _recorded(team_dir, session, home)
+    return None if body is None else body.get("belt", "")
+
+
+def said_tools(names: object) -> str:
+    """*names*, tools the seat belt refused, for a message: those of the
+    shape of Claude Code's own names (the session wrote them), at most
+    :data:`TOOLS_SAID`, and how many more there are."""
+    names = names if isinstance(names, list) else []
+    plain = [n for n in dict.fromkeys(names)
+             if isinstance(n, str) and _plain(n)][:TOOLS_SAID]
+    more = len(names) - len(plain)
+    if more and plain:
+        plain.append(f"{more} more")
+    return ", ".join(plain) or (f"{more} from outside Claude Code" if more
+                                else "")
+
+
+def refused_tools(team_dir: Path, session: Session, *,
+                  home: Path | None = None) -> str:
+    """The tools the seat belt refused *session* for (:func:`said_tools`),
+    "" when its record names none or cannot be read now."""
+    try:
+        body = _recorded(team_dir, session, home)
+    except Unknown:
         return ""
-    return verdict
+    return said_tools((body or {}).get("tools"))
+
+
+def stopped_words(team_dir: Path, why: str, tools: str = "") -> str:
+    """The one line a worker refused for good (*why*, of :func:`refused`)
+    shows the Operator from then on: what stopped it, what they do. A
+    window's is the ``worker`` skill's own."""
+    what = (f"this chat was offered a tool no worker may use"
+            f"{f' ({tools})' if tools else ''}" if why == SEAT_BELT else
+            "the check of this chat's tools cannot be read")
+    return (f"Stopped: {what}. Close this chat and tell "
+            f"{worker.main_chat(team_dir)}.")
 
 
 def refused(team_dir: Path, session: Session, *, home: Path | None = None
@@ -431,9 +481,11 @@ def held_back(team_dir: Path, *, home: Path | None = None) -> str:
 
 
 def record(team_dir: Path, session: Session, verdict: str, *,
-           home: Path | None = None, now: float | None = None) -> bool:
+           home: Path | None = None, now: float | None = None,
+           tools: list[str] | None = None) -> bool:
     """Record the seat belt's *verdict* on *session*, with when (epoch
-    seconds; the check compares it with the main chat's review). True when
+    seconds) and *tools*, the names it refused (those of a plain shape are
+    kept, and how many others there were). True when
     it was written. Both are written whole (:func:`worker._write_at`: a
     temp file, then a rename, so the record never has two names), under a
     lock on the folder: a pass only where no record is yet, so it never
@@ -444,8 +496,12 @@ def record(team_dir: Path, session: Session, verdict: str, *,
     trusts it; it is logged either way."""
     assert verdict in (PASSED, REFUSED)
     home = home or passwd_home()
-    body = json.dumps({"belt": verdict,
-                       "at": time.time() if now is None else now})
+    record_: dict[str, object] = {
+        "belt": verdict, "at": time.time() if now is None else now}
+    if tools:
+        # Names of another shape are kept as "", so that they still count.
+        record_["tools"] = [n if _plain(n) else "" for n in tools][:TOOLS_KEPT]
+    body = json.dumps(record_)
     try:
         with worker._state(team_dir, home, make=True) as state:
             folder = worker._open_dir(state, SESSIONS, make=True)

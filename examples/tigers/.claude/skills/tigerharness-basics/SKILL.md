@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", "open a worker", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -187,6 +187,20 @@ worth paying for on the subscription.
 user service, so the claude.ai and mobile apps can open sessions in this
 folder. `show` prints the unit; `remove` deletes it. It needs the normal
 claude.ai login.
+
+## Opening a worker
+
+A team with the worker server (`tigerharness worker`, the project's
+`docs/remote-control.md`) has its tasks worked by chats in the folder
+`<Team>-worker`. When the Operator says "open a worker", their main chat
+does it, if it has the Claude app's session tools: `list_environments`,
+find the one environment whose name holds `<Team>-worker` (none, or two: say
+so and open nothing), then `create_session` there with the first message
+`work` and the title `<Team> worker <N>`. It works when, within a minute,
+it says `Waiting for work.` or takes a task. If it says `Stopped: ...` or
+nothing, tell the Operator what it said and open no other. Each worker is one more task
+worked at the same time, so open as many as the Operator asked for, never
+more, and none on your own idea.
 
 ## `tigerharness ask`
 

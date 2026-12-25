@@ -109,7 +109,9 @@ class Look:
     refused nor held back unless holding a task (what the next look
     takes as the look before). *refused*: those refused for good, by
     their record name (:attr:`tigerharness.worker_session.Session.key`).
-    *belted*: those of them the seat belt refused. *held_back*: why no
+    *belted*: those of them the seat belt refused, *why*: each refused
+    one's reason in fixed words, *tools*: the tools the seat belt refused
+    (a few, of a plain shape). *held_back*: why no
     task is handed out now (fixed words), or "". *skipped*: the task ids
     (of a task id's shape) that every waiting session leaves out (``worker
     wait --skip``: its claim was refused twice while it stayed due)."""
@@ -120,6 +122,8 @@ class Look:
     active: list[Seen] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     belted: list[str] = field(default_factory=list)
+    why: dict[str, str] = field(default_factory=dict)
+    tools: str = ""
     held_back: str = ""
     skipped: list[str] = field(default_factory=list)
 
@@ -296,6 +300,10 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
             out.refused.append(session.key)
             if why == ws.SEAT_BELT:
                 out.belted.append(session.key)
+                offered = ws.refused_tools(team_dir, session, home=home)
+                out.tools = out.tools or offered
+                why += f": {offered}" if offered else ""
+            out.why[session.key] = why
             continue
         if held_back:
             continue
@@ -467,20 +475,26 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-def what_to_open(team_dir: Path, reason: str, waiting: int) -> str:
-    """The DM for *reason*, in fixed words: what it means for the
-    Operator, then what they do (two sentences, no ids or paths)."""
+def what_to_open(team_dir: Path, reason: str, waiting: int,
+                 tools: str = "") -> str:
+    """The DM for *reason*, in fixed words (and *tools*, those the seat
+    belt refused): what it means for the Operator, then what they do (no
+    ids or paths)."""
+    main = worker.main_chat(team_dir)
     team = team_dir.name
     tasks = _plural(waiting, "task waits", "tasks wait")
     if reason == NONE_OPEN:
         return (f"No worker is open for {team}, and {tasks}. In the Claude "
                 f"app, open a new chat in {worker.worker_dir(team_dir).name} "
-                f"and send: work.")
-    why = ("Claude Code offered them a tool nobody has reviewed for workers, "
-           "so a new chat would stop too" if reason == REFUSED else
-           "something keeps them from working")
-    return (f"The workers of {team} take no task, and {tasks}: {why}. Ask "
-            f"your main chat to read the drive check's log and fix it.")
+                f"and send: work. Or tell {main}: open a worker.")
+    if reason == REFUSED:
+        return (f"The workers of {team} take no task, and {tasks}: they were "
+                f"offered a tool no worker may use"
+                f"{f' ({tools})' if tools else ''}. Close them and tell "
+                f"{main}: a worker was refused.")
+    return (f"The workers of {team} take no task, and {tasks}: something "
+            f"keeps them from working. Ask {main} to read the drive check's "
+            f"log and fix it.")
 
 
 def _waiting(team_dir: Path, now: float) -> int:
@@ -573,10 +587,8 @@ def _say_changes(team_dir: Path, found: Look, record: Record,
     for key in found.refused:
         if key not in record.refused:
             log.warning(
-                "worker check: a worker session (%s) is refused for good and "
-                "takes no task (worker_session.refused says why: the seat "
-                "belt, a window, or a record that cannot be read); it counts "
-                "as closed", key)
+                "worker check: a worker chat is refused for good and counts "
+                "as closed: %s (session %s)", found.why[key], key)
     said = _fingerprint(json.dumps(found.skipped) if found.skipped else "")
     if said != record.skipped:
         record.skipped = said
@@ -612,8 +624,8 @@ def _tell(team_dir: Path, found: Look, record: Record,
               else NONE_OPEN)
     if reason in record.told:
         return
-    if worker._send(what_to_open(team_dir, reason, waiting), notifier,
-                    base=team_dir):
+    if worker._send(what_to_open(team_dir, reason, waiting, found.tools),
+                    notifier, base=team_dir):
         record.told.append(reason)
         log.info("worker check: the Operator was told no worker can work "
                  "(%s)", reason)

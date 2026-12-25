@@ -39,11 +39,13 @@ It is the model's own word, so it catches a Claude Code update, not an
 attacker. A session it refuses is refused for good, recorded in the team's
 state folder by :func:`tigerharness.worker_session.record`: the wait ends at
 once with exit 3 and "Refused: do not start the wait again.", on which the
-``worker`` skill stops, its one line "Stopped: a tool nobody reviewed was
-offered."; a later wait from that session hands out nothing, waits out its
-time and ends with the same words and code, so a refused session takes no
-turn in between. The names are never printed or logged: they are the
-model's text (only how many failed, and by which rule).
+``worker`` skill stops, its one line the "Stopped: ..." printed above that
+(:func:`tigerharness.worker_session.stopped_words`: which tool, and to tell
+the main chat); a later wait from that session hands out nothing, waits out
+its time and ends with the same words and code, so a refused session takes
+no turn in between. The names are the model's text: only those of the shape
+of Claude Code's own are printed, recorded or logged, a few of them, and the
+others counted.
 
 ``--skip <id>`` (again for each) leaves a task out of both lists, the
 resumable and the pending: the skill names each task whose refused
@@ -155,14 +157,14 @@ def is_session_id(text: object) -> bool:
 
 
 def tool_names(text: str) -> list[str]:
-    """The names in ``--tools``: split at commas and white space."""
-    return [n for n in text.replace(",", " ").split() if n]
+    """The names in ``--tools``: split at commas and white space, each once."""
+    return list(dict.fromkeys(text.replace(",", " ").split()))
 
 
 def belt_problems(names: Iterable[str], *,
                   reviewed: Mapping[str, str] | None = None,
-                  deny: tuple[str, ...] | None = None) -> dict[str, int]:
-    """How many of *names* fail the seat belt, by rule: ``mcp`` (a name
+                  deny: tuple[str, ...] | None = None) -> dict[str, list[str]]:
+    """Those of *names* that fail the seat belt, by rule: ``mcp`` (a name
     that starts with ``mcp__``), ``denied`` (one *deny* names:
     :data:`~tigerharness.worker.LOOK_DENY` unless given) and
     ``unreviewed`` (one not in *reviewed*:
@@ -170,13 +172,13 @@ def belt_problems(names: Iterable[str], *,
     the first rule it fails. Empty when every name passes."""
     reviewed = worker.WORKER_TOOLS if reviewed is None else reviewed
     deny = worker.LOOK_DENY if deny is None else deny
-    found: dict[str, int] = {}
+    found: dict[str, list[str]] = {}
     for name in names:
         rule = ("mcp" if name.startswith("mcp__") else
                 "denied" if denies(name, deny) else
                 "unreviewed" if name not in reviewed else "")
         if rule:
-            found[rule] = found.get(rule, 0) + 1
+            found.setdefault(rule, []).append(name)
     return found
 
 
@@ -423,10 +425,13 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
         problems = belt_problems(names, reviewed=reviewed, deny=deny)
         if problems:
             log.error("worker wait: the seat belt refuses this session for "
-                      "good: %s", ", ".join(f"{count} {rule}" for rule, count
+                      "good: %s", ", ".join(f"{len(which)} {rule}" for rule, which
                                             in sorted(problems.items())))
-            ws.record(team_dir, session, ws.REFUSED, home=home, now=epoch())
-            print(FOR_GOOD_WORDS, file=out)
+            bad = [name for which in problems.values() for name in which]
+            ws.record(team_dir, session, ws.REFUSED, home=home, now=epoch(),
+                      tools=bad)
+            print(ws.stopped_words(team_dir, ws.SEAT_BELT, ws.said_tools(bad)),
+                  FOR_GOOD_WORDS, sep="\n", file=out)
             return FOR_GOOD
         if not ws.record(team_dir, session, ws.PASSED, home=home, now=epoch()):
             # Another wait of the session may have refused it meanwhile.
@@ -482,6 +487,9 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
         # not "for good" yet, or the skill would stop with the task held;
         # the next wait asks again (Akagi, T4b review).
         done_for = bool(why) and not unsure
+        if done_for and why != ws.WINDOW:
+            print(ws.stopped_words(team_dir, why, ws.refused_tools(
+                team_dir, session, home=home)), file=out)
         print((FOR_GOOD_WINDOW if why == ws.WINDOW else FOR_GOOD_WORDS)
               if done_for else STILL, file=out)
         return FOR_GOOD if done_for else WAKE

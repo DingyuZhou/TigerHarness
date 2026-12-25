@@ -2186,7 +2186,7 @@ def test_install_and_remove_from_the_command_line(
         "To open a worker: in the Claude app, under Code, pick "
         "Shohoku-worker, start a chat there and send: work. Each chat you "
         "open there is one more worker, which takes the team's tasks one "
-        "after another.")
+        "after another. Or tell your main chat: open a worker.")
     assert worker.main(["remove", "--team-dir", str(team)]) == 0
     monkeypatch.setattr(rc, "_is_linux", lambda: False)
     assert worker.main(["install", "--team-dir", str(team)]) == 1
