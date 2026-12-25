@@ -23,6 +23,9 @@ Run `tigerharness --help` for the list:
   watcher that work the journal unattended through `claude -p`.
 - `tigerharness units` — every timer and service that works in the team's
   folder: when each runs next, how its last run ended. Read-only.
+- `tigerharness schedule` — tasks that repeat: a timer puts the same brief
+  on the board every Monday, say. The Operator sets one up (`add`); a drive
+  or a worker cannot.
 - `tigerharness remote-control` (alias: `rc`) — the team's always-on
   Remote Control server, so the Claude apps can open sessions here.
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
