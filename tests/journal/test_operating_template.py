@@ -168,15 +168,23 @@ def test_review_rule():
 
 
 def test_notify_rule():
+    """The same words as the slack-notify and drive-journal skills: a DM
+    only for what waits for the Operator (2026-12-24)."""
     assert "`slack-notify` skill" in FLAT
-    assert ("Routine news goes to the team's log channel, or to a DM when it "
-            "has none: `tigerharness notify text \"<message>\" --log`") in FLAT
-    assert ("only when the task needs the Operator (blocked, paused, needs "
-            "input, their approval), when all of something they asked for or "
-            "will notice is finished and live") in FLAT
-    assert "A DM has plain words, no ids." in FLAT
-    assert ("Questions themselves go through `needs_input/` and "
-            "`journal answer`") in FLAT
+    rule = ("A DM goes to the Operator only when something waits for them: "
+            "`tigerharness notify text '<two short sentences>' --kind <kind> "
+            "--task <id>`, the kind `question` (parked first), `blocked` "
+            "(only they can clear it), `broken`, `paused` (waiting for their `journal resume`) or "
+            "`risk` (say what they must do); tigerharness adds the task's "
+            "title. Anything else, done and news too, goes to the team's log "
+            "channel: `tigerharness notify text \"<what happened>\" --log`. "
+            "In a drive or a worker the tool holds to this: done and news go "
+            "to the log channel, and a message with neither `--kind` nor "
+            "`--log` sends nothing.")
+    assert rule in FLAT
+    for skill in ("slack-notify", "drive-journal"):
+        assert rule in _flat(_skill(skill)), skill
+    assert "answers come through `journal answer`" in FLAT
     assert "send-only" in FLAT
 
 

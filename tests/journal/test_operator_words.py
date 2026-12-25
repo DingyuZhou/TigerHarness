@@ -538,7 +538,9 @@ class TestAskedToLand:
     def test_the_park_gives_both_commands(self, paths, tmp_path, capsys):
         park(paths, tmp_path, question=LAND)
         yes = f"`tigerharness journal answer t1 --ok {TIP}`"
-        assert yes in capsys.readouterr().out
+        out = capsys.readouterr().out
+        # The drive's DM carries none of it: their chat runs it.
+        assert yes in out and "the DM names no command" in out
         hint = (paths.needs_input_dir("t1") / "questions.md").read_text()
         assert yes in hint and "which lands nothing" in hint
         park(paths, tmp_path, "t2", question="Blue or red?\n")

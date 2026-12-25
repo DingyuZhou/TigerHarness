@@ -223,11 +223,12 @@ persona's notebook. A team moving from tiger-memory runs
 ## `tigerharness notify`
 
 Sends Slack messages from a session; the `slack-notify` skill says when to
-DM the Operator and when to use the team's log channel:
+DM the Operator (only what waits for them) and when to use the team's log
+channel (the rest):
 
-    tigerharness notify text "The nightly report is fixed."     # a DM
     tigerharness notify text "Docs task done." --log   # the log channel
-    tigerharness notify file --file report.pdf --comment "Q2 numbers"
+    tigerharness notify text 'Which old pages may go?' --kind question --task <id>   # a DM
+    tigerharness notify file --file report.pdf --comment "Q2 numbers" --log
 
 `--thread <ts>` replies in a thread. Tokens, and the log channel
 (`SLACK_NOTIFY_CHANNEL`), come from `configs/.env`.
