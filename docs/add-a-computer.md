@@ -56,6 +56,9 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
      follow the page's buttons to **Authorize**.
    - It asks two questions. The first: is this machine the helper's alone? It
      is: `y`. The second, `Write this to ...?`: `y`, if what it shows is right.
+     Look at whose orders count: the helper does what they ask, on your Claude
+     plan. It is the project's owner on GitHub (here TigerHarness's maintainer)
+     unless you add `--trust LOGIN`.
 
    **Check:** it ends with `Connected.` and two lines to run. If not, run it
    again: it goes on from there.
@@ -208,9 +211,9 @@ push to the project. `my-company/website` below stands for your project, and
      how this project is tested.`
    - pick `tigers-worker`, start a chat there and send `work`. It takes the tasks
      one after another; a second chat there is a second worker. A worker does
-     not ask you before each action. A guard refuses risky git commands and
-     edits outside the team's and the project's folders, but it cannot catch
-     everything ([security.md](security.md)).
+     not ask you before each action. A guard refuses risky git commands, such
+     as a push to `main`, but it is a seat belt, not a wall: a worker can do
+     what you can do in this machine ([security.md](security.md)).
 
    **Check:** the worker chat says that it waits or works, and the first chat
    tells you when the task is done.

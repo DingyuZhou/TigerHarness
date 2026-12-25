@@ -753,8 +753,7 @@ KINDS: dict[str, str] = {
 #: How much of the sender's own words a message to the log channel carries,
 #: in characters: a few screens (Slack cuts a message at 40,000).
 WORDS_MAX = 3000
-#: A DM is read on a phone, and longer ones went unread (the Operator,
-#: 2026-12-24: "too detailed ... I normally don't read them"): a message
+#: A DM is read on a phone, and longer ones went unread: a message
 #: about a task bound for their DM carries at most this many sentences of
 #: the sender's words, and this many characters (:func:`_too_long`). A
 #: longer one is refused, not cut: a cut could drop what they must do.
