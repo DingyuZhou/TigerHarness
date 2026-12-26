@@ -320,6 +320,7 @@ NOT_A_SETTING = {
         "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "JOURNAL_STREAM",
         "SERVICE_RESULT",
     ),
+    "`tigerharness helper start` sets it": ("TIGERHARNESS_HELPER_BESIDE",),
     "a unit tigerharness wrote sets it": (
         "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
         "TIGERHARNESS_WORKER_UNIT",

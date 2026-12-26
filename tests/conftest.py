@@ -145,6 +145,7 @@ SESSION_ENV_VARS = (
     "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
     "TIGERHARNESS_WORKER_UNIT",
+    "TIGERHARNESS_HELPER_BESIDE",  # ``helper start`` sets it (helpers.usage)
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
@@ -246,6 +247,9 @@ SCRUBBED_ENV_VARS = (
 #: because no code path reads them from ``os.environ``. Scrubbing them would
 #: be inert padding that implies a protection that is not there.
 EXEMPT_ENV_VARS = {
+    # What ``helper start`` gives Claude Code (vendors/claude/helper.py).
+    "CLAUDE_CODE_MAX_RETRIES": "set for the helper's session, never read",
+    "CLAUDE_CODE_RETRY_WATCHDOG": "set for the helper's session, never read",
     # Claude Code's switch that sends every helper to the background: the
     # worker unit unsets it and the worker settings set it to "" (worker.
     # FORKED_HELPERS_ENV). Named, never read from os.environ.
