@@ -329,7 +329,9 @@ not act on them, and do not read the thread to "understand" the order.
 >     for a new order.
 >   - Read what is done (`git log`, the draft pull request), and carry on
 >     from there; do not start over.
-> - Commit at every finished step. Before each push, `gh api user --jq
+> - Commit at every finished step, and push it at once: if this computer
+>   goes offline, whoever takes over starts from what you pushed. Before
+>   each push, `gh api user --jq
 >   .login` is this computer's helper account. Push to `origin` only. The
 >   pre-push hook scans every commit a push sends; when it refuses, take
 >   what it names out of the commits not pushed yet, not with a commit on

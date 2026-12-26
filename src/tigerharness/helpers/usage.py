@@ -222,6 +222,7 @@ def check_message(held: Hold, number: int) -> str:
 
 
 def follow(parent: int, *, trust: Path | None = None,
+           beside: Callable[[bool], object] = lambda ended: None,
            read: Callable[..., object] = usage_guard.read,
            ppid: Callable[[], int] = os.getppid,
            sleep: Callable[[float], None] = time.sleep,
@@ -231,13 +232,16 @@ def follow(parent: int, *, trust: Path | None = None,
     the helper at a line of its trust file *trust*, read again at each
     look, so that a limit reset early shows soon (:data:`EARLY`). A reader
     whose parent has gone is given to another (its parent process number
-    changes), and ends."""
+    changes), and ends. At each look, and once with True at its end, it
+    calls *beside* (:func:`.helper.keep_watchers`)."""
     log.info("helper usage: reading the plan usage while process %d runs",
              parent)
     while ppid() == parent:
         # Never raises; a reader that died leaves the helper held.
         read(clock(), lines=_lines_in(trust))
+        beside(False)
         sleep(FOLLOW_S)
+    beside(True)
     log.info("helper usage: process %d has ended: the reader ends", parent)
     return 0
 
@@ -259,12 +263,16 @@ def _lines_in(trust: Path | None) -> dict[str, usage_guard.Line]:
 #: How ``start`` starts the reader and becomes Claude Code: names the
 #: suite replaces (``tests/conftest.py``), so no test starts either.
 _spawn: Callable[..., object] = subprocess.Popen
-_execv: Callable[[str, list[str]], object] = os.execv
+_execv: Callable[[str, list[str], dict[str, str]], object] = os.execve
+#: Set for the session ``start`` becomes: a process beside it, outside its
+#: sandbox, keeps its orders' watchers running.
+BESIDE_ENV = "TIGERHARNESS_HELPER_BESIDE"
 
 
 def start(args: list[str], out: TextIO, *, program: str,
           spawn: Callable[..., object] | None = None,
-          execv: Callable[[str, list[str]], object] | None = None,
+          execv: Callable[[str, list[str], dict[str, str]], object]
+          | None = None,
           env: dict[str, str] | None = None) -> int:
     """Start the reader, then become Claude Code with *args*, in
     this terminal. Returns only when it could not (exit 1)."""
@@ -279,6 +287,8 @@ def start(args: list[str], out: TextIO, *, program: str,
               file=out)
         return 1
     env = dict(os.environ if env is None else env)
+    session = {**env, **adapter.helper.start_env(),  # type: ignore[union-attr]
+               BESIDE_ENV: "1"}
     try:
         env["HOME"] = str(github.real_home())  # where reading_path() looks
     except github.SetupError as exc:
@@ -300,7 +310,7 @@ def start(args: list[str], out: TextIO, *, program: str,
     out.flush()
     sys.stderr.flush()
     try:
-        execv(argv[0], argv)
+        execv(argv[0], argv, session)
     except OSError as exc:
         log.warning("helper start: %s could not start: %s", argv[0], exc,
                     extra=ALSO_PRINTED)

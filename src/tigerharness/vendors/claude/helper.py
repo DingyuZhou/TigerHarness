@@ -47,6 +47,18 @@ def command(args: Sequence[str]) -> list[str]:
     return [claude, *args]
 
 
+def start_env() -> dict[str, str]:
+    """What a helper's session is started with, so that a lost connection
+    does not end its work: by default Claude Code gives up a request after
+    ten tries, about three minutes, its sub-agent ends in the middle of the
+    order, and nothing wakes it. With its watchdog it tries on, about every
+    half minute, and the work goes on by itself once the network is back
+    (both measured in an open session of 2.1.346; the tries last nine
+    hours or so)."""
+    return {"CLAUDE_CODE_RETRY_WATCHDOG": "1",
+            "CLAUDE_CODE_MAX_RETRIES": "1000"}
+
+
 def folder(env: Mapping[str, str]) -> Path:
     """Claude Code's folder: the one its setting names, else the one in
     this login's home, as its password entry names it (setup opens that

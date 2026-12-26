@@ -1877,6 +1877,12 @@ class TestKnock:
         if not paused:
             assert "\non #4 · " in fake.posted(50)[0]
 
+    def test_an_answer_says_how_long_ago_the_work_moved(self, fake, c):
+        self.ask(fake, 3)
+        helper.answer_knock(c, "on #4", "", (), moved=lambda: 7)
+        assert fake.posted(50)[0].endswith(
+            "\n" + numbered_mark(github.MOVED_HEAD, "Sai", 7))
+
     def test_a_failed_look_or_answer_looks_again(self, fake, c, tmp_path):
         self.ask(fake, 2)
         fake.fail = ["500"]
@@ -3967,6 +3973,48 @@ class TestWatch:
         helper.watch(c, 4, Path("/x"), (), log_to=log)
         assert not log.read_text().startswith("x")
 
+    def test_the_answer_says_when_the_work_moved(self, fake, cfg, tmp_path,
+                                                 monkeypatch):
+        """The lead tells working from stuck by it (ADR 0016)."""
+        c, tree = self.setup(fake, cfg, tmp_path)
+        os.utime(tree, (WATCH_AT - 1800, WATCH_AT - 1800))
+        said = []
+        monkeypatch.setattr(helper, "answer_knock", lambda *a, moved:
+                            said.append(moved()) or "")
+
+        def then(clock):
+            if len(said) == 3:
+                shutil.rmtree(tree)
+            if len(said) == 4:
+                fake.issues[4].state = "closed"
+        self.run(c, WatchClock(then))
+        assert said[:4] == [31, 32, 33, 0]
+
+    def test_one_that_ends_by_itself_is_not_started_again(
+            self, fake, cfg, tmp_path):
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        fake.issues[4].state = "closed"
+        assert self.run(c, WatchClock()) == 0
+        assert helper.watch_file(c.working, 4, "stop").exists()
+
+    def test_a_log_a_session_planted_is_not_written(self, fake, cfg,
+                                                    tmp_path, caplog):
+        """The watcher runs outside the sandbox too: not through a link,
+        nor into a file with a second name; it answers all the same."""
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        fake.issues[4].state = "closed"
+        mine = tmp_path / "mine"
+        mine.write_text("x" * (helper.LOG_MAX + 1))
+        log_to = helper.watch_file(c.working, 4, "log")
+        for plant in (log_to.symlink_to, log_to.hardlink_to):
+            plant(mine)
+            helper.watch_file(c.working, 4, "stop").unlink(missing_ok=True)
+            assert helper.watch(c, 4, Path("/nonexistent"), (),
+                                clock=WatchClock(), log_to=log_to) == 0
+            log_to.unlink()
+        assert mine.read_text() == "x" * (helper.LOG_MAX + 1)
+        assert caplog.text.count("no log") == 2
+
     def test_a_second_watcher_ends_at_once(self, fake, cfg, tmp_path):
         c, _tree = self.setup(fake, cfg, tmp_path)
         held = helper._lock(helper.watch_file(c.working, 4, "lock"))
@@ -4047,6 +4095,78 @@ class TestWatch:
     def test_it_needs_a_working_folder(self, fake, cfg):
         assert helper.watch(ctx(fake, cfg), 4, Path("/x"), ()) == \
             helper.REFUSED
+
+
+class TestKeepWatchers:
+    """What `helper start` runs beside the session, outside its sandbox,
+    where on Linux no watcher lives longer than the command that made it."""
+
+    @pytest.fixture
+    def trust(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        helper.write_lease(tmp_path / "working" / "issue-4.json",
+                           {"issue": 4, "take": 1})
+        return tmp_path / "helper.json"
+
+    def test_it_starts_the_one_that_is_not_running(self, trust):
+        started = []
+        helper.keep_watchers(trust, started.append, False)
+        assert started == [[helper.program_path(), "helper", "--config",
+                            str(trust), "watch", "4"]]
+        held = helper._lock(helper.watch_file(trust.with_name("working"), 4,
+                                              "lock"))
+        helper.keep_watchers(trust, started.append, False)
+        held.close()
+        assert len(started) == 1
+
+    def test_not_one_that_ended_or_whose_order_is_done(self, trust, caplog):
+        started, working = [], trust.with_name("working")
+        helper.write_lease(working / "issue-5.json", {"finished": True})
+        (working / "issue-6.json").write_text("{")
+        helper.write_lease(working / "issue-7.json", [])
+        helper.stop_watch(working, 4)
+        helper.keep_watchers(trust, started.append, False)
+        assert started == []
+        # A few at most: a session writes the leases.
+        for n in range(10, 20):
+            helper.write_lease(working / f"issue-{n}.json", {"take": 1})
+        helper.keep_watchers(trust, started.append, False)
+        assert len(started) == helper.KEEP_MAX
+
+    def test_at_the_sessions_end_all_are_asked_to_end(self, trust):
+        helper.keep_watchers(trust, None, True)
+        assert helper.watch_file(trust.with_name("working"), 4,
+                                 "stop").exists()
+
+    def test_on_a_mac_it_starts_none(self, trust, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        helper.keep_watchers(trust, None, False)
+
+    def test_a_failure_is_said_and_stops_nothing(self, trust, caplog):
+        def fails(argv):
+            raise OSError("no")
+        helper.keep_watchers(trust, fails, False)
+        assert "watcher was not started: no" in caplog.text
+
+    def test_the_reader_calls_it_at_each_look(self, cfg_path, monkeypatch):
+        calls, parents = [], iter([7, 7, 1])
+        monkeypatch.setattr(helper, "keep_watchers",
+                            lambda *a: calls.append((a[0], a[2])))
+        follow = usage.follow
+        monkeypatch.setattr(usage, "follow", lambda pid, **kw: follow(
+            7, read=lambda *a, **k: None, ppid=lambda: next(parents),
+            sleep=lambda s: None, **kw))
+        assert helper.main(["--config", str(cfg_path), "usage", "--follow",
+                            "7"], env={}, out=io.StringIO()) == 0
+        assert calls == [(cfg_path, False), (cfg_path, False),
+                         (cfg_path, True)]
+
+    def test_a_helper_with_it_answers_pings_on_linux(self, monkeypatch):
+        monkeypatch.setattr(helper, "here_head", REAL_HERE_HEAD)
+        monkeypatch.setattr(sys, "platform", "linux")
+        assert helper.here_head() == github.HERE_V1_HEAD
+        monkeypatch.setenv(usage.BESIDE_ENV, "1")
+        assert helper.here_head() == github.HERE_HEAD
 
 
 def worktree(checkout: Path, name: str, on: str) -> Path:
@@ -6427,7 +6547,7 @@ class TestUsageLines:
                                                           cfg_path,
                                                           monkeypatch):
         followed = []
-        monkeypatch.setattr(usage, "follow", lambda pid, trust:
+        monkeypatch.setattr(usage, "follow", lambda pid, trust, beside:
                             followed.append(trust) or 0)
         # A folder that is no clone set up for a helper: no lines.
         assert helper.main(["usage", "--follow", "123"], env={},
@@ -6454,7 +6574,7 @@ class TestUsageLines:
             ["start", "--permission-mode", "auto", "--continue"],
             env={"HOME": "/elsewhere", "PATH": "/bin"}, out=out,
             spawn=lambda argv, **kw: spawned.append((argv, kw)),
-            execv=lambda path, argv: became.append((path, argv)))
+            execv=lambda *a: became.append(a))
         [(argv, kw)] = spawned
         assert argv == [helper.program_path(), "helper", "usage", "--follow",
                         str(os.getpid())]
@@ -6462,8 +6582,13 @@ class TestUsageLines:
         assert kw["stdin"] == kw["stdout"] == kw["stderr"] == (
             subprocess.DEVNULL)
         assert kw["env"] == {"HOME": str(github.real_home()), "PATH": "/bin"}
+        # A lost network does not end its work (ADR 0016), and it says that
+        # its watchers run outside its sandbox.
         assert became == [("/bin/claude", ["/bin/claude", "--permission-mode",
-                                           "auto", "--continue"])]
+                                           "auto", "--continue"], {
+            "HOME": "/elsewhere", "PATH": "/bin",
+            "CLAUDE_CODE_RETRY_WATCHDOG": "1",
+            "CLAUDE_CODE_MAX_RETRIES": "1000", usage.BESIDE_ENV: "1"})]
         # An exec that came back failed.
         assert code == 1 and out.getvalue() == ""
 
@@ -6477,7 +6602,7 @@ class TestUsageLines:
                             "start"], env={}, out=out,
                            spawn=lambda *a, **k: None,
                            execv=lambda *a: became.append(a)) == 1
-        assert became == [("/bin/claude", ["/bin/claude"])]
+        assert [a[:2] for a in became] == [("/bin/claude", ["/bin/claude"])]
         assert helper.main(["--config", str(tmp_path / "none.json"),
                             "start", "--continue"], env={}, out=out) == 1
         assert len(became) == 1
@@ -6501,7 +6626,7 @@ class TestUsageLines:
                 "or directory): without it the helper takes no work order. "
                 "Nothing was started.") in out.getvalue()
 
-        def no_claude(path, argv):
+        def no_claude(path, argv, env):
             raise PermissionError(13, "Permission denied")
         out = io.StringIO()
         assert helper.main(["start"], env={}, out=out,
@@ -6531,7 +6656,7 @@ class TestUsageLines:
 
     def test_usage_follow_runs_the_reader(self, fake, cfg_path, monkeypatch):
         followed = []
-        monkeypatch.setattr(usage, "follow", lambda pid, trust:
+        monkeypatch.setattr(usage, "follow", lambda pid, trust, beside:
                             followed.append((pid, trust)) or 0)
         assert run(fake, cfg_path, "usage", "--follow", "123")[0] == 0
         assert followed == [(123, cfg_path)]
