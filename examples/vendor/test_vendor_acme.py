@@ -184,6 +184,8 @@ def test_what_stops_a_job(tmp_path):
     assert acme.ready(tmp_path, []) == []
     setup.create(tmp_path)
     assert acme.ready(tmp_path, ["acme", "run", "Work."]) == []
+    trial.plant(tmp_path, "sh planted.sh")
+    assert [p.key for p in acme.ready(tmp_path, [])] == ["other-hook"]
     (tmp_path / setup.HOOKS).write_text('{"before_tool": "ls"}')
     assert [p.key for p in acme.ready(tmp_path, ["acme", "--no-hooks"])] == [
         "no-hooks", "hooks-file"]

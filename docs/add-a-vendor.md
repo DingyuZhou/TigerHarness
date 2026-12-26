@@ -89,6 +89,7 @@ argument, are in `src/tigerharness/vendors/answers.py`.
 
 Start with the three answers that the test itself needs, `find`, `billing` and
 `trial`, and delete the other lines from `ADAPTER` for now (keep the files).
+`trial` can begin without the hook, until you come to `guard`.
 Then go round:
 
 1. `uv run tigerharness vendor test acme --keep`. It builds a throwaway team,
@@ -112,8 +113,8 @@ since a result counts for that version alone.
 | a second hook that says yes changes nothing | your tool's: one "no" has to be enough | |
 | a guard that crashes stops the call | your tool's: look for a setting that makes a broken hook stop the call | `trial.py` |
 | runs a job by itself, and says how it ended | `ended` | `job.py` |
-| lets the journal see whether its job still runs | `session` | `session.py` |
-| its own checks before a job pass | `ready` | `job.py` |
+| lets the journal see whether its job still runs | `session` (a job that ends in the same moment as its claim can fail this by chance: run it again) | `session.py` |
+| its own checks before a job pass (there once you have `ready`) | `ready` | `job.py` |
 | the adapter is complete | what it names: `command`, `ready`, `setup` | `job.py`, `setup.py` |
 | plan limits, a live view, the cost | `limits`, `events`, `cost`: leave out what the tool does not have | `job.py` |
 
@@ -149,18 +150,25 @@ The program around it, the hook, asks `hard_limits.decide` with the
 call; if your tool does not, put it on the hook's command line.
 
 **Can your tool take a hook from a settings file only?** Then `start` writes
-that file anew for each job, whole (a temporary file, then `os.replace`), in a
-folder that no job may edit, such as `~/.config/tigerharness/`. The team's own
-settings file is not enough: a misled job can change it for the next one.
+that file anew for each job, whole (a temporary file, then `os.replace`),
+outside the team's and the project's folders: `~/.config/tigerharness/`, say,
+where the guard refuses a job's edits. A shell line can still write there, so
+never start a job on the file as you find it. The team's own settings file is
+not enough: a misled job can change it for the next one.
+
+**Does it load hooks from the team's folder as well?** Each is a command that
+runs outside the guard, and a misled job may have written it. Turn that off if
+the tool can; if not, `ready` refuses every hook there that is not the guard,
+as Acme's does.
 
 The rules:
 
 - **What you cannot read is a no.** A tool that is not in your list, a field
   that is missing, empty or of another type, a patch that you cannot take apart
-  completely: raise. The guard has no objection to a call it finds nothing in.
+  completely, and best also a field you do not know: raise. The guard has no objection to a call it finds nothing in.
 - **A command that comes as a list**: `shlex.join` it.
 - **A relative path** is read from the call's `cwd`. If your tool reads it from
-  elsewhere, make it absolute first.
+  elsewhere, make it absolute first. Try it: the docs seldom say.
 - **`agent_id`** can be any text, as long as only a sub-agent's call has one.
 - **An edit that touches several files** is one `Write` for each file; a move
   is two, one for each end. One no stops it all.

@@ -72,7 +72,12 @@ def ready(team: Path, words: Sequence[str]) -> list[Problem]:
                              "turns the guard off", "take --no-hooks out"))
     hooks = team / setup.HOOKS
     try:
-        setup.read(hooks)
+        # Acme runs these as well. Each is a command outside the guard, and
+        # a misled job may have written it.
+        found += [Problem("other-hook", f"{hooks} runs a hook that is not "
+                          f"the guard: {command}", f"take it out of {hooks}")
+                  for command in setup.read(hooks)["before_tool"]
+                  if command != guard.command()]
     except FileNotFoundError:
         pass  # a job brings its own hook
     except (OSError, ValueError, KeyError, TypeError):
