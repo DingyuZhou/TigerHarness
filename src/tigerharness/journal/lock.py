@@ -92,6 +92,22 @@ def report_lock(paths: JournalPaths) -> Iterator[None]:
         yield
 
 
+#: The lock a claim holds in a worker (the worker marker set) while it
+#: checks that its session holds no other task and claims, so that two
+#: claims of one session at once cannot each miss the other's (the
+#: team's ``knowledge/workers-plan.md``, 3.5: one task per worker is a
+#: wall). Taken before a task's lock, never after one.
+WORKER_CLAIM_LOCK = ".worker-claims"
+
+
+@contextmanager
+def worker_claim_lock(paths: JournalPaths) -> Iterator[None]:
+    """Hold the journal's :data:`WORKER_CLAIM_LOCK`; raises as
+    :func:`task_lock`."""
+    with _flock(paths, WORKER_CLAIM_LOCK, "the worker's claims", None):
+        yield
+
+
 #: The lock the drive feed holds while it looks at the board, says it went
 #: empty and records that, so reports that end together say it once.
 FEED_LOCK = ".drive-feed"

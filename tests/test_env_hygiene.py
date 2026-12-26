@@ -25,8 +25,13 @@ names, that rots in exactly the same silence as the first.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import re
+import signal
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -35,6 +40,7 @@ from tests import conftest
 from tests.conftest import (
     EXEMPT_ENV_VARS,
     NOT_ENV_VAR_LITERALS,
+    PLAIN_HELP_ENV,
     SANDBOXED_ENV_NAMES,
     SCRUBBED_ENV_VARS,
     SCRUBBED_NOT_IN_SOURCE,
@@ -314,6 +320,19 @@ NOT_A_SETTING = {
     ),
     "a unit tigerharness wrote sets it": (
         "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
+        "TIGERHARNESS_WORKER_UNIT",
+    ),
+    "the GitHub CLI's own: helper setup lets the sandbox read the folder "
+    "it names": ("GH_CONFIG_DIR",),
+    "git's own: the push scan sets it or leaves it out for the git it "
+    "runs": ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE"),
+    "git's own (it says which repository to use): helpers/project.py "
+    "leaves it out for the git it runs in a clone": (
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_DIR",
+        "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
     ),
     "uv or a virtual environment sets it": (
         "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV",
@@ -330,6 +349,9 @@ NOT_A_SETTING = {
         "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SHELL_PREFIX",
         "CLAUDE_CODE_SIMPLE",
     ),
+    "Claude Code's own: a worker server starts without it and its "
+    "settings turn it off": ("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+                             "CLAUDE_CODE_FORK_SUBAGENT"),
     "the shell a hook runs in reads it: `drive-timer run` starts claude "
     "without it": ("BASH_ENV", "BASH_XTRACEFD"),
     "Claude Code or its proxy and TLS code reads it: a drive's settings "
@@ -401,6 +423,39 @@ class TestScrubActuallyHappens:
         )
 
 
+class TestHelpTextIsPlain:
+    """``conftest.plain_help_text`` in effect. CI sets no width and no
+    color, so a suite that lost the fixture would stay green there and go
+    red only in a shell that sets them; this goes red everywhere."""
+
+    def test_help_is_80_columns_and_has_no_color(self):
+        assert "FORCE_COLOR" not in os.environ
+        for name, value in PLAIN_HELP_ENV.items():
+            assert os.environ.get(name) == value, name
+        parser = argparse.ArgumentParser(prog="tigerharness demo")
+        parser.add_argument("--five-hour", help="a long help line " * 12)
+        text = parser.format_help()
+        assert chr(0x1B) not in text  # the escape that starts a color
+        # argparse wraps at COLUMNS - 2; the floor catches a narrower width.
+        assert 70 < max(len(line) for line in text.splitlines()) <= 78
+
+    def test_a_python_started_with_dash_i_prints_no_color(self):
+        """A hook runs as ``python -I``, which skips ``PYTHON_COLORS``:
+        only ``NO_COLOR`` keeps its help plain on a terminal. A terminal
+        is hard to fake, so ``FORCE_COLOR`` stands in for one: Python
+        reads both after ``NO_COLOR``. (Where argparse has no color,
+        3.13 and older, this passes either way.)"""
+        code = ("import argparse; p = argparse.ArgumentParser(prog='demo'); "
+                "p.add_argument('--five-hour'); print(p.format_help())")
+        out = subprocess.run(
+            [sys.executable, "-I", "-c", code],
+            env={**os.environ, "FORCE_COLOR": "1"},
+            capture_output=True, text=True, check=True, timeout=60,
+        ).stdout
+        assert "--five-hour" in out
+        assert chr(0x1B) not in out
+
+
 class TestTheJournalFallbackIsSandboxed:
     """A test run from a folder that is no team root (the checkout) gets
     the journal's last-resort root. Before ``sandbox_state_home`` that was
@@ -435,6 +490,66 @@ class TestTheJournalFallbackIsSandboxed:
                 "chat.postMessage", "xoxb-t", {}, timeout=0.1)
         assert result["ok"] is False
         assert list(root.iterdir()) == []
+
+
+@pytest.mark.skipif(not Path("/proc/self/task").is_dir(), reason="reads /proc")
+def test_only_the_tests_own_threads_take_signals():
+    """``conftest.pytest_sessionstart``: under pytest-xdist the test
+    process has a thread of execnet's, which must leave every signal to
+    the main one. (Run one by one, there is no such thread.)"""
+    ours = {t.native_id for t in threading.enumerate()}
+    seen = 0
+    for task in Path("/proc/self/task").iterdir():
+        if int(task.name) in ours:
+            continue
+        status = (task / "status").read_text(encoding="utf-8")
+        mask = int(status.split("SigBlk:")[1].split()[0], 16)
+        seen += 1
+        for sig in (signal.SIGTERM, signal.SIGCHLD, signal.SIGALRM):
+            assert mask >> (sig - 1) & 1, f"a helper thread takes {sig.name}"
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        assert seen, "execnet's thread is not where this test looks"
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, ()) == set()
+
+
+class TestEndedSandboxesGo:
+    """``conftest.sandbox_folder``: an ended test's sandbox folders are
+    deleted when the next test starts, and never through a stand-in a
+    test put in place of what the delete calls."""
+
+    def test_earlier_tests_folders_are_gone(self, sandbox_state_home: Path):
+        here = sandbox_state_home.parent
+        assert conftest._FINISHED_SANDBOXES == []
+        assert [p.name for p in here.parent.iterdir() if p != here] == []
+
+    def test_an_ended_folder_goes(self, tmp_path: Path):
+        ended = tmp_path / "ended"
+        (ended / "proc" / "self").mkdir(parents=True)
+        conftest._FINISHED_SANDBOXES.append(ended)
+        conftest.delete_finished_sandboxes()
+        assert not ended.exists()
+        assert conftest._FINISHED_SANDBOXES == []
+
+    @pytest.mark.parametrize("module, name", [
+        (os, "unlink"), (os, "rmdir"), (os, "scandir"),
+        (conftest.shutil, "rmtree")])
+    def test_a_stand_in_keeps_it_for_later(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        module: object, name: str,
+    ):
+        ended = tmp_path / "ended"
+        (ended / "a").mkdir(parents=True)
+        (ended / "a" / "file").write_text("x")
+
+        def stand_in(*args: object, **kwargs: object) -> None:
+            raise AssertionError(f"the delete called a test's {name}")
+
+        conftest._FINISHED_SANDBOXES.append(ended)
+        with monkeypatch.context() as patch:
+            patch.setattr(module, name, stand_in)
+            conftest.delete_finished_sandboxes()
+        assert (ended / "a" / "file").exists()
+        assert conftest._FINISHED_SANDBOXES == [ended]  # the next test's
 
 
 class TestNothingWritesTheProcessEnvironment:

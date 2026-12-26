@@ -31,11 +31,20 @@ and green in CI, and nothing pointed at the cause.
 """
 from __future__ import annotations
 
+import contextlib
+import itertools
 import os
+import shutil
+import signal
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tigerharness.guard_check import ROUTE_ENV, START_ENV
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator, Iterator
+    from pathlib import Path
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
@@ -93,9 +102,14 @@ TLS_ENV_VARS = (
 #:
 #: ``XDG_STATE_HOME`` is the second rung of the same journal resolver.
 #: (``TIGER_MEMORY_CONFIG`` went with ``tiger_memory``: ADR 0014, phase 6.)
+#:
+#: ``GH_CONFIG_DIR`` is the GitHub CLI folder ``helper setup`` lets the
+#: helper's sandbox read (``helpers/sandbox.py:gh_folder``): ambient, a
+#: test of the settings it writes would name this computer's folder.
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
     "XDG_STATE_HOME",
+    "GH_CONFIG_DIR",
 )
 
 #: Numeric/level knobs whose ambient value changes observable behaviour
@@ -113,7 +127,9 @@ TUNING_ENV_VARS = (
 #: the hard-limits guard's team root (``hard_limits.py``).
 #: ``TIGERHARNESS_RC_UNIT`` is set by a team's Remote Control unit in every
 #: phone session; ambient, it makes ``remote_control.install`` defer
-#: restarts and ``remove``/``dismiss`` refuse (ADR 0014). ``VIRTUAL_ENV``
+#: restarts and ``remove``/``dismiss`` refuse (ADR 0014);
+#: ``TIGERHARNESS_WORKER_UNIT`` does the same for a team's worker server
+#: (``tigerharness.worker``). ``VIRTUAL_ENV``
 #: (set by ``uv run`` and any activated venv) is dropped from the PATH that
 #: ``remote_control.service_path`` bakes into a unit. ``CLAUDE_PID`` and
 #: ``CLAUDE_CODE_SESSION_ID`` name the session's ``claude`` process and the
@@ -128,6 +144,7 @@ TUNING_ENV_VARS = (
 SESSION_ENV_VARS = (
     "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
+    "TIGERHARNESS_WORKER_UNIT",
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
@@ -227,6 +244,14 @@ SCRUBBED_ENV_VARS = (
 #: because no code path reads them from ``os.environ``. Scrubbing them would
 #: be inert padding that implies a protection that is not there.
 EXEMPT_ENV_VARS = {
+    # Claude Code's switch that sends every helper to the background: the
+    # worker unit unsets it and the worker settings set it to "" (worker.
+    # FORKED_HELPERS_ENV). Named, never read from os.environ.
+    "CLAUDE_CODE_FORK_SUBAGENT":
+        "named for the worker unit to unset and its settings to blank, never read",
+    # Claude Code's agent-teams switch: the same (worker.AGENT_TEAMS_ENV).
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS":
+        "named for the worker unit to unset and its settings to blank, never read",
     # Never read. 0.6.x ``init`` wrote it into a team's
     # ``.claude/settings.json`` env; 0.7 writes it nowhere, and it survives
     # only as the settings ``env`` key ``init --refresh`` names as a
@@ -249,6 +274,25 @@ EXEMPT_ENV_VARS = {
         "leftover .env key name init --refresh reports, never read",
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
+    # helper setup writes it into a helper clone's Claude Code settings
+    # (helpers/sandbox.py:block), for the session's commands; never read.
+    "UV_CACHE_DIR":
+        "written into a clone's Claude Code settings by setup, never read",
+    # The push scan (helpers/helper.py _git, asking_env) sets these for the
+    # git it runs; it never reads their values.
+    **{name: "set for the push scan's git, never read"
+       for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE",
+                    "GIT_HTTP_PROXY_AUTHMETHOD")},
+    # helpers/project.py (git) leaves these out of the environment of the
+    # git it runs in a clone, so that the clone alone names the repository
+    # (git sets GIT_DIR for a hook); it never reads their values.
+    **{name: "left out for the git project.py runs, never read"
+       for name in ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG_COUNT",
+                    "GIT_CONFIG_PARAMETERS", "GIT_IMPLICIT_WORK_TREE",
+                    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS",
+                    "GIT_OBJECT_DIRECTORY", "GIT_PREFIX",
+                    "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE",
+                    "GIT_WORK_TREE")},
     # The hard-limits guard looks for these in a Bash command line's text
     # (set for a push, they change where it goes: hard_limits.py
     # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.
@@ -269,6 +313,11 @@ NOT_ENV_VAR_LITERALS = {
     "TASK_ID": "argparse metavar of journal new --after (journal/cli.py)",
     "AFTER_ID": "argparse metavar of journal after's ids (journal/cli.py)",
     "USER_UNIT": "field of a systemd journal entry (units.py)",
+    "O_PATH": "an os flag's name, looked up with getattr (board_watch.py)",
+    "SC_PAGE_SIZE": "an os.sysconf name (remote_control._physical_memory)",
+    "SC_PHYS_PAGES": "an os.sysconf name (remote_control._physical_memory)",
+    "SC_CLK_TCK": "an os.sysconf name (worker_session.uptime_ticks, "
+                  "worker_hook.session_started)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on
@@ -305,11 +354,154 @@ def scrub_env(
         monkeypatch.delenv(var)
 
 
+@pytest.fixture
+def registry(tmp_path_factory: pytest.TempPathFactory,
+             monkeypatch: pytest.MonkeyPatch):
+    """A registry of shipped versions of the test's own, in place of the
+    package's (:mod:`tigerharness.shipped`): ``registry(area, *hashes)``
+    registers each hash; no other version of anything is registered."""
+    from tigerharness import shipped
+
+    root = tmp_path_factory.mktemp("shipped")
+    monkeypatch.setattr(shipped, "ROOT", root)
+
+    def register(area: str, *hashes: str) -> None:
+        folder = root / area
+        folder.mkdir(parents=True, exist_ok=True)
+        for sha in hashes:
+            (folder / sha).write_text(sha + "\n", encoding="utf-8")
+
+    return register
+
+
+@contextlib.contextmanager
+def signals_blocked() -> "Iterator[None]":
+    """Block every signal in this thread. A thread or process started
+    inside keeps them blocked for good, so start here any thread that runs
+    beside ``drive_timer.run_drive`` in one process: a SIGCHLD such a
+    thread takes is lost, and ``drive_timer._wait`` waits for ever."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_sessionstart(
+    session: pytest.Session,
+) -> "Generator[None, object, object]":
+    """A signal sent to a test's process reaches the test's thread, with
+    ``-n`` too.
+
+    Under pytest-xdist each test process has a second thread, execnet's,
+    started before this file is read. The kernel gives a signal the main
+    thread blocks to any thread that does not: a SIGTERM a test means to
+    leave pending killed the process there, and a SIGCHLD lost there
+    leaves ``drive_timer._wait`` waiting for ever. A thread starts with
+    its maker's signal mask, and so does a process: the workers start
+    (inside this hook) with every signal blocked, and each one unblocks
+    them here, in its main thread alone."""
+    if hasattr(session.config, "workerinput"):  # an xdist worker
+        signal.pthread_sigmask(signal.SIG_SETMASK, ())
+        return (yield)
+    with signals_blocked():
+        return (yield)
+
+
+_SANDBOX_NUMBERS = itertools.count()
+#: Sandbox folders of tests that have ended, not deleted yet.
+_FINISHED_SANDBOXES: list["Path"] = []
+#: What ``shutil.rmtree`` calls, as this file found it. A stand-in a test
+#: put in (a fake ``os.scandir`` or ``os.unlink``) may still be there
+#: when its fixtures end, and would fail the delete, or count it as the
+#: code's; so a sandbox is deleted only while each of these is the one
+#: found here, and otherwise at the next chance.
+_RMTREE_CALLS = tuple(
+    (module, name, getattr(module, name))
+    for module, names in (
+        (shutil, ("rmtree",)),
+        (os, ("lstat", "stat", "fstat", "open", "close", "scandir",
+              "rmdir", "unlink")),
+        (os.path, ("join", "islink", "samestat")))
+    for name in names)
+
+
+def delete_finished_sandboxes() -> None:
+    """Delete the sandbox folders of the tests that have ended, unless a
+    stand-in is in place of something ``shutil.rmtree`` calls."""
+    if all(getattr(module, name) is found
+           for module, name, found in _RMTREE_CALLS):
+        while _FINISHED_SANDBOXES:
+            shutil.rmtree(_FINISHED_SANDBOXES.pop(), ignore_errors=True)
+
+
+@pytest.fixture(scope="session")
+def _sandboxes(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> "Iterator[Path]":
+    """The folder that holds every test's :func:`sandbox_folder`."""
+    yield tmp_path_factory.mktemp("sandboxes")
+    delete_finished_sandboxes()
+
+
+@pytest.fixture
+def sandbox_folder(_sandboxes: "Path") -> "Iterator[Callable[[str], Path]]":
+    """This test's own folders for the autouse sandboxes below:
+    ``sandbox_folder(name)`` makes ``<this test's folder>/<name>``.
+
+    They sit in one folder per test, not in pytest's base folder, where
+    each test's ``tmp_path`` is: eleven there for every test made it
+    hold 100,000 folders by the end of a run, and code that looks at a
+    folder's neighbours (``init``'s search for a checkout nearby) read
+    them all, for every team a test made.
+
+    The folder is deleted when the next test starts (``tmp_path``
+    stays): about twenty entries a test, 200,000 a run, which a later
+    pytest run on this computer, any run, even of one test, otherwise
+    deletes when it ends, cold, in 40 seconds or more. What cannot go
+    (a test made a folder unwritable) is left to pytest's own clean-up."""
+    delete_finished_sandboxes()
+    root = _sandboxes / str(next(_SANDBOX_NUMBERS))
+    root.mkdir()
+
+    def make(name: str) -> "Path":
+        folder = root / name
+        folder.mkdir()
+        return folder
+
+    yield make
+    _FINISHED_SANDBOXES.append(root)
+
+
 @pytest.fixture(autouse=True)
 def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: scrub every ``*_ENV_VARS`` family before every test (a
     no-op in a clean env)."""
     scrub_env(monkeypatch)
+
+
+#: How argparse lays out help and usage depends on the shell that runs the
+#: suite: it wraps at ``COLUMNS``, and from Python 3.14 it colors them when
+#: ``FORCE_COLOR`` or ``PYTHON_COLORS=1`` asks. A test that reads help text
+#: then fails with nothing broken: measured 2026-12-22, ``COLUMNS=116`` or
+#: ``173`` split ``--five-hour`` in the drive-timer help, and ``FORCE_COLOR=1``
+#: on 3.15 colored notify's usage line. So every test sees what CI sees:
+#: 80 columns and no color. ``PYTHON_COLORS=0`` beats every other color
+#: setting in Python, but Python started with ``-I`` or ``-E`` (the hooks)
+#: skips it, so ``NO_COLOR`` too, which such a child still reads. A test
+#: about width or color sets its own. (Named so ``test_env_hygiene`` does
+#: not take it for a scrub family.)
+PLAIN_HELP_ENV = {"COLUMNS": "80", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+
+
+@pytest.fixture(autouse=True)
+def plain_help_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: help text is 80 columns wide and has no color, whatever the
+    caller's terminal settings (:data:`PLAIN_HELP_ENV`)."""
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    for name, value in PLAIN_HELP_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 #: Scrubbed, then set again by :func:`sandbox_state_home` to a temp folder.
@@ -320,7 +512,7 @@ SANDBOXED_ENV_NAMES = ("XDG_STATE_HOME",)
 @pytest.fixture(autouse=True)
 def sandbox_state_home(
     scrub_ambient_env: None, monkeypatch: pytest.MonkeyPatch,
-    tmp_path_factory: pytest.TempPathFactory,
+    sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: the journal's last-resort root is a per-test temp folder.
 
@@ -332,15 +524,65 @@ def sandbox_state_home(
     ``.notify_health.json``, where they read as a live one (2026-12-12).
     Returns the folder; the journal root under it does not exist until a
     test makes it."""
-    state = tmp_path_factory.mktemp("state-home")
+    state = sandbox_folder("state-home")
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     return state
 
 
 
 @pytest.fixture(autouse=True)
+def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
+                     sandbox_folder: "Callable[[str], Path]") -> "Path":
+    """Autouse: a helper's clone is a per-test folder, and the notebook's
+    default sits under a per-test home (ADR 0017). ``helper setup`` writes
+    the clone's ``.claude/settings.local.json``: never this checkout's
+    own, nor the real ``~/.local/share``."""
+    from tigerharness.helpers import notebook
+
+    base = sandbox_folder("notebook")
+    clone = base / "clone"
+    clone.mkdir()
+    monkeypatch.setattr(notebook, "clone_root", lambda run=None: clone)
+    monkeypatch.setattr(notebook, "data_home", lambda: base / "share")
+    return clone
+
+
+@pytest.fixture(autouse=True)
+def sandbox_config_root(monkeypatch: pytest.MonkeyPatch,
+                        sandbox_folder: "Callable[[str], Path]") -> "Path":
+    """Autouse: a helper command that finds its project (ADR 0018) reads
+    and writes a per-test ``~/.config/tigerharness``, never the real one;
+    so does a lead's, which finds its list there (``lead.find_list``).
+    The drive feed follows the helpers after every check, and on a lead's
+    computer the real list would make the suite talk to GitHub."""
+    from tigerharness.helpers import project
+
+    root = sandbox_folder("config") / "tigerharness"
+    monkeypatch.setattr(project, "config_root", lambda: root)
+    return root
+
+
+#: The commit a helper's order starts from, in every test but those of
+#: the choice itself.
+START_COMMIT = "5" * 40
+
+
+@pytest.fixture(autouse=True)
+def an_order_starts_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: ``helper take`` asks GitHub for the project's base branch
+    with git, in the clone it runs in, before it marks an order taken
+    (:mod:`tigerharness.helpers.base`). Here every order starts from
+    :data:`START_COMMIT`, the base's newest. ``tests/test_helper_base.py``
+    calls the real choice, with repositories of its own."""
+    from tigerharness.helpers import base
+
+    monkeypatch.setattr(base, "choose", lambda *a, **k: base.Start(
+        START_COMMIT, START_COMMIT))
+
+
+@pytest.fixture(autouse=True)
 def sandbox_systemd_user(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> list[list[str]]:
     """Autouse: the suite never writes a real unit or runs real ``systemctl``.
 
@@ -377,13 +619,21 @@ def sandbox_systemd_user(
 
     ``tigerharness.units`` also reads the user's systemd journal, which is
     empty here, and this process's control groups, which name no unit.
+    ``drive_timer``'s report reads its control group's memory counters
+    after a unit runs out of memory: here there is none to read; its tests
+    point it at files of their own.
+
+    ``drive_timer`` and ``units`` load only on Linux (``signal.sigwaitinfo``).
+    On a Mac, where only the helper's tests run (ADR 0015, rule 7), no test
+    can reach them, so they are left alone there.
     """
     import subprocess
+    import sys
 
-    from tigerharness import drive_timer, remote_control, units
+    from tigerharness import remote_control
 
     calls: list[list[str]] = []
-    sandbox = tmp_path_factory.mktemp("systemd-user")
+    sandbox = sandbox_folder("systemd-user")
     real_unit_dir = remote_control.default_unit_dir
 
     from pathlib import Path
@@ -404,6 +654,11 @@ def sandbox_systemd_user(
     monkeypatch.setattr(remote_control, "_systemctl", _record)
     monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
     monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
+    if not sys.platform.startswith("linux"):
+        return calls
+
+    from tigerharness import drive_timer, units
+
     monkeypatch.setattr(
         drive_timer, "_probe",
         lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
@@ -415,12 +670,13 @@ def sandbox_systemd_user(
         units, "_journalctl",
         lambda args: subprocess.CompletedProcess(args, 0, "", ""))
     monkeypatch.setattr(units, "_own_cgroup", lambda: "")
+    monkeypatch.setattr(drive_timer, "PROC_CGROUP", sandbox / "no-cgroup")
     return calls
 
 
 @pytest.fixture(autouse=True)
 def sandbox_drive_slots(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: the drive limit and the drive slots live under a per-test
     home, never the real ``~/.config/tigerharness`` and
@@ -430,14 +686,30 @@ def sandbox_drive_slots(
     home."""
     from tigerharness import drive_slots
 
-    home = tmp_path_factory.mktemp("slots-home")
+    home = sandbox_folder("slots-home")
     monkeypatch.setattr(drive_slots, "_home", lambda: home)
     return home
 
 
 @pytest.fixture(autouse=True)
+def sandbox_worker_home(
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
+) -> "Path":
+    """Autouse: the records of refused worker sessions
+    (``worker_session``) live under a per-test home: it takes the home
+    from the passwd entry, never ``$HOME``, so nothing else would keep a
+    test off the real ``~/.local/state/tigerharness/workers``. Returns
+    that home."""
+    from tigerharness import worker_session
+
+    home = sandbox_folder("worker-home")
+    monkeypatch.setattr(worker_session, "passwd_home", lambda: home)
+    return home
+
+
+@pytest.fixture(autouse=True)
 def sandbox_claude_home(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "Path":
     """Autouse: ``billing.billing_check`` never reads the real
     ``~/.claude/settings.json`` or ``~/.claude.json``. Its default home
@@ -447,9 +719,90 @@ def sandbox_claude_home(
     there; an explicit ``home=`` still wins."""
     from tigerharness import billing
 
-    home = tmp_path_factory.mktemp("claude-home")
+    home = sandbox_folder("claude-home")
     monkeypatch.setattr(billing, "_default_home", lambda: home)
     return home
+
+
+@pytest.fixture(autouse=True)
+def sandbox_helper_home(
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
+) -> "Path":
+    """Autouse: a helper command finds its trust file in a per-test home
+    folder, never the login's real one (``github.real_home`` reads the
+    password entry, not ``$HOME``)."""
+    from tigerharness.helpers import github
+
+    home = sandbox_folder("helper-home")
+    monkeypatch.setattr(github, "real_home", lambda: home)
+    return home
+
+
+@pytest.fixture(autouse=True)
+def sandbox_helper_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: ``helper start`` never starts a real reader or becomes a
+    real ``claude`` (the docs' command checks run the real dispatch). A
+    test that means to start them passes its own."""
+    from tigerharness.helpers import usage
+
+    def refused(*args, **kwargs):
+        raise AssertionError(f"a test started a real process: {args!r}")
+    monkeypatch.setattr(usage, "_spawn", refused)
+    monkeypatch.setattr(usage, "_execv", refused)
+
+
+@pytest.fixture(autouse=True)
+def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: the tests run from a checkout's editable install, which
+    setup refuses (given --config too); they stand in for an installed
+    one."""
+    from tigerharness.helpers import project
+
+    monkeypatch.setattr(project, "editable", lambda: False)
+    monkeypatch.setattr(project, "other_source", lambda: "")
+
+
+@pytest.fixture(autouse=True)
+def sandbox_worker_cgroup(monkeypatch: pytest.MonkeyPatch,
+                          sandbox_folder: "Callable[[str], Path]") -> None:
+    """Autouse: ``journal claim`` tells a worker by its control group too
+    (``journal.cli._in_a_worker``); a suite run inside a worker unit must
+    not turn every claim test into a worker's. It reads an empty folder
+    in place of ``/proc``; a test that wants one repoints ``cli.PROC``."""
+    from tigerharness.journal import cli
+
+    monkeypatch.setattr(cli, "PROC", sandbox_folder("no-proc"))
+
+
+@pytest.fixture(autouse=True)
+def sandbox_worker_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: ``worker_end`` never signals a real process. Its tests list
+    processes from the suite's fake ``/proc``, whose pids may be real
+    processes of this computer; a test that ends processes passes a
+    signaller of its own (a fake one, or the real one for processes it
+    started itself)."""
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return
+    from tigerharness import worker_end
+
+    class Refused:
+        def open(self, pid: int) -> int:
+            raise AssertionError(f"a test would signal process {pid}")
+
+        send = close = open
+    monkeypatch.setattr(worker_end, "SIGNALLER", Refused())
+
+
+@pytest.fixture(autouse=True)
+def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: setup reads no real login's home folder; a test that
+    wants some patches ``sandbox.open_homes`` itself."""
+    from tigerharness.helpers import sandbox
+
+    monkeypatch.setattr(sandbox, "open_homes",
+                        lambda own, top, programs=(): [])
 
 
 #: What the sandboxed ``claude auth status`` prints by default: a
@@ -461,7 +814,7 @@ SUBSCRIPTION_AUTH_STATUS = (
 
 @pytest.fixture(autouse=True)
 def sandbox_auth_status(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> list[list[str]]:
     """Autouse: ``billing.billing_check`` never runs a real ``claude auth
     status`` and never reads the host's managed settings. ``claude``
@@ -481,7 +834,7 @@ def sandbox_auth_status(
 
     monkeypatch.setattr(billing, "_claude_path", lambda: "/sandbox/bin/claude")
     monkeypatch.setattr(billing, "_run_auth_status", _run)
-    managed = tmp_path_factory.mktemp("managed")
+    managed = sandbox_folder("managed")
     monkeypatch.setattr(billing, "_managed_dir", lambda: managed)
     return calls
 
@@ -511,12 +864,18 @@ def guard_team(team: "Path") -> "Path":
 #: guard goes missing; then it drops those words and runs the rest. A
 #: ``-c`` in a drive's command is claude's ``--continue``, which run
 #: refuses: a test writes ``+c`` for the ``-c`` of the ``python`` or ``sh``
-#: it runs in claude's place, and the shim gives it ``-c``.
+#: it runs in claude's place, and the shim gives it ``-c``. Run as the tool
+#: check's probe (:data:`tigerharness.tool_check.PROBE_FLAGS` last), it
+#: answers as claude 2.1.346 does (:data:`SHIM_PROBE`), and runs nothing.
 _CLAUDE_SHIM = """#!/bin/sh
 case "$1 $2" in
   "--settings {"*hard_limits.py*web_check.py*)
     case "$3 $4 $5 $6" in
       "--strict-mcp-config --agents {"*web-reader*" --append-system-prompt")
+        for word; do a=${b-}; b=${c-}; c=${d-}; d=$word; done
+        if [ "$a $b $c $d" = "--output-format stream-json --verbose --no-session-persistence" ]; then
+          exec PYTHON -I -c 'PROBE' "$@"
+        fi
         shift 7
         if [ "${2-}" = +c ]; then
           program=$1; shift 2; exec "$program" -c "$@"
@@ -527,12 +886,36 @@ esac
 echo "claude shim: the guard, --strict-mcp-config and the web reader were not given first" >&2
 exit 97
 """
+#: The tools claude 2.1.346 offers a guarded drive, the web reader in its
+#: command (the tool check's probe, drive-box A1).
+SHIM_TOOLS = ["Bash", "CronList", "Edit", "EnterWorktree", "ExitWorktree",
+              "McpTaskCheck", "Monitor", "NotebookEdit", "Read",
+              "ReportFindings", "ScheduleWakeup", "Skill", "Task", "TaskStop",
+              "ToolSearch", "WebFetch", "WebSearch", "Write"]
+#: What the shim runs as the probe: the ``SessionStart`` hooks of its
+#: ``--settings``, then the start line, then a wait to be killed.
+SHIM_PROBE = f"""
+import json, subprocess, sys, time
+settings = json.loads(sys.argv[2])
+for entry in settings["hooks"].get("SessionStart", []):
+    for hook in entry["hooks"]:
+        subprocess.run(["/bin/sh", "-c", hook["command"]], check=True)
+print(json.dumps({{"type": "system", "subtype": "init",
+                  "tools": [{", ".join(f'"{t}"' for t in SHIM_TOOLS)}]}}),
+      flush=True)
+time.sleep(60)
+"""
 
 
 def claude_shim(folder: "Path") -> str:
     """The path of :data:`_CLAUDE_SHIM`, written into *folder*."""
+    import shlex
+    import sys
+
+    assert "'" not in SHIM_PROBE
     path = folder / "claude-shim"
-    path.write_text(_CLAUDE_SHIM)
+    path.write_text(_CLAUDE_SHIM.replace("PYTHON", shlex.quote(sys.executable))
+                    .replace("PROBE", SHIM_PROBE))
     path.chmod(0o755)
     return str(path)
 
@@ -587,7 +970,7 @@ def sandbox_usage(monkeypatch: pytest.MonkeyPatch) -> FakeUsage:
 
 @pytest.fixture(autouse=True)
 def sandbox_proc(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",
 ) -> "FakeProc":
     """Autouse: journal claim ownership (``journal.owner``) reads a fake
     ``/proc``, never the real one. The real tree depends on who runs the
@@ -601,7 +984,7 @@ def sandbox_proc(
     from tests.journal.fakeproc import FakeProc
     from tigerharness.journal import owner
 
-    fake = FakeProc(tmp_path_factory.mktemp("proc"))
+    fake = FakeProc(sandbox_folder("proc"))
     fake.me()
     monkeypatch.setattr(owner, "PROC_ROOT", fake.root)
     return fake

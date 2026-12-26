@@ -111,19 +111,9 @@ def test_template_and_legacy_units(tmp_path: Path) -> None:
     assert dt.dispatches(service) and dt._drive_unit(service) == tmp_path / TEMPLATE
 
 
-def test_stop_target_and_unit_inside(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stop_target(tmp_path: Path) -> None:
     assert dt.stop_target(tmp_path / TEMPLATE) == PATTERN
     assert dt.stop_target(tmp_path / SERVICE) == SERVICE
-    services = [tmp_path / SERVICE]
-    monkeypatch.delenv(dt.INSIDE_ENV, raising=False)
-    assert dt.unit_inside(services) is None
-    for inside in (SERVICE, "claude-drive-shohoku@t.service"):
-        monkeypatch.setenv(dt.INSIDE_ENV, inside)
-        assert dt.unit_inside(services) == inside
-    for outside in ("claude-drive-sai@t.service", "claude-drive-shohoku@t.timer",
-                    "claude-drive-shohoku-b.service"):
-        monkeypatch.setenv(dt.INSIDE_ENV, outside)
-        assert dt.unit_inside(services) is None
 
 
 def test_ownership_keeps_the_template_with_its_service(tmp_path: Path) -> None:
@@ -351,9 +341,12 @@ def test_dispatch_leaves_out_a_task_no_unit_can_name(
 
 def test_dispatch_cli(team: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen = []
-    monkeypatch.setattr(dt, "dispatch", lambda t: seen.append(t) or 7)
+    monkeypatch.setattr(dt, "dispatch",
+                        lambda t, drives: seen.append((t, drives)) or 7)
     assert dt.main(["dispatch", "--team-dir", str(team)]) == 7
-    assert seen == [team]
+    assert dt.main(["dispatch", "--team-dir", str(team), "--drives",
+                    "off"]) == 7
+    assert seen == [(team, "backup"), (team, "off")]
 
 
 # ---------------------------------------------------------------- remove
@@ -386,15 +379,23 @@ def test_remove_keeps_everything_when_a_drive_will_not_stop(tmp_path: Path) -> N
     assert any("kept" in m for m in res.messages)
 
 
-def test_remove_refuses_inside_a_drive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_remove_refuses_in_a_drive_or_a_worker(tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """Either marker, whatever unit it names: a drive of this team (whose
+    own unit it would stop), another team's, a worker (T3)."""
     team = _team(tmp_path)
     units = tmp_path / "units"
     service = _units(team, units)
-    monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
-    run = Systemd()
-    res = dt.remove(team, unit_dir=units, runner=run)
-    assert not res.ok and "runs under claude-drive-shohoku@t1.service" in res.messages[0]
-    assert run.calls == [] and service.exists()
+    for marker, unit in ((dt.INSIDE_ENV, "claude-drive-shohoku@t1.service"),
+                         (dt.INSIDE_ENV, "claude-drive-sai@t1.service"),
+                         ("TIGERHARNESS_WORKER_UNIT", "claude-worker-shohoku.service")):
+        monkeypatch.setenv(marker, unit)
+        run = Systemd()
+        res = dt.remove(team, unit_dir=units, runner=run)
+        assert not res.ok and f"runs by itself ({marker} is set" in res.messages[0]
+        assert unit not in res.messages[0]  # the value is no message's
+        assert run.calls == [] and service.exists()
+        monkeypatch.delenv(marker)
 
 
 # ---------------------------------------------------------------- status

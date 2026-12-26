@@ -40,7 +40,8 @@ session, or the [drive timer](drive-timer.md)'s.
    drive stops right there. Otherwise it picks **one** task (a resumable
    `in_progress` one first; else, if the busy tasks fill the team's setting,
    `journal parallel`, default 1, it stops rather than start a pending
-   one; else the oldest pending), claims it, and
+   one; else the oldest pending; in each, a task the Operator marked
+   important first), claims it, and
    works it until it is done, blocked or needs the Operator. Then the drive
    **ends**; the next drive (the timer's next run, a `/loop`, or a person)
    picks the next task. Context pressure is not a stop reason: the agent
@@ -135,6 +136,14 @@ track it, replace that line with:
     /journal/*
     !/journal/OPERATING.md
 
+`init --refresh` reads `/journal/*` (or `/journal/**`) as covering
+`/journal/` and does not add that line back: git never looks inside a
+folder ignored whole, so it would undo the `!` line. Any other spelling
+gets `/journal/` added after it. The price: since git now looks inside
+`journal/`, a `.gitignore` written there overrides these lines, and any
+drive can write one; with a `!*` in it, `git add -A` would take the
+journal's state. Nothing secret lives there, but add files by name.
+
 Nothing depends on `OPERATING.md` being in git (the scaffolder rewrites
 it from the package, below), so this only keeps its edit history.
 
@@ -172,13 +181,13 @@ it from the package, below), so this only keeps its edit history.
 | `state` | `pending` / `in_progress` / `paused` / `blocked` / `needs_input` / `done` | the journal CLI | See the transitions below. `needs_input` lives in the `needs_input/` tray. |
 | `sessions` / `max_sessions` | int / int (default `5`) | `journal claim` / scaffolder. Two things raise the cap by one: at the cap, `resume`, `answer` and a person's `release` of a blocked, idle or crashed task (never one from inside a drive); and a drive's release with work left in a [usage pause](drive-timer.md#the-usage-line), so that its claim does not count | How many drives have claimed the task, and the cap. A re-claim by the session already holding it does not count. No drive takes a task at the cap, and the drive timer tells the Operator of it: that many drives did not finish it, so a person should look. A claim of it anyway moves it to `blocked`. |
 | `created_at` | ISO 8601 UTC | scaffolder | Set once. |
-| `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, step-done, stop, resume, after, answer, abort). The sweep orders resumable tasks by it, oldest first; `journal due` flags pending work waiting behind a busy task this field says has not moved for six hours. |
+| `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, step-done, stop, resume, after, answer, abort). The sweep orders resumable tasks by it, oldest first (after the important ones); `journal due` flags pending work waiting behind a busy task this field says has not moved for six hours. |
 | `next_action` | string | driver | The hand-off note, so a resuming session does not have to re-derive everything from `progress.md`. |
 | `session_ref` | string \| null | `journal claim` / `release` | **Attach token.** Set while a session drives the task; `null` when detached. See [journal-instant-resume.md](journal-instant-resume.md). |
 | `owner` | object, absent when none | `journal claim` / `release` | The claiming session's process: `pid`, `starttime` (field 22 of `/proc/<pid>/stat`), `boot_id`, `pidns` and `uid`, plus `session_id` (`$CLAUDE_CODE_SESSION_ID`) when there is one. An attached task is **busy** while that process runs (or while it cannot be checked) and **crashed** once it is gone; an attached task with no `owner` (claimed by 0.6.x) is crashed. Cleared, and left out of the file, with `session_ref`, so a released task still loads in 0.6.2. |
 | `stop_asked` | ISO 8601 UTC, absent when none | `journal stop` / `resume` | When the Operator asked for the task to stop, while a session is still on it. That session's release then lands on `paused` instead of idle; with no session left on it, the task counts as paused. Cleared by `resume` and by any release. Left out of the file when there is none: no version from before `journal stop` loads it, nor the state `paused` ([journal.md](journal.md#stopping-a-task)). |
 | `journal_root` | string, absent on old tasks | scaffolder | The journal the task was scheduled into; the sweep flags a task sitting anywhere else as misplaced ([journal.md](journal.md#configuration)). |
-| `after` | list of task ids, absent when empty | `journal new --after` / `journal after` | The tasks a pending task waits for: it is **waiting**, never picked, until every one is done and was not aborted ([drive-timer.md](drive-timer.md#several-tasks-at-once)). A claim drops it. Left out of the file when empty, so a task without one still loads in 0.7.0 and 0.6.2, which reject the key. |
+| `after` | list of task ids, absent when empty | `journal new --after` / `journal after` | The tasks a pending task waits for: it is **waiting**, never picked, until every one is done and was not aborted ([drive-timer.md](drive-timer.md#several-tasks-at-once)). A claim drops it. Left out of the file when empty, so a task without one still loads in 0.6.2, which rejects the key. |
 
 Older journals may also hold `compile_pending`, `compile_phase`,
 `playbook_name`, `schedule_def`, `schedule_due` and `early_exit`. They are
@@ -213,7 +222,7 @@ once and a crashed one be rescued as soon as its process is gone.
 | `pending` / `in_progress` | `blocked` | `journal claim` | its `questions.md` or `journal/operator/` cannot be read, so whether the Operator answered cannot be told | `session_ref` and `owner` cleared, `next_action` says what to make readable; the claim exits 1 |
 | `pending` / `in_progress` | `needs_input` | `journal claim` | its last question has no answer in `journal/operator/` (moved back by hand, a park cut off after its question, or the question changed); checked after the cap | parked again: `session_ref`, `owner` and `after` cleared, the folder moved to `needs_input/`, no try counted; the claim exits 1 |
 | `in_progress` / `blocked` | `needs_input` | driver | an Operator decision the driver cannot make; park it instead of waiting | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves the folder to `needs_input/` ([journal-operator-questions.md](journal-operator-questions.md)) |
-| `needs_input` | `in_progress` | Operator | answered in `questions.md` | `journal answer <id> --say '<answer>'` records the answer in `journal/operator/<id>.md`, then moves the task back to `active/`, detached (idle), with a `next_action` |
+| `needs_input` | `in_progress` | Operator | answered in `questions.md` | `journal answer <id> --say '<answer>'` (or `--ok <commit>`, a yes to landing one) records the answer in `journal/operator/<id>.md`, then moves the task back to `active/`, detached (idle), with a `next_action` |
 | `blocked`, or `in_progress` (idle, crashed) at its claim cap | `in_progress` | a person | the blocker is cleared, or the task is worth one more try | `journal release <id> --next-action "<the resolution>"`. One at its claim cap gets one more claim |
 | any but `done` | `done` | a person | `journal abort <id> [--reason TEXT]` | `session_ref` and `owner` cleared, a postmortem `next_action`, the folder moved to `done/`. Refuses a done task, an id already in `done/`, and a task another live session holds (`--now` ends its drive first) |
 

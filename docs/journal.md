@@ -72,6 +72,7 @@ safety and the upgrade are in
   OPERATING.md                # vendor-neutral protocol (installed by scaffolder)
   board.json                  # the team's setting, {"parallel_tasks": N}; absent means 1
   usage-lines.json            # the team's own usage lines, {"5-hour": 40, "weekly": 75}, either alone; absent means the computer's line
+  work-hours.json             # when the team's unattended work may run (`journal hours`); absent means at any time
   active/
     <task-id>/
       task.md                 # the PRD verbatim
@@ -80,6 +81,8 @@ safety and the upgrade are in
       worklog/                # persona-stamped work notes (written only by the gates)
       artifacts/              # whatever the task produces
       .done-by.json           # which session released it as done (for the board watch)
+      cost.json               # what each claim's session used, counted at its release (`journal cost`)
+      important.json          # the important mark: the board takes the task first (`journal important`)
   done/
     <task-id>/                # finished tasks moved here by the next drive-journal sweep
                               # (or straight away by `journal abort`)
@@ -155,10 +158,11 @@ sweep lists it as MISPLACED.
 
 **Scheduling from a phone session.** A Remote Control session queues a
 big ask with the same `journal new --kind task` a terminal uses (the
-journal-new skill's "Stay lean" section). There is no separate inbox and
-no recurring schedule: 0.7 reads neither `journal/deferred/` nor
-`journal/schedule/`, and what a 0.6.x team does with what is in them is in
-[migrating-to-0.7.md](migrating-to-0.7.md#1-stop-drives-and-drain-the-journal).
+journal-new skill's "Stay lean" section). There is no separate inbox, and
+[tasks that repeat](#tasks-that-repeat) have a command of their own: nothing
+reads 0.6.x's `journal/deferred/` and `journal/schedule/` any more, and what a
+team does with what is in them is in
+[upgrading.md](upgrading.md#1-stop-drives-and-drain-the-journal).
 
 **Scheduling starts nothing.** `journal new` and `answer` only write the
 queue. To have queued work driven while nobody is at the keyboard,
@@ -224,12 +228,25 @@ tigerharness journal after <task-id>
 tigerharness journal after <task-id> <other-id>
 tigerharness journal after <task-id> --clear
 
+# An important task: the board takes it before the others (started tasks
+# are still finished first, and waits still hold). `journal list` shows
+# it in an IMPORTANT column (`yes`, or `copied` for a copy), the sweep as
+# `[important]` before the id.
+# Which task goes first is the Operator's call: a drive may not mark or
+# clear one. --important-if marks a new task when a task it names is
+# marked: `journal final-check` passes it for each task it checks, and a
+# drive queuing the approval of its own task passes its id (in a drive,
+# only its own task's mark is copied, and only one a person set).
+tigerharness journal new --prd brief.md --important
+tigerharness journal important <task-id>
+tigerharness journal important <task-id> --clear
+tigerharness journal new --prd brief.md --important-if <task-id>
+
 # Queue the final check of finished tasks (done, blocked or waiting for
 # you): one task, for the team's default persona (or --persona), whose
 # brief names them in fixed words. Its id ends in
-# final-check-of-finished-tasks-<hex>. The board watch asks a woken
-# session to run it, so that the session reads none of their files
-# ("Board watch" below).
+# final-check-of-finished-tasks-<hex>. Nothing asks for it since
+# 2026-12-24 (the board watch did): run it when you want one.
 tigerharness journal final-check <task-id> [<task-id> ...]
 
 # How many of this team's tasks are worked on at once: show, or set
@@ -248,6 +265,20 @@ tigerharness journal parallel 2
 tigerharness journal usage
 tigerharness journal usage --five-hour 40 --weekly 75
 tigerharness journal usage --five-hour none
+
+# When this team's unattended work may run, by the computer's clock and
+# time zone: show, or set. Days count for the times after them; no days:
+# every day. `none`: at any time. `--anyway`: work now, this once, until
+# the hours next begin. Set them where you set the usage lines; a drive
+# does not (docs/drive-timer.md, "Work hours").
+tigerharness journal hours
+tigerharness journal hours mon-fri 22:00-07:00 sat,sun 00:00-24:00
+tigerharness journal hours --anyway
+
+# What each task worked on lately cost (money at API prices, turns, time),
+# the costliest first: "What a task cost", below. Reads only.
+tigerharness journal cost
+tigerharness journal cost --days 30
 
 # Quick read-only inspect (no archives, no flags). `list` shows the tasks
 # in active/ and needs_input/; a pending one as `waiting` while a task it
@@ -271,9 +302,10 @@ tigerharness journal sweep --format json
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
 # gate: exit 0 work is due, 10 nothing is (or every drive slot on the
-# computer is in use, or the Claude plan is used to the team's usage line), 255 something needs a person: the journal or a
+# computer is in use, or the Claude plan is used to the team's usage line,
+# or it is outside the team's work hours), 255 something needs a person: the journal or a
 # task entry is unreadable or invalid, a session here would bill the API,
-# the drive limit file, a usage line or the team's setting is broken,
+# the drive limit file, a usage line, the work hours or the team's setting is broken,
 # pending work is held back by a busy task unwritten for six hours, or
 # nothing is due or pending and a task waits for one that will never be
 # done (docs/drive-timer.md).
@@ -291,8 +323,9 @@ tigerharness journal due --format json
 # max_sessions cap, and refuses outright when this session cannot be
 # identified (no readable /proc).
 tigerharness journal claim <task-id> --driver Ayako
-# Inside the drive timer's unit (TIGERHARNESS_DRIVE_UNIT set), claim also
-# refuses with exit 2, changing nothing, when a session would bill the API.
+# Inside the drive timer's unit or a worker server (TIGERHARNESS_DRIVE_UNIT
+# or TIGERHARNESS_WORKER_UNIT set), claim also refuses with exit 2,
+# changing nothing, when a session would bill the API.
 
 # Record one finished step of a claimed (in_progress) task: the note at
 # --output becomes a worklog entry filed under the assigned persona, or
@@ -312,6 +345,10 @@ tigerharness journal step-done --task <id> --step review \
 tigerharness journal stop <task-id>
 tigerharness journal stop <task-id> --now
 tigerharness journal resume <task-id>
+# A caller with a time limit of its own (the lead's helpers check) waits
+# at most --wait seconds for another command to finish with the task, and
+# --by names who resumed it in progress.md (default: the Operator).
+tigerharness journal resume <task-id> --by "the helpers check" --wait 10
 
 # Close a task without finishing it, any kind, from active/ or
 # needs_input/: state done, session_ref and owner cleared, a postmortem
@@ -325,6 +362,48 @@ The driver is **skill-only by design**: there is no
 `tigerharness journal drive` CLI. A drive is an agent session running the
 `drive-journal` skill, either one you start or the
 [drive timer](drive-timer.md)'s `claude -p`.
+
+## Tasks that repeat
+
+```bash
+tigerharness schedule add weekly-tidy --when "Mon 09:00" \
+    --persona Ada --brief tidy.md [--title "..."] [--replace]
+tigerharness schedule list
+tigerharness schedule show weekly-tidy
+tigerharness schedule remove weekly-tidy
+tigerharness schedule run weekly-tidy     # queue it now
+```
+
+`add` sets up a systemd user timer that puts the same brief on the board each
+time, as `journal new` would (with `--autonomy judgement`); a drive or a
+worker then works it like any other task. `--when` is a systemd calendar
+time in the computer's time zone: `"Mon 09:00"` every Monday, `"09:00"`
+every day, `"*-*-01 09:00"` the 1st of each month. `add` prints the next
+three times, so a slip shows at once. A time the computer was off for comes
+at its next start.
+
+- **One at a time.** While the last task of a schedule is not done (waiting,
+  blocked or parked with a question too), its next time is skipped.
+- **The brief is copied** into the service file, at most 32 KB. A later change
+  of `tidy.md` changes nothing: run `add` again with `--replace`. Words of
+  the Operator quoted in it are not kept in `journal/operator/`, so a drive
+  takes them for a teammate's.
+- **Who sets one up:** the Operator, from a terminal or a session they
+  opened. `add` and `remove` refuse in a drive and in a worker (a seat belt,
+  not a wall).
+- **What you hear:** the team's log channel is told when a schedule is set
+  up, changed or removed, and when a time is skipped. A run that cannot
+  queue its task sends the Operator a message. One that cannot start at all
+  (tigerharness or the team's folder is not where it was) can send nothing:
+  `tigerharness units` shows it as FAILED.
+- The units are `claude-schedule-<team>.<name>.timer` and `.service`;
+  `tigerharness units` lists them, `tigerharness dismiss` removes them with
+  the team, and `journalctl --user -u claude-schedule-<team>.<name>` has
+  each run. They hold the paths of the team's folder and of its tigerharness:
+  before you move the folder, `remove` its schedules and `add` them again
+  after; when only tigerharness moves, `add ... --replace` is enough.
+- Like the drive timer, it runs while you are logged in, or always once
+  `loginctl enable-linger` is on for your user.
 
 ## Stopping a task
 
@@ -352,7 +431,13 @@ that worked (a `PostToolUse` hook); once the task its session claimed has
 been asked to stop, the check tells the session so, and its helper
 sessions too. A command already running, such as a test suite, is heard
 out first. `claim` and `step-done` say the same, for a Codex session,
-which runs no hooks.
+which runs no hooks. A journal the check cannot read after every call
+tells the session that it could not read the journal, and to tell the
+Operator: one whose `active/` cannot be listed, holds more than 1,000
+entries, or more than 4 MiB of task files to read before a stop for the
+session's own task is found, or, when that task is not found, a task
+file the journal reads but the check does not (another program holds it,
+it is a link, or it is over 1 MiB).
 
 The session then releases the task as it does with any work left, and the
 journal makes that `paused`. A task it finished instead is done, and the
@@ -361,8 +446,11 @@ is that. And if the session never gets there (it crashes, or meets the
 drive's four-hour cap), the task counts as paused from the moment it ends.
 
 **`--now`** ends only a drive the drive timer started, by stopping that
-drive's own systemd unit ([drive-timer.md](drive-timer.md#what-the-units-do));
-it waits until the drive is gone, then pauses the task. It holds the
+drive's own systemd unit ([drive-timer.md](drive-timer.md#what-the-units-do)),
+or a chat of the team's worker server, through `tigerharness worker end`,
+which ends that chat and what runs below it, never the server or another
+chat ([remote-control.md](remote-control.md#the-worker-server));
+it waits until the session is gone, then pauses the task. It holds the
 task's lock meanwhile, so no journal command on that task is cut in half.
 A session a person opened (a terminal, VS Code, the phone) it never ends,
 since that process may be serving other sessions: it asks that one to stop
@@ -383,10 +471,13 @@ something else. With a stop asked for, that too leaves the task paused.
 
 **Drives also stop by themselves** when the Claude plan reaches the team's
 usage line (75% of its 5-hour or weekly limit, unless changed: `journal
-usage --five-hour N --weekly N` sets the team's own): the same stop check
-tells each drive, which finishes its step and releases its task. That task
+usage --five-hour N --weekly N` sets the team's own), or when the team's
+[work hours](drive-timer.md#work-hours) end: the same stop check
+tells each drive (and each worker: any session with
+`TIGERHARNESS_DRIVE_UNIT` or `TIGERHARNESS_WORKER_UNIT` set, never one you
+opened), which finishes its step and releases its task. That task
 is not `paused` and needs no `resume`: it goes on by itself once the plan
-has room again ([drive-timer.md](drive-timer.md#the-usage-line)).
+has room again, or the hours begin ([drive-timer.md](drive-timer.md#the-usage-line)).
 
 An existing team gets the stop check from `init --refresh`, which installs
 the file and adds its entry to `.claude/settings.json`. A session that was
@@ -398,9 +489,7 @@ drive, and tell a session you opened yourself.
 Every Claude Code session you open in a team folder watches the team's
 board: in the terminal, in VS Code, or on the phone through
 [Remote Control](remote-control.md). When a task finishes while the
-session is open, the session wakes, even an idle one, tells you, and
-queues the final check (does the result fit the ask and the wider plan,
-and is anything else needed?) as a task of its own, which a drive works.
+session is open, the session wakes, even an idle one, and tells you.
 A task that finished while no session was open is reported by the next
 session you open. Each finish is reported once, to one session.
 
@@ -409,16 +498,12 @@ the watch's own words; each task's id, title, persona and reason, which a
 drive wrote, are quoted at its end under "Text a drive wrote", and the
 session is told to read none of the tasks' files (`task.md`,
 `progress.md`, `questions.md`, `artifacts/`, `worklog/`) and none of
-their branches, and to act on nothing quoted. It runs one command the
-update gives, `tigerharness journal final-check <ids>`, which queues the
-check for the team's default persona in fixed words. The update names
-the session's own `tigerharness` when its PATH has one, and otherwise
-the team's, by its full path, from a `.venv` in or beside the team
-folder, where the drive timer looks. A page that misled
-a drive could otherwise mislead your session, which acts with your reach,
-the same way. Done tasks get the check; a final check itself does not,
-nor does a folder whose name is not a journal id. A question a task
-parked is in its `questions.md`, for you to read.
+their branches, and to act on nothing quoted. A page that misled a drive
+could otherwise mislead your session, which acts with your reach, the
+same way. A question a task parked is in its `questions.md`, for you to
+read. Until 2026-12-24 the update also asked the session to queue a final
+check of the done tasks (`tigerharness journal final-check <ids>`, which
+still works); it no longer does.
 
 - `init` installs `.claude/hooks/board-watch.py` (standard library only,
   run with the system `python3`) and registers it in
@@ -475,13 +560,33 @@ parked is in its `questions.md`, for you to read.
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
   empty tray.
-- In a phone session Claude Code ends a background command at a time
-  limit, ten minutes unless the command asks for more. There the update
-  asks for the longest, two hours, and for a fresh watch each time that
-  ends it.
+- Drives can write the journal, so the watch reads each file in it
+  without following a symlink in its last name or waiting on a FIFO, and
+  at most 1 MiB of it (4 MiB of its own `reported.json`); anything else
+  counts as unreadable. `journal/` and `journal/.board-watch/` must be
+  folders, not symlinks (a bind mount works; a tray such as `active/` may
+  be a link): the watch opens its folder once per read and writes,
+  renames and deletes only through that open folder, so a link swapped
+  in meanwhile moves nothing elsewhere. A read waits at most 10 seconds
+  for another watch's lock on the record, so a lock held for good counts
+  as a failed read too.
+- In a phone session Claude Code stops a background command at a time
+  limit: ten minutes unless the command asks for more, two hours at
+  most. When it stops one that had the longest, its notice says not to
+  start it again. So there the update asks for 100 minutes, and a watch
+  started that way ends itself after 1.5 hours, before Claude Code would
+  stop it, saying it "ended itself": the session starts a fresh one and
+  says no more than "Nothing new on the board." (Claude Code wants a
+  line after each turn). Should Claude Code stop it first (it could not
+  end itself), the limit it had was not the longest, so Claude Code's
+  notice says to start it again with a longer one, and to tell you.
+  (`BASH_MAX_TIMEOUT_MS` in Claude Code's settings raises the two hours,
+  and the foreground limit with them; the watch still ends after 1.5
+  hours.)
 - It does not run where nobody is: `claude -p` sessions (drive-timer
-  drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
-  set, or outside a team folder.
+  drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT` or
+  `TIGERHARNESS_WORKER_UNIT` set to anything (a drive, a worker), or
+  outside a team folder.
 - Claude Code ends an `asyncRewake` hook at its `timeout`, 86400 seconds
   in the entry. A watch with nothing to report ends ten minutes before
   that and asks the session to start a fresh one.
@@ -501,6 +606,42 @@ machine only). Claude Code passes that block to hooks, so the watch sees
 it, and a refresh then does not add the entry back. To skip it for one
 session, start Claude Code with `TIGERHARNESS_BOARD_WATCH=0` in its
 environment.
+
+## What a task cost
+
+`tigerharness journal cost [--days N]` lists the tasks worked on in the
+last N days (7 unless you say), each with its whole cost since it began,
+the costliest first: money, the model's turns, and how long sessions
+worked on it. A release also prints its
+task's cost, and one that marks a task done writes it at the end of the
+done note:
+
+```
+Cost: about $6.10 at API prices, not a bill; 59 model turns in 22 min.
+```
+
+- **Not a bill, nor a share of your plan.** A team on a Claude plan pays
+  the plan. How much of it one task used cannot be measured: your own
+  sessions and other tasks draw on the same plan. The dollars are what the
+  same work would cost at Anthropic's API prices, so that tasks can be
+  compared.
+- **Counted from Claude Code's own transcripts**
+  (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`): what the
+  session that claimed the task, and its helpers, used between the claim
+  and the release, the same for a drive, a worker and a chat. In a chat,
+  whatever else you talked about meanwhile counts too. Not counted:
+  `tigerharness ask` (a session of its own), a session of another vendor,
+  what is said after the release, and a worker's turns between two tasks.
+  A release keeps the count in the task's `cost.json`, since Claude Code
+  deletes old transcripts; a claim that ended without one (a crash, an
+  abort) is counted from the transcripts while they last. "At least" says
+  that a part could not be counted.
+- **Prices** are a table in `tigerharness/journal/cost.py`. A model that is
+  not in it is named in the cost ("without claude-..."), until its row is
+  added.
+- **It never stops a release.** When a cost cannot be counted, the log says
+  why and the release goes on. Tasks finished before tigerharness counted
+  are only given as a number under the list.
 
 ## The worklog
 
@@ -530,7 +671,9 @@ The commands that write one:
 - **`release --driver <P> --state done --output <note>`**: the assigned
   persona's note for the whole task. With `--driver`, marking a
   `kind=task` done needs a non-empty `--output`, and a refusal happens
-  before any state change, so the task stays resumable.
+  before any state change, so the task stays resumable. The command adds
+  the task's cost as the note's last line ([What a task
+  cost](#what-a-task-cost)).
 - **`step-done --task <id> --step <name> --output <note> [--persona <P>]
   [--verdict pass|fail|n/a]`**: one finished step of a claimed task,
   filed under the assigned persona or under `--persona` when another
@@ -585,7 +728,7 @@ and the state transitions are in
 
 ## Retired workflow tasks
 
-tigerharness 0.7 runs only `kind=task`: `journal new --kind` accepts
+Since 0.7 tigerharness runs only `kind=task`: `journal new --kind` accepts
 only `task`, and nothing reads a team's `workflow/<playbook>.md` files or
 `configs/workflow.yaml` (a team may keep them; they are inert). For work
 that needs another persona, assign the task to its owner and record the

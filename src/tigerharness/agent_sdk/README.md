@@ -207,7 +207,7 @@ uv run pytest tests/agent_sdk -q
 
 # The whole repo with its coverage gate (100% line + branch,
 # configured under [tool.coverage] in pyproject.toml)
-uv run pytest -q --cov=tigerharness --cov-report=term
+uv run pytest -q -n auto --cov=tigerharness --cov-report=term
 ```
 
 The tests use fake `claude` / `codex` shell scripts as stand-ins for the

@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import markers
 from .init import discover_teams, list_personas_in_team
 from .journal.scaffold import persona_file
 
@@ -667,7 +668,14 @@ def build_team_plan(
     The retired Slack bridge is detected, never torn down: its lane,
     state, env file and units for this root are named in one reminder
     (:func:`_bridge_leftovers`).
+
+    Refused, before anything is read, in a session that runs by itself (a
+    drive or a worker, :mod:`tigerharness.markers`): dismissing a team is
+    the Operator's, and its units may hold this very process.
     """
+    refused = markers.refused("dismissing a team")
+    if refused:
+        raise ValueError(refused)
     team = team.strip()
     if not _NAME_RE.fullmatch(team):
         raise ValueError(f"invalid team name {team!r}")
@@ -726,7 +734,7 @@ def build_team_plan(
             "the retired Slack bridge still has these for this root, and "
             "dismiss no longer tears it down: " + "; ".join(bridge)
             + ". Stop the bridge and remove them by hand as "
-            "docs/migrating-to-0.7.md describes."
+            "docs/upgrading.md describes."
         )
 
     # The team's Remote Control server (ADR 0014). Ownership is by
@@ -740,18 +748,20 @@ def build_team_plan(
         # kill this very process before disable/remove ever ran, leaving
         # the unit enabled and back at the next boot.
         raise _runs_inside(inside, team)
+    # The team's worker server, owned the same way: its WorkingDirectory is
+    # this team's worker folder. Refused from inside it by its marker or by
+    # this process's control group (a marker can be unset).
+    from . import worker
+    worker_units = worker.owned_units(team_dir, unit_dir)
+    inside = worker._inside([u.name for u in worker_units])
+    if inside:
+        raise _runs_inside(inside, team)
     # The team's drive timer (ADR 0014), owned the same way: the service's
     # WorkingDirectory is this team root, and its timer goes with it.
     # Timer first, so it cannot start a drive while the service is removed.
+    # (A drive inside one of them was refused at the start, by its marker.)
     from . import drive_timer
     drive_units = drive_timer.owned_units(team_dir, unit_dir)
-    inside = drive_timer.unit_inside(
-        drive_timer.owned_services(team_dir, unit_dir))
-    if inside:
-        # A drive session runs inside one of the team's units: stopping it
-        # would kill this very process halfway, as for the Remote Control
-        # unit.
-        raise _runs_inside(inside, team)
     # What the team (or whoever worked in it) made itself.
     from . import units
     systemd = units.Systemd()
@@ -762,7 +772,7 @@ def build_team_plan(
             f"cannot list the units in {unit_dir} ({exc}), so it cannot be "
             f"told which of them work in {team!r}."
         ) from None
-    known = {*rc_units, *drive_units,
+    known = {*rc_units, *drive_units, *worker_units,
              *bridge_units_of_root(teams_root, unit_dir)}
     ours = [u.path for u in found.units if u.here and u.path not in known]
     own = [p for p in ours if p.parent == unit_dir and not _is_alias(p)]
@@ -776,6 +786,7 @@ def build_team_plan(
     for unit_path, whose in (
         *((p, "made by the team") for p in own_triggers),
         *((p, "Remote Control server") for p in rc_units),
+        *((p, "worker server") for p in worker_units),
         *((p, "drive timer") for p in drive_units),
         *((p, "made by the team") for p in own_services),
     ):
@@ -1108,7 +1119,9 @@ def execute_plan(
                 # `stop` takes the glob of a template's instances, but
                 # `disable` refuses a glob: it takes the template.
                 name = action.target.replace("@*.", "@.")
-                if systemctl("disable", name) and stopped:
+                # --quiet: most of these units are started by another one,
+                # and systemctl explains that in 14 lines for each.
+                if systemctl("disable", "--quiet", name) and stopped:
                     out(f"  stopped & disabled {action.target}")
                 else:
                     errors += 1

@@ -30,6 +30,14 @@ Capabilities
 - ``cfg.extra["env"]`` per-call subprocess env additions, merged over
   ``os.environ`` and the backend's own ``env`` exactly as ``claude_p``.
 - ``cfg.extra["cli_args"]`` free-form ``{flag: value}`` passthrough.
+- Every call, in every mode, new or resumed, turns off what Codex would
+  otherwise offer its model beyond the local machine: the ChatGPT
+  account's connected apps, image generation and the web tool
+  (``--disable apps --disable connectors --disable image_generation -c
+  web_search="disabled" --strict-config``, last on the command line so no
+  passthrough flag undoes them). No knob turns them back on; see
+  ``_TOOLS_OFF_ARGV`` (MCP servers named in Codex's own config, or carried
+  by a plugin, are not covered).
 - Cancellation by SIGINT to the subprocess.
 
 Ignored knobs (logged at DEBUG, never raised, so a config written for
@@ -103,6 +111,52 @@ _PERMISSION_ARGV: dict[str, list[str]] = {
     ],
     "default": [],
 }
+
+#: What every call ends with, just before the prompt's ``-``: no ChatGPT
+#: account apps, no image generation, no web tool. Codex 0.154 offers its
+#: model all three by default (drive-box B2-M5): the apps act through
+#: OpenAI's servers with the account's own connections (GitHub file create,
+#: update and delete, pull requests, site deploys), and the web tool
+#: (``web__run``) fetches any URL at OpenAI's side, around every local wall,
+#: with room for data in the URL. A reviewer reads text a drive wrote, so
+#: none of that may be in reach. With them off, the model's tools are local
+#: ones only (measured, codex 0.154, with a config that names no MCP
+#: server; see below). No caller needs them and no knob
+#: turns them back on: a call that wants a web page read fetches it itself
+#: and puts the text in the prompt.
+#:
+#: Codex 0.154 still takes ``connectors``, the apps' old name, and a
+#: ``connectors`` setting (``--enable connectors``, ``-c
+#: features.connectors=true``, a ``[features]`` line in a config file)
+#: beats ``--disable apps``: both names are turned off (Sakuragi, attack 1).
+#: Codex then warns on every call that ``connectors`` is deprecated (an
+#: ``error`` item, passed on as a non-fatal ``ErrorEvent``). That warning
+#: is expected: keep ``--disable connectors``, or such a setting turns the
+#: apps back on (Sakuragi, attack 2). With both, ``--disable`` wins over
+#: ``--enable`` and ``-c features.<name>=true`` wherever they stand; of
+#: two ``-c`` codex takes the later, so the list comes last (measured,
+#: ``codex features list``, 0.154).
+#: So nothing in ``cli_args`` or a config file turns them back on. A codex
+#: that no longer knows a feature name refuses to start ("Unknown feature
+#: flag"). It takes an unknown ``-c`` key, or an unknown field in
+#: ``config.toml``, without a word, so a codex that renamed ``web_search``
+#: would leave the web on: ``--strict-config`` makes it refuse to start
+#: instead (measured, 0.154, both; Akagi's review). Measure each new codex
+#: version all the same: a setting can keep its name and change its
+#: meaning.
+#:
+#: MCP servers named in the user's codex config, or in a trusted folder's
+#: ``.codex/config.toml``, still load: none of these switches stops them
+#: (``-c mcp_servers={}`` does not either). Name none there. Nor is a
+#: plugin covered: plugins synced from the account can carry an MCP
+#: server too (those synced on 2026-12-14 carry only apps, which are off).
+_TOOLS_OFF_ARGV: tuple[str, ...] = (
+    "--disable", "apps",
+    "--disable", "connectors",
+    "--disable", "image_generation",
+    "-c", 'web_search="disabled"',
+    "--strict-config",
+)
 
 #: Knobs ``claude_p`` honours that Codex has no flag for. Each is logged
 #: (at DEBUG -- the persona router sets two of them on every new thread,
@@ -323,6 +377,9 @@ class CodexExecBackend:
             argv.append(f"--{flag}")
             if value is not None:
                 argv.append(str(value))
+
+        # After everything else, so nothing above turns them back on.
+        argv += _TOOLS_OFF_ARGV
 
         # Read the prompt from stdin: keeps a long prompt out of argv and
         # off `ps`, exactly like the claude_p stream-json stdin payload.

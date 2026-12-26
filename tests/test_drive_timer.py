@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -104,16 +105,18 @@ def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
     install does; return the template."""
     settings = settings or dt.DriveSettings()
     service.write_text(dt.render_service(
-        team_dir=team_dir, tigerharness_bin=tigerharness_bin, path_env=path_env))
+        team_dir=team_dir, tigerharness_bin=tigerharness_bin, path_env=path_env,
+        drives=settings.drives))
     template = dt.template_path(service)
     template.write_text(dt.render_drive(
         team_dir=team_dir, claude_bin=claude_bin,
         tigerharness_bin=tigerharness_bin, path_env=path_env, settings=settings))
     return template
 
-#: The timer as tigerharness 0.7.0 rendered it, before the watcher: the
-#: live Shohoku unit's bytes, team path aside.
-TIMER_0_7_0 = dt._stamped("""\
+#: The timer as tigerharness rendered it before the watcher (a 0.7 checkout
+#: of 2026-12-09, never on PyPI): the live Shohoku unit's bytes, team path
+#: aside.
+TIMER_BEFORE_WATCHER = dt._stamped("""\
 [Unit]
 Description=Start the journal drive for team Shohoku on a schedule
 
@@ -143,6 +146,7 @@ WantedBy=timers.target
     ({"max_budget_usd": "-1"}, "positive number"),
     ({"max_turns": 0}, "1 or more"),
     ({"interval_min": 0}, "1 minute or more"),
+    ({"drives": "on"}, "--drives must be backup or off"),
 ])
 def test_settings_refuse_bad_values(kw: dict, match: str) -> None:
     with pytest.raises(ValueError, match=match):
@@ -152,11 +156,15 @@ def test_settings_refuse_bad_values(kw: dict, match: str) -> None:
 def test_settings_describe() -> None:
     assert dt.DriveSettings().describe() == (
         "model the CLI default, budget uncapped, turns uncapped, "
-        "every 10 min after a check ends")
+        "every 10 min after a check ends, drives only while no worker is "
+        "open")
     s = dt.DriveSettings(model="opus[1m]", max_budget_usd="2.5", max_turns=40,
                          interval_min=30)
     assert s.describe() == ("model opus[1m], budget $2.5, turns 40, "
-                            "every 30 min after a check ends")
+                            "every 30 min after a check ends, drives only "
+                            "while no worker is open")
+    assert dt.DriveSettings(drives="off").describe().endswith(
+        "drives off (workers do the work)")
 
 
 def test_read_settings_round_trip(tmp_path: Path) -> None:
@@ -169,6 +177,22 @@ def test_read_settings_round_trip(tmp_path: Path) -> None:
     timer.write_text(dt.render_timer(team_dir=tmp_path, settings=s))
     assert dt.read_settings(service, timer) == s
     assert dt.dispatches(service) and dt.runs_in_slot(service)
+
+
+def test_read_settings_round_trip_with_drives_off(tmp_path: Path) -> None:
+    s = dt.DriveSettings(drives=dt.OFF)
+    service, timer = tmp_path / "a.service", tmp_path / "a.timer"
+    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+                 tigerharness_bin=Path("/t"), settings=s)
+    assert dt.read_settings(service, timer) == s
+    words = dt._exec_words(service, "ExecStart")
+    assert words[2].endswith(" --drives off") and dt.dispatches(service)
+    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+                 tigerharness_bin=Path("/t"))
+    assert dt.read_settings(service, timer).drives == dt.BACKUP
+    # As the backup, the check runs the command it ran before workers.
+    assert dt._exec_words(service, "ExecStart")[2] == (
+        'exec "$1" drive-timer dispatch --team-dir "$2"')
 
 
 def test_read_settings_of_nothing_is_the_default(tmp_path: Path) -> None:
@@ -713,15 +737,15 @@ def test_refresh_mode_never_starts(tmp_path: Path, linux: None) -> None:
 def test_refresh_adds_the_watcher_to_a_team_installed_without_one(
     tmp_path: Path, linux: None,
 ) -> None:
-    """A team installed by 0.7.0 has a service and a timer. A refresh adds
-    the watcher and restarts the changed timer only if it runs, which
-    starts the watcher through the timer's Wants=; a stopped timer stays
-    stopped, and so does the watcher."""
+    """A team installed before the watcher has a service and a timer. A
+    refresh adds the watcher and restarts the changed timer only if it
+    runs, which starts the watcher through the timer's Wants=; a stopped
+    timer stays stopped, and so does the watcher."""
     team = _team(tmp_path)
     _install(tmp_path, team)
     units = tmp_path / "units"
     (units / WATCHER).unlink()
-    (units / TIMER).write_text(TIMER_0_7_0)
+    (units / TIMER).write_text(TIMER_BEFORE_WATCHER)
     run = Recorder()
     res = _install(tmp_path, team, run, start=False, refresh=True)
     assert res.ok and res.changed
@@ -1308,6 +1332,20 @@ def test_status_lines(tmp_path: Path) -> None:
     assert ["list-timers", "--all", TIMER, "--no-legend"] in run.calls
 
 
+def test_status_says_when_no_check_has_ended_yet(tmp_path: Path) -> None:
+    """Right after `install`, systemd's defaults (success, exit 0) read as a
+    check that went well."""
+    team = _team(tmp_path)
+    _owned_pair(tmp_path, team)
+    run = Recorder(show={SERVICE: "ActiveState=inactive\nResult=success\n"
+                                  "ExecMainStatus=0\nInactiveEnterTimestamp=\n"})
+    text = "\n".join(dt.status(team, unit_dir=tmp_path / "units",
+                               runner=run).messages)
+    assert ("last drive:   none ended since this computer started, "
+            "now inactive") in text
+    assert "success" not in text
+
+
 @pytest.mark.parametrize("listing, shown", [
     (f"- - Tue 2026-12-08 11:05:55 PST 2ms ago {TIMER} {SERVICE}\n", "not scheduled"),
     (f"n/a n/a n/a n/a {TIMER} {SERVICE}\n", "not scheduled"),
@@ -1667,7 +1705,8 @@ def test_report_of_a_guard_put_back_before_it_looked(tmp_path: Path) -> None:
     assert slack.sent == [
         "Shohoku: a drive did not start, because the hard-limits guard was "
         "not in force when it started. A look now finds nothing wrong in the "
-        "team's guard files or in the drive's command in its unit file. The "
+        "team's guard files, in the drive's command in its unit file, or in "
+        "the tools that command is offered. The "
         "log shows what was wrong.\n"
         "Logs: `journalctl --user -u claude-drive-shohoku -n 50`"]
 
@@ -1774,9 +1813,11 @@ def test_a_failed_drives_note_reads_on_a_phone(tmp_path: Path) -> None:
      "`claude` could not be started, and drives fail until it can be."),
     ({"EXIT_STATUS": "143"}, "Stopped. The task is not started. A later check "
      "tries it again. Something sent it a stop signal."),
+    # Where the unit's memory counters cannot be read (the suite's sandbox).
     ({"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"},
      "Failed (out of memory). The task is not started. A later check tries it "
-     "again."),
+     "again. It ran out of memory: its own limit or the computer's (the "
+     "kernel's log says which: `journalctl -k -g 'out of memory'`)."),
 ])
 def test_a_failed_drives_note_says_what_happened(
     tmp_path: Path, env: dict[str, str], said: str,
@@ -1828,6 +1869,148 @@ def test_one_tasks_failure_does_not_hide_anothers(tmp_path: Path) -> None:
         "Shohoku: a drive failed: t1", "Shohoku: a drive failed: t2"]
     assert res.messages == [
         "drive failed (exit-code:1:t2); already reported today"]
+
+
+# A failed drive that stops no later drive needs nothing of the Operator
+# (2026-12-24: "too detailed ... I normally don't read them"): its note goes
+# to the team's log channel, and a team with none keeps the DM.
+
+
+@pytest.mark.parametrize("state", ["in_progress", "pending", "done"])
+@pytest.mark.parametrize("env", [
+    {}, {"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed",
+         "EXIT_STATUS": "KILL"},
+    {"SERVICE_RESULT": "timeout", "EXIT_STATUS": "143"}])
+def test_a_failed_drive_that_stops_no_later_one_goes_to_the_log_channel(
+    tmp_path: Path, state: str, env: dict[str, str],
+) -> None:
+    team = _team(tmp_path)
+    _task(team, state=state)
+    dm, logged = FakeSlack(), FakeSlack()
+    res = dt.report(team, env=_drive_end("t1", **env), now=1.0,
+                    notifier=lambda: dm, log_notifier=lambda: logged)
+    assert dm.sent == [] and len(logged.sent) == 1
+    assert logged.sent[0].startswith("Shohoku: a drive failed: T\n")
+    assert res.ok and res.messages[-1].endswith("; the log channel was told")
+    # Recorded as any note: once a day.
+    dt.report(team, env=_drive_end("t1", **env), now=2.0,
+              notifier=lambda: dm, log_notifier=lambda: logged)
+    assert dm.sent == [] and len(logged.sent) == 1
+
+
+@pytest.mark.parametrize("state", ["blocked", "needs_input", "paused",
+                                   None])
+@pytest.mark.parametrize("env", [
+    {}, {"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed",
+         "EXIT_STATUS": "KILL"}])
+def test_a_failed_drive_whose_task_waits_for_the_operator_goes_to_them(
+    tmp_path: Path, state: str | None, env: dict[str, str],
+) -> None:
+    """A drive that parked its question or ended blocked, then died before
+    its own message: the failure's note is the only word they get."""
+    team = _team(tmp_path)
+    if state is None:  # no task to be read: nobody knows it goes on
+        _task(team, state="no such state")
+    else:
+        _task(team, state=state)
+    dm, logged = FakeSlack(), FakeSlack()
+    res = dt.report(team, env=_drive_end("t1", **env), now=1.0,
+                    notifier=lambda: dm, log_notifier=lambda: logged)
+    assert logged.sent == [] and len(dm.sent) == 1
+    assert res.messages[-1].endswith("; the Operator was told")
+
+
+def test_a_failed_drive_of_no_task_goes_to_the_operator(
+    tmp_path: Path,
+) -> None:
+    team = _team(tmp_path)
+    env = {k: v for k, v in _drive_end("t1").items()
+           if k != "TIGERHARNESS_DRIVE_UNIT"}
+    dm, logged = FakeSlack(), FakeSlack()
+    dt.report(team, env=env, now=1.0, notifier=lambda: dm,
+              log_notifier=lambda: logged)
+    assert logged.sent == [] and len(dm.sent) == 1
+
+
+@pytest.mark.parametrize("cause", ["billing", "slots", "127"])
+def test_a_failed_drive_no_later_one_can_follow_goes_to_the_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str,
+) -> None:
+    from tigerharness import drive_slots
+
+    team = _team(tmp_path)
+    _task(team)
+    env = _drive_end("t1")
+    if cause == "billing":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    elif cause == "slots":
+        drive_slots.limit_file().parent.mkdir(parents=True)
+        drive_slots.limit_file().write_text("{")
+        env = _drive_end("t1", EXIT_STATUS="254")
+    else:
+        env = _drive_end("t1", EXIT_STATUS=cause)
+    dm, logged = FakeSlack(), FakeSlack()
+    res = dt.report(team, env=env, notifier=lambda: dm,
+                    log_notifier=lambda: logged)
+    assert logged.sent == [] and len(dm.sent) == 1
+    assert res.messages[-1].endswith("; the Operator was told")
+
+
+def test_the_check_and_the_guard_still_go_to_the_operator(
+    tmp_path: Path,
+) -> None:
+    team = guard_team(_team(tmp_path))
+    (team / ".claude" / "hooks" / "hard-limits.py").unlink()
+    dm, logged = FakeSlack(), FakeSlack()
+    for env in (_drive_failed(str(dt.GUARD_EXIT)), _gate_failed()):
+        dt.report(team, env=env, now=1.0, notifier=lambda: dm,
+                  log_notifier=lambda: logged, probe=Probe())
+    assert logged.sent == [] and len(dm.sent) == 2
+
+
+def _broken_log() -> object:
+    raise OSError("the .env cannot be read")
+
+
+@pytest.mark.parametrize("log_notifier", [
+    lambda: None,  # no log channel: today's DM
+    lambda: FakeSlack(ok=False),  # Slack refused it (the bot not invited)
+    _broken_log,
+])
+def test_a_note_the_log_channel_does_not_take_goes_to_the_operator(
+    tmp_path: Path, log_notifier: Callable[[], object],
+) -> None:
+    team = _team(tmp_path)
+    _task(team)
+    dm = FakeSlack()
+    res = dt.report(team, env=_drive_end("t1"), notifier=lambda: dm,
+                    log_notifier=log_notifier)
+    assert len(dm.sent) == 1 and dm.sent[0].startswith(
+        "Shohoku: a drive failed: T\n")
+    assert res.ok and res.messages[-1].endswith("; the Operator was told")
+
+
+def test_the_log_channel_is_the_teams_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Found from the team's folder, as the drive feed finds it."""
+    from tigerharness.slack_bridge.notify import SlackNotifier
+
+    team = _team(tmp_path)
+    _task(team)
+    logged, asked = FakeSlack(), []
+
+    def for_log_channel(base=None):
+        asked.append(base)
+        return logged
+
+    monkeypatch.setattr(SlackNotifier, "for_log_channel",
+                        staticmethod(for_log_channel))
+    dm = FakeSlack()
+    dt.report(team, env=_drive_end("t1"), notifier=lambda: dm)
+    # The drive feed asks too, for its own lines.
+    assert set(asked) == {team.resolve()} and dm.sent == []
+    assert len(logged.sent) == 1
 
 
 @pytest.mark.parametrize("status, said", [
@@ -2316,6 +2499,26 @@ def test_cli_install_keeps_unnamed_settings(
     assert dt.main([*base, "--model", "opus"]) == 0
     assert dt.current_settings(team) == dt.DriveSettings(
         model="opus", max_budget_usd="4", max_turns=50)
+
+
+def test_cli_install_sets_and_keeps_drives_off(
+    tmp_path: Path, linux: None, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _team(tmp_path)
+    base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
+            "--tigerharness", str(_th(tmp_path))]
+    assert dt.main([*base, "--drives", "off"]) == 0
+    assert "--drives off" in (rc.default_unit_dir() / SERVICE).read_text()
+    assert dt.main([*base, "--max-turns", "5"]) == 0
+    assert dt.current_settings(team) == dt.DriveSettings(max_turns=5,
+                                                          drives=dt.OFF)
+    assert dt.main([*base, "--drives", "backup"]) == 0
+    assert dt.current_settings(team).drives == dt.BACKUP
+    assert "--drives" not in (rc.default_unit_dir() / SERVICE).read_text()
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        dt.main([*base, "--drives", "on"])
+    assert "invalid choice" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("extra", [[], ["--force"], ["--max-turns", "3"]])

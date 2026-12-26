@@ -1,0 +1,4 @@
+e8d5e86e62eb47e5663619d7c9c1f141bfbb431c1ad2d611dcec31172b16be52
+# 2026-08-11 (wrong-thread notify fix): miyagi: pre origin-thread
+# ship -- park notify text had no route-via---task pointer to the
+# task's deferred_origin.json / release's origin-thread line.

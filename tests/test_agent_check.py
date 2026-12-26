@@ -255,7 +255,7 @@ def test_main_reads_the_call_and_the_definitions(tmp_path: Path,
     assert (code, err) == (2, (
         f"refused: {ac.said((tmp_path / '.claude' / 'agents', ac.NAMES_ISOLATION))}"
         f". No agent starts until it is fixed or removed: look for "
-        f"'isolation' and backslashes in the front matter of the .md files "
+        f"'isolation', backslashes and '*' in the front matter of the .md files "
         f"there (drive-box A1)\n"))
     (tmp_path / ".claude" / "agents" / "x.md").unlink()
     # The project folder and the config folder Claude Code names are read.

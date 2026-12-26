@@ -50,7 +50,8 @@ task that has run out of tries, which no check starts a drive for.
 For a team with a Slack log channel, ``run`` and ``report`` also post
 the status feed (:mod:`tigerharness.drive_feed`) there. After each check
 ``report`` also pauses the team's running drives when the Claude plan is
-used to one of the team's usage lines (:mod:`tigerharness.usage_guard`).
+used to one of the team's usage lines (:mod:`tigerharness.usage_guard`)
+or its work hours are over (:mod:`tigerharness.work_hours`).
 
 A machine-wide limit caps how many drives run at once across every team
 of this user (:mod:`tigerharness.drive_slots`). ``journal due`` also skips
@@ -73,13 +74,29 @@ service and kill the watcher for good. ``RuntimeMaxSec=4h`` caps one
 drive. There is no budget cap unless one is given at install time; the
 Operator runs drives uncapped by design.
 
+Each unit has a memory and a process limit (:data:`DRIVE_LIMITS`,
+:data:`CHECK_LIMITS`), so a runaway (a test reading ``/dev/zero``, a fork
+bomb) stays inside its own unit: the kernel stops it there and touches
+nothing else. A drive may use three quarters of the computer's memory and
+no swap, and a drive's processes are the first the kernel stops when the
+computer as a whole runs out. A drive stopped by its limit
+ends with result ``oom-kill``; the report says so in plain words
+(:func:`_memory_words`) and its task is resumed as after any crash. A
+process started through ``systemd-run`` or ``systemctl start`` runs in a
+unit of its own, outside these limits. ``init --refresh`` writes the
+limits into an installed team's units, and its ``daemon-reload`` applies
+the memory and process limits to running drives at once (measured,
+systemd 262); a drive started before it keeps its old OOM score.
+
 A team installed before parallel drives has the drive in the service
 itself (it runs ``claude``); ``drive-timer install`` (or ``init
 --refresh``) turns that unit into the dispatcher and adds the template,
 keeping its settings. A drive still running in the old unit finishes
-undisturbed (the check keeps its four-hour ``TimeoutStartSec``, which a
+(the check keeps its four-hour ``TimeoutStartSec``, which a
 ``daemon-reload`` applies to the running unit), and no check runs until
-it ends.
+it ends; but the same reload gives it the check's small memory limit, so
+one that holds more is stopped and resumed as after a crash. (That shape
+was only ever on ``develop``, 2026-12-08 to 09, and never released.)
 
 The patterns are :mod:`tigerharness.remote_control`'s, and so are its
 helpers, called through the module so the suite's sandbox applies:
@@ -98,7 +115,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
-import hashlib
 import json
 import logging
 import math
@@ -112,20 +128,24 @@ import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import TYPE_CHECKING, Callable, Mapping
 
-from . import _version
+from . import _version, markers
 from ._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .journal.models import Status
 from .journal.sweep import SweepResult
 
+if TYPE_CHECKING:
+    from . import tool_check
+
 log = logging.getLogger("tigerharness.drive_timer")
 
 UNIT_PREFIX = "claude-drive-"
 #: Set in each drive unit (to the instance's own name, ``%n``), so it
-#: reaches the drive's session and every command that session runs.
-INSIDE_ENV = "TIGERHARNESS_DRIVE_UNIT"
+#: reaches the drive's session and every command that session runs
+#: (:mod:`tigerharness.markers`, which reads it with the worker's).
+INSIDE_ENV = markers.DRIVE_ENV
 #: Set by systemd for ``ExecStopPost=`` (systemd.exec(5)).
 RESULT_ENV = "SERVICE_RESULT"
 EXIT_CODE_ENV = "EXIT_CODE"
@@ -172,8 +192,18 @@ REPORT_SCRIPT = '"$1" drive-timer report --team-dir "$2"'
 #: starts once it holds a drive slot.
 RUN_SCRIPT = 't=$1 d=$2; shift 2; exec "$t" drive-timer run --team-dir "$d" -- "$@"'
 #: The dispatcher's command. ``$1`` is the team's tigerharness, ``$2`` the
-#: team root.
+#: team root. With drives off it ends in :data:`DRIVES_OFF_WORDS`; drives
+#: as the backup (the default) add nothing, so the command of every unit
+#: installed before workers stays as it was.
 DISPATCH_SCRIPT = 'exec "$1" drive-timer dispatch --team-dir "$2"'
+DRIVES_OFF_WORDS = " --drives off"
+#: When the check starts drives (``install --drives``): ``backup``, only
+#: while no worker of the team is open (:func:`tigerharness.worker_check.open_count`;
+#: with no worker server that is always, as before workers); ``off``, never
+#: (the check's other work goes on).
+BACKUP = "backup"
+OFF = "off"
+DRIVES = (BACKUP, OFF)
 #: How ``claude`` exits on a stop signal (SIGTERM, measured), and so does
 #: its drive. Not a failure: somebody stopped it.
 STOPPED_EXIT = 143
@@ -197,6 +227,14 @@ NOT_RUNNABLE_EXIT = 126
 #: force (:mod:`tigerharness.guard_check`; EX_NOPERM): no ``claude``
 #: starts, the unit fails, and the report tells the Operator what is wrong.
 GUARD_EXIT = 77
+#: How long the report's look at a drive's tools waits for claude's start
+#: line (:func:`_tools_problems`), and how long its two looks may wait in
+#: all when new tools are turned off: it runs inside ``ExecStopPost=``,
+#: which systemd ends after 90 s, and a look can take up to 14 s more to
+#: stop (:data:`~tigerharness.tool_check.STOP_GRACE_S`, and
+#: :data:`~tigerharness.tool_check.STOP_WAIT_S` twice when killed).
+REPORT_LOOK_S = 20.0
+REPORT_TOTAL_S = 30.0
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never
 #: inside the script, so no path is parsed by the shell. It also keeps
 #: tigerharness out of the executable slot, where systemd refuses a path
@@ -212,6 +250,47 @@ DISPATCH_NAME = "drive-dispatch"
 #: says to read the log.
 DISPATCH_FAILED_EXIT = 1
 
+#: A drive's limits, as ``[Service]`` lines. A share of the computer's
+#: memory, so it fits any computer. Over 110 drives here (2026-12) the
+#: median peak was 0.9 GB and 9 in 10 stayed under 2.7 GB; the two
+#: biggest that ended well, 9.2 GiB (with 1 GiB of swap) and 10.7 GiB
+#: (fuzzers, mutation runs and memory probes, page cache counted), fit
+#: under 75% of 15.6 GiB; the two kills, 13.8 and 13.9 GiB with 5 to 6
+#: GiB of swap on top, would have stopped here. No swap: swap counts too,
+#: or a runaway fills it first. (A swap share is no fit for any computer:
+#: systemd 262 reads ``MemorySwapMax=25%`` as a quarter of the memory, not
+#: of the swap, measured on an installed unit.) The rest of the computer
+#: keeps a quarter of the memory and all of the swap. Live drives ran 26
+#: to 47 tasks (threads count), the fork bomb about 2,700.
+#: ``OOMScoreAdjust``: when the computer as a whole runs out (two drives
+#: running away at once, say), the kernel stops a drive's process before
+#: anything at the user's default (200 here). ``OOMPolicy=stop``
+#: (systemd's default, written out) then ends the whole drive.
+DRIVE_LIMITS = (
+    ("MemoryMax", "75%"),
+    ("MemorySwapMax", "0"),
+    ("TasksMax", "512"),
+    ("OOMScoreAdjust", "500"),
+    ("OOMPolicy", "stop"),
+)
+#: The check's limits: a fixed size, since a one-second job does not grow
+#: with the computer. It peaked at 64 to 160 MiB here (2026-12-12 to 19),
+#: the hand-off a drop-in runs after it included. A unit its
+#: ``OnFailure=`` starts (the watchdog) runs outside them.
+CHECK_LIMITS = (
+    ("MemoryMax", "512M"),
+    ("MemorySwapMax", "0"),
+    ("TasksMax", "64"),
+)
+#: The cgroup v2 hierarchy, and where a process finds its own group there.
+#: ``ExecStopPost=`` runs in the unit's group, so the report reads the
+#: unit's memory and process counters (:func:`_memory_words`,
+#: :func:`_tasks_words`).
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROC_CGROUP = Path("/proc/self/cgroup")
+#: The most the report reads of one kernel file.
+_CGROUP_READ_MAX = 4096
+
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$")
 _BUDGET_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
 _FLAG_FIELDS = {"--model": "model", "--max-budget-usd": "max_budget_usd",
@@ -226,8 +305,8 @@ _PROBE_TIMEOUT_S = 60.0
 #: The first line of every unit the generator writes, followed by the
 #: sha256 of the rest of the file. A unit whose stamp matches is exactly as
 #: rendered; anything else (an edit, or a unit from before stamps) is
-#: treated as edited by hand.
-STAMP_PREFIX = "# tigerharness-render: "
+#: treated as edited by hand. The Remote Control unit carries it too.
+STAMP_PREFIX = rc.STAMP_PREFIX
 
 _NEXT_RE = re.compile(r"^\s*(\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+)\s")
 
@@ -246,8 +325,12 @@ class DriveSettings:
     max_budget_usd: str | None = None
     max_turns: int | None = None
     interval_min: int = DEFAULT_INTERVAL_MIN
+    drives: str = BACKUP
 
     def __post_init__(self) -> None:
+        if self.drives not in DRIVES:
+            raise ValueError(f"--drives must be {' or '.join(DRIVES)}, not "
+                             f"{self.drives!r}")
         if self.model is not None and not _MODEL_RE.match(self.model):
             raise ValueError(f"not a model name: {self.model!r}")
         if self.max_budget_usd is not None and not (
@@ -274,7 +357,19 @@ class DriveSettings:
 
     def describe(self) -> str:
         return (f"{self.describe_drive()}, every {self.interval_min} min "
-                f"after a check ends")
+                f"after a check ends, {describe_drives(self.drives)}")
+
+
+def describe_drives(drives: str) -> str:
+    """When the check starts drives, in words (:data:`DRIVES`)."""
+    if drives == OFF:
+        return "drives off (workers do the work)"
+    return "drives only while no worker is open"
+
+
+def _dispatch_script(drives: str) -> str:
+    """The dispatcher's script for *drives* (:data:`DISPATCH_SCRIPT`)."""
+    return DISPATCH_SCRIPT + (DRIVES_OFF_WORDS if drives == OFF else "")
 
 
 class HandEdited(ValueError):
@@ -432,6 +527,9 @@ def read_settings(
     found.update(values)
     if "max_turns" in found:
         found["max_turns"] = _int(found["max_turns"], "--max-turns")
+    words = _exec_words(service, "ExecStart")
+    if len(words) > 3 and words[3] == DISPATCH_NAME:
+        found["drives"] = OFF if words[2] == _dispatch_script(OFF) else BACKUP
     interval = _exec_line_value(rc._unit_lines(timer), "OnUnitInactiveSec")
     if interval is not None:
         if not interval.endswith("min"):
@@ -529,21 +627,8 @@ def gate_command(tigerharness_bin: Path, journal_dir: Path) -> str:
 # ---------------------------------------------------------------- render
 
 
-def _digest(body: str) -> str:
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
-def _stamped(body: str) -> str:
-    """*body* under its render stamp (:data:`STAMP_PREFIX`)."""
-    return f"{STAMP_PREFIX}{_digest(body)}\n{body}"
-
-
-def stamp_matches(text: str) -> bool:
-    """Whether *text* is a unit exactly as the generator wrote it: its
-    first line is a render stamp, and the stamp is the sha256 of the rest."""
-    first, newline, body = text.partition("\n")
-    return (bool(newline) and first.startswith(STAMP_PREFIX)
-            and first.removeprefix(STAMP_PREFIX) == _digest(body))
+_stamped = rc._stamped
+stamp_matches = rc.stamp_matches
 
 
 def _edited_by_hand(path: Path) -> bool:
@@ -557,11 +642,18 @@ def _edited_by_hand(path: Path) -> bool:
         return True
 
 
+def _limit_lines(limits: tuple[tuple[str, str], ...]) -> str:
+    """*limits* as unit lines, one ``Key=value`` each."""
+    return "\n".join(f"{key}={value}" for key, value in limits)
+
+
 def render_service(
     *, team_dir: Path, tigerharness_bin: Path, path_env: str,
+    drives: str = BACKUP,
 ) -> str:
-    """The dispatcher's text. Raises ValueError for a path that cannot be
-    written into a unit (control characters, quotes, backslashes)."""
+    """The dispatcher's text, starting drives as *drives* says
+    (:data:`DRIVES`). Raises ValueError for a path that cannot be written
+    into a unit (control characters, quotes, backslashes)."""
     name = service_name(team_dir)
     return _stamped(f"""\
 [Unit]
@@ -582,6 +674,10 @@ Nice=10
 # from when it started, so a shorter cap would kill a drive still running
 # in it.
 TimeoutStartSec=4h
+# Limits: a runaway check stays inside this unit, where the kernel stops
+# it and nothing else. What runs after the check in this unit (a drop-in's
+# hand-off, say) has them too; a unit its OnFailure= starts does not.
+{_limit_lines(CHECK_LIMITS)}
 # The gate. `journal due` exit 10 (nothing a drive would claim) skips the
 # check quietly. Any other failure (255 for an unreadable journal or a
 # session that would bill the API, a crash, an old or missing
@@ -590,8 +686,8 @@ TimeoutStartSec=4h
 ExecCondition={gate_command(tigerharness_bin, team_dir / "journal")}
 # Start {template_name(team_dir)} for each task the team works on now:
 # at most `journal parallel` drives of this team at once, and no more than
-# the computer's free drive slots.
-ExecStart={_sh(DISPATCH_SCRIPT, DISPATCH_NAME, tigerharness_bin, team_dir)}
+# the computer's free drive slots; {describe_drives(drives)}.
+ExecStart={_sh(_dispatch_script(drives), DISPATCH_NAME, tigerharness_bin, team_dir)}
 ExecStopPost=-{_sh(REPORT_SCRIPT, REPORT_NAME, tigerharness_bin, team_dir)}
 # Logs: journalctl --user -u {name.removesuffix(".service")}
 StandardOutput=journal
@@ -639,6 +735,12 @@ Environment={INSIDE_ENV}=%n
 Nice=10
 # The hard cap on one drive. There is no budget cap unless one was given.
 RuntimeMaxSec=4h
+# Limits: a runaway (a test reading /dev/zero, a fork bomb) stays inside
+# this drive, where the kernel stops it and nothing else; when the whole
+# computer runs out, a drive goes first. A process started through
+# systemd-run runs outside them. To change them, see "Limits" in
+# docs/drive-timer.md: a drop-in, which a refresh leaves alone.
+{_limit_lines(DRIVE_LIMITS)}
 # `drive-timer run` holds a drive slot (a machine-wide limit shared by every
 # team) for as long as claude runs, and exits as claude did. When another
 # drive took the last slot first, it exits {NO_SLOT_EXIT}: a quiet skip.
@@ -740,21 +842,6 @@ def stop_target(unit: Path) -> str:
     return unit.name.replace("@.", "@*.")
 
 
-def unit_inside(services: list[Path]) -> str | None:
-    """The unit this process runs inside (:data:`INSIDE_ENV`) when it is
-    one of *services* or a drive of one, else None. ``remove`` and
-    ``dismiss`` refuse there: stopping the unit would end them halfway."""
-    inside = os.environ.get(INSIDE_ENV)
-    if not inside:
-        return None
-    for service in services:
-        stem = service.name.removesuffix(".service")
-        if inside == service.name or (inside.startswith(stem + "@")
-                                      and inside.endswith(".service")):
-            return inside
-    return None
-
-
 def current_settings(
     team_dir: Path, unit_dir: Path | None = None, *, allow_unknown: bool = False,
 ) -> DriveSettings:
@@ -814,7 +901,7 @@ class _Plan:
                 path_env=self.path_env, settings=self.settings),
             self.service: render_service(
                 team_dir=team_dir, tigerharness_bin=self.tigerharness_bin,
-                path_env=self.path_env),
+                path_env=self.path_env, drives=self.settings.drives),
             self.timer: render_timer(team_dir=team_dir, settings=self.settings),
             self.path: render_path(team_dir=team_dir),
         }
@@ -1203,21 +1290,19 @@ def remove(
     start a drive halfway through; then every running drive of the team
     (:func:`stop_target`). A stopped drive's task stays resumable. A unit
     that fails to stop keeps every file, so a later ``remove`` can still
-    find it.
+    find it. Refused in a session that runs by itself (a drive, whose own
+    unit it would stop halfway, or a worker: :mod:`tigerharness.markers`).
     """
     team_dir = team_dir.resolve()
     runner = runner or rc._systemctl
     result = Result(ok=True)
+    refused = markers.refused("removing the drive timer")
+    if refused:
+        return result.fail(refused)
     services = owned_services(team_dir, unit_dir or rc.default_unit_dir())
     if not services:
         result.messages.append(f"no drive timer serves {team_dir}")
         return result
-    inside = unit_inside(services)
-    if inside:
-        return result.fail(
-            f"this session runs under {inside}; stopping it would end this "
-            f"command halfway. Run remove from a terminal."
-        )
     for service in services:
         units = _triggers_then(service)
         template = template_path(service)
@@ -1288,8 +1373,9 @@ def status(
 ) -> Result:
     """The timer's next run, the watcher's state, the last check's result,
     the team's setting and its drives, the drive slots, the Claude plan's
-    usage, whether the status feed is on, the last failure note, and the
-    Slack notifier's health.
+    usage, whether the status feed is on, the tools drives turned off in
+    the last week, the last failure note, and the Slack notifier's
+    health.
     Warns when the team folder the units run in is gone."""
     from . import drive_feed, usage_guard
     from .journal.paths import JournalPaths
@@ -1335,11 +1421,16 @@ def status(
     s = _show(runner, service.name, ["ActiveState", "Result", "ExecMainStatus",
                                      "InactiveEnterTimestamp"], result)
     legacy = not dispatches(service)
-    if s:
-        lines.append(f"{'last drive:  ' if legacy else 'last check:  '} "
-                     f"{s.get('Result', '?')} "
+    label = "last drive:  " if legacy else "last check:  "
+    if s and not s.get("InactiveEnterTimestamp"):
+        # systemd calls a unit that never ended a success, with exit 0, and
+        # forgets at each restart of the computer.
+        lines.append(f"{label} none ended since this computer started, "
+                     f"now {s.get('ActiveState', '?')}")
+    elif s:
+        lines.append(f"{label} {s.get('Result', '?')} "
                      f"(exit {s.get('ExecMainStatus', '?')}, ended "
-                     f"{s.get('InactiveEnterTimestamp') or 'never'}), "
+                     f"{s['InactiveEnterTimestamp']}), "
                      f"now {s.get('ActiveState', '?')}")
     if legacy:
         lines.append(
@@ -1359,6 +1450,9 @@ def status(
         usage_guard.last(), paths=JournalPaths(root=team_dir / "journal"))
     if not legacy:  # an old unit's drive names no task to post about
         lines.append(f"status feed:  {drive_feed.status_text(team_dir)}")
+    off = drive_feed.tools_off_text(team_dir, time.time())
+    if off:
+        lines.append(f"tools off:    {off}")
     sent = _read_state(team_dir)
     if sent:
         key, at = max(sent.items(), key=lambda kv: kv[1])
@@ -1513,8 +1607,8 @@ def _gate_failure(team_dir: Path, unit: str,
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
     wait that never ends (``gate:stuck``), a drive limit file or drive slots
     that cannot be used (``gate:slots``), a usage line that cannot be used,
-    the team's own (``journal/usage-lines.json``) or the computer's
-    (``gate:usage``), a board setting (``journal/board.json``) that cannot
+    the team's own (``journal/usage-lines.json``) or the computer's, or its
+    work hours (``journal/work-hours.json``) (``gate:usage``), a board setting (``journal/board.json``) that cannot
     be used (``gate:board``).
     With none of these, :func:`_unexplained_gate` looks at the gate's own
     tigerharness (``gate:binary`` or ``gate:unknown``). Each class has its
@@ -1591,29 +1685,58 @@ def _guard_failure(team_dir: Path) -> tuple[str, str]:
     drives of every task due tell the Operator once a day, and a new
     problem is told at once. The drive's command is read from its
     installed unit file (a drop-in is not read)."""
-    from . import guard_check
+    from . import guard_check, tool_check
 
     service = rc.default_unit_dir() / service_name(team_dir)
+    words: list[str] | None = None
     try:
-        command = guard_check.command_problems(_claude_words(service),
-                                               team_dir)
+        words = _claude_words(service)
+        command = guard_check.command_problems(words, team_dir)
     except ValueError as exc:
         command = [guard_check.Problem(
             "command-unreadable", f"the drive's command cannot be read "
             f"({exc})", f"`tigerharness drive-timer install --force "
             f"--team-dir {team_dir}` writes it again")]
     found = guard_check.check(team_dir) + command
+    if not found and words:
+        found = _tools_problems(words)
     if not found:
         return "guard:gone", (
             f"{team_dir.name}: a drive did not start, because the "
             f"hard-limits guard was not in force when it started. A look "
-            f"now finds nothing wrong in the team's guard files or in the "
-            f"drive's command in its unit file. The log shows what was "
-            f"wrong.")
+            f"now finds nothing wrong in the team's guard files, in the "
+            f"drive's command in its unit file, or in the tools that "
+            f"command is offered. The log shows what was wrong.")
+    if all(p.key in tool_check.KEYS for p in found):
+        # Claude Code updates itself: nobody here need have changed a thing.
+        return guard_check.key(found), (
+            f"{team_dir.name}: no drive starts, because "
+            f"{guard_check.describe(found)}")
     return guard_check.key(found), (
         f"{team_dir.name}: no drive starts, because "
         f"{guard_check.describe(found)} If nobody changed it on purpose, "
         f"find out what did before you put it back.")
+
+
+def _tools_problems(words: list[str]) -> list["guard_check.Problem"]:
+    """What the tool check (:func:`tigerharness.tool_check.check`) finds
+    now in the installed drive's command *words*, so the note says what
+    made ``drive-timer run`` refuse a drive when the guard's files are
+    fine. Its own deadline is short: this runs in ``ExecStopPost=``."""
+    from . import guard_check, tool_check
+
+    if tool_check.offers_no_tools(words):
+        return []
+    setup = _child_setup(os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()),
+                         _load_prctl())
+    try:
+        return tool_check.check(guard_check.guarded_argv(words),
+                                _claude_env(os.environ), setup=setup,
+                                deadline=REPORT_LOOK_S,
+                                total=REPORT_TOTAL_S).problems
+    except tool_check.CannotStart as exc:
+        return [tool_check.failed(f"claude cannot be started "
+                                  f"({type(exc.cause).__name__})")]
 
 
 def _slot_failure() -> str:
@@ -1630,6 +1753,105 @@ def _slot_failure() -> str:
     return ("No drive ran: the drive slots could not be used when it "
             "started, though a look at them now finds nothing wrong. The "
             "log shows why.")
+
+
+def _read_kernel(path: Path) -> str:
+    """The start of a small kernel file (``/proc``, ``/sys/fs/cgroup``)."""
+    with open(path, "rb") as fh:
+        return fh.read(_CGROUP_READ_MAX).decode("ascii")
+
+
+def _own_group() -> Path | None:
+    """The folder of the control group this process runs in (cgroup v2),
+    or None when it cannot be told. ``ExecStopPost=`` runs in the unit's
+    own group, which still holds the counters of the run that just
+    ended."""
+    try:
+        group = next((line[3:] for line in
+                      _read_kernel(PROC_CGROUP).splitlines()
+                      if line.startswith("0::")), "")
+    except (OSError, ValueError):
+        return None
+    parts = group.split("/")
+    if not group.startswith("/") or ".." in parts:
+        return None
+    return CGROUP_ROOT.joinpath(*filter(None, parts))
+
+
+def _count(path: Path, key: str) -> int:
+    """The number on *key*'s line of a kernel counter file such as
+    ``memory.events``. Raises OSError, ValueError or StopIteration."""
+    return int(next(line[len(key) + 1:]
+                    for line in _read_kernel(path).splitlines()
+                    if line.startswith(key + " ")))
+
+
+def _own_memory() -> tuple[bool, str] | None:
+    """Whether the unit this process runs in reached its own memory limit
+    (the kernel's ``oom`` count in its ``memory.events``), and that limit
+    in words ("" when it has none). None when either cannot be read: no
+    cgroup v2, or not run by systemd."""
+    folder = _own_group()
+    try:
+        if folder is None:
+            return None
+        reached = _count(folder / "memory.events", "oom") > 0
+        limit = _read_kernel(folder / "memory.max").strip()
+    except (OSError, ValueError, StopIteration):
+        return None
+    if not limit.isdigit():
+        return reached, ""
+    size = int(limit)
+    return reached, (f"{size / 2**30:.1f} GiB" if size >= 2**30
+                     else f"{size // 2**20} MiB")
+
+
+def _tasks_words(who: str) -> str:
+    """A sentence for a failed unit in which a new process was refused at
+    some point (the ``max`` count in its ``pids.events``): nothing is
+    stopped there, new processes just cannot start, so a drive may hang or
+    fail for it. "" when none was, or that cannot be read.
+
+    Its own limit is named only when its peak reached it (``pids.peak``):
+    before Linux 6.13, or with ``pids_localevents``, the count also takes
+    in refusals by a limit above the unit (Sakuragi, review 2)."""
+    folder = _own_group()
+    try:
+        if folder is None or not _count(folder / "pids.events", "max"):
+            return ""
+        limit = _read_kernel(folder / "pids.max").strip()
+    except (OSError, ValueError, StopIteration):
+        return ""
+    try:
+        own = (limit.isdigit() and int(_read_kernel(
+            folder / "pids.peak").strip()) >= int(limit))
+    except (OSError, ValueError):
+        own = False
+    if own:
+        return (f"It reached the most processes {who} may have ({limit}), "
+                f"so new ones could not start.")
+    return ("At some point new processes could not start in it (its own "
+            "process limit, or one above it).")
+
+
+def _memory_words(who: str) -> str:
+    """Why a unit that ended ``oom-kill`` (the kernel's out-of-memory
+    killer stopped a process in it) ran out, in plain words. *who* is "a
+    drive" or "the check". ``ExecStopPost=`` runs in the unit's own group,
+    so its counters say whether it reached its own limit or the computer
+    as a whole ran out (measured on systemd 262)."""
+    found = _own_memory()
+    if found is None:
+        return ("It ran out of memory: its own limit or the computer's "
+                "(the kernel's log says which: `journalctl -k -g 'out of "
+                "memory'`).")
+    reached, limit = found
+    if reached:
+        return (f"It used all the memory {who} may have"
+                f"{f' ({limit})' if limit else ''}, so the computer stopped "
+                f"it; nothing else was touched.")
+    return ("The computer as a whole ran out of memory, so other programs "
+            "may have been stopped too.")
 
 
 def _first_stderr_line(probe: Runner, argv: list[str]) -> str:
@@ -1650,11 +1872,18 @@ def report(
     now: float | None = None,
     notifier: Callable[[], object] | None = None,
     probe: Runner | None = None,
+    log_notifier: Callable[[], object] | None = None,
 ) -> Result:
     """``ExecStopPost=``, after every check and every drive: tell the
-    Operator when it did not end cleanly (:func:`_report_failure`); after
+    Operator when it did not end cleanly (:func:`_report_failure`), or the
+    team's log channel (*log_notifier*) when that needs nothing of them; after
     a check, pause the running drives if the Claude plan is nearly used up
-    (:func:`tigerharness.usage_guard.after_check`); and tell the team's log
+    (:func:`tigerharness.usage_guard.after_check`), end what workers
+    left behind and a worker's session past its hard stop
+    (:func:`tigerharness.worker_end.check`: it runs even when the gate
+    skipped the check, as this does), and do the check's worker duties
+    (:func:`tigerharness.worker_check.check`: the workers' files, and what
+    to open when none is); and tell the team's log
     channel, and the Operator of a task out of tries
     (:func:`tigerharness.drive_feed.unit_ended`). Only the first changes
     the result."""
@@ -1663,7 +1892,8 @@ def report(
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     team_dir = team_dir.resolve()
-    result = _report_failure(team_dir, env, now, notifier, probe)
+    result = _report_failure(team_dir, env, now, notifier, probe,
+                             log_notifier)
     if env.get(RESULT_ENV):
         task = drive_task(team_dir, env.get(INSIDE_ENV, ""))
         if task is None:
@@ -1671,6 +1901,10 @@ def report(
                 usage_guard.after_check(team_dir, now)
             except Exception as exc:  # the gate says what needs a person
                 log.warning("report: the usage guard could not run: %r", exc)
+            from . import worker_check, worker_end
+
+            worker_end.check(team_dir, notifier=notifier)  # never raises
+            worker_check.check(team_dir, notifier=notifier)  # never raises
         drive_feed.unit_ended(team_dir, task, env, now)
     return result
 
@@ -1678,6 +1912,7 @@ def report(
 def _report_failure(
     team_dir: Path, env: Mapping[str, str], now: float,
     notifier: Callable[[], object] | None, probe: Runner | None,
+    log_notifier: Callable[[], object] | None = None,
 ) -> Result:
     """:func:`report`'s note to the Operator.
 
@@ -1691,9 +1926,15 @@ def _report_failure(
     (:func:`tigerharness.drive_feed.drive_end`); a drive refused because the
     hard-limits guard is not in force (:data:`GUARD_EXIT`) is keyed by what
     is wrong instead (:func:`_guard_failure`). Each key sends one Slack
-    DM through the ``notify`` helpers at most once a day, recorded in
-    ``journal/.drive-timer.json``. A note that could not be sent is not
-    recorded, so the next failure tries again.
+    message through the ``notify`` helpers at most once a day, recorded in
+    ``journal/.drive-timer.json``: a DM, but for a drive whose failure
+    stops no later drive (out of memory too) and whose task waits for
+    nobody (:func:`_goes_on`), which goes to the team's log channel
+    (*log_notifier*; a team with none gets the DM): its task goes on by
+    itself (out of tries has a DM of its own,
+    :func:`tigerharness.drive_feed.unit_ended`). A note
+    that could not be sent is not recorded, so the next failure tries
+    again.
     """
     from . import drive_feed
     from .billing import billing_check
@@ -1725,6 +1966,16 @@ def _report_failure(
         return result
     slots = (" " + _slot_failure()
              if code == "exited" and exit_status == str(SLOT_ERROR_EXIT) else "")
+    who = "the check" if is_check else "a drive"
+    memory = _memory_words(who) if kind == "oom-kill" else ""
+    tasks = _tasks_words(who)
+    # The unit's log too: what the report prints lands there.
+    if memory:
+        result.messages.append(f"out of memory: {memory}")
+    if tasks:
+        result.messages.append(f"process limit: {tasks}")
+    limits = " ".join(filter(None, (memory, tasks)))
+    routine = False  # a note that needs nothing of the Operator
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`"
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
@@ -1737,7 +1988,7 @@ def _report_failure(
         text = (f"{team_dir.name}: some work may not have started, because "
                 f"the check for work did not end cleanly (result {kind}"
                 f"{', exit ' + exit_status if exit_status else ''})."
-                f"{slots}\n{logs}")
+                f"{' ' + limits if limits else ''}{slots}\n{logs}")
     elif kind == "exit-code" and exit_status == str(GUARD_EXIT):
         key, text = _guard_failure(team_dir)
         text += f"\n{logs}"
@@ -1759,19 +2010,50 @@ def _report_failure(
                 + (f": {title or task}" if task else "") + f"\n{ending}")
         if kind == "exit-code" and exit_status == str(STOPPED_EXIT):
             text += " Something sent it a stop signal."
+        if limits:
+            text += f" {limits}"
         text += stuck
         text += f"\n{logs}"
+        routine = not stuck and _goes_on(team_dir, task)
     from .journal.lock import report_lock
     from .journal.paths import JournalPathError, JournalPaths
 
+    if not routine:
+        log_notifier = None
+    elif log_notifier is None:
+        def log_notifier() -> object:
+            from .slack_bridge.notify import SlackNotifier
+
+            return SlackNotifier.for_log_channel(team_dir)
     try:
         with report_lock(JournalPaths(root=team_dir / "journal")):
-            return _note_once(team_dir, key, text, now, notifier, result)
+            return _note_once(team_dir, key, text, now, notifier, result,
+                              log_notifier)
     except JournalPathError as exc:
         # No journal, or a holder that never let go: a note sent twice
         # beats a failure nobody hears of.
         log.warning("report: sending without the record's lock: %s", exc)
-        return _note_once(team_dir, key, text, now, notifier, result)
+        return _note_once(team_dir, key, text, now, notifier, result,
+                          log_notifier)
+
+
+def _goes_on(team_dir: Path, task: str | None) -> bool:
+    """Whether *task* waits for nobody: pending or in progress, for a later
+    drive, or done. False when it is blocked, parked or paused (only the
+    Operator moves it on), or there is no task or it cannot be read: a
+    failed drive's note of such a task goes to the Operator."""
+    from .journal import deps
+    from .journal.models import JournalModelError, State
+    from .journal.paths import JournalPaths
+
+    if task is None:
+        return False
+    try:
+        status = deps.load(JournalPaths(root=team_dir / "journal"), task)
+    except (JournalModelError, OSError):
+        return False
+    return status is not None and status.state in (
+        State.PENDING, State.IN_PROGRESS, State.DONE)
 
 
 def _was_stopped(team_dir: Path, env: Mapping[str, str]) -> bool:
@@ -1815,9 +2097,12 @@ def _has_job(unit: str) -> bool:
 
 
 def _note_once(team_dir: Path, key: str, text: str, now: float,
-               notifier: Callable[[], object] | None, result: Result) -> Result:
+               notifier: Callable[[], object] | None, result: Result,
+               log_notifier: Callable[[], object] | None = None) -> Result:
     """Send *text* unless *key* was reported in the last day, and record
-    it. :func:`report` holds the record's lock around this, so drives that
+    it: to the team's log channel through *log_notifier*, when given and
+    the team has one, else to the Operator through *notifier*.
+    :func:`report` holds the record's lock around this, so drives that
     fail together each see the others' records. A record dated after
     *now* counts as never sent, and is dropped: kept, it would hold the
     note back for good."""
@@ -1830,12 +2115,16 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     if notifier is None:
         from .slack_bridge.notify import SlackNotifier
         notifier = SlackNotifier.try_load
+    told = "the log channel was told"
     try:
-        backend = notifier()
-        if backend is None:
-            return result.fail(f"{failed}; no Slack credentials, note not sent")
-        if not backend.dm_text(text):  # type: ignore[attr-defined]
-            return result.fail(f"{failed}; the Slack note failed")
+        if not _logged(log_notifier, text):
+            told = "the Operator was told"
+            backend = notifier()
+            if backend is None:
+                return result.fail(f"{failed}; no Slack credentials, note "
+                                   f"not sent")
+            if not backend.dm_text(text):  # type: ignore[attr-defined]
+                return result.fail(f"{failed}; the Slack note failed")
     except Exception as exc:  # what report does next must still happen
         # Not its repr, which can hold the team's .env.
         return result.fail(f"{failed}; the Slack note failed: "
@@ -1849,16 +2138,42 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     except OSError as exc:
         result.messages.append(f"note sent, but not recorded: {exc}")
         return result
-    result.messages.append(f"{failed}; the Operator was told")
+    result.messages.append(f"{failed}; {told}")
     return result
+
+
+def _logged(log_notifier: Callable[[], object] | None, text: str) -> bool:
+    """Whether *text* went to the team's log channel through
+    *log_notifier*. False when there is none to try, the team has no log
+    channel, or Slack did not take it: then the Operator gets it, since a
+    note sent twice beats a failure nobody hears of."""
+    if log_notifier is None:
+        return False
+    try:
+        backend = log_notifier()
+        return backend is not None and bool(
+            backend.dm_text(text))  # type: ignore[attr-defined]
+    except Exception as exc:  # not its repr, which can hold the .env
+        log.warning("report: the log channel did not take the note (%s); "
+                    "it goes to the Operator", type(exc).__name__)
+        return False
 
 
 # ---------------------------------------------------------------- dispatch
 
 
-def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
+def dispatch(team_dir: Path, *, runner: Runner | None = None,
+             drives: str = BACKUP,
+             workers_open: Callable[[Path], int] | None = None) -> int:
     """The dispatcher's ``ExecStart``: start a drive for each task the team
     works on now, and exit.
+
+    Workers come first (*drives*, the unit's ``--drives``): with drives
+    ``off`` it starts none; as the ``backup`` it starts none while a worker
+    of the team is open (*workers_open*:
+    :func:`tigerharness.worker_check.open_count` unless given), so drives
+    never run beside a worker, and carry the work when none is open (after
+    a restart, say). A team with no worker server has no worker open.
 
     The tasks are :meth:`SweepResult.picks
     <tigerharness.journal.sweep.SweepResult.picks>` with the team's
@@ -1888,11 +2203,11 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
     try:
         parallel = board.read_parallel(paths)[0]
         result = sweep(paths, read_only=True)
-        drives = list_drives(team_dir, runner)
+        listed = list_drives(team_dir, runner)
     except (board.BoardError, DriveListError, OSError, ValueError) as exc:
         print(f"drive-timer dispatch: no drive started: {exc}", file=sys.stderr)
         return DISPATCH_FAILED_EXIT
-    running = {t for t, a in drives.items() if a in _RUNNING_STATES}
+    running = {t for t, a in listed.items() if a in _RUNNING_STATES}
     unnamed = [s.id for s in result.resumable() + result.pending
                if drive_unit_name(team_dir, s.id) is None]
     if unnamed:
@@ -1904,6 +2219,16 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
                          in_progress_crashed=keep(result.in_progress_crashed))
     picks = result.picks(parallel, running)
     idle = "none started" if picks else _why_idle(result, parallel, running)
+    if picks and drives == OFF:
+        picks, idle = [], "nothing started: drives are off (workers do the work)"
+    elif picks:
+        if workers_open is None:
+            from .worker_check import open_count as workers_open
+        many = workers_open(team_dir)
+        if many:
+            picks, idle = [], (f"nothing started: {many} worker"
+                               f"{'s are' if many > 1 else ' is'} open, and "
+                               f"drives are only the backup")
     if picks:
         try:
             pool = drive_slots.peek()
@@ -2017,6 +2342,17 @@ def _wait(child: "subprocess.Popen[bytes]", parent: int,
     return code
 
 
+def _claude_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment a drive's ``claude`` gets: *environ* without what
+    turns every hook off or can run something before the guard
+    (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`,
+    :data:`~tigerharness.guard_check.START_ENV`)."""
+    from . import guard_check
+
+    dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+    return {k: v for k, v in environ.items() if k not in dropped}
+
+
 def run_drive(
     team_dir: Path,
     argv: list[str],
@@ -2024,6 +2360,7 @@ def run_drive(
     env: Mapping[str, str] | None = None,
     popen: Callable[..., "subprocess.Popen[bytes]"] = subprocess.Popen,
     kill: Callable[[int, int], None] = os.kill,
+    probe: Callable[..., "tool_check.Verdict"] | None = None,
 ) -> int:
     """``ExecStart``: run the drive's ``claude`` command *argv* while
     holding a drive slot, and exit as it did.
@@ -2037,8 +2374,15 @@ def run_drive(
     (:func:`~tigerharness.guard_check.guarded_argv`), and starts without
     the variables that turn every hook off
     (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`) or can run something
-    before the guard (:data:`~tigerharness.guard_check.START_ENV`). No
-    slot free:
+    before the guard (:data:`~tigerharness.guard_check.START_ENV`). With a
+    slot taken, the tool check looks at what tools that command is offered
+    (:func:`tigerharness.tool_check.check`, or *probe*, the same way;
+    never for the health check's ``true``): a tool it must not have, a
+    ``--settings`` that did not take effect, or a look that failed is
+    :data:`GUARD_EXIT` too. New tools nobody has reviewed are turned off
+    instead: ``claude`` starts on the command the check gives back, and
+    what it turned off is recorded for the team to hear of once
+    (:func:`tigerharness.drive_feed.tools_turned_off`). No slot free:
     :data:`NO_SLOT_EXIT`, a quiet skip. The limit or the slots unusable:
     :data:`SLOT_ERROR_EXIT`. ``claude`` not startable:
     :data:`NOT_FOUND_EXIT` or :data:`NOT_RUNNABLE_EXIT`. Otherwise
@@ -2073,9 +2417,12 @@ def run_drive(
         print(f"drive-timer run: no drive started in {team_dir}: "
               f"{guard_check.describe(found)}", file=sys.stderr)
         return GUARD_EXIT
+    from . import tool_check
+
+    look = not tool_check.offers_no_tools(argv)
     argv = guard_check.guarded_argv(argv)
     dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
-    child_env = {k: v for k, v in os.environ.items() if k not in dropped}
+    child_env = _claude_env(os.environ)
     for name in sorted(dropped & set(os.environ)):
         why = ("it can turn every hook off"
                if name in guard_check.HOOKS_OFF_ENV else
@@ -2093,8 +2440,29 @@ def run_drive(
               f"computer is in use, so a later check starts it. "
               f"`tigerharness drive-timer limit` shows them.", file=sys.stderr)
         return NO_SLOT_EXIT
-    _version.note_in_log()  # a drive starts here
     prctl = _load_prctl()
+    if look:
+        try:
+            verdict = (probe or tool_check.check)(argv, child_env, setup=_child_setup(
+                os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()), prctl))
+        except tool_check.CannotStart as exc:
+            lease.release()
+            print(f"drive-timer run: cannot start {argv[0]}: {exc}",
+                  file=sys.stderr)
+            return (NOT_FOUND_EXIT if isinstance(exc.cause, FileNotFoundError)
+                    else NOT_RUNNABLE_EXIT)
+        if verdict.problems:
+            lease.release()
+            print(f"drive-timer run: no drive started in {team_dir}: "
+                  f"{guard_check.describe(verdict.problems)}", file=sys.stderr)
+            return GUARD_EXIT
+        argv = verdict.argv
+        if verdict.off:
+            print(f"drive-timer run: turned off for this drive, since nobody "
+                  f"has reviewed them yet: {', '.join(verdict.off)}",
+                  file=sys.stderr)
+            drive_feed.tools_turned_off(team_dir, verdict.off, time.time())
+    _version.note_in_log()  # a drive starts here
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     with lease:
         # SIGCHLD ignored by whoever started this process would have the
@@ -2167,6 +2535,8 @@ def _settings_from_args(args: argparse.Namespace, team_dir: Path) -> DriveSettin
             given[name] = _int(value, "--max-turns") if name == "max_turns" else value
     if args.interval is not None:
         given["interval_min"] = args.interval
+    if args.drives is not None:
+        given["drives"] = args.drives
     try:
         installed = current_settings(team_dir, allow_unknown=True)
     except ValueError as exc:
@@ -2288,6 +2658,10 @@ def main(argv: list[str] | None = None) -> int:
         if name == "run":
             p.add_argument("command", nargs=argparse.REMAINDER,
                            help="-- then the claude command to run")
+        if name == "dispatch":
+            p.add_argument("--drives", choices=DRIVES, default=BACKUP,
+                           help="backup: start drives only while no worker "
+                                "is open (default); off: start none")
         if name not in ("install", "show"):
             continue
         p.add_argument("--claude", default=None, type=Path,
@@ -2309,6 +2683,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--interval", default=None, type=int,
                        help=f"minutes from the end of one check to the "
                             f"next (default: {DEFAULT_INTERVAL_MIN})")
+        p.add_argument("--drives", default=None, choices=DRIVES,
+                       help="backup: the check starts drives only while no "
+                            "worker of the team is open; off: it starts "
+                            "none, and keeps its other work (default: the "
+                            "installed unit's, else backup)")
         p.add_argument("--force", action="store_true",
                        help="repoint a same-named unit that drives another "
                             "folder, and overwrite units edited by hand "
@@ -2351,7 +2730,7 @@ def main(argv: list[str] | None = None) -> int:
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         return run_drive(team_dir, command)
     if args.cmd == "dispatch":
-        return dispatch(team_dir)
+        return dispatch(team_dir, drives=args.drives)
 
     if args.cmd in ("install", "show"):
         try:

@@ -1,0 +1,541 @@
+"""``tigerharness worker wait``: a worker waits for a task without spending
+tokens (the team's ``knowledge/workers-plan.md``, 3.3 and 3.4).
+
+The waiting session runs this as a background command, then ends its turn
+with one line ("Waiting for work."): nothing reaches the model while it
+runs. It shares its loop with ``helper wait`` (:mod:`tigerharness.wait_loop`).
+
+**The look.** Every :data:`~tigerharness.wait_loop.NAP_S` it asks the
+journal whether a task is due for a worker, by ``journal due``'s rules (an
+idle or crashed task first, then a pending one, the important ones first;
+waiting, paused, blocked, parked and at-the-cap tasks never) but neither
+``journal parallel`` nor the computer's drive slots: open workers are the
+cap (3.8). Nothing is due while a task entry cannot be read (the queue is
+not trusted, as for drives), for a day after a claim was refused for
+billing (``journal/.billing-refused``), outside the team's work hours
+(:mod:`tigerharness.work_hours`), or while the Claude plan is used to one of
+the team's usage lines, or while either cannot be used. A file walk; no
+model. A task due: it prints, in fixed words, "Task `<id>` is due: claim it
+with `tigerharness worker take <id>`.", the id only when it has a task id's
+shape, and ends with exit 2. Nothing due for :data:`WAIT_MINUTES`: "Still
+nothing due: start the wait again.", exit 2. The skill runs it under Bash's
+``timeout`` of 100 minutes, below the 2-hour longest, so Claude Code's
+notice never says not to start it again.
+
+**The session** is found from this process's own parents
+(:func:`tigerharness.worker_session.find`), never from ``CLAUDE_PID``: run
+from anywhere but a session of the team's worker server, the wait refuses
+(exit 1) and records nothing. It ends, in silence (exit 0), once that
+session is gone, and refuses to start while the session holds a task.
+
+**The seat belt.** The first wait of a session carries ``--tools``, every
+tool name the session can call or load, deferred ones too, written before
+it has read any task; only that list is judged (a later one may come from
+a task's text, and must not refuse its own worker), and a session with no
+verdict recorded yet is judged at its next wait. The wait hands out nothing
+when a name starts with
+``mcp__``, is one a worker is denied (:data:`tigerharness.worker.LOOK_DENY`),
+or is not on the reviewed list (:data:`tigerharness.worker.WORKER_TOOLS`).
+It is the model's own word, so it catches a Claude Code update, not an
+attacker. A session it refuses is refused for good, recorded in the team's
+state folder by :func:`tigerharness.worker_session.record`: the wait ends at
+once with exit 3 and "Refused: do not start the wait again.", on which the
+``worker`` skill stops, its one line the "Stopped: ..." printed above that
+(:func:`tigerharness.worker_session.stopped_words`: which tool, and to tell
+the main chat); a later wait from that session hands out nothing, waits out
+its time and ends with the same words and code, so a refused session takes
+no turn in between. The names are the model's text: only those of the shape
+of Claude Code's own are printed, recorded or logged, a few of them, and the
+others counted.
+
+``--skip <id>`` (again for each) leaves a task out of both lists, the
+resumable and the pending: the skill names each task whose refused
+``take`` said to skip it, so a refusal that lasts cannot make the session
+take a turn a minute (Sakuragi, attacks 1 and 2). When the records
+of refused sessions cannot be looked at, or systemd gives no answer in
+time (:class:`~tigerharness.worker_session.Unknown`), the wait hands out
+nothing and ends after its time with "Still nothing due". A session that
+holds a task is told so before any list is judged. Nor is anything handed
+out while the team's worker is held back
+(:func:`tigerharness.worker_session.held_back`: the binary changed under
+the server, which also tells the Operator once a day, or a loadable file in
+``.worker`` differs from ``prepare``'s copy or is extra): ``take`` would
+refuse every task, so the wait names none. A session refused because it
+was open during a window (plan 3.2) ends with its own words
+(:data:`FOR_GOOD_WINDOW`): reopening a chat helps there, unlike the seat
+belt's.
+
+**The lease**, ``journal/.workers/<session id>.json`` (pid, start time and
+boot id, all from ``/proc``, when it began waiting; no task yet), is for
+the roll call, and counts for nothing alone; a session refused for good
+writes none. It is written the way files
+are written in a folder a drive can write (:func:`tigerharness.worker._write_at`,
+through folders opened without following a link); a lease that cannot be
+written is logged, and the wait goes on. The wait reads no lease.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import logging
+import os
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Iterable, Iterator, Mapping, TextIO
+
+from . import usage_guard, wait_loop, worker
+from . import worker_session as ws
+from .journal import due as _due
+from .journal import owner as _owner
+from .journal.models import Status
+from .journal.paths import JournalPaths
+from .journal.sweep import sweep
+from .tool_check import denies
+
+log = logging.getLogger("tigerharness.worker_wait")
+
+#: How long one wait waits, in minutes: the skill's Bash timeout is 100.
+WAIT_MINUTES = 90
+#: Exit codes: the session is gone; refused (its line says what to do);
+#: news for the session (a task due, or the time is up); refused for good.
+GONE = 0
+REFUSED = 1
+WAKE = 2
+FOR_GOOD = 3
+
+STILL = "Still nothing due: start the wait again."
+FOR_GOOD_WORDS = "Refused: do not start the wait again."
+#: The last line for a session open during a window (plan 3.2): reopening
+#: helps, unlike the seat belt's.
+FOR_GOOD_WINDOW = ("Refused for good: this session was open while a file it "
+                   "may load changed. Do not start the wait again.")
+NOT_A_WORKER = ("Not a worker: {why}, so this session waits for no task "
+                "here. Don't start the wait again.")
+NAME_TOOLS = ("Name the tools first: the first wait of a session lists, with "
+              "--tools, every tool this session can call or load, deferred "
+              "ones too (Bash among them). Start the wait again with them.")
+HOLDS = ("This session still holds task `{id}`: finish or release it before "
+         "the next wait.")
+HOLDS_ODD = ("Stopped: this session holds a task whose id has no task id's "
+             "shape. Tell the Operator.")
+#: The folder of leases in the journal, and the most bytes of a session id.
+LEASES = ".workers"
+#: A task id's shape (``stop_check``'s bound) and the most tool names read.
+ID_MAX = 80
+TOOLS_MAX = 500
+TOOL_MAX = 200
+
+
+def due_words(task_id: str) -> str:
+    return (f"Task `{task_id}` is due: claim it with `tigerharness worker "
+            f"take {task_id}`.")
+
+
+def is_task_id(text: object) -> bool:
+    """Whether *text* has a journal task id's shape: lower-case letters,
+    digits and hyphens, eight digits first and eight hex digits last
+    (:func:`tigerharness.journal.ids.new_task_id`), at most :data:`ID_MAX`
+    long. Only such a text is ever printed."""
+    if not (isinstance(text, str) and 0 < len(text) <= ID_MAX
+            and set(text) <= set("abcdefghijklmnopqrstuvwxyz0123456789-")):
+        return False
+    parts = text.split("-")
+    return (len(parts) >= 3 and all(parts)
+            and len(parts[0]) == 8 and parts[0].isdigit()
+            and len(parts[-1]) == 8
+            and all(c in "0123456789abcdef" for c in parts[-1]))
+
+
+def is_session_id(text: object) -> bool:
+    """Whether *text* has a session id's shape (a UUID), as a lease's name."""
+    return isinstance(text, str) and ws._is_uuid(text)
+
+
+# ---------------------------------------------------------------- the belt
+
+
+def tool_names(text: str) -> list[str]:
+    """The names in ``--tools``: split at commas and white space, each once."""
+    return list(dict.fromkeys(text.replace(",", " ").split()))
+
+
+def belt_problems(names: Iterable[str], *,
+                  reviewed: Mapping[str, str] | None = None,
+                  deny: tuple[str, ...] | None = None) -> dict[str, list[str]]:
+    """Those of *names* that fail the seat belt, by rule: ``mcp`` (a name
+    that starts with ``mcp__``), ``denied`` (one *deny* names:
+    :data:`~tigerharness.worker.LOOK_DENY` unless given) and
+    ``unreviewed`` (one not in *reviewed*:
+    :data:`~tigerharness.worker.WORKER_TOOLS` unless given), each name by
+    the first rule it fails. Empty when every name passes."""
+    reviewed = worker.WORKER_TOOLS if reviewed is None else reviewed
+    deny = worker.LOOK_DENY if deny is None else deny
+    found: dict[str, list[str]] = {}
+    for name in names:
+        rule = ("mcp" if name.startswith("mcp__") else
+                "denied" if denies(name, deny) else
+                "unreviewed" if name not in reviewed else "")
+        if rule:
+            found.setdefault(rule, []).append(name)
+    return found
+
+
+# ---------------------------------------------------------------- the look
+
+
+@contextlib.contextmanager
+def quiet() -> Iterator[None]:
+    """Nothing the journal's code prints or logs meanwhile reaches the
+    session: its words may hold a task's text (W4), such as the sweep's
+    MISPLACED warning, which names a ``status.json``'s ``journal_root``
+    (Sakuragi, T4b attack 1). The root log's stream handlers write to a
+    sink meanwhile, and so do stdout and stderr (Python's last-resort
+    handler writes to the latter)."""
+    handlers = [h for h in logging.getLogger().handlers
+                if isinstance(h, logging.StreamHandler)]
+    streams = [h.stream for h in handlers]
+    for handler in handlers:
+        handler.setStream(io.StringIO())
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            yield
+    finally:
+        for handler, stream in zip(handlers, streams):
+            handler.setStream(stream)
+
+
+def read_journal(paths: JournalPaths):
+    """The journal's sweep, read only and :func:`quiet`; raises what the
+    sweep raises."""
+    with quiet():
+        return sweep(paths, read_only=True)
+
+
+def due_task(paths: JournalPaths, now: float, *,
+             paused: Callable[[JournalPaths, float], str] | None = None,
+             skip: frozenset[str] = frozenset()) -> str | None:
+    """The id of the task due for a worker now, but those in *skip*, or
+    None (module docstring). *paused* is
+    :func:`tigerharness.usage_guard.why_paused` unless given. Never
+    raises."""
+    try:
+        result = read_journal(paths)
+    except Exception as exc:  # a journal that cannot be read: nothing due
+        log.warning("worker wait: the journal cannot be read: %s",
+                    type(exc).__name__)
+        return None
+    if result.malformed:
+        log.info("worker wait: %d task entries cannot be read; nothing is "
+                 "handed out", len(result.malformed))
+        return None
+    # Left out of each list before choosing: a skipped task, or one without
+    # a task id's shape, that is resumable must not hide the pending ones
+    # (Sakuragi, attacks 2 and 3).
+    resumable, startable = result.resumable(), result.startable()
+    odd = sum(not is_task_id(s.id) for s in (*resumable, *startable))
+    if odd:
+        log.warning("worker wait: %d due task(s) have no task id's shape",
+                    odd)
+
+    def kept(statuses: list[Status]) -> list[Status]:
+        return [s for s in statuses if s.id not in skip and is_task_id(s.id)]
+    tasks = kept(resumable) or kept(startable)
+    if not tasks:
+        return None
+    if _billing_refused(paths, now):
+        log.info("worker wait: a claim was refused for billing in the last "
+                 "day; nothing is handed out")
+        return None
+    try:
+        with quiet():
+            why = (paused or usage_guard.why_paused)(paths, now)
+    except Exception as exc:  # a line that cannot be used (LineError), or
+        # anything else: the lines cannot be judged, so nothing is due
+        log.warning("worker wait: the usage lines cannot be judged (%s); "
+                    "nothing is handed out", type(exc).__name__)
+        return None
+    if why:
+        log.info("worker wait: at the usage line, or outside the work hours; "
+                 "nothing is handed out")
+        return None
+    return tasks[0].id
+
+
+def _billing_refused(paths: JournalPaths, now: float) -> bool:
+    """Whether ``journal due`` would refuse for a claim refused for
+    billing (:func:`tigerharness.journal.due.read_refusal`'s age, read
+    with ``stat`` alone: no file is opened, so a FIFO cannot hang it)."""
+    try:
+        age = now - os.stat(paths.root / _due.REFUSAL_MARKER).st_mtime
+    except (OSError, ValueError):
+        return False
+    return age < _due.REFUSAL_TTL_S
+
+
+def held_by(paths: JournalPaths, session: ws.Session) -> str | None:
+    """The id of a task *session* holds by the journal's claims (each
+    claim's owner: pid, start time and boot), or None; None too when the
+    journal cannot be read (the claim, not the wait, is the wall)."""
+    try:
+        return holding(paths, session, strict=False)
+    except ws.Unknown:
+        return None
+
+
+def holding(paths: JournalPaths, session: ws.Session, *,
+            strict: bool = True) -> str | None:
+    """:func:`held_by`, but raising :class:`ws.Unknown` when the journal
+    cannot be read, and (*strict*) when any task entry cannot be: the one
+    it holds may be among them."""
+    try:
+        result = read_journal(paths)
+    except Exception as exc:
+        log.warning("worker wait: the journal cannot be read: %s",
+                    type(exc).__name__)
+        raise ws.Unknown("the journal cannot be read") from None
+    if strict and result.malformed:
+        log.warning("worker: %d task entries cannot be read",
+                    len(result.malformed))
+        raise ws.Unknown("a task entry cannot be read")
+    for status in (*result.in_progress_busy, *result.in_progress_crashed,
+                   *result.in_progress_idle):
+        held = status.owner
+        if (held is not None and held.pid == session.pid
+                and held.starttime == session.starttime
+                and held.boot_id == session.boot_id):
+            return status.id
+    return None
+
+
+# --------------------------------------------------------------- the lease
+
+
+def write_lease(team_dir: Path, session: ws.Session, session_id: str,
+                since: float, *, task: str | None = None,
+                taken_at: float | None = None) -> bool:
+    """Write the session's lease, ``journal/.workers/<session_id>.json``
+    (module docstring), with the *task* ``worker take`` gave it and when
+    (*taken_at*, for the stop check's four-hour request). True when it
+    was written; never raises."""
+    if not is_session_id(session_id):
+        log.warning("worker wait: no session id of a session id's shape; "
+                    "no lease")
+        return False
+    body = {"pid": session.pid, "starttime": session.starttime,
+            "boot_id": session.boot_id,
+            "waiting_since": datetime.fromtimestamp(
+                since, timezone.utc).isoformat(timespec="seconds"),
+            "task": task if is_task_id(task) else None,
+            "taken_at": None if taken_at is None else datetime.fromtimestamp(
+                taken_at, timezone.utc).isoformat(timespec="seconds")}
+    try:
+        with worker._opened(team_dir, "journal") as journal:
+            folder = worker._open_dir(journal, LEASES, make=True)
+            try:
+                worker._write_at(folder, f"{session_id}.json",
+                                 (json.dumps(body) + "\n").encode("utf-8"))
+            finally:
+                os.close(folder)
+    except (OSError, worker._Refused) as exc:
+        log.warning("worker wait: the lease cannot be written (%s)",
+                    worker._said(exc))
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- the wait
+
+
+def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
+         out: TextIO, session_id: str = "", minutes: float = WAIT_MINUTES,
+         skip: frozenset[str] = frozenset(),
+         home: Path | None = None,
+         alive: Callable[[], bool] | None = None,
+         look: Callable[[], str | None] | None = None,
+         holds: Callable[[], str | None] | None = None,
+         held_back: Callable[[], str] | None = None,
+         reviewed: Mapping[str, str] | None = None,
+         deny: tuple[str, ...] | None = None,
+         clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], None] = time.sleep,
+         epoch: Callable[[], float] = time.time) -> int:
+    """Wait for a task for *session* of the team at *team_dir*, with the
+    seat belt on *tools* (``--tools``; None when not given); see the module
+    docstring. *alive*, *look*, *holds* and *held_back* are for tests
+    (default: the session's process, :func:`due_task` and :func:`holding`
+    on the team's journal, and
+    :func:`tigerharness.worker_session.held_back`), as are *reviewed* and *deny* (the belt's lists)."""
+    paths = JournalPaths(team_dir / "journal")
+    alive = alive or (lambda: ws.alive(session))
+    look = look or (lambda: due_task(paths, epoch(), skip=skip))
+    holds = holds or (lambda: holding(paths, session))
+    held_back = held_back or (lambda: ws.held_back(team_dir, home=home))
+    start = clock()
+    why, verdict, unknown, unsure = "", None, False, False
+    # First of all, and before the belt judges a list: a session that
+    # holds a task has read one, and a list given now may come from its
+    # text (Akagi, review: a first pass that was never written); and a
+    # session refused for good hands its task back with `done` before it
+    # stops (Akagi, T4b review: it stranded the task). Whether it holds
+    # one cannot be told (a task entry that cannot be read): it may, so no
+    # list is judged and nothing is handed out until it can be told, each
+    # look asking again (``found`` below); nor is it sent to `done` at
+    # once, which cannot tell either (Sakuragi, T4b attack 2: the two sent
+    # the session back and forth, a turn each time).
+    try:
+        held = holds()
+    except ws.Unknown:
+        held, unsure = None, True
+    if held is not None:
+        print(HOLDS.format(id=held) if is_task_id(held) else HOLDS_ODD,
+              file=out)
+        return REFUSED
+    try:
+        why = ws.refused(team_dir, session, home=home)
+        verdict = None if why else ws.belt(team_dir, session, home=home)
+    except ws.Unknown:
+        unknown = True
+    if unknown:
+        log.warning("worker wait: the records of refused sessions cannot be "
+                    "looked at; nothing is handed out in this wait")
+    elif why:
+        log.info("worker wait: this session is refused for good (%s); it "
+                 "waits out its time", why)
+    elif unsure:
+        log.warning("worker wait: whether this session holds a task cannot "
+                    "be told; nothing is handed out until it can")
+    elif verdict == ws.PASSED:
+        # Judged at the session's first wait, before it had read a task: a
+        # later list may come from a task's text (a helper's command), and
+        # must not refuse its own worker.
+        if tools is not None:
+            log.info("worker wait: the session's tools were judged at its "
+                     "first wait; this list is not")
+    elif tools is None:
+        print(NAME_TOOLS, file=out)
+        return REFUSED
+    else:
+        names = tool_names(tools)[:TOOLS_MAX + 1]
+        if (len(names) > TOOLS_MAX or "Bash" not in names
+                or any(len(n) > TOOL_MAX for n in names)):
+            print(NAME_TOOLS, file=out)
+            return REFUSED
+        problems = belt_problems(names, reviewed=reviewed, deny=deny)
+        if problems:
+            log.error("worker wait: the seat belt refuses this session for "
+                      "good: %s", ", ".join(f"{len(which)} {rule}" for rule, which
+                                            in sorted(problems.items())))
+            bad = [name for which in problems.values() for name in which]
+            ws.record(team_dir, session, ws.REFUSED, home=home, now=epoch(),
+                      tools=bad)
+            print(ws.stopped_words(team_dir, ws.SEAT_BELT, ws.said_tools(bad)),
+                  FOR_GOOD_WORDS, sep="\n", file=out)
+            return FOR_GOOD
+        if not ws.record(team_dir, session, ws.PASSED, home=home, now=epoch()):
+            # Another wait of the session may have refused it meanwhile.
+            try:
+                why = ws.refused(team_dir, session, home=home)
+            except ws.Unknown:
+                unknown = True
+    idle = unknown or bool(why)  # hands out nothing
+    if not (idle or unsure):  # a lease with no task while one may be held
+        # would wipe the time `take` gave it (the four hours)
+        write_lease(team_dir, session, session_id, epoch())
+
+    def found() -> float | wait_loop.Ended:
+        nonlocal unsure
+        if unsure:
+            try:
+                held = holds()
+            except ws.Unknown:
+                if not idle and held_back() == worker.BINARY_MOVED:
+                    worker.tell_binary(team_dir, ws.passwd_home(), None,
+                                       epoch)  # the note goes on
+                return wait_loop.NAP_S
+            if held is not None:
+                print(HOLDS.format(id=held) if is_task_id(held) else HOLDS_ODD,
+                      file=out)
+                return wait_loop.Ended(REFUSED)
+            unsure = False
+            if not idle:
+                if verdict != ws.PASSED:  # its list was not judged: the
+                    print(STILL, file=out)  # next wait judges it
+                    return wait_loop.Ended(WAKE)
+                write_lease(team_dir, session, session_id, epoch())
+        if idle:
+            return wait_loop.NAP_S
+        back = held_back()
+        if back:
+            # A refusal that holds for every task: `take` would refuse each
+            # (T4a's attack 1), so nothing is named.
+            log.info("worker wait: held back (%s); nothing is handed out",
+                     back)
+            if back == worker.BINARY_MOVED:
+                worker.tell_binary(team_dir, ws.passwd_home(), None, epoch)
+            return wait_loop.NAP_S
+        task = look()
+        if task is not None and is_task_id(task):
+            log.info("worker wait: task %s is due", task)
+            print(due_words(task), file=out)
+            return wait_loop.Ended(WAKE)
+        return wait_loop.NAP_S
+
+    def at_end() -> int:
+        # Refused, but whether it still holds a task could not be told:
+        # not "for good" yet, or the skill would stop with the task held;
+        # the next wait asks again (Akagi, T4b review).
+        done_for = bool(why) and not unsure
+        if done_for and why != ws.WINDOW:
+            print(ws.stopped_words(team_dir, why, ws.refused_tools(
+                team_dir, session, home=home)), file=out)
+        print((FOR_GOOD_WINDOW if why == ws.WINDOW else FOR_GOOD_WORDS)
+              if done_for else STILL, file=out)
+        return FOR_GOOD if done_for else WAKE
+
+    code = wait_loop.run(found, alive=alive, end=start + minutes * 60,
+                         at_end=at_end, clock=clock, sleep=sleep)
+    if code is None:
+        log.info("worker wait: its session is gone")
+        return GONE
+    return code
+
+
+def main(team_dir: Path, tools: str | None, *,
+         skip: Iterable[str] = (),
+         env: Mapping[str, str] | None = None,
+         out: TextIO | None = None,
+         clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], None] = time.sleep) -> int:
+    """``worker wait``: find this command's session, then :func:`wait`
+    (*clock* and *sleep* are for tests, of a wait that cannot tell)."""
+    env = os.environ if env is None else env
+    out = sys.stdout if out is None else out
+    team_dir = team_dir.resolve()
+    try:
+        session = ws.find(team_dir)
+    except ws.NotAWorker as exc:
+        log.info("worker wait: refused: %s", exc)
+        print(NOT_A_WORKER.format(why=exc), file=out)
+        return REFUSED
+    except ws.Unknown as exc:
+        # Cannot tell now (systemd gave no answer in time): no task, and no
+        # "not a worker" that would stop a healthy one (Akagi, review).
+        log.warning("worker wait: cannot tell whether this is a worker "
+                    "(%s); nothing is handed out in this wait", exc)
+
+        def at_end() -> int:
+            print(STILL, file=out)
+            return WAKE
+        start = clock()
+        code = wait_loop.run(lambda: wait_loop.NAP_S, alive=lambda: True,
+                             end=start + WAIT_MINUTES * 60, at_end=at_end,
+                             clock=clock, sleep=sleep)
+        assert code is not None  # alive() never says no
+        return code
+    return wait(team_dir, session, tools=tools, out=out,
+                skip=frozenset(skip),
+                session_id=env.get(_owner.SESSION_ID_ENV, "").strip())

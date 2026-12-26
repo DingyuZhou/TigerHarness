@@ -1,0 +1,3 @@
+63d03720a856f95d774e0e8944214a92b8e93d333b87128494524680f627e52a
+# 2026-12-08 (c043ace, phase 4 C2): the billing-guard render, before
+# C4 removed the drive-lane rules (claim exit 3, --any-lane, handoff).

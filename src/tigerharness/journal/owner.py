@@ -207,6 +207,8 @@ class ProcStat:
     state: str
     ppid: int
     starttime: int
+    #: The process's session id (field 6; ``setsid`` sets it).
+    sid: int = 0
 
 
 def parse_stat(text: str) -> ProcStat | None:
@@ -225,10 +227,11 @@ def parse_stat(text: str) -> ProcStat | None:
         pid = int(text[:lpar])
         # rest[0] is field 3 (state), so field N is rest[N - 3].
         state, ppid, starttime = rest[0], int(rest[1]), int(rest[19])
+        sid = int(rest[3])
     except (ValueError, IndexError):
         return None
     return ProcStat(pid=pid, comm=text[lpar + 1:rpar], state=state,
-                    ppid=ppid, starttime=starttime)
+                    ppid=ppid, starttime=starttime, sid=sid)
 
 
 def _root(proc_root: Path | None) -> Path:

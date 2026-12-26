@@ -1,0 +1,4 @@
+b2f4a99050eb144c6d9945418ba82c0d55ab7630ca30ec22b17faa0f622f4a64
+# 2026-08-02 (practicality pass): ayako: pre memory-adoption ship --
+# step 3 read-context had no persona-briefing load (drives worked
+# with a persona's voice but none of its memory).

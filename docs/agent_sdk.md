@@ -146,6 +146,15 @@ so a config written for `claude_p` runs unchanged:
   `acceptEdits` → `workspace-write` sandbox, `plan` → `read-only`
   sandbox, `default` → Codex's own `exec` defaults. `add_dirs` → `--add-dir`
   (new sessions only), `cli_args` and `env` behave as for `claude_p`.
+- Every call, in every mode, new or resumed, ends with `--disable apps
+  --disable connectors --disable image_generation -c
+  'web_search="disabled"' --strict-config` before the prompt's `-`: no
+  ChatGPT account apps (GitHub writes, deploys; `connectors` is their old
+  name), no image generation, no web tool, and a Codex that does not know
+  a setting refuses to start instead of ignoring it. They come after
+  `cli_args`, because of two `-c` Codex takes the later, and nothing turns
+  them back on. MCP servers named in Codex's own config, or carried by a
+  plugin, still load ([ask.md](ask.md) has why).
 - Knobs Codex has no per-run flag for are **logged (at DEBUG) and
   ignored**, never raised: `max_turns`, `max_budget_usd`, `disallowed_tools`, `settings`,
   `builtin_tools`. `cost_usd` is always `None` (Codex reports tokens, and

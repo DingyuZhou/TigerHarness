@@ -6,11 +6,12 @@ import logging
 import os
 import json
 import runpy
+import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
+from tigerharness import shipped
 from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK_ENTRY,
@@ -502,18 +503,70 @@ class TestScaffoldClaudeDir:
         self, tmp_path: Path, monkeypatch,
     ):
         from tigerharness.init import _detect_project_dir
+        import os
         team = tmp_path / "projects" / "teams" / "myteam"
         team.mkdir(parents=True)
-        real_iterdir = Path.iterdir
+        real_scandir = os.scandir
 
-        def flaky_iterdir(self):
-            if self.name == "teams":
+        def flaky_scandir(path):
+            if os.path.basename(path) == "teams":
                 raise OSError("denied")
-            return real_iterdir(self)
+            return real_scandir(path)
 
-        monkeypatch.setattr(Path, "iterdir", flaky_iterdir)
+        monkeypatch.setattr(os, "scandir", flaky_scandir)
         # teams/ unlistable -> level skipped; nothing matches above.
         assert _detect_project_dir(team) is None
+
+    def test_detection_probes_only_folders_with_a_pyproject(
+        self, tmp_path: Path, monkeypatch,
+    ):
+        """A crowded level (a /tmp, a test run's base folder) costs one
+        cheap probe per folder: the pathlib checks run only where a
+        pyproject.toml is. Per folder they made init take seconds in
+        the suite. The first hit in sorted order still wins, through a
+        link too."""
+        import os
+        from tigerharness.init import _detect_project_dir
+        projects = tmp_path / "projects"
+        team = projects / "teams" / "myteam"
+        team.mkdir(parents=True)
+        for i in range(40):  # (sorted before the hit, so all are seen)
+            (projects / f"aa-empty-{i:02d}").mkdir()
+        checkout = tmp_path / "elsewhere" / "tigerharness"
+        checkout.mkdir(parents=True)
+        (checkout / "pyproject.toml").write_text(
+            '[project]\nname = "tigerharness"\n')
+        (projects / "bb-link").symlink_to(checkout)
+        later = projects / "cc-tigerharness"
+        later.mkdir()
+        (later / "pyproject.toml").write_text(
+            '[project]\nname = "tigerharness"\n')
+        probed = []
+        real_is_file = Path.is_file
+        real_scandir = os.scandir
+
+        def counting_is_file(self):
+            probed.append(self.parent.name)
+            return real_is_file(self)
+
+        class LastNameFirst:
+            """A listing in reverse sorted order: the search sorts."""
+
+            def __init__(self, path):
+                with real_scandir(path) as entries:
+                    self.entries = sorted(entries, key=lambda e: e.name,
+                                          reverse=True)
+
+            def __enter__(self):
+                return iter(self.entries)
+
+            def __exit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(Path, "is_file", counting_is_file)
+        monkeypatch.setattr(os, "scandir", LastNameFirst)
+        assert _detect_project_dir(team) == projects / "bb-link"
+        assert probed == ["bb-link"]
 
     def test_detection_stops_at_filesystem_root(self):
         from tigerharness.init import _detect_project_dir
@@ -531,6 +584,47 @@ class TestScaffoldClaudeDir:
         text = path.read_text()
         assert "# project:" in text and "set me" in text
         assert "no project yet" in capsys.readouterr().err
+
+    def test_project_is_the_folder_named(self, tmp_path: Path, capsys):
+        """``--project`` beats a checkout nearby, and the guard reads it."""
+        from tigerharness.hard_limits import _repos_paths
+        near = tmp_path / "tigerharness"
+        near.mkdir()
+        (near / "pyproject.toml").write_text('[project]\nname = "TigerHarness"\n')
+        site = tmp_path / "code" / "web site"
+        site.mkdir(parents=True)
+        args = ["--team", "t", "--persona", "a", "--yes", "--no-remote-control",
+                "--dir", str(tmp_path / "teams"), "--project", str(site)]
+        assert main(args) == 0
+        team = tmp_path / "teams" / "t"
+        assert site.resolve() in _repos_paths(team)
+        assert near.resolve() not in _repos_paths(team)
+        charter = (team / "charter" / "README.md").read_text()
+        assert charter.count(f"`{site.resolve()}`") == 2
+        assert charter.count("TODO") == 2  # the mission, what it does not own
+        said = capsys.readouterr()
+        assert "checkout found nearby" not in said.err
+        assert "TODOs: the Mission, what it does not own\n" in said.out
+        # Another persona: the team keeps its project, and says so.
+        args[3] = "b"
+        args[-1] = str(near)
+        assert main(args) == 0
+        assert "--project is ignored" in capsys.readouterr().err
+        assert site.resolve() in _repos_paths(team)
+
+    @pytest.mark.parametrize("name, why", [
+        ("gone", "there is no such folder"), ("a # b", "takes a path of"),
+        ("it's", "takes a path of"), ("end ", "takes a path of")])
+    def test_a_project_the_file_cannot_name_is_refused(
+        self, tmp_path: Path, capsys, name: str, why: str,
+    ):
+        if name != "gone":
+            (tmp_path / name).mkdir()
+        assert main(["--team", "t", "--persona", "a", "--yes",
+                     "--no-remote-control", "--dir", str(tmp_path),
+                     "--project", str(tmp_path / name)]) == 1
+        assert why in capsys.readouterr().err
+        assert not (tmp_path / "t").exists()
 
     def test_repos_yaml_never_clobbers_existing(self, tmp_path: Path):
         team = tmp_path / "myteam"
@@ -558,64 +652,49 @@ class TestScaffoldClaudeDir:
         created = _scaffold_claude_dir(team)
         assert created == []
 
-    def test_no_bundled_skills_dir_is_fine(self, tmp_path: Path):
+    # The next two point the installer at a folder of their own: with the
+    # package's own folder renamed away for a moment, now and then a test
+    # in another process (``-n``) read it just then and failed.
+
+    def test_no_bundled_skills_dir_is_fine(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
         """When _bundled_skills doesn't exist, only settings.json and the
         three hooks are created."""
-        team = tmp_path / "myteam"
-        team.mkdir()
         import tigerharness.init as init_mod
-        real_file = Path(init_mod.__file__).resolve()
-        real_skills = real_file.parent / "_bundled_skills"
-        backup = real_skills.rename(real_skills.with_suffix(".gone"))
-        try:
-            created = _scaffold_claude_dir(team)
-            # settings.json and the guard still created, but no skills
-            assert (team / ".claude" / "settings.json").exists()
-            assert not (team / ".claude" / "skills").exists()
-            assert created == [
-                team / ".claude" / "settings.json",
-                team / ".claude" / "hooks" / "hard-limits.py",
-                team / ".claude" / "hooks" / "board-watch.py",
-                team / ".claude" / "hooks" / "stop-check.py",
-            ]
-        finally:
-            backup.rename(real_skills)
-
-    def test_skill_dir_without_skill_md_skipped(self, tmp_path: Path):
-        """A subdirectory in _bundled_skills with no SKILL.md is skipped."""
         team = tmp_path / "myteam"
         team.mkdir()
-        # Patch the package skills dir to include a bogus entry
+        monkeypatch.setattr(init_mod, "_bundled_skills_dir",
+                            lambda: tmp_path / "gone")
+        created = _scaffold_claude_dir(team)
+        # settings.json and the guard still created, but no skills
+        assert (team / ".claude" / "settings.json").exists()
+        assert not (team / ".claude" / "skills").exists()
+        assert created == [
+            team / ".claude" / "settings.json",
+            team / ".claude" / "hooks" / "hard-limits.py",
+            team / ".claude" / "hooks" / "board-watch.py",
+            team / ".claude" / "hooks" / "stop-check.py",
+        ]
+
+    def test_skill_dir_without_skill_md_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A subdirectory in _bundled_skills with no SKILL.md is skipped."""
+        import tigerharness.init as init_mod
+        team = tmp_path / "myteam"
+        team.mkdir()
         fake_skills = tmp_path / "fake_skills"
-        fake_skills.mkdir()
-        (fake_skills / "real-skill").mkdir()
+        (fake_skills / "real-skill").mkdir(parents=True)
         (fake_skills / "real-skill" / "SKILL.md").write_text("# real\n")
         (fake_skills / "empty-dir").mkdir()  # no SKILL.md
-        with patch("tigerharness.init.Path.__file__", create=True):
-            # Simpler: patch the resolved path directly
-            import tigerharness.init as init_mod
-            original = init_mod.Path
-            with patch.object(init_mod, "Path", wraps=original) as mock_path:
-                # Can't easily patch __file__; just call _scaffold_claude_dir
-                # with a custom bundled skills dir. Refactor: use the real
-                # function but point it at our fake dir.
-                pass
-        # Direct approach: temporarily replace the skills dir
-        import tigerharness.init as init_mod
-        real_file = Path(init_mod.__file__).resolve()
-        real_skills = real_file.parent / "_bundled_skills"
-        # Rename real -> backup, put fake in its place
-        backup = real_skills.rename(real_skills.with_suffix(".bak"))
-        try:
-            fake_skills.rename(real_skills)
-            created = _scaffold_claude_dir(team)
-            # Should have settings.json + real-skill, NOT empty-dir
-            assert (team / ".claude" / "skills" / "real-skill" / "SKILL.md").exists()
-            assert not (team / ".claude" / "skills" / "empty-dir").exists()
-        finally:
-            # Restore
-            real_skills.rename(fake_skills)
-            backup.rename(real_skills)
+        monkeypatch.setattr(init_mod, "_bundled_skills_dir",
+                            lambda: fake_skills)
+        _scaffold_claude_dir(team)
+        # real-skill, NOT empty-dir (nor any of the package's own)
+        assert [p.name for p in (team / ".claude" / "skills").iterdir()] == [
+            "real-skill"]
+        assert (team / ".claude" / "skills" / "real-skill" / "SKILL.md").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1270,7 +1349,7 @@ class TestMain:
     def test_no_memory_flag_is_gone(self, tmp_path: Path, capsys):
         """Phase 6 retired tiger-memory, and with it `--no-memory`: a
         usage error now (an accepted break, listed in
-        docs/migrating-to-0.7.md)."""
+        docs/upgrading.md)."""
         with pytest.raises(SystemExit) as exc:
             main(["--dir", str(tmp_path), "--persona", "scout",
                   "--team", "tigers", "--no-memory", "--yes"])
@@ -1289,7 +1368,7 @@ class TestMain:
     def test_multi_team_flags_are_gone(self, tmp_path: Path, capsys, flag):
         """Phase 5 retired the bridge, and with it multi-team mode: both
         flags are usage errors now (an accepted break, listed in
-        docs/migrating-to-0.7.md)."""
+        docs/upgrading.md)."""
         with pytest.raises(SystemExit) as exc:
             main(["--dir", str(tmp_path), "--persona", "scout",
                   "--team", "tigers", flag, "--yes"])
@@ -1669,7 +1748,7 @@ class TestRefreshSkills:
 
     def test_refresh_updates_unmodified_prior_and_keeps_handedited(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
         """A skill byte-identical to a *prior shipped* version is refreshed
         to the current bundled version (the team never customized it);
@@ -1691,10 +1770,8 @@ class TestRefreshSkills:
         dj.write_text(prior)
         # journal-new: a genuine hand-edit (matches no shipped version).
         jn.write_text("# hand-edited journal-new\nkeep me\n")
-        monkeypatch.setattr(
-            "tigerharness.init._PRIOR_SKILL_HASHES",
-            {"drive-journal": {hashlib.sha256(prior.encode()).hexdigest()}},
-        )
+        registry(shipped.skill("drive-journal"),
+                 hashlib.sha256(prior.encode()).hexdigest())
         capsys.readouterr()
         rc = main(["--dir", str(tmp_path), "--refresh-skills"])
         assert rc == 0
@@ -1710,31 +1787,29 @@ class TestRefreshSkills:
         assert "Refreshed" in out
         assert "Left" in out and "hand-edited" in out
 
-    def _retired_team(self, tmp_path, monkeypatch, body):
+    def _retired_team(self, tmp_path, registry, body):
         """A scaffolded team holding a copy of a retired skill, whose only
-        shipped version (for this test) is ``shipped``."""
+        shipped version (for this test) is ``version``."""
         import hashlib
 
         assert main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers", "--yes",
         ]) == 0
-        shipped = "# journal-autodrive -- a shipped version\n"
-        monkeypatch.setattr(
-            "tigerharness.init._RETIRED_SKILLS",
-            {"journal-autodrive": {hashlib.sha256(shipped.encode()).hexdigest()}},
-        )
+        version = "# journal-autodrive -- a shipped version\n"
+        registry(shipped.skill("journal-autodrive"),
+                 hashlib.sha256(version.encode()).hexdigest())
         target = (tmp_path / "tigers" / ".claude" / "skills"
                   / "journal-autodrive" / "SKILL.md")
         target.parent.mkdir(parents=True)
-        target.write_text(shipped if body is None else body, encoding="utf-8")
+        target.write_text(version if body is None else body, encoding="utf-8")
         return target
 
     def test_refresh_removes_an_unedited_retired_skill(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         capsys.readouterr()
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert not target.exists() and not target.parent.exists()
@@ -1747,9 +1822,9 @@ class TestRefreshSkills:
 
     def test_refresh_keeps_an_edited_retired_skill_and_says_so(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, "# mine\nkeep\n")
+        target = self._retired_team(tmp_path, registry, "# mine\nkeep\n")
         capsys.readouterr()
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert target.read_text(encoding="utf-8") == "# mine\nkeep\n"
@@ -1759,22 +1834,22 @@ class TestRefreshSkills:
         assert "Nothing to do" in out  # nothing else changed
 
     def test_retiring_keeps_a_folder_that_holds_other_files(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, registry,
     ):
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         (target.parent / "notes.md").write_text("team notes\n")
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         assert not target.exists()
         assert (target.parent / "notes.md").is_file()
 
     def test_plain_init_never_retires(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, registry,
     ):
         """Without ``--refresh`` existing files are never touched, and a
         retired skill's copy is one of them."""
         import tigerharness.init as _init
 
-        target = self._retired_team(tmp_path, monkeypatch, None)
+        target = self._retired_team(tmp_path, registry, None)
         sync = _init.install_bundled_skills(tmp_path / "tigers")
         assert target.is_file() and not sync.retired_removed
 
@@ -1800,32 +1875,12 @@ class TestRefreshSkills:
         as current/prior."""
         import tigerharness.init as _init
 
-        assert last_ship in _init._RETIRED_SKILLS[name]
-        bundled = set(_init.bundled_skill_hashes())
+        assert name in _init._RETIRED_SKILLS
+        assert last_ship in shipped.known(shipped.skill(name))
+        bundled = {p.parent.name
+                   for p in _init._bundled_skills_dir().glob("*/SKILL.md")}
         for name in _init._RETIRED_SKILLS:
             assert name not in bundled
-            assert name not in _init._CURRENT_SKILL_HASHES
-            assert name not in _init._PRIOR_SKILL_HASHES
-
-    def test_current_bundled_hash_not_in_prior_manifest(self):
-        """Maintenance footgun guard: the CURRENTLY shipped SKILL.md must
-        never appear in _PRIOR_SKILL_HASHES. The manifest records *prior*
-        versions (so an existing team's unmodified copy refreshes); the
-        documented rule is "append the OLD content's hash" on every edit.
-        Appending the NEW hash instead is the classic slip -- it both stops
-        propagation (old copies look hand-edited) and makes the set
-        self-referential. This catches that at CI time."""
-        import tigerharness.init as _init
-        skills_root = Path(_init.__file__).parent / "_bundled_skills"
-        for name, hashes in _init._PRIOR_SKILL_HASHES.items():
-            skill_md = skills_root / name / "SKILL.md"
-            assert skill_md.is_file(), f"manifest names missing skill {name!r}"
-            current = _init._sha256_text(skill_md.read_text(encoding="utf-8"))
-            assert current not in hashes, (
-                f"{name}: the current bundled SKILL.md hash is listed in "
-                f"_PRIOR_SKILL_HASHES -- you likely appended the NEW hash "
-                f"instead of the OLD one."
-            )
 
     def test_refresh_with_no_settings_file_is_fine(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
@@ -2061,6 +2116,135 @@ class TestSyncGitignore:
         assert "configs/.env\n" in text
         assert text.endswith("\n")
         assert "configs/.env#" not in text  # never glued to the next line
+
+    # A team that keeps journal/OPERATING.md in git writes `/journal/*` and
+    # `!/journal/OPERATING.md` in place of `/journal/` (the docs say how).
+    # Git never looks inside a folder ignored whole, so a `/journal/`
+    # appended after them would ignore OPERATING.md again.
+    _TRACKS_OPERATING = "configs/.env\n/journal/*\n!/journal/OPERATING.md\n"
+
+    def _ignored(self, team: Path, rel: str) -> bool:
+        """Whether git itself ignores *rel* in *team* (a scratch repo)."""
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GIT_")}
+        # The user's own git settings stay out, with the ignore file git
+        # reads by default (~/.config/git/ignore) when no config names one.
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   XDG_CONFIG_HOME=str(team / ".git" / "no-config"))
+        if not (team / ".git").exists():
+            subprocess.run(["git", "init", "-q", str(team)], check=True,
+                           env=env)
+        done = subprocess.run(
+            ["git", "-C", str(team), "check-ignore", "-q", "--no-index",
+             rel], env=env)
+        assert done.returncode in (0, 1), done
+        return done.returncode == 0
+
+    def test_refresh_keeps_a_tracked_journal_file_tracked(
+            self, tmp_path: Path):
+        gi = tmp_path / ".gitignore"
+        gi.write_text(self._TRACKS_OPERATING)
+        result = sync_gitignore(tmp_path, refresh=True)
+        assert "/journal/" not in result.appended
+        assert "/journal/" not in self._rules(gi)
+        # What git does with the result: the one file stays tracked, the
+        # rest of the journal, and its machine-local state, stay out.
+        assert not self._ignored(tmp_path, "journal/OPERATING.md")
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+        assert self._ignored(tmp_path, "journal/.locks/t.lock")
+        # The other shipped rules still came in, and a second refresh
+        # adds nothing.
+        assert "/journal/.locks/" in result.appended
+        after_first = gi.read_text()
+        assert sync_gitignore(tmp_path, refresh=True).appended == []
+        assert gi.read_text() == after_first
+
+    @pytest.mark.parametrize("line", [
+        "/journal/*", "/journal/**", "journal/*", "journal/**",
+    ])
+    def test_refresh_reads_folder_star_as_covering_the_folder(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n")
+        assert "/journal/" not in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+
+    def test_a_nested_shipped_folder_is_covered_the_same_way(
+            self, tmp_path: Path):
+        (tmp_path / ".gitignore").write_text(
+            "/journal/.locks/*\n/.claude/agent-memory-local/**\n")
+        appended = sync_gitignore(tmp_path, refresh=True).appended
+        assert "/journal/.locks/" not in appended
+        assert ".claude/agent-memory-local/" not in appended
+        assert "/journal/.board-watch/" in appended
+
+    @pytest.mark.parametrize("line", [
+        "!/journal/*",          # a negation ignores nothing
+        "/journal/*.json",      # only some of it
+        "/journal/active/*",    # only a folder inside it
+        "/journal",             # covers it, but stays verbatim-only
+        "/journal/*/",          # only the folders in it
+        "# /journal/*",         # a comment
+    ])
+    def test_refresh_still_appends_the_folder_for_other_lines(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n")
+        assert "/journal/" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/OPERATING.md")
+
+    def test_a_shipped_file_line_is_not_covered_by_a_star_under_it(
+            self, tmp_path: Path):
+        # `X/*` ignores what is inside a folder X, not a file named X.
+        (tmp_path / ".gitignore").write_text(
+            "/journal/.usage-pause.json/*\n")
+        assert "/journal/.usage-pause.json" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/.usage-pause.json")
+
+    # Lines git reads differently from Python's strip()/splitlines(): git
+    # keeps leading spaces and tabs, and ends a line at a newline only.
+    @pytest.mark.parametrize("line", [
+        "  /journal/*",
+        "/journal/*\t",
+        "/journal/*" + chr(0xA0),
+        "x" + chr(0x1C) + "/journal/*",
+        "x" + chr(0x2028) + "/journal/*",
+    ])
+    def test_a_line_git_reads_otherwise_does_not_count(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n", encoding="utf-8")
+        assert "/journal/" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/OPERATING.md")
+
+    def test_a_secret_line_git_does_not_read_is_added_back(
+            self, tmp_path: Path):
+        (tmp_path / ".gitignore").write_text("  configs/.env\n")
+        assert not self._ignored(tmp_path, "configs/.env")
+        assert "configs/.env" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "configs/.env")
+
+    @pytest.mark.parametrize("text", [
+        "/journal/*   \n!/journal/OPERATING.md\n",     # trailing spaces
+        "/journal/*\r\n!/journal/OPERATING.md\r\n",    # CRLF
+    ])
+    def test_a_line_git_reads_the_same_still_counts(
+            self, tmp_path: Path, text: str):
+        (tmp_path / ".gitignore").write_bytes(text.encode())
+        assert "/journal/" not in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert not self._ignored(tmp_path, "journal/OPERATING.md")
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+
+    def test_an_unanchored_folder_is_not_covered_by_a_top_level_star(
+            self, tmp_path: Path, monkeypatch):
+        # `build/` ignores a build folder at any depth; `build/*` only the
+        # top one, so the shipped line still goes in.
+        monkeypatch.setattr("tigerharness.init._GITIGNORE", "# x\nbuild/\n")
+        (tmp_path / ".gitignore").write_text("build/*\n")
+        assert sync_gitignore(tmp_path, refresh=True).appended == ["build/"]
 
 
 def _write_template(tmp_path: Path) -> Path:
@@ -3090,7 +3274,7 @@ class TestRefreshJournalContract:
         return capsys.readouterr().out
 
     def test_unedited_prior_operating_md_is_refreshed(
-        self, tmp_path: Path, capsys, monkeypatch,
+        self, tmp_path: Path, capsys, registry,
     ):
         import hashlib
         from tigerharness.journal.operating_template import OPERATING_MD
@@ -3099,10 +3283,7 @@ class TestRefreshJournalContract:
         op.parent.mkdir()
         prior = "# OPERATING.md -- an earlier ship\n"
         op.write_text(prior, encoding="utf-8")
-        monkeypatch.setattr(
-            "tigerharness.journal.scaffold._PRIOR_OPERATING_HASHES",
-            {hashlib.sha256(prior.encode()).hexdigest()},
-        )
+        registry(shipped.OPERATING_MD, hashlib.sha256(prior.encode()).hexdigest())
         out = self._refresh(tmp_path, capsys)
         assert op.read_text(encoding="utf-8") == OPERATING_MD
         assert "Refreshed the unmodified tigers/journal/OPERATING.md" in out
@@ -3295,7 +3476,7 @@ class TestRosterModelNote:
         assert [line for line in out.splitlines()
                 if line.startswith("note: configs/personas.yaml")] == [
             "note: configs/personas.yaml sets a model for the team "
-            "(`default_model`), Rukawa; tigerharness 0.7 does not read them. "
+            "(`default_model`), Rukawa; tigerharness no longer reads them. "
             "A persona uses the calling session's model (`model: inherit` in "
             "its agent file); to pin one, set `model:` in "
             ".claude/agents/<Name>.md. Delete those lines from the roster."]
@@ -3308,7 +3489,7 @@ class TestRosterModelNote:
             "personas:\n  - name: Rukawa\n    model: gpt-6-astra\n")
         note = roster_model_note(tmp_path)
         assert note.startswith("note: configs/personas.yaml sets a model "
-                               "for Rukawa; tigerharness 0.7 does not read "
+                               "for Rukawa; tigerharness no longer reads "
                                "it.")
         assert note.endswith("Delete that line from the roster.")
 
@@ -3487,7 +3668,7 @@ class TestRefreshMemoryLeftovers:
             "for this team: tigermemory-doctor.service, "
             "tigermemory-doctor.timer. What they run is gone; disable the "
             "timer, then remove the units and the script they run "
-            "(docs/migrating-to-0.7.md in the tigerharness repo).",
+            "(docs/upgrading.md in the tigerharness repo).",
             "note: personas/<Name>/prompt.md is left over for chief, scout: "
             "each has its agent file (.claude/agents/<Name>.md), which is "
             "what loads now. Trim the agent file to what the persona needs, "
@@ -3601,7 +3782,7 @@ class TestRefreshBridgeLeftovers:
         assert f"note: {mine} runs the retired Slack bridge for {tmp_path}" in out
         assert theirs.name not in out
         assert "xapp" not in out and "C0OPS" not in out and "/bin/tm" not in out
-        assert "docs/migrating-to-0.7.md" in out
+        assert "docs/upgrading.md" in out
         assert {p: p.read_bytes() for p in before} == before
         assert theirs.exists()
         assert not [c for c in sandbox_systemd_user
@@ -3625,7 +3806,7 @@ class TestRefreshBridgeLeftovers:
         notes = leftover_notes(team, home=home)
         assert notes == [f"note: {unit} runs the retired Slack bridge for "
                          f"{root}, which this tigerharness no longer has. "
-                         f"Stop, disable and remove it (docs/migrating-to-0.7.md "
+                         f"Stop, disable and remove it (docs/upgrading.md "
                          f"in the tigerharness repo)."]
 
     def test_refresh_from_inside_another_root_names_only_its_own_unit(
@@ -3659,7 +3840,7 @@ class TestRefreshBridgeLeftovers:
                 f"note: {units['tiger-teams']} runs the retired Slack bridge "
                 f"for {tmp_path / 'tiger-teams'}, which this tigerharness no "
                 f"longer has. Stop, disable and remove it "
-                f"(docs/migrating-to-0.7.md in the tigerharness repo)."]
+                f"(docs/upgrading.md in the tigerharness repo)."]
 
     def test_unreadable_units_are_no_note(self, tmp_path: Path, monkeypatch):
         from tigerharness import dismiss
@@ -4515,3 +4696,64 @@ class TestEnvFileMode:
         assert got.status == "left"
         assert got.line.startswith("note: configs/.env cannot be checked "
                                    "(NotADirectoryError: ")
+
+
+# ------------------------------------------- what the agent check refuses
+
+
+class TestAgentCheckNote:
+    """An agent file init writes may hold what the agent check refuses:
+    it is written all the same, and a note says so (Sakuragi, T3 attack
+    5). Only drives and workers run the check."""
+
+    @pytest.mark.parametrize("description, why, who", [
+        ("Reviews *.py files", "has a '*' (a YAML alias)", "drives and workers"),
+        ('Says "done" when done', "has a backslash", "drives and workers"),
+        ("Works in isolation", "names an isolation", "drives and workers"),
+        ("Runs reviews in the background", "holds the word 'background'",
+         "workers"),
+    ])
+    def test_recruiting_one_says_so(self, tmp_path: Path, description: str,
+                                    why: str, who: str) -> None:
+        team = tmp_path / "t"
+        add_persona(team, "lead")
+        notes: list[str] = []
+        add_persona(team, "scout", description=description, notes=notes)
+        assert (team / ".claude" / "agents" / "scout.md").exists()
+        assert len(notes) == 1
+        assert notes[0].startswith(f"note: .claude/agents/scout.md {why}")
+        assert notes[0].endswith(
+            f"; until that changes, {who} start no agent (the agent "
+            f"check). Change those words there and in configs/personas.yaml"
+            f": its description, or the persona's or the team's name it "
+            f"quotes.")
+
+    def test_a_plain_one_says_nothing(self, tmp_path: Path) -> None:
+        notes: list[str] = []
+        add_persona(tmp_path / "t", "scout", description="Reviews code",
+                    notes=notes)
+        add_persona(tmp_path / "t", "lead", description="Reviews *.py")
+        assert notes == []
+
+    def test_init_prints_it(self, tmp_path: Path, capsys) -> None:
+        """A persona's name is in its description: one named Isolation."""
+        init(persona="Isolation", team="tigers", include_slack=False,
+             search_root=tmp_path)
+        assert ("note: .claude/agents/Isolation.md names an isolation other "
+                "than a worktree; until that changes, drives and workers "
+                "start no agent") in capsys.readouterr().err
+
+    def test_the_old_teams_refresh_says_so(self, tmp_path: Path) -> None:
+        from tigerharness.init import write_missing_agent_files
+        team = _roster_team(tmp_path, "personas:\n  - name: Akagi\n"
+                                      "    description: Reviews *.py\n")
+        _prompt(team, "Akagi", "You are Akagi.\n")
+        result = write_missing_agent_files(team)
+        assert result.created == [team / ".claude" / "agents" / "Akagi.md"]
+        assert result.notes == [
+            "note: .claude/agents/Akagi.md has a '*' (a YAML alias) in its "
+            "front matter; until that changes, drives and workers start no "
+            "agent (the agent check). Change those words there and in "
+            "configs/personas.yaml: its description, or the persona's or "
+            "the team's name it quotes."]
+

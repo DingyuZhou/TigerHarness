@@ -9,17 +9,21 @@
 - **Must-not-miss:** notify needs only `SLACK_BOT_TOKEN` and a user id,
   read from the team's `configs/.env`. The inbound Slack bridge was retired
   in 0.7 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)); a
-  0.6.x team removes it with [migrating-to-0.7.md](migrating-to-0.7.md).
+  0.6.x team removes it with [upgrading.md](upgrading.md).
   Phone sessions use [Remote Control](remote-control.md).
 
 ## Send
 
 ```bash
-# Text DM to the team's user
-tigerharness notify text "Build finished"
+# Something that waits for the Operator: a DM about a task
+tigerharness notify text 'The nightly check fails, so no drive starts.' \
+    --kind broken --task <task-id>
 
 # Routine news: to the team's log channel, or a DM when it has none
 tigerharness notify text "Docs task done" --log
+
+# A DM about no task (not from a drive or a worker)
+tigerharness notify text "Build finished"
 
 # Reply in a thread, or post to a channel instead of the DM
 tigerharness notify text "Done" --thread 1234.5678
@@ -36,24 +40,108 @@ may not have this package. External services (systemd units, crons) that
 already call the module form keep working; the module path is why the
 package is still named `slack_bridge`.
 
-`--task <id>` threads the message into the task's recorded origin, read
-from the `deferred_origin.json` sidecar only the retired `journal
-materialize` wrote, so it serves tasks made before the upgrade. Without
-one it logs a warning and sends the plain DM. `--thread`, `--channel` and
-`--log` always win.
+**A DM, or the log channel.** A DM goes to the Operator only when
+something waits for them: `tigerharness notify text '<two short
+sentences>' --kind <kind> --task <id>`, the kind `question` (parked
+first), `blocked` (only they can clear it), `broken`, `paused` (waiting
+for their `journal resume`) or `risk` (say what they must do);
+tigerharness adds the task's title. Anything else, done and news too,
+goes to the team's log channel: `tigerharness notify text "<what
+happened>" --log`. In a drive or a worker the tool holds to this: done
+and news go to the log channel, and a message with neither `--kind` nor
+`--log` sends nothing. Long or routine DMs went unread; the [`slack-notify`
+skill](../src/tigerharness/_bundled_skills/slack-notify/SKILL.md) says
+it in the same words.
 
-**A DM, or the log channel.** The team's sessions DM the user only what they
-would want to be interrupted for: what needs them, something they asked for
-or will notice once it is live, a risk, security, big news. The rest goes to
-the log channel with `--log`. The
-[`slack-notify` skill](../src/tigerharness/_bundled_skills/slack-notify/SKILL.md)
-has the rule, which every unattended drive follows when it ends; edit your
-team's copy to change it.
+**What you send shows as you wrote it.** `notify` escapes `&`, `<` and `>`
+in a text and in a file's caption, so an agent's words cannot show a link
+whose label hides where it goes (`<https://...|Approve>`), nor mention
+anyone (`<!channel>`). `*bold*`, `_italic_` and backticks still work, and a
+bare web address is still a link. Text that a script escaped already
+(`&amp;`, `&lt;`, `&gt;`) is not escaped twice. The Python calls
+(`SlackNotifier.dm_text` and the rest) send what they get: escape there with
+`slack_escape`.
 
-Exit codes: **0** sent (it prints `Sent to Slack.`), **1** Slack refused
+**A message about a task says what it is.** Every DM comes from the same
+bot, so a question for the Operator once looked like any other message
+(they could not find it among five). Name the kind and the task, and
+tigerharness writes the first line itself:
+
+```bash
+tigerharness notify text 'Which old pages may go? Yes deletes them, no keeps them.' \
+    --kind question --task <task-id>
+```
+
+```text
+*Question from Kim:* "Docs cleanup: drop the old pages"
+> Which old pages may go? Yes deletes them, no keeps them.
+Answer in your chat with Lee.
+```
+
+The kinds are `question`, `blocked`, `paused`, `done`, `broken`, `risk`
+and `news`. The first line holds the kind's word, the task's persona and
+its title, quoted and cleaned as the board watch quotes what a drive
+wrote (a backtick made a quote). A persona is named only when it is on
+the team's roster (an alias shows as the roster's name) and its name is
+one word as `tigerharness init` takes one: ASCII letters, digits, `-`
+and `_`, at most 32 characters. Any other is "a teammate". A drive can
+write the roster too, so this keeps out a sentence, a look-alike letter
+or an invisible one, though not a few words joined by hyphens; the
+kind's word before the name is always tigerharness's. The roster is read
+with PyYAML, which `tigerharness[all]` installs: without it nobody is
+named. A question ends with where to answer: "Answer in your chat with
+<the team's `default_persona`>", named on the same terms, else "Answer in
+a session of the team." That chat runs `journal answer` at their word
+(for a yes to landing a commit, `journal answer --ok <tip>`, with no
+words); the commands stay in the task's `questions.md`, and the DM names
+none.
+
+The sender's words follow, every line quoted with `>`, `& < >` escaped
+and control characters made spaces, so none of it can pass for one of
+the lines above or carry Slack's link or mention markup (a bare web
+address still shows as a link, as in any message). To the Operator's DM
+they are at most two sentences and 280 characters (counted as they show;
+a sentence ends with a line, or with `.`, `!`, `?` or `…` before a
+space): longer words send nothing (exit 2, with the counts), since a cut
+could drop what they must do. To the log channel or a channel named they
+are cut to 3,000 characters. A task that cannot be found or read
+(`status.json` must be a regular file of at most 1 MB), or a question
+whose task is not parked in `needs_input/`, sends nothing (exit 2, with
+the reason). `--kind` needs `--task`, and a question goes to the
+Operator's DM: not with `--log` or `--channel`, and not into a pre-0.7
+task's origin thread. A message without `--kind` that opens like one
+("Question from Kim:" for a persona on the roster, "*Done from a
+teammate:*") is refused the same way and points to `--kind`; a sentence
+that only starts alike ("Blocked from merging: CI is red") goes. The
+first line says what the journal says of the task; it is no proof of who
+sent the message, since whoever can run notify can send any text.
+
+**From a drive or a worker** (`TIGERHARNESS_DRIVE_UNIT` or
+`TIGERHARNESS_WORKER_UNIT` set, as their units set them), a `--kind`
+message with neither `--log` nor `--channel` goes to the Operator's DM
+only when it waits for them: `question`, `blocked` and `broken` do;
+`paused` when the task's state is `paused`, which only their `journal
+resume` ends; `risk` when it has words. The rest, `done` and `news`
+always, goes to the team's log channel (a DM for a team with none), and
+it prints "Sent to the team's log channel, not the Operator's DM: ..."
+with the reason. A `text` with no `--kind`, or a `file`, sends nothing
+without `--log` or `--channel` (exit 2): leaving `--kind` out does not
+reach the DM. A drive holds the bot token, so this keeps an honest
+session to the rule; it is no wall against one that means to break it.
+
+`--task <id>` names the task a message is about. A task made from a Slack
+message before 0.7 also has a `deferred_origin.json` sidecar (only the
+retired `journal materialize` wrote one) naming that message's thread,
+and the post goes into it; any other task's goes where it would without
+`--task`. `--thread`, `--channel` and `--log` always win.
+
+Exit codes: **0** sent (it prints `Sent to Slack.`, or where it went
+instead), **1** Slack refused
 the send, the network failed (a dropped connection, a reply that is not
 from Slack), or the file is missing or empty (the log line says why),
-**2** no token or no user id was found.
+**2** no token or no user id was found, a `--kind` message's task
+could not be used, its words are too long for a DM, or a drive or a
+worker sent the DM no `--kind` (nothing was sent).
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message
@@ -104,7 +192,7 @@ the file.
 then the interpreter default. A bundle that is missing or unreadable logs
 a WARNING and falls through to the next rung, so a send can succeed on a
 trust store you did not intend. Read the log, not only the exit code.
-With neither set (the usual 0.7 install has no `certifi`), the interpreter
+With neither set (the usual install has no `certifi`), the interpreter
 default is the normal path and says nothing. On a computer whose own
 store does not know Slack's certificate, the send fails, and the log line
 says to set `SSL_CERT_FILE`.

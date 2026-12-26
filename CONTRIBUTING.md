@@ -11,13 +11,14 @@ uv sync --extra all
 ## Running tests
 
 ```bash
-# All tests
-uv run pytest
+# All tests, on every core (one process a core, pytest-xdist)
+uv run pytest -n auto
 
 # With coverage report
-uv run pytest --cov=tigerharness --cov-report=term-missing
+uv run pytest -n auto --cov=tigerharness --cov-report=term-missing
 
-# Single module
+# Single module (without -n: starting the processes costs more than a
+# short run wins, and -s and --pdb need one process)
 uv run pytest tests/journal/test_worklog.py -v
 
 # The random walks over the journal's task states, for longer: seeds 0
@@ -26,6 +27,15 @@ JOURNAL_FUZZ=0-999 uv run pytest -q tests/journal/test_state_fuzz.py
 ```
 
 Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[tool.coverage.report] fail_under = 100`). Current: **100.00%**.
+
+> **Side by side:** with `-n`, the tests of one file run in several
+> processes, split differently each time. A test must not need what
+> another one left, nor write anywhere but its own `tmp_path`, and a time
+> bound must hold on a busy computer: a limit on how much work the code
+> does counts CPU time (`time.thread_time()`, or `time.process_time()`
+> in a child), not the clock. One `--cov` run per folder at a time: a
+> second one deletes the first one's coverage files, which then fails
+> at, say, 36% with every test passing.
 
 > **Trap:** plain `uv run pytest` does NOT enforce the floor -- the
 > gate only fires with `--cov` (second command above). A green plain
@@ -107,12 +117,12 @@ tests/
     journal/                 Journal backend tests
     test_drive_timer*.py     Drive timer tests
     test_remote_control*.py  Remote Control unit tests
-    test_hard_limits.py      The hard-limits guard (and its shipped hash)
+    test_hard_limits.py      The hard-limits guard
     test_release_workflow.py The release and CI workflows (pins, the PyPI gate)
-    test_board_watch.py      The board watch (and its shipped hash)
+    test_board_watch.py      The board watch
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
-    test_skill_hash_guard.py Bundled-skill manifest guard
+    test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
     test_docs_refs_guard.py  Docs cross-reference guard
     test_main_modules.py     __main__.py entrypoint tests
 examples/
@@ -132,7 +142,8 @@ docs/
     journal-operator-questions.md  Parking a task on an Operator question
     subscription-backend.md  Rails / billing + the status.json schema
     notify.md                Outbound Slack: `tigerharness notify`
-    migrating-to-0.7.md      Moving a 0.6.x team to 0.7 (+ the 0.7 release notes)
+    upgrading.md             Moving a team from 0.6.x or 0.7 to the newest release
+    release-notes.md         What is new in the newest release (the GitHub Release's text)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
     adr/                     Architecture Decision Records 0001-0014
@@ -140,10 +151,19 @@ docs/
 ```
 
 Skills live in exactly one place: `src/tigerharness/_bundled_skills/`.
-That is the set `tigerharness init` installs into a team, and the one
-`tests/test_skill_hash_guard.py` guards. Changing a skill means rolling
-its hash in `init.py` (`_CURRENT_SKILL_HASHES`, with the old hash added
-to `_PRIOR_SKILL_HASHES` once it is on `develop`).
+That is the set `tigerharness init` installs into a team.
+
+A team's copy of a skill, a hook or `OPERATING.md` is refreshed only when
+its hash is registered in `src/tigerharness/_shipped/` (one file per
+version: see `src/tigerharness/shipped.py`). You register nothing when you
+change one of those files: the landing (`develop.py land`) registers each
+version it puts live, and refuses any other change to `_shipped/`, so two
+branches that change the same file never conflict over hashes.
+`tests/test_skill_hash_guard.py` checks that every version teams hold is
+registered; if it names a file to add, the change reached `develop` or
+`main` without a landing (a pull request into `main`), and you add that
+file in the same pull request. To retire a skill, delete its folder and
+name it in `init._RETIRED_SKILLS`.
 
 ## Examples
 
@@ -181,7 +201,7 @@ persona's notebook, which is why it is gitignored and removed here.
 4. If it has optional dependencies, add an extra in `pyproject.toml`.
 5. Write a module README in `docs/<module>.md` and route it from
    `docs/INDEX.md` (`tests/test_docs_refs_guard.py` fails until you do).
-6. Run `uv run pytest --cov=tigerharness --cov-report=term-missing` and verify coverage.
+6. Run `uv run pytest -n auto --cov=tigerharness --cov-report=term-missing` and verify coverage.
 7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
    (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
    `src/tigerharness/agent_sdk/backends/`; everything else (`ask`,
@@ -347,35 +367,40 @@ order:
 # 1. Bump the version in pyproject.toml (the only place it lives:
 #    tigerharness.__version__ reads the installed metadata, and uv.lock
 #    is not tracked).
-$EDITOR pyproject.toml          # e.g. 0.7.0 -> 0.7.1
+$EDITOR pyproject.toml          # e.g. 0.8.0 -> 0.8.1
 
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only
 
 # 3. Tag the merge commit (it must be on main). The tag name must match `v*`.
-git tag -a v0.7.1 -m "v0.7.1 -- short summary"
-git push origin v0.7.1          # this one tag, never --tags
+git tag -a v0.8.1 -m "v0.8.1 -- short summary"
+git push origin v0.8.1          # this one tag, never --tags
 
 # 4. Approve the run (the Operator): Actions -> the run -> Review
 #    deployments -> pypi -> Approve. Then watch it:
 # https://github.com/DingyuZhou/TigerHarness/actions/workflows/release.yml
 
 # 5. Once green, confirm on PyPI:
-curl -fsS https://pypi.org/pypi/tigerharness/0.7.1/json >/dev/null && echo OK
+curl -fsS https://pypi.org/pypi/tigerharness/0.8.1/json >/dev/null && echo OK
 
 # 6. Publish the release notes: on GitHub, Releases -> Draft a new release ->
 #    choose the tag, and paste them in.
 ```
 
 Release notes go in the GitHub Release for the tag (pyproject's
-`Changelog` URL points there); there is no CHANGELOG file. A release that
-needs team-side steps also gets a migration doc, as 0.7 did
-([docs/migrating-to-0.7.md](docs/migrating-to-0.7.md)). That page ends with
-the text of the 0.7.0 release, ready to paste:
+`Changelog` URL points there); there is no CHANGELOG file. Their text is
+[docs/release-notes.md](docs/release-notes.md), written anew for each release,
+with full links and one line per paragraph, since GitHub shows every line end.
+Ready to paste:
 
 ```bash
-sed '1,/^## Release notes/d' docs/migrating-to-0.7.md
+sed '1,/^# /d' docs/release-notes.md
 ```
+
+A release that needs team-side steps also gets them in
+[docs/upgrading.md](docs/upgrading.md). The README and the docs name an install
+from PyPI (`'tigerharness[all]>=0.8'`): when `main` tells a newcomer to use
+something that release lacks, release first, and raise the number.
 
 The workflow takes ~1-2 minutes. After it lands, downstream consumers
 can bump with `uv lock --upgrade-package tigerharness` (or
@@ -384,10 +409,10 @@ can bump with `uv lock --upgrade-package tigerharness` (or
 ### Versioning policy
 
 SemVer, in its 0.x form: tigerharness has not reached 1.0, so the minor
-number is the one that breaks. A downstream pin of `~=0.7.0` allows only
-`0.7.x`, which is the safe pin; `~=0.7` would also take a breaking 0.8.
+number is the one that breaks. A downstream pin of `~=0.8.0` allows only
+`0.8.x`, which is the safe pin; `~=0.8` would also take a breaking 0.9.
 
-- **Patch** (`0.7.x`): bug fixes, doc improvements, and new commands,
+- **Patch** (`0.8.x`): bug fixes, doc improvements, and new commands,
   flags or sub-packages that change nothing existing.
 - **Minor** (`0.x.0`): breaking changes to the CLI surface, the
   generated team layout, `status.json`, or the roster schema. A minor

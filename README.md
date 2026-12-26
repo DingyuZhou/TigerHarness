@@ -11,7 +11,13 @@ TigerHarness sits around [Claude Code](https://code.claude.com/docs). You
 write down what you want. The team picks it up, whether or not you are at
 the keyboard, and tells you when it is done or needs you.
 
-**Want it set up? Let an AI do it.** Open Claude Code and paste this:
+**Want it set up? Let an AI do it.** You need a Linux computer and a paid
+Claude plan. (On a Mac, first make a small Linux machine in it, then go on
+here, inside that machine: [A team's computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).)
+No Claude Code yet? Run `curl -fsSL https://claude.ai/install.sh | bash` in a
+terminal (no `curl`? `sudo apt install curl` first). Then open a new terminal,
+type `claude`, sign in, and paste this. (`claude` not found? Sign out of the
+computer and in again.)
 
 > Set up TigerHarness for me. Use curl to save
 > https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/README.md
@@ -34,18 +40,18 @@ everything around the sitting:
 | If a session crashes, you work out where it was. | Each task keeps a log. The next session reads it and goes on from there. |
 | The AI that wrote the code also says the code is fine. | A second teammate, who did not write it, tries to break it first. Codex can give an outside opinion too. |
 | You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
-| It needs you there to say yes or no. | You set the limits once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
-| You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
+| It needs you there to say yes or no. | You set the rules once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
+| A long job can use up the Claude plan you need for yourself. | You pick a number, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits until the limit resets. (If Claude Code cannot say how much is used, it does not wait; Slack, or `tigerharness drive-timer status`, tells you why.) |
+| Two projects on one plan get in each other's way. | Give each team its hours, such as only at night. Outside them it starts nothing new, and a task still at work stops at a safe point and goes on when they begin again. |
+| You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something needs you. |
 
-It is deliberately thin: files in a folder and one small command, with no
-server to run and no required dependencies. The model does the thinking.
-When models got stronger, version 0.7 cut the source code from about 38,500
-lines to about 22,500.
+It is deliberately thin: files in a folder and one command, with no required
+dependencies. The model does the thinking.
 
 ## Real examples
 
-These come from the team that builds TigerHarness, using it on itself on
-8–10 December 2026.
+These come from the team that builds TigerHarness, using it on itself in
+December 2026.
 
 - **Eight tasks in under twelve hours.** The timer ran ten sessions and
   finished all eight. For each, one teammate built it and another tried to
@@ -63,10 +69,15 @@ These come from the team that builds TigerHarness, using it on itself on
   could leave a notebook cut short, and that the command could be led into
   writing outside the team's folder. Both were fixed.
 - **A lesson learned once.** The team measured two ways to review the same
-  code. The usual one took 68 steps and $5.78 (at API prices). A leaner one
-  took 18 steps and $2.67. It missed two small things, but found a serious
-  bug that the first had missed. The leaner way went into the team's
-  instructions, and later sessions start with it.
+  code. The leaner one took 18 steps in place of 68, and found a serious bug
+  that the first had missed. It went into the team's instructions, and later
+  sessions start with it.
+- **Keeping part of the plan for yourself.** One week the person needed their
+  Claude plan for other work too, and said so in one chat message. The team's
+  unattended work was then set to wait at 30% of the 5-hour limit or 40% of
+  the weekly one, and to go on by itself after the reset. The numbers count
+  the whole plan, your own use included, and a chat you opened is never
+  stopped.
 
 ## Is it for you?
 
@@ -75,9 +86,10 @@ than you want to sit and watch. **No need**, if you mostly ask one-off
 questions: plain Claude Code does that well.
 
 TigerHarness is free (MIT license). The work runs on your Claude
-subscription. Before an unattended session starts, TigerHarness checks that
-it will not bill you per use, and it pauses when 75% of your plan's limit is
-used.
+subscription: before an unattended session starts, TigerHarness checks that
+it will not bill you per use. As long as Claude Code can say how much of your
+plan is used, unattended work pauses at 75% of either limit (5-hour or
+weekly), or at the numbers you choose.
 
 ---
 
@@ -117,7 +129,7 @@ any time.
 | What is the team's name? (one word, lower case) | `tigers` |
 | What is the first teammate's name? (one word) | `chief` |
 | In one sentence, what is the team for? | (none: ask) |
-| Which project folder should it work on? | none yet |
+| Which project folder should it work on? (best a git one: the team then works on a branch of its own) | none yet |
 | Do you want any extras now: unattended work, phone, Slack, Codex? | later |
 
 ## Step 1. Check the computer
@@ -134,9 +146,9 @@ systemctl --user show-environment > /dev/null && echo "systemd ok"
 
 | Command | Good | If not |
 |---|---|---|
-| `uname -s` | `Linux` | Stop here. It runs only on Linux. (Linux inside Windows, WSL 2, has not been tested.) |
+| `uname -s` | `Linux` | Stop here. It runs only on Linux. On a Mac, that can be [a small Linux machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer), with all of this done inside it. Linux inside Windows, WSL 2, has not been tested. |
 | `claude --version` | a version | Ask, then install it: see below. |
-| `claude auth status ...` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "In your own terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
+| `claude auth status ...` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "Open a new terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
 | `uv --version` | a version | Ask, then install it: see below. |
 | `git --version` | a version | **👤 Ask the person** to install it: `sudo apt install git`, or their system's way. |
 | `python3 --version` | 3.9 or newer | **👤 Ask the person** to install it: `sudo apt install python3`, or their system's way. The safety guard needs it, and without it guards nothing. |
@@ -152,26 +164,25 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ## Step 2. Install TigerHarness
 
 ```bash
-uv tool install 'tigerharness[all]'
+uv tool install --force 'tigerharness[all]>=0.8'
 uv tool update-shell
 export PATH="$HOME/.local/bin:$PATH"
 tigerharness --help
 ```
 
-(The second line adds a folder to the PATH in the person's shell startup
-file, if it is not there yet, so that their own terminals find
-`tigerharness`. The third does the same for this shell.)
+(The first line takes the newest release from PyPI. The second lets the
+person's own new terminals find `tigerharness`; the third does the same for
+this shell.)
 
 **Good:** a list of commands that includes `drive-timer`.
 (`tigerharness --version` names the version, from 0.7.0 on.)
 
 **If not:**
 
-- *There is no `drive-timer` in the list*: you got an older release. Install
-  the current code:
-  `uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`
 - *It complains about the Python version*: add `--python 3.12` after
   `install`.
+- *There is no `drive-timer` in the list*: an older `tigerharness` comes first
+  on the PATH. `which -a tigerharness` shows them all.
 
 Other ways to install are in the
 [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#install-options).
@@ -262,9 +273,12 @@ Now **👤 ask the person**:
 >
 >     cd ~/teams/tigers && claude
 >
-> It asks if you trust this folder. Say yes. Then type **work the journal**.
-> It will ask before it runs things; that is normal. When it says the task
-> is done, come back here.
+> It asks if you trust this folder. Choose *Yes, I trust this folder* with the
+> arrow keys, then press Enter (Enter alone may leave). Then type **work the
+> journal**. It may ask before it runs things; that is normal. For
+> `tigerharness journal` commands, pick the answer that says it won't ask
+> again: they touch only the team's to-do list. The task takes a few minutes.
+> When it says the task is done, come back here.
 
 ```bash
 cd ~/teams/tigers
@@ -298,7 +312,8 @@ tigerharness drive-timer show
 **👤 Ask the person**, and go on only after a clear yes:
 
 > This lets Claude work on queued tasks without you. It uses your Claude
-> plan, and waits when it sees that 75% of your limit is used. It does not
+> plan, and waits when it sees that 75% of either of your limits (5-hour or
+> weekly) is used. It does not
 > ask before each action. A guard refuses risky git commands, such as a
 > force-push, a push to the main branch or to someone else's server, and
 > file edits outside your team
@@ -349,6 +364,13 @@ error.
 > Open the Claude app on your phone and tap **Code**, or go to
 > claude.ai/code. Start a session on this computer, in the `tigers` folder.
 > Your Claude account is the key to it, so please turn on two-factor login.
+
+**To have a chat in the app work the queue** as well: do step 6 first (its
+question covers this too, and its timer stops a worker that hangs). Then, in
+the team's folder, `tigerharness worker install`. The app now also lists
+`tigers-worker`: they start a chat there and send `work`, and it takes one task
+after another. While it is open, the drive timer starts no task itself.
+[More](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md#the-worker-server).
 
 If step 6 did not already cover it, they also run
 `sudo loginctl enable-linger $USER` once.
@@ -409,9 +431,10 @@ Tell the person which extras are on, and then:
 
 > Your team is ready, and there is nothing more to do now. Next time you want
 > something done, open a terminal and run `cd ~/teams/tigers && claude`. Say
-> what you want: "Queue a task: ...". Then say "Work the journal".
+> what you want: "Queue a task: ...". Then say "Work the journal". In a git
+> project, changes should wait on a branch until you say yes.
 
-(With step 6 on, leave out that last sentence: the task starts by itself.)
+(With step 6 on, leave out "Work the journal": the task starts by itself.)
 
 **To undo everything:** `cd ~/teams && tigerharness dismiss` shows what it
 will remove and asks twice. Then `uv tool uninstall tigerharness`.
@@ -443,15 +466,21 @@ and keeps a log. It ends as `done`, as `blocked` (a person needs to look),
 or waiting for your answer. A finished task moves to `journal/done/`, with
 its log and notes inside.
 
+**Where the work lands.** In a git project, on a branch named
+`work/<date>-<what>`. The task then usually asks: may this go on `main`? Say
+"Yes, put it on main, then work the journal." (The team is told to leave `main`
+alone. That is an instruction, not a lock.)
+
 **Stopping is safe.** `journal stop` lets the session finish the step it is
 on, then pauses the task until you resume it. In a hurry? Add `--now` to end
 an unattended session at once. Work already saved to disk stays.
 
-**You hear about it.** With Slack, you get a message when a task is done,
-stuck, or needs you. With a Slack channel, you also see each unattended
-session as a thread: its start, an update every ten minutes, and how it
-ended. And a Claude session you leave open in the team's folder wakes up when
-a task finishes, and checks the result for you.
+**You hear about it.** With Slack, you get a message when a task is stuck or
+needs you. News, such as a task done, goes to the team's Slack channel, or to
+you if it has none. In the channel you also see each unattended session as a
+thread: its start, an update every ten minutes, and how it ended. And a Claude
+session you leave open in the team's folder wakes up when a task finishes, and
+checks the result for you.
 
 **Is it running?** `tigerharness drive-timer status` shows the next check,
 what is running, and how much of your plan is used.
@@ -461,12 +490,14 @@ what is running, and how much of your plan is used.
 | You want to | Do this |
 |---|---|
 | Work on two tasks at once | `tigerharness journal parallel 2` |
-| Pause unattended work at 70% of your plan | `tigerharness drive-timer usage 70` |
+| Pause unattended work at 70% of either limit (5-hour or weekly), for every team on this computer | `tigerharness drive-timer usage 70` (a team's own numbers, set as below, win) |
 | Pause one team's work at 40% of the 5-hour limit and 75% of the weekly one | `tigerharness journal usage --five-hour 40 --weekly 75`, in the team's folder |
+| Let one team's unattended work run only at night | `tigerharness journal hours 22:00-07:00`, in the team's folder (`none`: at any time again) |
+| Let that team go on now anyway, this once | `tigerharness journal hours --anyway`, in the team's folder |
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
-| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md).) |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6 or 0.7, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md).) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run
 `git init` in the team's folder. Secrets are already ignored.
@@ -484,8 +515,9 @@ what is running, and how much of your plan is used.
 | Unattended work | [the drive timer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md) |
 | Your phone | [Remote Control](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md) |
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
-| Moving from 0.6 | [migrating to 0.7](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md) |
+| Moving from 0.6 or 0.7, and what is new | [upgrading](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md), [release notes](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/release-notes.md) |
 | What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
+| Found a bug? `tigerharness report` prints a link to a filled-in issue | [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#commands) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
 | Helping build it | [contributing](https://github.com/DingyuZhou/TigerHarness/blob/main/CONTRIBUTING.md) |
 

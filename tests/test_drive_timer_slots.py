@@ -26,6 +26,18 @@ from tigerharness import guard_check as gc
 from tigerharness import remote_control as rc
 from tigerharness.journal.paths import JournalPaths
 
+
+@pytest.fixture(autouse=True)
+def _no_tool_look(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most of these run made-up commands no probe can read (``c``,
+    ``/bin/claude``), so the tool check passes here; its own tests are
+    in tests/test_tool_check.py, and other files' drives run it through
+    the claude shim."""
+    from tigerharness import tool_check
+
+    monkeypatch.setattr(tool_check, "check",
+                        lambda argv, *args, **kw: tool_check.Verdict(argv))
+
 SERVICE = "claude-drive-shohoku.service"
 
 
@@ -333,7 +345,9 @@ def test_run_waits_through_every_stop_signal(tmp_path: Path) -> None:
 
     def during():
         seen["blocked"] = signal.pthread_sigmask(signal.SIG_BLOCK, [])
-        os.kill(os.getpid(), signal.SIGTERM)  # pending, never delivered
+        # Pending, never delivered. Raised in this thread: sent to the
+        # process, a thread another test left behind could take it.
+        signal.raise_signal(signal.SIGTERM)
         seen["held"] = len(ds.peek().held)
 
     assert dt.run_drive(_team(tmp_path), ["c"], env={},

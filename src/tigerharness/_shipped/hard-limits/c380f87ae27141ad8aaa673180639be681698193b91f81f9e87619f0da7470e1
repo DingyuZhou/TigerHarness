@@ -1,0 +1,2 @@
+c380f87ae27141ad8aaa673180639be681698193b91f81f9e87619f0da7470e1
+# 2026-12-21 (d0b841d): fix: the token check takes .. out before links too, and folds as APFS

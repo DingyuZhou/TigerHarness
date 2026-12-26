@@ -12,7 +12,8 @@ Exit codes, chosen with the unit's gate wrapper in mind
   but every drive slot on this computer is in use
   (:mod:`tigerharness.drive_slots`), or the Claude plan's 5-hour or
   weekly limit is used to the team's line for it or past it
-  (:mod:`tigerharness.usage_guard`); the drive starts at a later check.
+  (:mod:`tigerharness.usage_guard`), or it is outside the team's work
+  hours (:mod:`tigerharness.work_hours`); the drive starts at a later check.
   The wrapper turns exactly this code into a quiet skip;
 - ``255`` (:data:`DUE_REFUSED`): something needs a person. The wrapper
   turns this, and *every other* code, into a failed unit, so a crash, a
@@ -178,11 +179,11 @@ class DueCheck:
     slots: drive_slots.Pool | None = None
     #: Why the drive limit or the slots cannot be used; None when they can.
     slot_error: str | None = None
-    #: Why drives pause, looked at when the slots are: the Claude plan is
-    #: used past one of the team's lines
+    #: Why drives pause, looked at when the slots are: it is outside the
+    #: team's work hours, or the Claude plan is used past one of its lines
     #: (:func:`tigerharness.usage_guard.why_paused`). "" when they do not.
     paused: str = ""
-    #: Why a usage line cannot be used; None when they can.
+    #: Why a usage line, or the work hours, cannot be used; None when they can.
     usage_error: str | None = None
     #: The team's setting: how many tasks it works on at once.
     parallel: int = board.DEFAULT_PARALLEL

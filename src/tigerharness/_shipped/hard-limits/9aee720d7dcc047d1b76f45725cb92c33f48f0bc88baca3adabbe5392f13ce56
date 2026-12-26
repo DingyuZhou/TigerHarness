@@ -1,0 +1,2 @@
+9aee720d7dcc047d1b76f45725cb92c33f48f0bc88baca3adabbe5392f13ce56
+# 2026-12-22 (92cfa59): fix: the token check follows a Mac's /.resolve front, and says why

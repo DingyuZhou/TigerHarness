@@ -21,9 +21,11 @@ PIDNS = "pid:[4026531836]"
 
 
 def stat_line(pid: int, comm: str, *, state: str = "S", ppid: int = 1,
-              starttime: int = 100) -> str:
-    """A ``/proc/<pid>/stat`` line: 52 fields, ``starttime`` at 22."""
-    fields = [state, str(ppid)] + ["0"] * 17 + [str(starttime)] + ["0"] * 30
+              starttime: int = 100, sid: int = 0) -> str:
+    """A ``/proc/<pid>/stat`` line: 52 fields, the session id at 6,
+    ``starttime`` at 22."""
+    fields = ([state, str(ppid), "0", str(sid)] + ["0"] * 15 + [str(starttime)]
+              + ["0"] * 30)
     return f"{pid} ({comm}) {' '.join(fields)}\n"
 
 
@@ -51,13 +53,15 @@ class FakeProc:
 
     def add(self, pid: int, comm: str = "bash", *, ppid: int = 1,
             starttime: int = 100, state: str = "S",
-            argv: list[str] | None = None, unit: str | None = None) -> Owner:
+            argv: list[str] | None = None, unit: str | None = None,
+            sid: int = 0) -> Owner:
         """Make process *pid* exist, inside the systemd *unit* if one is
         given; returns the owner that names it."""
         d = self.root / str(pid)
         d.mkdir(parents=True, exist_ok=True)
         (d / "stat").write_text(
-            stat_line(pid, comm, state=state, ppid=ppid, starttime=starttime),
+            stat_line(pid, comm, state=state, ppid=ppid, starttime=starttime,
+                      sid=sid),
             encoding="utf-8")
         if argv is not None:
             (d / "cmdline").write_bytes(

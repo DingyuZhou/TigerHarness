@@ -1,71 +1,61 @@
 ---
 name: slack-notify
-description: Send a Slack message (text or file) to the Operator, or to the team's log channel, from an agent on any vendor (Claude Code, Codex, ...). Use when the agent needs to proactively message a user during a run -- questions, completion notices, blockers, file uploads -- and to decide whether news is worth a DM.
+description: Send a Slack message (text or file) to the Operator, or to the team's log channel, from an agent on any vendor (Claude Code, Codex, ...). Use when the agent needs to tell the Operator something that waits for them during a run -- a question, a block, a break -- or to post routine news such as a task done or a file, and to decide which of the two it is.
 ---
 
 # slack-notify
 
-Procedural skill for any agent (Claude Code, Codex, ...) to message a user via
-`tigerharness notify`. Use that spelling: a drive the timer starts runs with
-the unit's PATH, where `tigerharness` resolves but a bare `python` may not
-have the package.
+Message the Operator, or the team's log channel, with `tigerharness notify`
+(a drive the timer starts has it on its PATH; a bare `python` there may not
+have the package).
 
 ## A DM, or the log channel?
 
-A DM interrupts the Operator. Send one only when:
-
-- you need them: a decision, a question, their own review or approval, a
-  block, something broken;
-- something they asked for, or will notice because it changes what they can
-  do or see, is finished: all of it, and live if it is a change. While it
-  waits for a teammate's review or approval it is routine, a milestone too:
-  whoever makes it live tells them, once, not once for each task or step;
-- there is a risk, a security hole or big news they should know now.
-
-Anything else is routine, such as a task done, a branch merged or a check
-passed. It goes to the team's log channel:
+A DM goes to the Operator only when something waits for them:
+`tigerharness notify text '<two short sentences>' --kind <kind> --task <id>`,
+the kind `question` (parked first), `blocked` (only they can clear it),
+`broken`, `paused` (waiting for their `journal resume`) or `risk` (say what
+they must do); tigerharness adds the task's title. Anything else, done and
+news too, goes to the team's log channel:
+`tigerharness notify text "<what happened>" --log`. In a drive or a worker
+the tool holds to this: done and news go to the log channel, and a message
+with neither `--kind` nor `--log` sends nothing.
 
 ```bash
 tigerharness notify text "Docs cleanup: done, Kim reviews it next." --log
+tigerharness notify text 'Which old pages may go? Yes deletes them, no keeps them.' \
+    --kind question --task <task-id>
 ```
 
-`--log` is safe on any team: one that has no log channel
-(`SLACK_NOTIFY_CHANNEL` in `configs/.env`) gets a DM. When you can't decide,
-use `--log`, unless something is broken or you need an answer. If Slack
-refuses the channel (exit 1), send it again without `--log`.
+The Operator's DM then reads:
 
-## Write a DM for a phone
-
-Say what it means for them first, then what you need, in a few plain words.
-Leave out task ids, commit hashes, branch names, file paths and test counts,
-except in a command they need to run. (In double quotes bash runs what is
-between backticks: put a message that has them in single quotes.)
-
-- Not: "20261210-cli-papercuts: done. `work/cli-papercuts` at `e4db66b`, 3622
-  tests pass, two lows fixed."
-- But: "You now get a message when a task gives up. Before, it just
-  stopped and nobody told you."
-
-```bash
-tigerharness notify text "Your message here"
-
-# Into a specific thread:
-tigerharness notify text "<message>" \
-    --thread 1778702517.507109
+```text
+*Question from Kim:* "Docs cleanup: drop the old pages"
+> Which old pages may go? Yes deletes them, no keeps them.
+Answer in your chat with Lee.
 ```
+
+Write it for a phone: what it means for them first, then what they do, in
+plain words, with no task ids, commit hashes, branch names, paths or test
+counts. Longer words are refused (exit 2, and it says why): put the detail
+in `progress.md` or the log channel. So is a question about a task not
+parked (`journal release --state needs_input`), a wrong task id, and a
+message without `--kind` that opens like one ("Question from Kim:"). In
+double quotes bash runs what is between backticks: put a message that has
+them in single quotes.
+
+A team with no log channel (`SLACK_NOTIFY_CHANNEL` in `configs/.env`) gets
+`--log` as a DM. If Slack refuses the channel (exit 1), say so in
+`progress.md`: routine news does not go to the DM instead.
 
 ## Upload a file
 
 ```bash
-tigerharness notify file --file /tmp/chart.png \
-    --comment "Chart caption"
+tigerharness notify file --file /tmp/chart.png --comment "Chart caption" --log
 ```
 
-`file` takes the same `--log` / `--thread` / `--channel <id>` as `text`.
-
-`--task <journal-task-id>` is only for a task made from a Slack message
-before tigerharness 0.7: it posts into that message's thread. Any other task
-has none, and gets a plain DM and a warning you can ignore.
+`file` takes the same `--log`, `--thread <ts>` and `--channel <id>` as
+`text`; from a drive or a worker it needs `--log` or `--channel`.
 
 ## Environment variables
 

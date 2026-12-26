@@ -23,7 +23,7 @@ from tests.conftest import guard_team
 from tigerharness import billing
 from tigerharness import guard_check as gc
 from tigerharness import init as init_mod
-from tigerharness import web_check
+from tigerharness import shipped, web_check
 from tigerharness.init import HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY
 
 OLD_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true'
@@ -121,22 +121,25 @@ def test_a_guard_that_is_not_a_file(team: Path) -> None:
     assert [p.what for p in _check_within(team)] == [problem.what]
 
 
-def test_an_earlier_ship_is_in_force(team: Path, monkeypatch) -> None:
+def test_an_earlier_ship_is_in_force(team: Path, registry) -> None:
     """A team between an upgrade and its refresh runs an older guard."""
     hook = team / HARD_LIMITS_HOOK
     hook.write_text("an older guard\n")
     assert _keys(team) == ["hook-edited"]
-    monkeypatch.setattr(gc, "_PRIOR_HARD_LIMITS_HASHES", {
-        hashlib.sha256(b"an older guard\n").hexdigest()})
+    registry(shipped.HARD_LIMITS, hashlib.sha256(b"an older guard\n").hexdigest())
     assert gc.check(team) == []
+    registry(shipped.STOP_CHECK, hashlib.sha256(b"an edited guard\n").hexdigest())
+    hook.write_text("an edited guard\n")
+    assert _keys(team) == ["hook-edited"]
 
 
-def test_the_installed_source_is_in_force_before_its_hash_is_rolled(
-    team: Path, monkeypatch,
+def test_the_installed_source_is_in_force_before_it_is_registered(
+    team: Path, registry,
 ) -> None:
-    """On a checkout where hard_limits.py just changed, the copy init
-    installs is still a shipped one."""
-    monkeypatch.setattr(gc, "_CURRENT_HARD_LIMITS_HASH", "0" * 64)
+    """On a branch where hard_limits.py just changed, its version is
+    registered only when it lands; the copy init installs from it is a
+    shipped one all the same."""
+    registry(shipped.HARD_LIMITS)
     assert gc.check(team) == []
 
 
@@ -346,7 +349,11 @@ def test_a_hooks_folder_that_cannot_be_listed(team: Path, monkeypatch) -> None:
     _write(team, {**HARD_LIMITS_HOOK_ENTRY,
                   "hooks": [{"type": "command", "command": FIRST_COMMAND}]})
 
+    real = os.scandir
+
     def scandir(path):
+        if isinstance(path, int):  # the registry's reader lists by fd
+            return real(path)
         raise PermissionError(13, "denied")
     monkeypatch.setattr(gc.os, "scandir", scandir)
     [problem] = gc.check(team)
@@ -718,7 +725,8 @@ def test_the_drive_guard_empties_only_what_empty_turns_off() -> None:
     it), MALLOC_TOP_PAD_="" sets 0 in every process of the drive, and
     LD_TRACE_LOADED_OBJECTS="" ends the guard's process before it runs."""
     env = json.loads(gc.drive_settings())["env"]
-    assert set(env) == gc.EMPTIED_ENV | gc.ROUTE_ENV
+    assert set(env) == gc.EMPTIED_ENV | gc.ROUTE_ENV | gc.BLANKED_MARKERS
+    assert gc.BLANKED_MARKERS == {"TIGERHARNESS_WORKER_UNIT"}
     assert gc.EMPTIED_ENV <= gc.START_ENV
     assert not gc.ROUTE_ENV & gc.START_ENV
     assert set(env.values()) == {""}
@@ -765,6 +773,14 @@ def test_the_guard_goes_first(monkeypatch) -> None:
     ("--resume", "flag-resume"), ("--resume=abc", "flag-resume"),
     ("--continue", "flag-continue"), ("--from-pr", "flag-from-pr"),
     ("--teleport", "flag-teleport"),
+    ("--bg", "flag-bg"), ("--background", "flag-background"),
+    ("--tmux", "flag-tmux"), ("--tmux=classic", "flag-tmux"),
+    ("--cloud", "flag-cloud"), ("--cloud=session_1", "flag-cloud"),
+    ("--environment", "flag-environment"), ("--desktop", "flag-desktop"),
+    ("--remote-control", "flag-remote-control"),
+    ("--rc", "flag-rc"), ("--remote", "flag-remote"),
+    ("--remote=x", "flag-remote"), ("--pool", "flag-pool"),
+    ("--sdk-url", "flag-sdk-url"), ("--routine", "flag-routine"),
 ])
 def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
     [problem] = gc.command_problems(["/bin/claude", "-p", "x", word],
@@ -998,7 +1014,7 @@ def test_an_agent_whose_definition_runs_remote_is_refused(
         f"refused: an agent definition under {str(named)!r} names an "
         f"isolation other than a worktree, so it may start its agent outside "
         f"this computer. No agent starts until it is fixed or removed: look "
-        f"for 'isolation' and backslashes in the front matter of the .md "
+        f"for 'isolation', backslashes and '*' in the front matter of the .md "
         f"files there (drive-box A1)\n")
     helper.write_text("---\nname: helper\ndescription: x\nisolation: worktree\n"
                       "---\nReply OK.\n")

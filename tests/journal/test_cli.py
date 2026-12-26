@@ -104,8 +104,8 @@ class TestParser:
         "claim": ["t1"], "release": ["t1"], "stop": ["t1"],
         "resume": ["t1"], "answer": ["t1", "--say", "x"], "abort": ["t1"],
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
-        "after": ["t1", "t0"], "parallel": ["2"],
-        "usage": ["--five-hour", "40"],
+        "after": ["t1", "t0"], "important": ["t1"], "parallel": ["2"],
+        "usage": ["--five-hour", "40"], "cost": [], "hours": ["22-7"],
         "operator-ok": ["a" * 40],
     }
 
@@ -546,7 +546,7 @@ class TestCmdList:
         assert rc == 0
         assert json.loads(capsys.readouterr().out) == {
             "journal": str(journal_dir), "active": [], "needs_input": [],
-            "malformed": []}
+            "malformed": [], "important": []}
 
     def test_renders_table(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
@@ -826,7 +826,7 @@ class TestNotInActive:
         assert main(["--journal-dir", str(journal_dir), *argv]) == 1
         assert capsys.readouterr().err == (
             f"error: task t1 waits for the Operator's answer. Leave it; "
-            f"`tigerharness journal answer t1 --say ...`, once they have "
+            f"`tigerharness journal answer t1`, once they have "
             f"answered, puts it back. It is in {paths.needs_input}\n")
 
     @pytest.mark.parametrize("state, kind, broken", [
@@ -1445,14 +1445,17 @@ class TestCmdClaimRelease:
             assert "it gets one more" in capsys.readouterr().out
         assert main([*run, "claim", "t1"]) == 0
 
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_DRIVE_UNIT",
+                                        "TIGERHARNESS_WORKER_UNIT"])
     @pytest.mark.parametrize("state, held", [
         (State.BLOCKED, False), (State.IN_PROGRESS, False),
         (State.IN_PROGRESS, True)])
     def test_a_drive_never_refills_a_task(
         self, journal_dir, capsys, sandbox_proc, monkeypatch, state, held,
+        marker,
     ):
-        """Or the cap would stop nothing."""
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", "claude-drive-t@x.service")
+        """Or the cap would stop nothing; nor does a worker."""
+        monkeypatch.setenv(marker, "claude-x.service")
         paths = JournalPaths(root=journal_dir)
         crashed = (dict(owner=sandbox_proc.owner(99), session_ref="tok")
                    if held else {})
@@ -1728,6 +1731,9 @@ class TestReleaseOriginThreadLine:
         out = capsys.readouterr().out
         assert "Parked t1" in out
         assert "origin thread: 1.618 --" in out  # no channel suffix
+        # The command that tells the Operator, with who asks and about what.
+        assert ("`tigerharness notify text '<what you ask: at most two short "
+                "sentences>' --kind question --task t1`") in out
 
     @pytest.mark.parametrize("payload", [
         "{not json",
@@ -1958,7 +1964,7 @@ class TestNeedsInputParkAndAnswer:
                       ["release", "t1", "--state", "blocked"]):
             assert main([*run, *words]) == 1
             assert ("task t1 waits for the Operator's answer. Leave it; "
-                    "`tigerharness journal answer t1 --say ...`, once they "
+                    "`tigerharness journal answer t1`, once they "
                     "have answered") in capsys.readouterr().err
         os.utime(paths.active, (1, 1))
         assert main([*run, "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]) == 0

@@ -1,0 +1,4 @@
+ef558bbf027b819287d5dbd6342594a567b2b2c5908f75e5de00d5d54ff8c438
+# 2026-07-22 (idle-maintenance): ayako: pre drive-tail ship -- before
+# the executor-context relax (agent drives may run the sweep; plain
+# daemons still cannot).

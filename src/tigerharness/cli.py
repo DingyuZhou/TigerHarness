@@ -4,10 +4,15 @@ Dispatches to sub-package CLIs:
     tigerharness journal <subcommand>
     tigerharness remote-control <subcommand>
     tigerharness drive-timer <subcommand>
+    tigerharness worker <subcommand>
     tigerharness units
+    tigerharness schedule <subcommand>
     tigerharness ask <vendor> [PROMPT_FILE|-]
     tigerharness notify text|file ...
     tigerharness memory export ...
+    tigerharness helper <subcommand>
+    tigerharness helpers <subcommand>
+    tigerharness report [FILE]
 
 ``notify`` is the stable spelling the skills teach: a drive started by the
 drive timer runs with the unit's PATH, where the ``tigerharness`` script
@@ -17,6 +22,10 @@ services that call it. The ``slack-bridge`` / ``sb`` command went with the
 inbound bridge (ADR 0014, phase 5); its ``text`` / ``file`` forms are
 ``notify``'s. ``tiger-memory`` / ``tm`` went with tiger-memory (phase
 6); ``memory export`` moves an old store into a native notebook.
+``helper`` is a second computer's side of ADR 0015: it takes work orders
+from GitHub issues. ``helpers`` is the lead's side: the helpers it knows,
+the orders it sends them, and what comes back. ``report`` makes a bug
+report on tigerharness itself ready for a person to post.
 """
 
 from __future__ import annotations
@@ -49,12 +58,18 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd in ("remote-control", "remote_control", "rc"):
         from .remote_control import main as rc_main
         return rc_main(rest)
+    elif cmd == "worker":
+        from .worker import main as worker_main
+        return worker_main(rest)
     elif cmd in ("drive-timer", "drive_timer", "dt"):
         from .drive_timer import main as dt_main
         return dt_main(rest)
     elif cmd == "units":
         from .units import main as units_main
         return units_main(rest)
+    elif cmd == "schedule":
+        from .schedule import main as schedule_main
+        return schedule_main(rest)
     elif cmd == "ask":
         from .ask import main as ask_main
         return ask_main(rest)
@@ -64,6 +79,15 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "memory":
         from .memory_export import main as memory_main
         return memory_main(rest)
+    elif cmd == "helper":
+        from .helpers.helper import main as helper_main
+        return helper_main(rest)
+    elif cmd == "helpers":
+        from .helpers.lead import main as lead_main
+        return lead_main(rest)
+    elif cmd == "report":
+        from .report import main as report_main
+        return report_main(rest)
     elif cmd in ("--help", "-h", "help"):
         _usage()
         return 0
@@ -86,10 +110,15 @@ def _usage() -> None:
     print("  journal (j)        The team's task queue")
     print("  remote-control (rc) Always-on Remote Control server per team")
     print("  drive-timer (dt)   Work the queue unattended (claude -p, systemd)")
+    print("  worker             The team's worker server (Remote Control, by hand)")
     print("  units              Every timer and service that works in a team's folder")
+    print("  schedule           Tasks that repeat: queue the same brief every week, say")
     print("  ask                One prompt to codex or claude; answer on stdout")
     print("  notify             A Slack message or file: a DM, or --log to the team's channel")
     print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")
+    print("  helper             Work on the project from another computer, through GitHub")
+    print("  helpers            The lead's side: send work orders to helpers, follow them")
+    print("  report             A bug in tigerharness: a filled-in GitHub issue to submit")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
     print("       tigerharness --version")

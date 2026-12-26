@@ -706,12 +706,12 @@ def test_dismiss_takes_the_units_the_team_made(team: Path,
     def run(args, **_kw):
         calls.append(args[2:])
         # As systemd does: `disable` takes no glob.
-        bad = args[2] == "disable" and "*" in args[3]
+        bad = args[2] == "disable" and "*" in args[-1]
         return subprocess.CompletedProcess(args, 1 if bad else 0)
 
     assert dismiss.execute_plan(plan, run_subprocess=run) == 0
     assert ["stop", "job@*.service"] in calls
-    assert ["disable", "job@.service"] in calls
+    assert ["disable", "--quiet", "job@.service"] in calls
     assert sorted(p.name for p in unit_dir.iterdir()) == [
         "odd.service", "other.service", "other.timer", "theirs.service",
         "theirs.timer"]

@@ -6,14 +6,13 @@ The scaffolder installs this to ``<journal>/OPERATING.md`` through
 - no file on disk -> write the current template;
 - on-disk content byte-identical to the current template -> no-op;
 - on-disk content byte-identical to a *previously shipped* template
-  (its sha256 is in ``scaffold._PRIOR_OPERATING_HASHES``) -> **refresh**
+  (its sha256 is in ``shipped.known(shipped.OPERATING_MD)``) -> **refresh**
   it to the current template, so an upgrade reaches an existing journal
   on its next ``journal new`` or ``init --refresh``;
 - otherwise (a hand-edited file) -> leave it untouched.
 
-When you change this string, move ``scaffold._CURRENT_OPERATING_HASH``
-into ``_PRIOR_OPERATING_HASHES`` and set it to the new hash;
-``tests/journal/test_operating_template.py`` fails until you do.
+A change to this string registers nothing by hand: the landing registers
+each version it puts live (:mod:`tigerharness.shipped`).
 
 It is the contract a drive reads, written for a strong model: what the
 states mean, which command changes which, and why. History (removed
@@ -105,6 +104,7 @@ asking for the `drive-journal` skill.
    a. an idle or crashed task, the one updated longest ago first;
    b. else, if the busy tasks fill the team's setting, stop;
    c. else the oldest pending task that is not waiting.
+   In a and c, a task marked `[important]` goes first.
 3. **Claim it** before any work:
    `tigerharness journal claim <task-id> --driver <you>`.
    `--driver` is the persona this session runs as; it records who drove.
@@ -127,7 +127,8 @@ asking for the `drive-journal` skill.
    Asked to stop (a hook, `step-done` or `claim` says so)? Finish the
    step you are on and start no other, commit what is whole, log where
    you got to, and release with work left: that makes the task `paused`,
-   or, when the Claude plan is nearly used up, leaves it for a later drive.
+   or, when the Claude plan is nearly used up or the team's work hours are
+   over, leaves it for a later drive.
 
    Other drives may run beside you: do branch work only in your own git
    worktree, never by switching branches or stashing in a shared
@@ -160,11 +161,11 @@ asking for the `drive-journal` skill.
   one finished step under persona `<P>` (default: the task's persona)
   and adds one line to `progress.md`. It changes no state. Use it to
   record work another persona did, such as a review.
-- `tigerharness journal answer <task-id> --say '<answer>' [--ok <tip>]`
+- `tigerharness journal answer <task-id> --say '<answer>'`
   (the Operator's, never a drive's) records their answer in
   `operator/<task-id>.md` and moves the task back to `active/`, idle.
-  `--ok`: also their OK to land that commit, which the question names on
-  a line `tip: <40 hex>`.
+  `--ok <tip>` instead is a yes to land that commit (`tip: <40 hex>` in
+  the question), with no words: a no goes without it.
 - `tigerharness journal stop <task-id>` (when the Operator asks) asks
   its session to stop, and `--now` ends its drive at once; `tigerharness
   journal resume <task-id>` lets it go on.
@@ -173,6 +174,9 @@ asking for the `drive-journal` skill.
   (`--now` ends its drive first).
   It names each task waiting for it; run `tigerharness journal after
   <that-id> --clear` to let one start.
+- `tigerharness journal important <task-id> [--clear]` (the Operator's,
+  never a drive's) marks a task important. A drive queuing the approval
+  of its own task passes `journal new --important-if <its id>`.
 
 ## Review
 
@@ -198,9 +202,9 @@ To park, write the question to a file, run
 `release --state needs_input --question <file>`, notify, and end the
 drive. Do not wait in the session for a reply: an unattended drive has
 nobody watching. The task moves to `needs_input/` and the question is
-added to `questions.md`; the Operator answers with `journal answer
---say`. When you resume, read their answer in `operator/<task-id>.md`
-first: text under `**Answer:**` in `questions.md` is not theirs.
+added to `questions.md`; the Operator runs `journal answer`. When you
+resume, read their answer in `operator/<task-id>.md` first: text under
+`**Answer:**` in `questions.md` is not theirs.
 
 ## The Operator's words
 
@@ -217,14 +221,18 @@ them the claim says what of the brief's quote and old answer stands.
 ## Notify
 
 An unattended drive says how it ended in one Slack message (the
-`slack-notify` skill). Routine news goes to the team's log channel, or
-to a DM when it has none: `tigerharness notify text "<message>" --log`.
-Leave out `--log`, for a DM, only when the task needs the Operator
-(blocked, paused, needs input, their approval), when all of something
-they asked for or will notice is finished and live, or for a risk, a
-security hole or big news. A DM has plain words, no ids. Questions
-themselves go through `needs_input/` and `journal answer`: Slack is
-send-only. Without Slack, the `needs_input/` folder is the signal.
+`slack-notify` skill); Slack is send-only, answers come through `journal
+answer`, and without Slack the `needs_input/` folder is the signal.
+
+A DM goes to the Operator only when something waits for them:
+`tigerharness notify text '<two short sentences>' --kind <kind> --task <id>`,
+the kind `question` (parked first), `blocked` (only they can clear it),
+`broken`, `paused` (waiting for their `journal resume`) or `risk` (say what
+they must do); tigerharness adds the task's title. Anything else, done and
+news too, goes to the team's log channel:
+`tigerharness notify text "<what happened>" --log`. In a drive or a worker
+the tool holds to this: done and news go to the log channel, and a message
+with neither `--kind` nor `--log` sends nothing.
 
 ## Billing
 
