@@ -20,7 +20,7 @@ from typing import Any, Callable, TextIO
 
 from .choose import ROLL_BODY, read_roll
 from .github import OFF_LINE, PING_HEAD, Unknown, numbered, numbered_mark
-from .helper import REFUSED
+from .helper import REFUSED, _post
 from .lead import (
     Check, Known, _locked, _seconds, _signed_in, _stamp, read_state,
     write_state,
@@ -36,6 +36,19 @@ POLL_S = 15.0
 #: A helper heard of within this time is there: longer than the ten
 #: minutes between two checks, so an answer still counts at the next.
 FRESH_S = 1800.0
+#: While a helper works an order, the check asks it once it was last heard
+#: of this long ago: with a check each ten minutes, every twenty.
+ORDER_S = 900.0
+#: How many minutes the helper of a taken order may leave the lead's
+#: question unanswered before the job goes to another, by the order's
+#: priority, and at most its waiting time. A named order has no priority
+#: and counts as P2.
+MOVES_MIN = {"P0": 30, "P1": 75, "P2": 120, "P3": 240}
+#: Work that moved within this many minutes is going on; else it is stuck.
+STUCK_MIN = 30
+#: Two looks further apart than this: the lead was away itself, or could
+#: not read the roll call, so the helper's silence starts over.
+GAP_S = 2700.0
 
 
 def _asked(ck: Check, data: dict[str, Any], name: str,
@@ -112,14 +125,64 @@ def forget(ck: Check, data: dict[str, Any]) -> None:
 def _look(ck: Check, data: dict[str, Any]) -> dict[str, dict]:
     """The roll call, or :class:`Unknown`. A read that fails here leaves
     the record as it was: the check tells the Operator of its own."""
-    before = copy.deepcopy(data)
+    before = {k: copy.deepcopy(data[k]) for k in ("roll", "tell")
+              if k in data}  # not the orders: the check holds them
     roll = read_roll(ck, data)
     if roll is None:
-        data.clear()
+        data.pop("tell", None)
         data.update(before)
         raise Unknown("the roll call cannot be read")
     write_state(ck.root, data)
     return roll
+
+
+def away(ck: Check, data: dict[str, Any], rec: dict[str, Any], h: Known,
+         raw: list[dict[str, Any]]) -> int:
+    """For a check: how many minutes helper *h*, which took the order
+    *rec* (its issue's comments: *raw*), has left the lead's question
+    unanswered; 0 when it is there, or that cannot be told. One not heard
+    of for :data:`ORDER_S` is asked. Only silence the checks saw counts:
+    after a gap (:data:`GAP_S`) it starts over, so an outage of the lead's
+    or GitHub's moves no job."""
+    try:
+        if ck.roll is None:
+            ck.go()
+            ck.roll = _look(ck, data)
+        entry = ck.roll.get(h.name, {})
+        asked = _asked(ck, data, h.name, entry)
+        # Paused at its usage lines, only its wait answers, in its hours.
+        mute = (not entry.get("hears") or _deaf(entry)
+                or not h.inside(ck.now) and not entry["line"].startswith(
+                    "on #"))
+        if mute or asked is None:
+            rec.pop("away", None)
+            if (not mute and ("at" not in entry
+                              or ck.now - _seconds(entry["at"]) >= ORDER_S)):
+                _knock(ck, data, h.name, entry)
+            return 0
+    except Unknown as exc:
+        log.info("helpers check: whether %s is there: %s", h.name, exc)
+        return 0
+    gone = rec.get("away")
+    if gone is None or gone["n"] != asked["n"]:
+        gone = rec["away"] = {"n": asked["n"], "at": asked["at"],
+                              "seen": asked["at"]}
+    if ck.now - _seconds(gone["seen"]) > GAP_S:
+        gone["at"] = _stamp(ck.now)
+    gone["seen"] = _stamp(ck.now)
+    # What it wrote in the issue since the question is an answer too.
+    since = max([_seconds(gone["at"]), *(
+        max(_seconds(c.get("created_at")), _seconds(c.get("updated_at")))
+        for c in raw if _post(c).author == h.account)])
+    return int(max(ck.now - since, 0) // 60)
+
+
+def heard(ck: Check, h: Known) -> float:
+    """When the work of helper *h* last moved, as its last answer in the
+    roll call this check read says; 0 when it says nothing."""
+    entry = (ck.roll or {}).get(h.name, {})
+    return (_seconds(entry["at"]) - entry["moved"] * 60
+            if "moved" in entry and "at" in entry else 0.0)
 
 
 def _wait(ck: Check, data: dict[str, Any], names: list[str], out: TextIO,
@@ -202,17 +265,29 @@ def _describe(ck: Check, data: dict[str, Any], h: Known,
                        "that computer.")
     asked = _asked(ck, data, h.name, entry)
     if asked is None:
-        return said + ("On." if _fresh(ck, entry) else
+        return said + (_working(ck, entry) if _fresh(ck, entry) else
                        "Whether it is on now is not known: --ask asks it.")
     minutes = int((ck.now - _seconds(asked["at"])) // 60)
-    if not h.inside(ck.now):
+    if not h.inside(ck.now) and not line.startswith("on #"):
         return said + "Outside its hours: it answers once they begin."
     if _deaf(entry):
         return said + "On Linux it cannot answer while it works."
     if ck.now - _seconds(asked["at"]) < ANSWER_S:
         return said + "Asked just now, no answer yet."
     return said + (f"No answer in {minutes} minute(s): its computer is asleep "
-                   f"or off, or its helper session ended.")
+                   f"or off, or its helper session ended." + (
+                       " Its job moves on if it stays so."
+                       if line.startswith("on #") else ""))
+
+
+def _working(ck: Check, entry: dict[str, Any]) -> str:
+    """Of a helper that is on: is its order's work going on, or stuck?"""
+    if "moved" not in entry:
+        return "On."
+    moved = entry["moved"] + int(max(ck.now - _seconds(entry["at"]), 0) // 60)
+    if entry["moved"] < STUCK_MIN:
+        return f"Working: its work moved in the last {moved} minute(s)."
+    return f"Stuck: it is on, but its work has not moved for {moved} minutes."
 
 
 def status(ck: Check, name: str | None, ask: bool, out: TextIO,

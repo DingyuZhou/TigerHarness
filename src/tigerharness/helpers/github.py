@@ -482,6 +482,9 @@ HEARS_HEAD = "<!-- tigerharness:hears v1 helper="
 #: with the next number, ``<head><helper> n=<k> -->``.
 PING_HEAD = "<!-- tigerharness:ping v1 helper="
 ANSWER_HEAD = "<!-- tigerharness:answer v1 helper="
+#: In a helper's answer to a knock while it works an order: how many
+#: minutes ago the work moved, as its ``n``.
+MOVED_HEAD = "<!-- tigerharness:moved v1 helper="
 NUMBER_MAX = 999_999
 
 

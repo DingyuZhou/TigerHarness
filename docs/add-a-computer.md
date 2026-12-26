@@ -698,9 +698,9 @@ zone, so that the lead gives it orders for any helper only then:
 tigerharness helpers hours Kim --zone America/Los_Angeles --hours "22:00-24:00"
 ```
 
-A helper on Linux gets no order for any helper for now, only the orders the
-Operator names for it: Claude Code's sandbox there ends the watcher that
-answers the lead together with the command that started it (ADR 0016).
+A helper on Linux gets orders for any helper only when `tigerharness helper
+start` (or `helper-up`) started it, from an install of 2026-12-27 or later: older
+ones get only the orders the Operator names for them (ADR 0016).
 
 **Check:** `tigerharness helpers list` on the lead's computer shows `Kim`, and
 when it looks for work.
@@ -718,6 +718,20 @@ shows when the helper was last seen, on what; without the name, every helper.
 of over 30 minutes ago, and sends nothing when no answer comes (`--anyway` sends
 the order for when that computer is back). A helper installed before 2026-12-27
 cannot say so: `too old to answer` (update it).
+
+**It goes offline in the middle of a job?** While a job is out, the lead asks by
+itself about every 20 minutes, and `helpers status` says which it is:
+
+- `Working`: it is on, and the work moved in the last half hour.
+- `Stuck`: it is on, but nothing has moved for longer. Look at that computer.
+- `No answer`: its computer is asleep, off or without internet.
+
+A closed lid or a lost connection of an hour or so costs nothing: the helper goes
+on by itself. After 30 minutes without an answer for the most urgent jobs (`P0`),
+75 for `P1`, 2 hours for `P2` and for a job sent to one helper by name, and 4 hours
+for `P3`, the job goes to another helper or back to the team, with what the helper
+had pushed. When that computer comes back, its helper sees that the job is no
+longer its own, and stops.
 
 ## 8. Start the loop
 

@@ -1,7 +1,8 @@
 # ADR 0016 — Orders for any helper: the lead chooses
 
 - Status: accepted; amends [ADR 0015](0015-several-computers-through-github.md);
-  the knock added 2026-12-26
+  the knock, and a helper that goes offline in the middle of a job, added
+  2026-12-26
 - Date: 2026-12-17
 - Deciders: Operator (direction, 2026-12-17: an order any free helper can do, the lead
   doing it itself when no helper can; after five reviews of a first draft, "the lead
@@ -63,8 +64,9 @@ held, the most urgent first and the older first among equals:
      it takes no order then;
    - not silent when asked whether it is there (the knock, below);
    - seen in the roll call today or yesterday, with a line of `here v2` (a helper
-     that runs the watcher below). A helper on Linux writes `here v1` for now
-     (below), so it gets only the orders the Operator names for it.
+     that runs the watcher below). A helper on Linux that `helper start` did
+     not start writes `here v1` (below), so it gets only the orders the Operator
+     names for it.
 
    An order is **unfinished** until it is returned, its pull request is ready or
    closed, its issue is closed, or it is withdrawn. The lead counts the posts it noted
@@ -100,7 +102,8 @@ held, the most urgent first and the older first among equals:
    order whose helper does not answer goes to the next helper (below). For a task
    for any helper this replaces ADR 0015's four-hour message. An order the Operator
    named by hand (`helpers send --to`) is not pinged and not given to another helper:
-   the Operator chose that helper, and ADR 0015's four-hour message covers it.
+   the Operator chose that helper, and ADR 0015's four-hour message covers it. When
+   that helper is offline for long, its task goes back on the lead's board (below).
 
 **Lost answers and unknown reads:**
 - A post whose answer was lost is noted as maybe made. At the next check, a read that
@@ -189,7 +192,7 @@ held, the most urgent first and the older first among equals:
 - **No answer:** once a working read has shown the ping, and a working read at least
   half the waiting time later shows no sign of life since it, with no failed read
   between the two, the lead withdraws the order, as in step 3. The helper counts as tried, and the lead goes back to step 1.
-  One Slack message tells the Operator where the order went.
+  One line in the team's log channel says where the order went.
   - The answer counts by its `n`, not by its time: an edited comment keeps the time it
     was first made.
   - A failed read is no silence. After one, the lead pings again, with the next `n`,
@@ -306,9 +309,65 @@ helper's lid was closed. So the lead asks, when it needs to know.
   writes `off` as its line, when there is time: Claude Code kills it about 1.5
   seconds later. The lead picks no helper that is off. A closed lid writes
   nothing.
+- **While a helper works an order**, `helper watch` answers, and says how many
+  minutes ago the work moved (`<!-- tigerharness:moved v1 helper=<name> n=<minutes>
+  -->`). So `helpers status` tells three things apart: **working** (it is on, and
+  the work moved in the last 30 minutes), **stuck** (it is on, and nothing moved for
+  longer) and no answer: **gone**.
 - **What it makes public:** the answers to the lead's own questions, and the
   goodbye. A line every ten minutes would show anyone when that computer
   sleeps, and so when its owner does: not chosen.
+
+### A helper that goes offline in the middle of a job
+
+Added 2026-12-26: a closed lid, or an internet connection that is down for hours.
+
+- **The lead asks by itself.** While an order is taken, named for its helper or not,
+  the check knocks once that helper was last heard of 15 minutes ago: every 20
+  minutes with a check each ten. Two edits each time, one on each side.
+- **A short absence costs nothing.** The job stays with its helper and goes on by
+  itself. Measured with Claude Code 2.1.346 in an open session, a stand-in for the
+  model that went away in the middle of a sub-agent's work:
+  - A frozen process (a closed lid) goes on at once when it wakes.
+  - With the network gone, Claude Code gives a request up after ten tries, about
+    three minutes. The sub-agent's work then ends, the session sits there for good,
+    and the watcher beside it answers "here".
+  - With `CLAUDE_CODE_RETRY_WATCHDOG=1` it tries on, twice a minute, and the
+    sub-agent went on by itself about 30 seconds after the network came back. So
+    `helper start` sets it, with `CLAUDE_CODE_MAX_RETRIES=1000`: about nine hours.
+- **A long absence moves the job.** When the lead's question has had no answer for
+  30 minutes (`P0`), 75 (`P1`), 120 (`P2`) or 240 (`P3`), or for the order's waiting
+  time when that is shorter, the lead withdraws the order. An order for any helper
+  goes to the next helper that is there, or the lead works it. A named order (it
+  counts as `P2`) goes back on the lead's board. The question comes at most about
+  half an hour after the helper was last heard of. The team's log channel says so,
+  and the Operator hears of it only when the task could not go back on the board.
+  - Only silence the lead saw counts: when more than 45 minutes lie between two of
+    its working looks (its own computer slept, GitHub was down), the helper's
+    silence starts over.
+  - What the helper writes in the order's issue meanwhile starts its silence over.
+  - A helper paused at its usage lines is not asked outside its hours: only its
+    `wait` would answer. A named order whose pull request was ready stays, whatever
+    became of it.
+  - A helper that lost an order this way is not kept from others for a day, as one
+    that is there and answers no ping is: the knock tells when it is back.
+- **Stuck is not gone.** An order for any helper whose helper is on, but whose work
+  does not move, still goes on after its whole waiting time (the ping, above).
+- **The work done so far is not lost.** The helper pushes each finished step to its
+  own branch. The next order, or the task's note on the lead's board, names that
+  branch, with the words that it is data: whoever takes over reads its diff, and
+  makes commits of its own of what is right.
+- **No double work.** A helper that comes back finds its order withdrawn at its next
+  `helper check` (after each commit, before each push and before the pull request),
+  stops, and keeps its files. One that checked just before the withdrawal landed can
+  at worst open a pull request: the lead closes it (rule 14, for named orders now
+  too).
+- **The watcher on Linux.** Claude Code's sandbox there ends a watcher with the
+  command that started it, so such a helper could not answer while it worked. The
+  process `helper start` runs beside the session, outside the sandbox, to read the
+  plan's usage, now starts the watcher of an order that has none, within a minute,
+  and asks it to end when the session does. A helper started so writes `here v2` on
+  Linux too, and gets orders for any helper.
 
 ### The lead's helper list
 
@@ -382,6 +441,8 @@ These come in addition to ADR 0015's rules.
     wrote, once for each `n`. The lead reads silence only from a helper that says
     it hears knocks, inside its hours, three minutes after its question; a
     question whose post failed is no silence.
+18. A taken order leaves its helper only for silence the lead's own checks saw,
+    without a gap, for the time its priority gives.
 
 ## Costs
 
@@ -409,11 +470,12 @@ These come in addition to ADR 0015's rules.
   order. It reads the same orders, and the step-1 code already reads the withdrawal.
   Step 2 writes the roll call as `here v1`; the build that adds the watcher writes
   `here v2`, so a helper without one is never picked.
-- **A helper on Linux still writes `here v1`:** Claude Code's sandbox there runs the
+- **A helper on Linux that `helper start` did not start writes `here v1`:** Claude
+  Code's sandbox there runs the
   session's commands in a process namespace of their own, which ends every process in
   it, the watcher that `check` starts too, when the command that made it ends
   (measured 2026-12-23 with `unshare --pid`). So a Linux helper takes only the orders
-  the Operator names for it, until the watcher runs outside the sandbox. A Mac's
+  the Operator names for it. `helper start` runs the watcher outside the sandbox. A Mac's
   sandbox has no such namespace; the watcher there is not yet measured.
 - **The lead's side:** tasks for any helper, the choice, the helper list, the waiting
   times and the pings join step 3.

@@ -1059,6 +1059,11 @@ PING_FIELDS: Fields = {
 }
 ANSWERED_FIELDS: Fields = {"n": (_is_number, True), "at": (_is_stamp, True)}
 
+#: A knock the helper of a taken order leaves unanswered (:mod:`.knock`):
+#: its number, since when it counts, and the last check that saw it so.
+AWAY_FIELDS: Fields = {"n": (_is_number, True), "at": (_is_stamp, True),
+                       "seen": (_is_stamp, True)}
+
 #: What each field of an order's record holds, and whether it must be
 #: there. Fields it does not name are not read.
 SENT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
@@ -1080,6 +1085,8 @@ SENT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
     "seen": (_all(_is_number), False),
     "ping": (_fits(PING_FIELDS), False),
     "answered": (_fits(ANSWERED_FIELDS), False),
+    "away": (_fits(AWAY_FIELDS), False),
+    "moving": (_is_branch, False),
 }
 
 #: A post a task for any helper notes before it makes it, by its kind.
@@ -1115,6 +1122,7 @@ ANY_FIELDS: Fields = {
     "gone_since": (_is_stamp, False),
     "ping_id": (_is_number, False),
     "ping_n": (lambda v: type(v) is int and v >= 0, False),
+    "left": (_is_text, False),
 }
 
 #: A helper's line in the roll call, as the record keeps it.
@@ -1122,6 +1130,7 @@ ROLL_LINE_FIELDS: Fields = {
     "line": (_is_text, True), "day": (_is_text, True),
     "v2": (_is_bool, True), "account": (_is_number, True),
     "at": (_is_stamp, False), "hears": (_is_bool, False),
+    "moved": (_is_number, False),
     "answer": (lambda v: type(v) is int and v >= 0, False)}
 
 #: The lead's last knock at a helper (:mod:`.knock`): its number, when,
@@ -1153,7 +1162,8 @@ LIST_FIELDS: dict[str, Fields] = {
     "withdrawn": {"account": (_is_number, True),
                   "branch": (_is_branch, True),
                   "issue": (_is_number, True), "at": (_is_stamp, True)},
-    "tell": {"text": (_is_text, True), "tried": (_is_stamp, False)},
+    "tell": {"text": (_is_text, True), "tried": (_is_stamp, False),
+             "log": (_is_bool, False)},
 }
 
 
@@ -1694,6 +1704,8 @@ class Check:
     done: list[str] = field(default_factory=list)
     #: The roll call's own text, as :func:`.choose.read_roll` read it.
     roll_body: str = ""
+    #: What it read, once a check, for the orders taken (:func:`.knock.away`).
+    roll: dict[str, dict] | None = None
     #: Set when it stopped for lack of time, or waited for the lock.
     late: bool = False
     #: The orders whose issue this check read, and whether a read failed.
@@ -2357,6 +2369,8 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
                   helper.account)
     if st.state == "returned":
         return _returned(ck, data, number, rec, helper, raw)
+    if st.state == "none" and rec.get("moving"):  # by this lead
+        return _moved(ck, data, number, rec, helper)
     if st.state == "none":
         return _ended(ck, data, number, rec, "lost its order: it was "
                                              "withdrawn")
@@ -2487,6 +2501,15 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
                 rec["pull"] = pull["number"]
             return None
         last = max(last, _seconds(pull.get("updated_at")))
+    from .knock import MOVES_MIN, away, heard
+
+    # Once a pull request was ready, the job is done, whatever became of it.
+    minutes = 0 if "pull" in rec else away(ck, data, rec, helper, raw)
+    if minutes >= MOVES_MIN["P2"]:
+        return _withdraw_away(ck, data, number, rec, helper,
+                              branch(number, takes), minutes)
+    rec.pop("moving", None)
+    last = max(last, heard(ck, helper))  # its work moves
     told = rec["told"]
     if (ck.now - last >= SILENT_S and "silent" not in told
             and ck.tell(rec, "silent", f"Helper {helper.name} took the work "
@@ -2496,6 +2519,47 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
                         f"it; ask the helper, or withdraw the order.")):
         told.append("silent")
         _did(ck, data, f"issue #{number}: told, silent")
+
+
+def _withdraw_away(ck: Check, data: dict[str, Any], number: int,
+                   rec: dict[str, Any], helper: Known, name: str,
+                   minutes: int) -> None:
+    """Withdraw a named order whose helper is offline (ADR 0016), noted
+    first; its task goes back on the board once a read
+    shows the withdrawal, or at once when GitHub said it took it."""
+    from .choose import withdrawal
+
+    rec["moving"] = name
+    write_state(ck.root, data)
+    ck.go()
+    ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}/comments",
+               body={"body": withdrawal(
+                   helper, f"it did not answer for {minutes} minutes", "")})
+    _moved(ck, data, number, rec, helper)
+
+
+def _moved(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
+           helper: Known) -> None:
+    """A named order this lead withdrew, its helper offline: its task goes
+    back on the board, and what the helper pushed is named there."""
+    from .choose import _say, left_text
+
+    data.setdefault("withdrawn", []).append({
+        "account": helper.account, "branch": rec["moving"], "issue": number,
+        "at": _stamp(ck.now)})
+    left = left_text(ck.cfg.repo, f"{helper.login}:{rec['moving']}")
+    if ck.journal(resume_argv(ck, rec["task"], f"helper {helper.name} went "
+                              f"offline in the middle of it. {left}")) != 0:
+        rec["resume_failed"] = True
+        return _ended(ck, data, number, rec, f"was taken back, since helper "
+                      f"{helper.name} is offline, but its task could not be "
+                      f"resumed")
+    del data["sent"][str(number)]
+    _say(data, f"Helper {helper.name} went offline in the middle of the work "
+               f"order in issue #{number}: task {rec['task']} is back on the "
+               f"board.", log=True)
+    _did(ck, data, f"issue #{number}: {helper.name} is offline, task "
+                   f"{rec['task']} resumed")
 
 
 def names_order(body: Any, number: Any) -> bool:

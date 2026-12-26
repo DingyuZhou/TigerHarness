@@ -71,7 +71,8 @@ from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
     ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HEARS_HEAD, HERE_HEAD,
-    HERE_V1_HEAD, NUMBER_MAX, OFF_LINE, ORDER_HEAD, PING_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
+    HERE_V1_HEAD, MOVED_HEAD, NUMBER_MAX, OFF_LINE, ORDER_HEAD, PING_HEAD,
+    RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
     SetupError, has_line, TooLong, Unknown, account, clean, find_order,
     gh_token, has_mark, is_branch, is_login, is_name, is_repo, leaks,
     load_config, mark, names_helper, numbered, numbered_mark, same_name,
@@ -382,15 +383,20 @@ def here_head() -> str:
     each command of the session runs in Claude Code's sandbox in a process
     space of its own (bubblewrap's), which ends the watcher with the
     command that started it: ``here v1`` there, so the lead gives it no
-    order for any helper, only the orders named for it."""
-    return HERE_HEAD if sys.platform == "darwin" else HERE_V1_HEAD
+    order for any helper, only the orders named for it; unless ``helper
+    start`` keeps the watcher running outside the sandbox
+    (:func:`keep_watchers`)."""
+    return HERE_HEAD if (sys.platform == "darwin"
+                         or os.environ.get(usage.BESIDE_ENV)) else HERE_V1_HEAD
 
 
 def write_roll_call(ctx: Context, line: str, today: str,
-                    secrets: tuple[str, ...], answered: int = 0) -> bool:
+                    secrets: tuple[str, ...], answered: int = 0,
+                    moved: int = 0) -> bool:
     """Put this helper's *line* and the UTC day *today* in its one comment
-    in the roll call, with the last knock it *answered* (0: none) and that
-    it answers them (:data:`.github.HEARS_HEAD`); False when there is no roll call. The comment is
+    in the roll call, with the last knock it *answered* (0: none), how many
+    minutes ago its order's work *moved* then (0: not said), and that it
+    answers knocks (:data:`.github.HEARS_HEAD`); False when there is no roll call. The comment is
     found first: when that read fails (Unknown), nothing is written, so a
     second comment is never made."""
     number = find_roll_call(ctx.gh, ctx.cfg)
@@ -400,6 +406,8 @@ def write_roll_call(ctx: Context, line: str, today: str,
             f"{mark(HEARS_HEAD, ctx.cfg.helper)}")
     if answered:
         body += "\n" + numbered_mark(ANSWER_HEAD, ctx.cfg.helper, answered)
+    if moved:
+        body += "\n" + numbered_mark(MOVED_HEAD, ctx.cfg.helper, moved)
     hits = leaks(body, ctx.cfg.private_words, secrets,
                  ctx.cfg.other_words)
     if hits:
@@ -428,12 +436,14 @@ def write_roll_call(ctx: Context, line: str, today: str,
 
 def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
               today: Callable[[], str] = utc_day, *,
-              once_a_day: bool = False, knock: int = 0) -> bool:
+              once_a_day: bool = False, knock: int = 0,
+              moved: int = 0) -> bool:
     """Write this helper's roll-call line, and never let that stop the
     command: a failure is logged, and the next write tries again. With
     *once_a_day*, only when the line or the day changed since the last
     write that worked, or the lead's newest *knock* (:func:`knocked`; 0:
-    none seen) is not answered yet. False when the write failed."""
+    none seen) is not answered yet. *moved* as for
+    :func:`write_roll_call`. False when the write failed."""
     if ctx.working is None:
         return True
     memory = ctx.working / "roll-call.json"  # where a session may write
@@ -454,7 +464,7 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
         # With no roll call yet, it is looked for again at the next write:
         # the lead opens one at its first check.
         if write_roll_call(ctx, line, record["day"], secrets,
-                           record["answered"]):
+                           record["answered"], moved):
             write_lease(memory, record)
     except (Unknown, SetupError, OSError) as exc:
         log.info("helper: the roll call was not written: %s", exc)
@@ -473,10 +483,11 @@ def _answered(memory: Path) -> int:
 
 
 def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
-                 today: Callable[[], str] = utc_day) -> str:
+                 today: Callable[[], str] = utc_day,
+                 moved: Callable[[], int] = lambda: 0) -> str:
     """Has an open issue changed since *tag* (:data:`NEWEST`), and does the
     roll call now hold a knock not answered yet? Then answer it, with
-    *line*. The tag for the next call; "" when something failed, so that
+    *line* and how many minutes ago the work *moved*. The tag for the next call; "" when something failed, so that
     the next looks again."""
     if ctx.working is None:
         return ""
@@ -490,7 +501,8 @@ def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
         return ""
     if knock and knock != _answered(ctx.working / "roll-call.json"):
         log.info("helper: answering the lead's knock %d", knock)
-        if not roll_call(ctx, line, secrets, today, knock=knock):
+        if not roll_call(ctx, line, secrets, today, knock=knock,
+                         moved=moved()):
             return ""
     return new
 
@@ -1747,6 +1759,51 @@ def stop_own_watchers(working: Path | None, session: str) -> None:
             stop_watch(working, data["issue"])
 
 
+#: The most watchers :func:`keep_watchers` starts at one look: a project
+#: works one order at a time, and a session writes the leases.
+KEEP_MAX = 3
+
+
+def keep_watchers(trust: Path, spawn: Callable[[list[str]], object],
+                  ended: int) -> None:
+    """For the process that runs beside a helper's session, outside its
+    sandbox (``helper start``): start the watcher of each order in
+    progress that has none, as on Linux, where the sandbox ends the one
+    ``take`` starts with the command. Not one that ended by itself or was
+    asked to (its ``stop``). Once the session, the process *ended*, is gone (0: it
+    runs), ask those of its leases to end: a helper without its session
+    answers nothing, but one started again meanwhile keeps its own. Never
+    raises."""
+    working, started = trust.with_name("working"), 0
+    try:
+        for number, path in leases(working):
+            stop = watch_file(working, number, "stop")
+            if not ended and (started >= KEEP_MAX or stop.exists()
+                              # `take`'s goes on there
+                              or sys.platform == "darwin"):
+                continue
+            try:
+                lease = read_note(path)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(lease, dict) or lease.get("finished") is True:
+                continue
+            if ended:
+                if lease.get("pid") == ended:
+                    stop_watch(working, number)
+                continue
+            held = _lock(watch_file(working, number, "lock"))
+            if held is None:
+                continue  # one runs
+            held.close()
+            log.info("helper: starting the watcher of issue #%d", number)
+            spawn([program_path(), "helper", "--config", str(trust), "watch",
+                   str(number)])
+            started += 1
+    except (OSError, SetupError) as exc:
+        log.warning("helper: an order's watcher was not started: %s", exc)
+
+
 def _newest(top: Path, limit: int = WALK_MAX,
             now: float = float("inf")) -> float:
     """The newest change time of *top*, and of what is in it, folders
@@ -1942,9 +1999,16 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
 def _watch_log(path: Path) -> logging.Handler:
     """Send this module's lines to *path*, appended (afresh past
     :data:`LOG_MAX`): the watcher has no terminal."""
-    big = path.exists() and path.stat().st_size > LOG_MAX
-    handler = logging.FileHandler(path, mode="w" if big else "a",
-                                  encoding="utf-8")
+    # Outside the sandbox too (keep_watchers), in a folder a session
+    # writes: a plain file with one name, or no log.
+    fh = lock_file(path)
+    st = os.fstat(fh.fileno())
+    if st.st_nlink > 1:
+        fh.close()
+        raise LockError(path, "a file with a second name")
+    if st.st_size > LOG_MAX:
+        fh.truncate(0)
+    handler = logging.StreamHandler(fh)
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     for name in WATCH_LOGGERS:
         logging.getLogger(name).addHandler(handler)
@@ -1980,7 +2044,22 @@ def watch(ctx: Context, number: int, tool_dir: Path,
         log.info("helper watch: another watcher has issue #%d", number)
         return 0
     stop = watch_file(ctx.working, number, "stop")
-    handler = _watch_log(log_to) if log_to is not None else None
+
+    def minutes_still() -> int:
+        """How many minutes ago the work moved; 0 when nothing shows."""
+        moved, _found = moved_at(ctx.working, number, tool_dir, clock())
+        return (min(max(int((clock() - moved) // 60), 1), NUMBER_MAX)
+                if moved else 0)
+
+    handler = None
+    if log_to is not None:
+        try:
+            handler = _watch_log(log_to)
+        except OSError as exc:
+            log.warning("helper watch: issue #%d: no log: %s", number, exc)
+    # One that ends by itself asks for itself to be ended: none is started
+    # in its place (keep_watchers) until `take` or `check` starts one.
+    done = False
     try:
         pings: dict[int, float] = {}
         known: set[int] = set()
@@ -1996,17 +2075,20 @@ def watch(ctx: Context, number: int, tool_dir: Path,
             if clock() - last >= WATCH_IDLE_S:
                 log.info("helper watch: issue #%d: nothing moved for a "
                          "day", number)
+                done = True
                 break
             try:
                 if not _answer(ctx, number, pings, known, moved, clock(),
                                secrets):
                     log.info("helper watch: issue #%d: its order is done",
                              number)
+                    done = True
                     break
             except TooLong:
                 # Known, not unknown (rule 6): no later look reads it.
                 log.info("helper watch: issue #%d has more comments than "
                          "a helper reads; it ends", number)
+                done = True
                 break
             except (Unknown, SetupError) as exc:
                 log.info("helper watch: issue #%d: %s", number, exc)
@@ -2017,7 +2099,10 @@ def watch(ctx: Context, number: int, tool_dir: Path,
                 # The computer is on, whether or not the work moves. For an
                 # order paused at the usage lines the session's wait says so.
                 if not (stop.exists() or _lease_paused(ctx.working, number)):
-                    tag = answer_knock(ctx, f"on #{number}", tag, secrets)
+                    tag = answer_knock(ctx, f"on #{number}", tag, secrets,
+                                       moved=minutes_still)
+        if done:
+            stop_watch(ctx.working, number)
         return 0
     finally:
         # The stop file stays: the next start removes it. Removed here, a
@@ -2027,7 +2112,7 @@ def watch(ctx: Context, number: int, tool_dir: Path,
         if handler is not None:
             for name in WATCH_LOGGERS:
                 logging.getLogger(name).removeHandler(handler)
-            handler.close()
+            handler.stream.close()
 
 
 #: The longest pull request title a helper posts.
@@ -3600,7 +3685,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          clone: Callable[[], Path] | None = None,
          mac: bool | None = None,
          spawn: Callable[..., object] | None = None,
-         execv: Callable[[str, list[str]], object] | None = None) -> int:
+         execv: Callable[[str, list[str], dict[str, str]], object]
+         | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     out = sys.stdout if out is None else out
     if argv[:1] == ["start"]:
@@ -3645,7 +3731,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             # The reader `start` runs needs no trust file, and the folder
             # it starts in need not be a clone set up for one; it reads
             # the lines of the clone's, when there is one.
-            return usage.follow(args.follow, trust=given or _trust_here())
+            trust = given or _trust_here()
+            return usage.follow(
+                args.follow, trust=trust, beside=lambda ended: trust
+                and keep_watchers(trust.absolute(), spawn or detach, ended))
         if args.cmd == "setup":
             if not (terminal or _stdin_is_a_terminal)():
                 # The person at this computer answers, not a pipe: the

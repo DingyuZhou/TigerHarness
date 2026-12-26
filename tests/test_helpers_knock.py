@@ -10,17 +10,18 @@ import pytest
 
 from tigerharness.helpers import choose, knock, lead
 from tigerharness.helpers.github import (
-    ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, OFF_LINE, PING_HEAD,
-    ROLL_CALL, SetupError, mark, numbered, numbered_mark,
+    ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, MOVED_HEAD, OFF_LINE,
+    PING_HEAD, ROLL_CALL, Config, SetupError, find_order, mark, numbered,
+    numbered_mark,
 )
-from tigerharness.helpers.helper import REFUSED
-from tests.fake_github import OPERATOR, TOKEN
+from tigerharness.helpers.helper import REFUSED, Post, standing
+from tests.fake_github import OPERATOR, TOKEN, Pull
 from tests.test_helpers_choose import (  # noqa: F401 - the fixtures
-    ACCOUNTS, ISSUE, ROLL, at, check, for_any, path, sent_to, stamp,
-    state,
+    ACCOUNTS, ISSUE, ROLL, SAI, at, change, check, for_any, given, lead_says, path,
+    sent_to, stamp, state, take,
 )
 from tests.test_helpers_lead import (  # noqa: F401 - the fixtures
-    Board, Slack, fake, order_file, root, status_of, task, team,
+    Board, Slack, ck, fake, order_file, root, status_of, task, team,
 )
 
 LATE = -16 * 60  # minutes: the evening before
@@ -372,3 +373,259 @@ class TestCheckAsks:
 
 def test_the_roll_calls_text_reads_as_one():
     assert choose.ROLL_BODY.split("\n")[0] == ROLL_CALL
+
+
+def moved(fake, minutes, ago, name="Sai", number=ISSUE):
+    """*name* answers the lead's newest question at *minutes*: its work
+    moved *ago* minutes before."""
+    here(fake, name, minutes, f"on #{number}",
+         (asked(fake, name) or 0) if ROLL in fake.issues else 0)
+    place = next(i for i, (a, _b) in enumerate(fake.issues[ROLL].comments)
+                 if a == ACCOUNTS[name])
+    account, body = fake.issues[ROLL].comments[place]
+    fake.issues[ROLL].comments[place] = (
+        account, body + "\n" + numbered_mark(MOVED_HEAD, name, ago))
+
+
+class TestWorkingStuckOrGone:
+    """The three answers while a job is out."""
+
+    @pytest.mark.parametrize("at_,ago,words", [
+        (0, 1, "on #51. Working: its work moved in the last 5 minute(s)."),
+        (0, 47, "on #51. Stuck: it is on, but its work has not moved for 51 "
+                "minutes."),
+        (-100, 1, "on #51. Whether it is on now is not known"),
+    ])
+    def test_status_says_which(self, fake, path, root, at_, ago, words):
+        moved(fake, at_, ago)
+        knows_the_roll(root)
+        assert words in run(fake, path, "status", "Sai", minutes=4)[1]
+
+    def test_gone(self, fake, path, root):
+        moved(fake, -40, 1)
+        knows_the_roll(root)
+        out = run(fake, path, "status", "Sai", "--ask")[1]
+        assert "No answer in 3 minute(s)" in out
+        assert "Its job moves on if it stays so." in out
+
+
+@pytest.fixture
+def taken(fake, path, root, task, tmp_path):
+    """An order for any helper, taken by Sai at noon."""
+    def make(priority="P2", *also):
+        given(fake, path, root, task, tmp_path, priority, *also)
+        take(fake)
+        moved(fake, 0, 1)
+    return make
+
+
+@pytest.fixture
+def named(fake, path, root, task, tmp_path):
+    """An order the Operator named Sai for, taken at noon."""
+    here(fake, minutes=0)
+    knows_the_roll(root)
+    assert send(fake, path, task, tmp_path)[0] == 0
+    take(fake)
+    moved(fake, 0, 1)
+    return task
+
+
+def checks(fake, path, root, upto, every=10, start=10, then=None, **kw):
+    """The lead's checks, one each ten minutes; what they did."""
+    did = []
+    for minutes in range(start, upto + 1, every):
+        if then:
+            then(minutes)
+        did += check(fake, path, root, minutes, **kw)
+    return did
+
+
+class TestAway:
+    def test_the_check_asks_every_twenty_minutes(self, fake, path, root,
+                                                 taken):
+        """And a helper that answers keeps its job, however long it takes."""
+        taken()
+        seen = []
+
+        def answers(minutes):
+            if (asked(fake) or 0) > len(seen):
+                seen.append(minutes)
+                moved(fake, minutes - 9, 1)
+        assert checks(fake, path, root, 230, then=answers) == []
+        assert seen == list(range(30, 231, 20))
+
+    @pytest.mark.parametrize("priority,minutes", [
+        ("P0", 30), ("P1", 75), ("P2", 120), ("P3", 240)])
+    def test_a_long_absence_moves_the_job(self, fake, path, root, task, taken,
+                                          priority, minutes):
+        """To the next helper that is there, with where the work so far is;
+        no message to the Operator."""
+        taken(priority)
+        slack, log = Slack(), Slack()
+        # First asked at 20 minutes.
+        last = 20 + -(-minutes // 10) * 10
+        did = checks(fake, path, root, last - 10, slack=slack)
+        assert not any("withdrawn" in d for d in did)
+        here(fake, "Rukawa", minutes=last - 1)
+        c = ck(fake, path, root, now=at(last), slack=slack,
+               lead_id=OPERATOR[0], lead_login=OPERATOR[1])
+        c.routine = log
+        did = lead.check(c)
+        why = f"it did not answer for {last - 20} minutes"
+        assert did == [f"issue #{ISSUE}: withdrawn from Sai: {why}",
+                       sent_to(task, "Rukawa")]
+        assert slack.said == [] and "went offline in issue" in log.said[0]
+        order = lead_says(fake)[-1]
+        assert f"branch helper/issue-51 of {SAI[1]}'s fork" in \
+            find_order(order, "Rukawa")
+        assert "quiet" not in state(root)  # not barred for a day
+
+    def test_an_hour_costs_nothing(self, fake, path, root, taken):
+        """A closed lid for an hour: the job stays (P1, P2, P3)."""
+        taken("P1")
+        did = checks(fake, path, root, 80)
+        moved(fake, 81, 61)
+        did += checks(fake, path, root, 100, start=90)
+        assert not any("withdrawn" in d for d in did) and "away" not in state(root)["sent"][str(ISSUE)]
+
+    def test_a_sign_of_life_in_the_issue_counts(self, fake, path, root,
+                                                taken):
+        taken("P1")
+        checks(fake, path, root, 80)
+        fake.comment(ISSUE, ACCOUNTS["Sai"], "Half done.")
+        fake.edited[ISSUE, len(fake.issues[ISSUE].comments)] = stamp(85)
+        assert "withdrawn" not in str(checks(fake, path, root, 100,
+                                             start=90))
+
+    def test_an_outage_of_the_leads_moves_nothing(self, fake, path, root,
+                                                  taken):
+        """Its own computer slept: the helper's silence starts over."""
+        taken("P1")
+        checks(fake, path, root, 30)
+        assert "withdrawn" not in str(check(fake, path, root, 500))
+        away = state(root)["sent"][str(ISSUE)]["away"]
+        assert away["at"] == stamp(500)
+
+    def test_an_unread_roll_call_is_no_silence_and_no_message(
+            self, fake, path, root, taken):
+        taken("P1")
+        checks(fake, path, root, 90)
+        slack = Slack()
+        fake.fail_on[f"GET /repos/owner/project/issues/{ROLL}"] = ["500"]
+        assert check(fake, path, root, 100, slack=slack) == []
+        assert slack.said == [] and "tell" not in state(root)
+        assert "withdrawn" in str(check(fake, path, root, 110))
+
+    def test_the_lead_works_it_when_nobody_else_is_there(
+            self, fake, path, root, task, taken):
+        """It hears where the helper's work so far is."""
+        taken("P0")
+        board = Board()
+        checks(fake, path, root, 50, board=board)
+        [argv] = board.calls
+        assert argv[argv.index("resume") + 1] == task
+        assert "branch helper/issue-51 of" in argv[argv.index("--by") + 1]
+
+    def test_one_back_in_the_same_minute_does_not_work_on(
+            self, fake, path, root, task, taken):
+        """It answers just after the check read the roll call: its order is
+        withdrawn all the same, its next look says so, and a pull request
+        it opens is closed, never landed."""
+        taken("P0")
+        checks(fake, path, root, 40)
+        check(fake, path, root, 50)
+        moved(fake, 50, 1)
+        posts = [Post(a, b) for a, b in
+                 fake.issues[ISSUE].comments]
+        assert standing(posts, Config("owner/project", "Sai", frozenset(
+            {OPERATOR[0]})), ACCOUNTS["Sai"]).state == "none"
+        fake.pulls.append(Pull(f"{SAI[1]}:helper/issue-51", False, "open"))
+        [did] = check(fake, path, root, 60)
+        assert did.startswith("pull request #1: ")  # closed or told, and
+        assert state(root)["reviewed"] == []  # no review task
+
+    def test_a_named_order_goes_back_on_the_board(self, fake, path, root,
+                                                  named):
+        board, slack = Board(), Slack()
+        did = checks(fake, path, root, 140, board=board, slack=slack)
+        assert did == [f"issue #{ISSUE}: Sai is offline, task {named} "
+                       f"resumed"]
+        [argv] = board.calls
+        assert "Sai went offline in the middle of it. A helper worked on " \
+            "this" in argv[argv.index("--by") + 1]
+        assert "sent" in state(root) and state(root)["sent"] == {}
+        assert state(root)["withdrawn"][0]["branch"] == "helper/issue-51"
+        assert "It may go to another" not in lead_says(fake)[-1]
+        assert slack.said == [
+            f"Helper Sai went offline in the middle of the work order in "
+            f"issue #{ISSUE}: task {named} is back on the board."]
+
+    def test_a_withdrawal_whose_answer_was_lost(self, fake, path, root,
+                                                named):
+        board = Board()
+        checks(fake, path, root, 130, board=board)
+        fake.fail_on[f"POST /repos/owner/project/issues/{ISSUE}/comments"] \
+            = ["late"]
+        assert check(fake, path, root, 140, board=board) == []
+        assert board.calls == []
+        assert check(fake, path, root, 150, board=board) == [
+            f"issue #{ISSUE}: Sai is offline, task {named} resumed"]
+
+    def test_a_named_task_that_cannot_be_resumed_is_told(self, fake, path,
+                                                         root, named):
+        slack = Slack()
+        checks(fake, path, root, 140, board=Board(1), slack=slack)
+        assert "Sai is offline, but its task could not be resumed" in \
+            slack.said[0]
+
+    def test_work_that_moves_is_no_silence_of_four_hours(self, fake, path,
+                                                         root, named):
+        slack = Slack()
+
+        def answers(minutes):
+            moved(fake, minutes - 1, 2 if minutes < 300 else minutes - 290)
+        checks(fake, path, root, 500, then=answers, slack=slack)
+        assert slack.said == []
+        checks(fake, path, root, 560, start=510, then=answers, slack=slack)
+        assert len(slack.said) == 1 and "silent for four hours" in \
+            slack.said[0]
+
+    def test_a_comment_then_silence_still_moves_it(self, fake, path, root,
+                                                   named):
+        """The comment only starts the silence over (review finding)."""
+        checks(fake, path, root, 20)
+        fake.comment(ISSUE, ACCOUNTS["Sai"], "Half done.")
+        fake.edited[ISSUE, len(fake.issues[ISSUE].comments)] = stamp(21)
+        assert checks(fake, path, root, 140, start=30) == []
+        assert "is offline" in check(fake, path, root, 150)[0]
+
+    def test_a_paused_helper_outside_its_hours_keeps_its_job(
+            self, fake, path, root, named):
+        """Only its wait answers then, and that sleeps (review finding)."""
+        checks(fake, path, root, 30)
+        assert lead.main(["--config", str(path), "hours", "Sai", "--zone",
+                          "UTC", "--hours", "09:00-12:30"],
+                         out=io.StringIO()) == 0
+        here(fake, minutes=0, line="paused at its usage line")
+        assert checks(fake, path, root, 230, start=40) == []
+
+    def test_a_named_order_whose_pull_request_was_ready_stays(
+            self, fake, path, root, named):
+        """Merged or closed, the job was delivered (review finding)."""
+        change(root, lambda d: d["sent"][str(ISSUE)].update(pull=60))
+        assert "offline" not in str(checks(fake, path, root, 200))
+        assert asked(fake) is None
+
+    def test_one_that_cannot_answer_is_not_asked(self, fake, path, root,
+                                                 named):
+        here(fake, minutes=0, line=f"on #{ISSUE}", head=HERE_V1_HEAD)
+        assert checks(fake, path, root, 200) == [] and asked(fake) is None
+
+
+def test_what_a_helper_left_never_makes_an_order_too_long():
+    task_ = {"order": "x" * 19_800, "left": "sai-bot:helper/issue-5"}
+    assert "went offline" not in choose._order_body(task_, "Kim", "o/p")
+    task_["order"] = "x"
+    task_["left"] += " kim-bot:helper/issue-5"
+    body = choose._order_body(task_, "Mia", "o/p")
+    assert "of sai-bot's fork" in body and "of kim-bot's fork" in body
