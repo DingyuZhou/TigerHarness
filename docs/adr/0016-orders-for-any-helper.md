@@ -315,7 +315,8 @@ helper's lid was closed. So the lead asks, when it needs to know.
   minutes ago the work moved (`<!-- tigerharness:moved v1 helper=<name> n=<minutes>
   -->`). So `helpers status` tells three things apart: **working** (it is on, and
   the work moved in the last 30 minutes), **stuck** (it is on, and nothing moved for
-  longer) and no answer: **gone**.
+  longer) and no answer: **gone**. An answer that said "moving" and is too old to
+  say so still is shown as not known, not as stuck: the work may have moved since.
 - **What it makes public:** the answers to the lead's own questions, and the
   goodbye. A line every ten minutes would show anyone when that computer
   sleeps, and so when its owner does: not chosen.
@@ -358,7 +359,9 @@ Added 2026-12-26: a closed lid, or an internet connection that is down for hours
 - **The work done so far is not lost.** The helper pushes each finished step to its
   own branch. The next order, or the task's note on the lead's board, names that
   branch, with the words that it is data: whoever takes over reads its diff, and
-  makes commits of its own of what is right.
+  makes commits of its own of what is right. `helpers send --to any` keeps room for
+  that in the order, and refuses one too long for it: a comment beside the order
+  would not do, as a helper takes nothing but the order for its instructions.
 - **No double work.** A helper that comes back finds its order withdrawn at its next
   `helper check` (after each commit, before each push and before the pull request),
   stops, and keeps its files. One that checked just before the withdrawal landed can

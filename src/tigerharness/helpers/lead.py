@@ -1267,6 +1267,10 @@ def _unfit_for_any(data: dict[str, Any]) -> str | None:
             return f"any {key[:20]!r}: {bad}"
     if not _all(_is_task)(data.get("resume", [])):
         return "resume"
+    lefts = data.get("resume_left", {})
+    if not (isinstance(lefts, dict) and all(
+            _is_task(k) and _is_text(v) for k, v in lefts.items())):
+        return "resume_left"
     bad = _unfit_fields(data.get("roll", {}), ROLL_FIELDS)
     if bad:
         return f"roll: {bad}"
@@ -1546,6 +1550,16 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                   "holds a code block that is not closed or a marker line. "
                   "Nothing was sent.", file=out)
             return REFUSED
+        if for_any:
+            from .choose import left_room
+
+            over = len(body) + left_room(cfg.repo) - TEXT_MAX
+            if over > 0:
+                print(f"This order is {over} characters too long for one "
+                      f"that any helper may take: if its helper goes "
+                      f"offline, the next one's order also says where the "
+                      f"work so far is. Nothing was sent.", file=out)
+                return REFUSED
         where = _held(data, task_id)
         if where:
             print(f"Task {task_id} {where} already. Nothing was sent.",

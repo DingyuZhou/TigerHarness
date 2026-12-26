@@ -726,6 +726,8 @@ itself about every 20 minutes, and `helpers status` says which it is:
 
 - `Working`: it is on, and the work moved in the last half hour.
 - `Stuck`: it is on, but nothing has moved for longer. Look at that computer.
+- `Whether its work still moves is not known`: its last answer is too old to say
+  which of the two it is. Ask it with `--ask`.
 - `No answer`: its computer is asleep, off or without internet.
 
 A closed lid or a lost connection of an hour or so costs nothing: the helper goes
