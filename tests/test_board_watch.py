@@ -19,14 +19,15 @@ import pytest
 
 from tigerharness import board_watch as bw
 from tigerharness import init as init_mod
-from tigerharness import shipped
-from tigerharness.init import (
+from tigerharness.vendors.claude import setup as claude_setup
+from tigerharness.vendors.claude.setup import (
     BOARD_WATCH_HOOK,
     BOARD_WATCH_HOOK_ENTRY,
     add_board_watch_to_settings,
     install_board_watch_hook,
-    main as init_main,
 )
+from tigerharness import shipped
+from tigerharness.init import main as init_main
 from tigerharness.journal.cli import main as journal_main
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
@@ -2499,8 +2500,8 @@ def test_refresh_leaves_an_odd_settings_file_alone(
     out = _refresh(tmp_path, capsys)
     assert "could not be merged" in out
     assert json.dumps(BOARD_WATCH_HOOK_ENTRY, indent=2) in out
-    assert json.dumps(init_mod.STOP_CHECK_HOOK_ENTRY, indent=2) in out
-    assert json.dumps(init_mod.HARD_LIMITS_HOOK_ENTRY, indent=2) in out
+    assert json.dumps(claude_setup.STOP_CHECK_HOOK_ENTRY, indent=2) in out
+    assert json.dumps(claude_setup.HARD_LIMITS_HOOK_ENTRY, indent=2) in out
     assert _settings(team).read_text() == body
 
 
@@ -2517,7 +2518,7 @@ def test_refresh_merges_only_where_the_shape_is_right(
     assert "Added the hard-limits guard to .claude/settings.json" in out
     assert json.loads(_settings(team).read_text()) == {"hooks": {
         "SessionStart": {}, "PostToolUse": {},
-        "PreToolUse": [init_mod.HARD_LIMITS_HOOK_ENTRY]}}
+        "PreToolUse": [claude_setup.HARD_LIMITS_HOOK_ENTRY]}}
 
 
 def test_settings_merge_edge_cases(
@@ -2537,10 +2538,10 @@ def test_settings_merge_edge_cases(
 
     def changed(path, text, *, expected):
         raise init_mod._ChangedUnderUs
-    monkeypatch.setattr(init_mod, "_replace_file", changed)
+    monkeypatch.setattr(claude_setup, "_replace_file", changed)
     assert add_board_watch_to_settings(team) == "unreadable"
     assert _settings(team).read_text() == "{}"
-    assert init_mod._settings_note("added", "", "SessionStart", {}) == ""
+    assert claude_setup._settings_note("added", "", "SessionStart", {}) == ""
 
 
 def test_refresh_writes_settings_for_a_team_without_one(
@@ -2590,8 +2591,8 @@ def test_scaffold_warns_about_a_hand_edited_watch(
     team = tmp_path / "tigers"
     (team / BOARD_WATCH_HOOK).parent.mkdir(parents=True)
     (team / BOARD_WATCH_HOOK).write_text("my own watch\n")
-    with caplog.at_level(logging.WARNING, logger="tigerharness.init"):
-        created = init_mod._scaffold_claude_dir(team)
+    with caplog.at_level(logging.WARNING, logger="tigerharness.vendors.claude.setup"):
+        created = claude_setup.create(team)
     assert team / BOARD_WATCH_HOOK not in created
     assert "board-watch.py differs from every shipped version" in caplog.text
 

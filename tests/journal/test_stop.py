@@ -17,7 +17,7 @@ import pytest
 
 from tests.journal.test_cli import _note, _seed, _seed_workflow
 from tigerharness import drive_feed, remote_control as rc
-from tigerharness.init import STOP_CHECK_HOOK
+from tigerharness.vendors.claude.setup import STOP_CHECK_HOOK
 from tigerharness.journal import deps
 from tigerharness.journal.cli import main
 from tigerharness.journal.lock import task_lock

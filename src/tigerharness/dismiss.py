@@ -603,34 +603,25 @@ def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
 
 
 def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
-    """A reminder when the machine-local ``autoMemoryDirectory`` points at
-    *persona*'s notebook, which the dismissal removes: the main session
+    """A reminder when a setting of the vendor's tool loads *persona*'s
+    notebook, which the dismissal removes: the main session
     would then load no notebook (or a stale one, if the folder comes
-    back). "" otherwise, or when the settings cannot be read. The file is
-    never edited here; ``init`` merges it, and only when the key is
-    absent."""
-    from .init import (
-        AUTO_MEMORY_KEY, SETTINGS_LOCAL, _same_folder, team_default_persona,
-    )
+    back). "" otherwise, or when the settings cannot be read. The setting
+    is never edited here; ``init`` writes it, and only when there is
+    none."""
+    from .init import team_default_persona, team_setup
 
-    try:
-        data = json.loads((team_dir / SETTINGS_LOCAL).read_text(
-            encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    value = data.get(AUTO_MEMORY_KEY) if isinstance(data, dict) else None
-    notebooks = (layout.notebooks(team_dir) / persona,
-                 layout.local_notebooks(team_dir) / persona)
-    if not (isinstance(value, str)
-            and any(_same_folder(value, n) for n in notebooks)):
+    loads = team_setup(team_dir).loads(team_dir, (
+        layout.notebooks(team_dir) / persona,
+        layout.local_notebooks(team_dir) / persona))
+    if not loads:
         return ""
     default = team_default_persona(team_dir)
     target = (f"the default persona's notebook, "
-              f"{team_dir / '.claude' / 'agent-memory' / default}"
+              f"{layout.notebooks(team_dir) / default}"
               if default and default != persona
               else "the default persona's notebook")
-    return (f"{SETTINGS_LOCAL.as_posix()} points {AUTO_MEMORY_KEY} at "
-            f"{persona}'s notebook, which this removes. Point it at {target} "
+    return (f"{loads} at {persona}'s notebook, which this removes. Point it at {target} "
             f"(or delete the key and run `tigerharness init --refresh`, "
             f"which sets it).")
 

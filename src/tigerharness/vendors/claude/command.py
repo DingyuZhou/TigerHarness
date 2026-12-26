@@ -91,7 +91,7 @@ def guard_lacks(team_dir: Path, path_env: str) -> list[str]:
     resolve is that line's interpreter; a script that is not executable or
     has no such line is reported itself, since the shell cannot start it
     either way."""
-    from tigerharness.init import HARD_LIMITS_HOOK, _hard_limits_commands
+    from .setup import HARD_LIMITS_HOOK, _hard_limits_commands
 
     missing: list[str] = []
     for command in _hard_limits_commands(team_dir):

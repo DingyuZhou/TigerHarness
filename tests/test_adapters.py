@@ -261,9 +261,22 @@ def test_the_guard_is_translated_word_for_word(claude):
 
 
 def test_setup_writes_the_tools_own_files(claude, tmp_path):
-    made = claude.setup(tmp_path)
-    assert tmp_path / ".claude" / "settings.json" in made
-    assert layout.skills(tmp_path).is_dir()
+    made = claude.setup.create(tmp_path)
+    assert [p.relative_to(tmp_path).as_posix() for p in made] == [
+        "CLAUDE.md", ".claude/settings.json", ".claude/hooks/hard-limits.py",
+        ".claude/hooks/board-watch.py", ".claude/hooks/stop-check.py"]
+    # The skills are every team's: init's.
+    assert not layout.skills(tmp_path).exists()
+
+
+def test_a_name_that_moved_out_of_init_is_still_handed_out_there():
+    from tigerharness import init
+    from tigerharness.vendors.claude import setup
+
+    assert init.HARD_LIMITS_HOOK is setup.HARD_LIMITS_HOOK
+    for name in ("no_such_name", "__path__"):
+        with pytest.raises(AttributeError, match=f"no attribute '{name}'"):
+            getattr(init, name)
 
 
 def test_ask(claude):
@@ -306,7 +319,7 @@ def test_limits_cost_and_the_stop_hook(claude, monkeypatch, sandbox_usage):
     ("web", "vendors.claude.web_check"),
     ("subagents", "vendors.claude.agent_check"),
     ("phone", "remote_control"), ("workers", "worker"),
-    ("board_watch", "board_watch")])
+    ("board_watch", "vendors.claude.board_watch")])
 def test_an_extra_is_the_part_of_the_code_that_does_it(claude, extra, module):
     assert getattr(claude, extra)().__name__ == f"tigerharness.{module}"
 

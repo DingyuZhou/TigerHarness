@@ -255,7 +255,7 @@ EXEMPT_ENV_VARS = {
     # Never read. 0.6.x ``init`` wrote it into a team's
     # ``.claude/settings.json`` env; 0.7 writes it nowhere, and it survives
     # only as the settings ``env`` key ``init --refresh`` names as a
-    # leftover (``init._PERSONAS_CONFIG_KEY``, matched in the file, never
+    # leftover (``claude_setup._PERSONAS_CONFIG_KEY``, matched in the file, never
     # os.environ). Ambient on an old team's box and harmless there.
     "TIGERHARNESS_PERSONAS_CONFIG":
         "settings.json env key init --refresh names as a leftover, never read",
@@ -877,12 +877,12 @@ def guard_team(team: "Path") -> "Path":
     test that runs one builds its team with this."""
     import json
 
-    from tigerharness import init
+    from tigerharness.vendors.claude import setup as claude_setup
 
     (team / ".claude").mkdir(parents=True, exist_ok=True)
     (team / ".claude" / "settings.json").write_text(json.dumps(
-        {"hooks": {"PreToolUse": [init.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
-    assert init.install_hard_limits_hook(team) == "created"
+        {"hooks": {"PreToolUse": [claude_setup.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
+    assert claude_setup.install_hard_limits_hook(team) == "created"
     return team
 
 

@@ -13,9 +13,6 @@ import pytest
 
 from tigerharness import shipped
 from tigerharness.init import (
-    BOARD_WATCH_HOOK_ENTRY,
-    HARD_LIMITS_HOOK_ENTRY,
-    STOP_CHECK_HOOK_ENTRY,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
     _gitignore_groups,
@@ -27,17 +24,31 @@ from tigerharness.init import (
     _prompt_optional_text,
     _prompt_text,
     _prompt_yes_no,
-    _scaffold_claude_dir,
     _validate_name,
     _write_if_missing,
     add_persona,
     create_team,
     discover_teams,
+    ensure_agents_skills_link,
     init,
+    install_bundled_skills,
     list_personas_in_team,
     main,
     sync_gitignore,
 )
+from tigerharness.vendors.claude import setup as claude_setup
+from tigerharness.vendors.claude.setup import (
+    BOARD_WATCH_HOOK_ENTRY,
+    HARD_LIMITS_HOOK_ENTRY,
+    STOP_CHECK_HOOK_ENTRY,
+)
+
+
+def _scaffold_claude_dir(team: Path) -> list[Path]:
+    """A new team's ``.claude/``, as :func:`create_team` makes it."""
+    link = ensure_agents_skills_link
+    return [*claude_setup.create(team), *install_bundled_skills(team).created,
+            *filter(None, [link(team)])]
 
 
 # ---------------------------------------------------------------------------
@@ -671,6 +682,7 @@ class TestScaffoldClaudeDir:
         assert (team / ".claude" / "settings.json").exists()
         assert not (team / ".claude" / "skills").exists()
         assert created == [
+            team / "CLAUDE.md",
             team / ".claude" / "settings.json",
             team / ".claude" / "hooks" / "hard-limits.py",
             team / ".claude" / "hooks" / "board-watch.py",
@@ -3909,7 +3921,7 @@ def _front(path: Path) -> tuple[dict, str]:
 
 
 class TestAutoMemoryDirectory:
-    """``sync_auto_memory_directory``: the default persona's notebook
+    """``sync_memory``: the default persona's notebook
     loads in the main session through the machine-local setting, merged
     into ``.claude/settings.local.json`` and never clobbered."""
 
@@ -3922,9 +3934,9 @@ class TestAutoMemoryDirectory:
         return team / ".claude" / "settings.local.json"
 
     def test_a_missing_file_is_created(self, tmp_path: Path):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         target = team.resolve() / ".claude" / "agent-memory" / "Ayako"
         assert (result.status, result.target) == ("added", target)
         assert json.loads(self._settings(team).read_text()) == {
@@ -3932,14 +3944,14 @@ class TestAutoMemoryDirectory:
         assert result.note() == ""
 
     def test_other_keys_and_mode_are_kept(self, tmp_path: Path):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         settings = self._settings(team)
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps(
             {"permissions": {"allow": ["Bash(ls)"]}, "env": {"X": "1"}}))
         settings.chmod(0o600)
-        assert sync_auto_memory_directory(team).status == "added"
+        assert sync_memory(team).status == "added"
         data = json.loads(settings.read_text())
         assert list(data) == ["permissions", "env", "autoMemoryDirectory"]
         assert data["permissions"] == {"allow": ["Bash(ls)"]}
@@ -3948,7 +3960,7 @@ class TestAutoMemoryDirectory:
             "settings.local.json"]  # no temp file left behind
 
     def test_the_same_folder_is_a_no_op(self, tmp_path: Path, monkeypatch):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         monkeypatch.setenv("HOME", str(tmp_path))
         team = self._team(tmp_path)
         settings = self._settings(team)
@@ -3959,20 +3971,20 @@ class TestAutoMemoryDirectory:
         ):
             settings.write_text(json.dumps({"autoMemoryDirectory": value}))
             before = settings.read_bytes()
-            result = sync_auto_memory_directory(team)
+            result = sync_memory(team)
             assert (result.status, result.note()) == ("current", "")
             assert settings.read_bytes() == before
 
     @pytest.mark.parametrize("value", [
         "/somewhere/else", "Shohoku/.claude/agent-memory/Ayako", 5, None])
     def test_another_value_is_left_with_a_note(self, tmp_path: Path, value):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         settings = self._settings(team)
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"autoMemoryDirectory": value}))
         before = settings.read_bytes()
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         if value is None:  # an explicit null is "absent": it is set
             assert result.status == "added"
             return
@@ -3990,25 +4002,25 @@ class TestAutoMemoryDirectory:
     def test_an_unusable_file_is_left_with_a_note(
         self, tmp_path: Path, content: bytes, detail: str,
     ):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         settings = self._settings(team)
         settings.parent.mkdir(parents=True)
         settings.write_bytes(content)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         assert result.status == "unreadable"
         assert detail in result.detail
         assert settings.read_bytes() == content
         assert "Add \"autoMemoryDirectory\": " in result.note()
 
     def test_a_symlinked_file_is_left(self, tmp_path: Path):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         real = tmp_path / "shared.json"
         real.write_text("{}")
         self._settings(team).parent.mkdir(parents=True)
         self._settings(team).symlink_to(real)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         assert (result.status, result.detail) == (
             "unreadable", "it is a symlink")
         assert real.read_text() == "{}"
@@ -4026,8 +4038,8 @@ class TestAutoMemoryDirectory:
             path.write_text('{"permissions": {}}')  # Claude Code, meanwhile
             real_replace(path, text, expected=expected)
 
-        monkeypatch.setattr(init_mod, "_replace_file", racing)
-        result = init_mod.sync_auto_memory_directory(team)
+        monkeypatch.setattr(claude_setup, "_replace_file", racing)
+        result = init_mod.sync_memory(team)
         assert result.status == "unreadable"
         assert "changed while being merged" in result.detail
         assert settings.read_text() == '{"permissions": {}}'
@@ -4040,8 +4052,8 @@ class TestAutoMemoryDirectory:
         def denied(path, text, *, expected):
             raise PermissionError(13, "denied")
 
-        monkeypatch.setattr(init_mod, "_replace_file", denied)
-        result = init_mod.sync_auto_memory_directory(self._team(tmp_path))
+        monkeypatch.setattr(claude_setup, "_replace_file", denied)
+        result = init_mod.sync_memory(self._team(tmp_path))
         assert result.status == "unreadable"
         assert result.detail.startswith("cannot write it:")
 
@@ -4050,9 +4062,9 @@ class TestAutoMemoryDirectory:
         "default_persona: Chuan Ying\npersonas:\n  - name: Chuan Ying\n",
     ])
     def test_no_usable_default_persona(self, tmp_path: Path, roster: str):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = _roster_team(tmp_path, roster)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         assert result.status == "no-default"
         assert not self._settings(team).exists()
         assert "names no default_persona" in result.note()

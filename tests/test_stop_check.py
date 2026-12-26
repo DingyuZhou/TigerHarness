@@ -17,7 +17,9 @@ from tests.journal.test_cli import _seed
 from tests.test_board_watch import _new_team, _refresh, _settings
 from tigerharness import drive_timer, init as init_mod, shipped, usage_guard
 from tigerharness import stop_check as sc
-from tigerharness.init import STOP_CHECK_HOOK, STOP_CHECK_HOOK_ENTRY
+from tigerharness.vendors.claude import setup as claude_setup
+from tigerharness.vendors.claude.setup import (
+    STOP_CHECK_HOOK, STOP_CHECK_HOOK_ENTRY)
 from tigerharness.journal import final_check
 from tigerharness.journal.models import State
 from tigerharness.journal.paths import JournalPaths
@@ -220,7 +222,7 @@ def test_a_broken_event_never_troubles_the_session(
 
 def test_the_installed_copy_runs_by_itself(paths, team, sandbox_proc) -> None:
     """With the plain ``python3`` and no tigerharness to import."""
-    init_mod.install_stop_check_hook(team)
+    claude_setup.install_stop_check_hook(team)
     _claimed(paths, sandbox_proc)
     proc = subprocess.run(
         ["python3", "-I", str(team / STOP_CHECK_HOOK)],
@@ -309,7 +311,7 @@ def _planted(paths: JournalPaths, name: str = "a0") -> Path:
 
 
 def _run(team: Path, drive: bool = False) -> Run:
-    init_mod.install_stop_check_hook(team)
+    claude_setup.install_stop_check_hook(team)
     env = {"CLAUDE_PROJECT_DIR": str(team), "PATH": "/usr/bin:/bin"}
     if drive:
         env[sc.DRIVE_ENV] = "claude-drive-tigers@t1.service"

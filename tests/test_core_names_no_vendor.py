@@ -53,6 +53,8 @@ KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2,
 AT_THE_START = 691
 
 ADAPTERS = {v.folder for v in vendors.VENDORS.values()}
+#: It moved into its adapter, and is counted no more.
+del KEPT_HERE["board_watch.py"]
 
 
 def words(source: str) -> int:

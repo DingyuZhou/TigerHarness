@@ -31,7 +31,8 @@ from tigerharness import (agent_check, board_watch as bw, drive_timer,
                           usage_guard, web_check, worker)
 from tigerharness import hard_limits as hl
 from tigerharness import stop_check as sc
-from tigerharness.init import HARD_LIMITS_HOOK, install_hard_limits_hook
+from tigerharness.vendors.claude.setup import (
+    HARD_LIMITS_HOOK, install_hard_limits_hook)
 from tigerharness.journal.paths import JournalPaths
 
 DRIVE, WORKER = markers.DRIVE_ENV, markers.WORKER_ENV

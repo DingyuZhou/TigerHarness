@@ -493,7 +493,7 @@ Steps 1 and 2 need no lead, so a helper can build and try them by itself. Steps 
 
 Suggested shape: one module for what both sides share (the GitHub calls with
 `urllib`, the markers, the trust file), one for each side, and a fake GitHub for the
-tests. Read `src/tigerharness/board_watch.py` first: it solved waiting, waking and
+tests. Read `src/tigerharness/vendors/claude/board_watch.py` first: it solved waiting, waking and
 handing a session text it must not obey.
 
 ## Not chosen
