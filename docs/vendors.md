@@ -10,7 +10,7 @@ Why it is so, and the order of the work: [ADR 0019](adr/0019-any-ai-vendor-plugs
 ```
    the core          names no vendor
    ----------------------------------------------------------------
-   journal    timer    guard rules    limits, hours    Slack    init
+   the journal   the timer   guard rules   limits, hours   Slack
    ----------------------------------------------------------------
         |                                            |
         |  "start a job", "who pays?",               |  "no? then this"
