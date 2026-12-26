@@ -9,7 +9,7 @@
 - **Must-not-miss:** notify needs only `SLACK_BOT_TOKEN` and a user id,
   read from the team's `configs/.env`. The inbound Slack bridge was retired
   in 0.7 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)); a
-  0.6.x team removes it with [migrating-to-0.7.md](migrating-to-0.7.md).
+  0.6.x team removes it with [upgrading.md](upgrading.md).
   Phone sessions use [Remote Control](remote-control.md).
 
 ## Send
@@ -192,7 +192,7 @@ the file.
 then the interpreter default. A bundle that is missing or unreadable logs
 a WARNING and falls through to the next rung, so a send can succeed on a
 trust store you did not intend. Read the log, not only the exit code.
-With neither set (the usual 0.7 install has no `certifi`), the interpreter
+With neither set (the usual install has no `certifi`), the interpreter
 default is the normal path and says nothing. On a computer whose own
 store does not know Slack's certificate, the send fails, and the log line
 says to set `SSL_CERT_FILE`.

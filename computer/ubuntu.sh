@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Make a plain Ubuntu LTS machine (24.04 or 26.04) ready for a TigerHarness
+# Make a plain Ubuntu machine (24.04 or 26.04) ready for a TigerHarness
 # helper or team: git, gh, uv with a Python, Claude Code and what its sandbox
 # needs, tmux, and a normal user to work as. It holds no secret and asks
 # nothing; the sign-ins stay with a person, and it says how at the end.
@@ -140,7 +140,7 @@ EOF
   apparmor_parser --replace /etc/apparmor.d/bwrap
 }
 
-# A virtual machine's clock stands still while a Mac sleeps: look often.
+# A virtual machine's clock stops while a Mac sleeps: look often.
 keep_time() {
   [ -f /etc/systemd/timesyncd.conf ] || return 0
   install -d /etc/systemd/timesyncd.conf.d
@@ -149,7 +149,7 @@ keep_time() {
   systemctl try-restart systemd-timesyncd.service
 }
 
-# Both installers go into the user's own ~/.local/bin and check their downloads.
+# Both installers go into the user's ~/.local/bin and check their downloads.
 install_tools() {
   if [ ! -x "$home/.local/bin/uv" ]; then
     fetch https://astral.sh/uv/install.sh "$tmp/uv.sh"
@@ -160,12 +160,13 @@ install_tools() {
     fetch https://claude.ai/install.sh "$tmp/claude.sh"
     try as_user bash "$tmp/claude.sh"
   fi
+  local from='>=0.8'  # the release
+  [ "$role" = team ] || from=" @ git+https://github.com/$PROJECT@develop"
   [ -x "$home/.local/bin/tigerharness" ] || try as_user uv tool install \
-    --no-config --reinstall \
-    "tigerharness[all] @ git+https://github.com/$PROJECT@develop"
+    --no-config --reinstall "tigerharness[all]$from"
 }
 
-# A helper's two commands. (A team's one, team-connect, does not fit in 16 KB.)
+# A helper's two commands. (A team's, team-connect, does not fit.)
 install_helper_commands() {
   cat > "$tmp/helper-connect" << 'EOF'
 #!/usr/bin/env bash
@@ -279,7 +280,7 @@ EOF
   install -m 755 "$tmp/helper-connect" "$tmp/helper-up" /usr/local/bin/
 }
 
-# What a person sees when they open a terminal here. Before it, what the page's
+# What a person sees in a new terminal here. Before it, what the page's
 # lines need: a team's timers after `sudo -iu`, the helper's GitHub sign-in, and
 # a terminal's name that tmux knows.
 install_greeting() {
@@ -362,7 +363,7 @@ setup() {
   begin "installing uv, Python and Claude Code"; install_tools
   begin "installing the $role's commands"
   if [ "$role" = helper ]; then install_helper_commands; else
-    fetch "https://raw.githubusercontent.com/$PROJECT/develop/computer/team-connect" "$tmp/team-connect"
+    fetch "https://raw.githubusercontent.com/$PROJECT/main/computer/team-connect" "$tmp/team-connect"
     install -m 755 "$tmp/team-connect" /usr/local/bin/
   fi
   begin "checking that it all works"; check

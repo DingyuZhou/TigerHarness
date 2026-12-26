@@ -2,7 +2,7 @@
 
 ## At a glance
 
-In tigerharness 0.7 a persona's memory is Claude Code's own agent memory,
+Since tigerharness 0.7 a persona's memory is Claude Code's own agent memory,
 not tiger-memory ([adr/0014](adr/0014-slim-harness-for-a-strong-model.md)).
 Each persona keeps one **notebook**, the folder
 `.claude/agent-memory/<Name>/` in the team. Its `MEMORY.md` is an index
@@ -153,7 +153,7 @@ the line, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` makes Claude Code
 ignore the line.
 
 A 0.6.x roster's `default_model` and per-persona `model:` lines are not
-read in 0.7. `init --refresh`, and `init` run on the team, print a note
+read since 0.7. `init --refresh`, and `init` run on the team, print a note
 naming the team or the personas they set a model for; delete the lines,
 and pin a model in the agent file where one is wanted. A
 `default_model: ""` and the commented `# model: default` hints a 0.6.x
@@ -198,7 +198,7 @@ metadata:
 ## Exporting a tiger-memory store
 
 Upgrading a 0.6.x team? Export as part of the
-[before-you-upgrade checklist](migrating-to-0.7.md#at-a-glance), after
+[before-you-upgrade checklist](upgrading.md#at-a-glance), after
 the sweep is stopped, so the stores do not change underneath it.
 
 `tigerharness memory export` reads each persona's three stores:
@@ -289,4 +289,4 @@ The export only adds files. The tiger-memory stores are untouched, so a
 team that goes back to 0.6.2 keeps its memory as it was. Notes saved to a
 notebook after the export are not copied back. The whole rollback,
 journal and units included, is in
-[migrating-to-0.7.md](migrating-to-0.7.md#rolling-back).
+[upgrading.md](upgrading.md#rolling-back).

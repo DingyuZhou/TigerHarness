@@ -131,9 +131,9 @@ def test_wrapped_lines_are_told_from_lists_tables_and_code():
 def test_release_notes_can_be_pasted_into_a_github_release():
     """There a relative link goes nowhere, and a line end inside a
     paragraph shows as a line break."""
-    page = (_REPO_ROOT / "docs" / "migrating-to-0.7.md").read_text(
+    page = (_REPO_ROOT / "docs" / "release-notes.md").read_text(
         encoding="utf-8")
-    _, found, notes = page.partition("\n## Release notes")
+    _, found, notes = page.partition("\n# tigerharness ")
     assert found and _links(notes)
     assert [x for x in _links(notes) if not x.startswith("https://")] == []
     assert wrapped_lines(notes) == [], (

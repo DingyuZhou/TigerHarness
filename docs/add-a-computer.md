@@ -26,7 +26,7 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
 
    ```sh
    brew install lima
-   limactl start -y --timeout 30m --name helper https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+   limactl start -y --timeout 30m --name helper https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
    ```
 
    It sits at `Boot scripts to be finished` for most of that time, then says
@@ -93,9 +93,10 @@ limactl shell --start helper helper-up
   enable helper`. The helper in it still wants the line above.
 - To start over: `limactl delete --force helper` deletes the machine and all that
   is in it; then do the steps again. The helper's fork on GitHub stays.
-- For another project than TigerHarness, step 3 is `helper-connect Kim --repo
-  OWNER/NAME --trust LOGIN`: whose orders count is `LOGIN`. Then `helper-up
-  ~/NAME`.
+- A helper for another project than TigerHarness is not ready yet. The skill
+  that waits for work orders, `helper-loop`, is in TigerHarness's own repository
+  only, so in a clone of another project the helper would be set up and then
+  have no loop to start.
 - To bring it up to date, end it first (`/exit`), then in the machine:
 
   ```sh
@@ -132,7 +133,7 @@ them: on a Mac with private files, leave File Sharing and Remote Login off
 
   ```yaml
   # my-computer.yaml
-  base: https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+  base: https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
   cpus: 6
   memory: 12GiB
   param:
@@ -174,7 +175,7 @@ push to the project. `my-company/website` below stands for your project, and
 
    ```sh
    brew install lima
-   limactl start -y --timeout 30m --name team --param role=team --port-forward 3000:3000,static=true https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/lima.yaml
+   limactl start -y --timeout 30m --name team --param role=team --port-forward 3000:3000,static=true https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/lima.yaml
    ```
 
    `--port-forward` lets you see the project's web page on the Mac
@@ -243,7 +244,7 @@ The machine may be closed and opened as you like: after a restart of the Mac,
   last line closes the worker chats: open new ones):
 
   ```sh
-  uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
+  uv tool install --no-config --force 'tigerharness[all]>=0.8'
   tigerharness init --refresh --team-dir ~/teams/tigers
   systemctl --user restart claude-worker-tigers
   ```
@@ -301,7 +302,7 @@ restart.
 One script does the setup, on Ubuntu 24.04 or 26.04:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/ubuntu.sh
+curl -fsSLO https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/ubuntu.sh
 sudo bash ubuntu.sh
 ```
 
@@ -332,7 +333,7 @@ that fetches ours:
 
 ```sh
 #!/bin/bash
-curl -fsSL --retry 5 -o /root/ubuntu.sh https://raw.githubusercontent.com/DingyuZhou/TigerHarness/develop/computer/ubuntu.sh &&
+curl -fsSL --retry 5 -o /root/ubuntu.sh https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/computer/ubuntu.sh &&
 bash /root/ubuntu.sh --role team --packages "jq postgresql"
 ```
 
@@ -431,7 +432,8 @@ git switch -C develop refs/remotes/upstream/develop
 uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
 ```
 
-The helper's commands are on `develop`, not on `main`; the switch names the
+The clone and the program both come from `develop`, where this project's work
+lands, so that they match; the switch names the
 project's branch in full, as git would read a tag of the fork's named
 `upstream/develop` first. The last line installs the
 `tigerharness` command from the project, not from this clone, into a folder of

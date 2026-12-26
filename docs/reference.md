@@ -54,12 +54,12 @@ listed. A retired skill (`journal-autodrive`, `workflow-append-steps`,
 skills call `tigerharness` by name, and this puts it on your PATH:
 
 ```bash
-uv tool install 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
+uv tool install 'tigerharness[all]>=0.8'
 ```
 
-That is the current code. Plain `'tigerharness[all]'`, here and below, takes the
-newest release on PyPI (the badge in the [README](../README.md) shows which): before
-0.7 it lacks most of what these pages describe. `pipx install` takes the same names.
+That is the newest release on PyPI. For `main` as it is today, not released yet,
+put `'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'` in its
+place, here and below. `pipx install` takes the same names.
 
 **One install per teams folder**, when two folders need different versions.
 `tigerharness` then exists only in that folder's `.venv`: run it as
@@ -68,11 +68,11 @@ newest release on PyPI (the badge in the [README](../README.md) shows which): be
 ```bash
 mkdir -p ~/teams && cd ~/teams
 uv init --bare --python '>=3.11'
-uv add 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
+uv add 'tigerharness[all]>=0.8'
 ```
 
 **Into a virtual environment you already use:** `pip install
-'tigerharness[all]'`.
+'tigerharness[all]>=0.8'`.
 
 The quotes matter in zsh, which treats `[` as a glob character.
 

@@ -734,7 +734,7 @@ def build_team_plan(
             "the retired Slack bridge still has these for this root, and "
             "dismiss no longer tears it down: " + "; ".join(bridge)
             + ". Stop the bridge and remove them by hand as "
-            "docs/migrating-to-0.7.md describes."
+            "docs/upgrading.md describes."
         )
 
     # The team's Remote Control server (ADR 0014). Ownership is by
