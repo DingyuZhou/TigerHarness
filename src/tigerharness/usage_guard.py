@@ -147,7 +147,8 @@ REASON_MAX = 200
 #: this module makes, two limits and their lines, is about 200.
 WHY_MAX = 1000
 #: The reset times a reading may name (an adapter reads an ISO time): a
-#: datetime's years 1 to 9999, and a day either side for its UTC offset. ``time.localtime`` shows each.
+#: datetime's years 1 to 9999, and a day either side for its UTC offset.
+#: ``time.localtime`` shows each.
 _EARLIEST = datetime.min.replace(tzinfo=timezone.utc).timestamp() - 86400
 _LATEST = datetime.max.replace(tzinfo=timezone.utc).timestamp() + 86400
 #: Where a line comes from (:class:`Line`).
