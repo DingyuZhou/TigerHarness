@@ -22,6 +22,15 @@ nothing due: start the wait again.", exit 2. The skill runs it under Bash's
 ``timeout`` of 100 minutes, below the 2-hour longest, so Claude Code's
 notice never says not to start it again.
 
+**Never an end at once.** A wait that ends within :data:`HOLD_S` of its
+start (a task was due already, or a refusal) says its words and holds its
+end until then (:func:`main`): Claude Code tells the session of a background
+command's end, and one that comes inside the turn that started the wait was
+once taken by the model for its own writing: it ended the turn, and nothing
+could wake it again (2026-12-25). A turn ends 1 to 4 seconds after it
+starts the wait (measured over 47 waits), so the end comes as a turn of its
+own.
+
 **The session** is found from this process's own parents
 (:func:`tigerharness.worker_session.find`), never from ``CLAUDE_PID``: run
 from anywhere but a session of the team's worker server, the wait refuses
@@ -99,6 +108,8 @@ log = logging.getLogger("tigerharness.worker_wait")
 
 #: How long one wait waits, in minutes: the skill's Bash timeout is 100.
 WAIT_MINUTES = 90
+#: How long after its start a wait ends at the earliest, in seconds.
+HOLD_S = 20.0
 #: Exit codes: the session is gone; refused (its line says what to do);
 #: news for the session (a task due, or the time is up); refused for good.
 GONE = 0
@@ -510,10 +521,32 @@ def main(team_dir: Path, tools: str | None, *,
          out: TextIO | None = None,
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep) -> int:
-    """``worker wait``: find this command's session, then :func:`wait`
-    (*clock* and *sleep* are for tests, of a wait that cannot tell)."""
-    env = os.environ if env is None else env
+    """``worker wait``: :func:`_main`, its end held until :data:`HOLD_S`
+    after its start (module docstring; *clock* and *sleep* are for tests).
+    Not when its session is gone: nobody would read it. One that breaks is
+    held too, and says so in the log."""
     out = sys.stdout if out is None else out
+    start = clock()
+    code = None
+    try:
+        code = _main(team_dir, tools, skip, env, out, clock, sleep)
+        return code
+    except Exception as exc:
+        log.error("worker wait: it broke (%s); no wait runs now",
+                  type(exc).__name__)
+        raise
+    finally:
+        left = start + HOLD_S - clock()
+        if left > 0 and code != GONE:
+            out.flush()  # its words are in the output file meanwhile
+            sleep(left)
+
+
+def _main(team_dir: Path, tools: str | None, skip: Iterable[str],
+          env: Mapping[str, str] | None, out: TextIO,
+          clock: Callable[[], float], sleep: Callable[[float], None]) -> int:
+    """Find this command's session, then :func:`wait`."""
+    env = os.environ if env is None else env
     team_dir = team_dir.resolve()
     try:
         session = ws.find(team_dir)
