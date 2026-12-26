@@ -7,8 +7,9 @@ team has. Measured on Codex 0.154 (2026-12-26).
   tigerharness, so ``.codex/.gitignore`` keeps it out of git, and ``init
   --refresh`` writes it on a new clone.
 - ``.codex/agents/<Name>.toml``: each persona as a sub-agent a chat can start
-  by name. It only says which persona file to read, so it is never behind
-  that file. (A drive does not load these either: its rules say the same.)
+  by name. It says which persona file to read, and holds what Codex wants to
+  know before that: the description, and the model when the file pins one. (A
+  drive does not load these either: its rules say which file to read.)
 
 **Trust.** Codex runs a hook of a folder only when the user said yes to that
 very hook, and skips it otherwise; its own settings, ``config.toml`` in the
@@ -57,6 +58,12 @@ MOST_RULES = 32_768
 
 _STAMP = "# From `tigerharness init`, which keeps it current until you edit it: "
 _TRUST_S = 20.0
+#: Every time limit a version of this file gave the hook; another one is the
+#: user's edit. A new :data:`guard.TIMEOUT_S` is added here, the old ones stay.
+_TIMEOUTS = (30,)
+#: Claude Code's short names for a model, which Codex does not know. (Its full
+#: ids hold "claude".)
+_CLAUDES = frozenset({"opus", "sonnet", "haiku", "fable", "opusplan", "best"})
 #: So that asking about hooks neither reads nor renews the login, which a job
 #: may be using.
 _NO_LOGIN = ("-c", 'cli_auth_credentials_store="ephemeral"')
@@ -97,6 +104,7 @@ def ours(text: str) -> bool:
             and name == "PreToolUse" and set(group) == {"hooks"}
             and set(hook) == {"type", "command", "timeout"}
             and hook["type"] == "command"
+            and hook["timeout"] in _TIMEOUTS
             and (shell, flag, isolated, option)
             == ("/bin/sh", "-c", "-I", "--team-dir")
             and program == shlex.join(shlex.split(program))
@@ -160,6 +168,19 @@ def _unedited(text: str) -> bool:
     return text == _stamped(text.partition("\n")[2])
 
 
+def _model(front: dict[str, Any]) -> str | None:
+    """The model an agent file pins for Codex; None is the chat's own. A model
+    of Claude's, in a team that came from there, is none."""
+    from tigerharness import vendors
+
+    said = front.get("model")
+    if not isinstance(said, str) or vendors._is_unset(said):
+        return None
+    said = said.strip()
+    name = said.lower().partition("[")[0]  # "opus[1m]"
+    return None if name in _CLAUDES or "claude" in name else said
+
+
 def _agent_text(team: Path, persona: str) -> str:
     """*persona* as Codex reads a sub-agent."""
     from tigerharness import init
@@ -176,8 +197,10 @@ def _agent_text(team: Path, persona: str) -> str:
              f"you work, and your notebook's index, "
              f"`{layout.NOTEBOOKS}/{persona}/MEMORY.md`, if it is there. Both "
              f"are in the team's folder. Hold that role until you are done.")
+    model = _model(front)
+    pinned = f"model = {_toml_string(model)}\n" if model else ""
     return _stamped(f"name = {_toml_string(persona)}\n"
-                    f"description = {_toml_string(description)}\n"
+                    f"description = {_toml_string(description)}\n{pinned}"
                     f"developer_instructions = {_toml_string(rules)}\n")
 
 
