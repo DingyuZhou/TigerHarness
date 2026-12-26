@@ -47,6 +47,11 @@ TOOLS = {
 }
 _LOOKS = {"read": "Read", "glob": "Glob", "grep": "Grep"}
 
+#: What says which hooks a session loads: opencode's own files, wherever they
+#: are, and in the team those of the guard for Claude Code.
+SETTINGS = ("opencode.json", "opencode.jsonc", ".opencode", ".claude/hooks",
+            ".claude/settings.json", ".claude/settings.local.json")
+
 _BEGIN, _END = "*** Begin Patch", "*** End Patch"
 #: The lines of a patch that name a file, and the others that start so.
 _FILES = ("*** Add File:", "*** Update File:", "*** Delete File:",
@@ -158,8 +163,11 @@ def command(team: Path) -> str:
 
 
 def judged(team: Path, read: Callable[[], bytes]) -> HookAnswer:
-    return hook.judged(Guard(calls=calls, answer=answer), read,
-                       lambda raw: team)
+    """The hook's own: with the files that say what opencode loads, for a
+    chat in this team, as they are."""
+    return hook.judged(Guard(
+        calls=lambda raw: hook.kept(calls(raw), team, *SETTINGS),
+        answer=answer), read, lambda raw: team)
 
 
 def main(argv: list[str]) -> int:

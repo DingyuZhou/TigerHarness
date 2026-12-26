@@ -7,6 +7,8 @@ Why it is so, and the order of the work: [ADR 0019](adr/0019-any-ai-vendor-plugs
 **Today:** a team runs on Claude, or on a ChatGPT plan with Codex and no Claude
 account ([codex-team.md](codex-team.md)). The team's `default_vendor` says which.
 Either one gives the other's team second opinions ([ask.md](ask.md)).
+A third, [opencode](#opencode) on a ChatGPT plan, is there to try: so far it
+was tested without a real login.
 
 ```
    the core          names no vendor
@@ -22,7 +24,8 @@ Either one gives the other's team second opinions ([ask.md](ask.md)).
      claude/   first, all of it, with its         no plan limits: a cap
                extras: workers, phone ...           on jobs a day
      codex/    second                             no sub-agents: a second
-     (yours)/  later                                job does the review
+     opencode/ third, from the page alone           job does the review
+     (yours)/  later
 ```
 
 - The **core** names no vendor, and a test keeps it so
@@ -92,7 +95,7 @@ commits and what the hook wrote down, never at what the tool says it did.
   `~/.config/tigerharness/vendor-tests/`. Run it again when the program was
   updated. Any program of yours can write that file: it catches a forgotten
   test, not a forged one.
-- No Codex drive starts on a version that has not passed. The team hears so
+- No Codex or opencode drive starts on a version that has not passed. The team hears so
   once, with the command to run. Claude's drives check their own version
   before each start.
 
@@ -153,6 +156,35 @@ So both pass.
   seconds (the hook gives up after 10, with a no), or when somebody kills the
   hook's shell too. And, as everywhere, the guard is a
   [seat belt, not a wall](security.md).
+
+## opencode
+
+[opencode](https://opencode.ai) 2 is an open-source tool that signs in with a
+ChatGPT plan, among others. Its adapter (`src/tigerharness/vendors/opencode/`)
+was written by somebody who had only [add-a-vendor.md](add-a-vendor.md). On
+2026-12-26 version 2.6.7 passed every required line of the test, **with a
+stand-in for OpenAI's server**: its tools, sub-agents and hook were real, the
+model and the login were not. So run `tigerharness vendor test opencode` on
+your own login first. No job starts by itself before that has passed.
+
+- **May it?** OpenAI names opencode among the tools that can use a ChatGPT
+  login, and says nothing there about jobs that nobody watches. Ask OpenAI
+  before you rely on it.
+- **A job uses the ChatGPT plan, or does not start.** Left alone, opencode
+  answers from a hosted model of its own when no model is chosen; a job may use
+  no other provider than OpenAI. It cannot say how much of the plan is
+  used, so there is a cap on jobs a day; nor whether bought credits would be
+  used after the plan.
+- **The guard is a plugin,** the only hook opencode has, and opencode goes on
+  without one that does not load. So a job starts with every tool off or
+  waiting for a permission, and only the guard's yes gives it. Killed, silent, slow
+  or missing: the call does not run. In a chat that you open, a guard that does
+  not load leaves you with opencode's own permissions.
+- **What stays open:** a plugin that a shell line writes into the job's own
+  settings folder while the job runs is loaded at once. It runs with what your
+  user can do, as any script that a job starts; the guard's "no" still held.
+- **No web, and no scripts that call tools** (`execute`): neither is reviewed.
+- Not there: `tigerharness ask opencode`, the cost, phone sessions, workers.
 
 ## Adding a vendor
 

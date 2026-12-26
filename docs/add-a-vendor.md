@@ -6,7 +6,9 @@ folder, its **adapter**, and one line in a list. You change nothing else.
 
 [vendors.md](vendors.md) has the picture and what each word means. This page
 uses a pretend tool, Acme, whose whole adapter is in
-[examples/vendor/](../examples/vendor/): copy it, then make it yours.
+[examples/vendor/](../examples/vendor/): copy it, then make it yours. A real
+one that was written from this page alone, in 20 minutes, is
+[vendors/opencode/](../src/tigerharness/vendors/opencode/).
 
 ## 1. Can the tool do it?
 
@@ -17,10 +19,11 @@ often behind the program:
 | Look for | You need it for |
 |---|---|
 | The command that does one job and ends (`acme run "..."`), its output for a program (JSON), its exit codes (some tools exit 0 whatever happened: then the output has to tell) | `trial`, `command`, `ended` |
-| A hook: a command of yours that the tool runs **before** each tool call, and that can say no. What it gets on its input, how it says no, and what the tool does when it says nothing, crashes, or takes too long | `guard` |
+| A hook: a command or a plugin of yours that the tool runs **before** each tool call, and that can say no. What it gets on its input, how it says no, and what the tool does when it says nothing, crashes, or takes too long | `guard` |
 | The tool's full list of tools, and the names of their inputs. Write a hook that only saves what it gets, and have the tool use each of them once | `guard` |
 | Whether its sub-agents' calls reach the hook too, and what marks them | `guard` |
-| How to see which login is in use, and what makes it bill an API key | `billing` |
+| What it does with a setting it does not know, or a hook that does not load. Many tools go on without a word: after each change, look whether the tool **took** it, or your hook is off and nothing says so | `command`, `ready` |
+| How to see which login is in use, what makes it bill an API key, and what it uses when no model is named (some turn to a hosted one of their own) | `billing`, `command` |
 | The name of its process, and a session id in its shells' environment (none is fine, unless one process serves many sessions) | `session` |
 | Its own sandbox. If commands run in one with processes of its own, the journal cannot see who holds a task: that sandbox has to be off for a job | `trial`, `command` |
 
@@ -118,9 +121,24 @@ since a result counts for that version alone.
 | the adapter is complete | what it names: `command`, `ready`, `setup` | `job.py`, `setup.py` |
 | plan limits, a live view, the cost | `limits`, `events`, `cost`: leave out what the tool does not have | `job.py` |
 
-Two fields are for a tool like Codex. `login` names the login file, if two
-jobs must not use it at once: TigerHarness then runs one at a time. `capped=True`
-puts a cap on jobs a day for when `limits` cannot be read.
+Four more, where the tool needs them:
+
+- `login` names the login file, if two jobs must not use it at once (a login
+  that the tool renews in place, say): TigerHarness then runs one at a time.
+- `capped=True` puts a cap on jobs a day for when `limits` cannot be read.
+- `guard_seen`, for a tool that can skip a hook without a word: a claim then
+  needs proof that the hook ran in that session. `seen` in `vendors/guard.py`
+  has it, by the session's id.
+- For such a tool, `ready` also asks `vendor_trial.refusal`: no job starts on a
+  version that has not passed the test.
+
+Two things that the test does not tell you:
+
+- `start` and `ready` are also called with the one word `true`, a health check
+  that starts no tool. It must come back as it is, or with words after it.
+- `billing` may have to start your tool to ask who is logged in. Start it as
+  a job is started, without the folder's hooks: they would run before any
+  guard.
 
 An answer you leave out is `None`: "not there". For an optional one, the team
 goes without, and the test says what that means. Nothing stands in for a
@@ -161,10 +179,22 @@ where the guard refuses a job's edits. A shell line can still write there, so
 never start a job on the file as you find it. The team's own settings file is
 not enough: a misled job can change it for the next one.
 
+**Is a hook a plugin, in the tool's own language?** Keep it small: it hands the
+call to your Python program and stops the call for any answer but a clear yes,
+an answer that never comes too. Nothing outside it can say no when it does not
+load. So let the tool's **permissions** do that: a job starts with every tool
+off or on "ask", nobody is there to answer, and the plugin gives the
+permission once the guard said yes (`vendors/opencode/plugin.py`).
+
 **Does it load hooks from the team's folder as well?** Each is a command that
 runs outside the guard, and a misled job may have written it. Turn that off if
 the tool can; if not, `ready` refuses every hook there that is not the guard,
-as Acme's does.
+as Acme's does. The same switch may turn off `AGENTS.md` and the skills too:
+then name them again.
+
+**What will the next chat in that folder load?** A person's own session reads
+those files. `kept` in `vendors/guard.py` refuses a job's edit of the files you
+name to it.
 
 The rules:
 
@@ -173,7 +203,12 @@ The rules:
   completely, and best also a field you do not know: raise. The guard has no objection to a call it finds nothing in.
 - **A command that comes as a list**: `shlex.join` it.
 - **A relative path** is read from the call's `cwd`. If your tool reads it from
-  elsewhere, make it absolute first. Try it: the docs seldom say.
+  elsewhere, make it absolute first. Try it, with `~/`, `..` behind a link, and
+  a blank at an end too: the docs seldom say, and the guard has to judge the
+  very file that your tool opens.
+- **The environment** can run something before the guard, or in its place. Take
+  out `SHELL_ENV` and `LOADER_ENV` (`vendors/guard.py`), and what your tool and
+  its language read.
 - **`agent_id`** can be any text, as long as only a sub-agent's call has one.
 - **An edit that touches several files** is one `Write` for each file; a move
   is two, one for each end. One no stops it all.
@@ -204,6 +239,11 @@ leaves them in `*.jsonl`. Take out what is yours: names, paths, ids.
 ```bash
 uv run pytest -n auto --cov=tigerharness --cov-report=term-missing
 ```
+
+The package holds Python alone, and a test keeps it so. A file in another
+language, such as a plugin, is a text in a `.py` file that your code writes
+out. No test here runs it: try by hand what it does when the guard is missing,
+killed, silent or slow, and say so in your pull request.
 
 The project's floor is 100%: a line without a test fails it. Two tests watch
 over the borders: only your folder may name your vendor, and no adapter may

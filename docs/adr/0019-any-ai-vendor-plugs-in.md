@@ -66,6 +66,7 @@ src/tigerharness/
         billing.py      the shape of a login check's answer; the checks are the adapters'
         claude/         everything that is Claude Code's
         codex/          everything that is Codex's
+        opencode/       everything that is opencode's
     shims/              one file per missing feature it fills in for
     layout.py           where the team's files are
     team_text.py        what the files of every new team say
@@ -151,7 +152,8 @@ The vendor's `agent_sdk` backend is a file of its adapter. Its name and
   outside) depends on the vendor's tool: the vendor test shows it, and
   [security.md](../security.md) says it. The program around the translator is
   the same for every vendor (`vendors/guard.py`). An adapter may refuse one
-  thing by itself: an edit of the files that say which hooks its tool loads.
+  thing by itself: an edit of the files that say which hooks its tool loads
+  (`kept` in `vendors/guard.py`, for every adapter).
 - An adapter's translator is **guard code**: it is reviewed as a security
   change, whoever wrote it.
 
@@ -269,7 +271,7 @@ Each step is small and live by itself.
 | B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions, and what was left | done |
 | C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
 | D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | all but the week: done |
-| E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape | |
+| E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape. As built (2026-12-26): opencode, by a helper with the page, the project and the program, in 19 minutes: one folder (8 files, some 820 lines), one line, one test file, no change to the core, and every required line of the vendor test passed. The model and the login were stand-ins | done |
 
 ## Considered and left
 

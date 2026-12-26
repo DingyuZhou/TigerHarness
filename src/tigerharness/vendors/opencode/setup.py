@@ -10,6 +10,7 @@ rest.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,29 +30,35 @@ def _entry(team: Path) -> dict[str, Any]:
 
 def create(team: Path) -> list[Path]:
     path = team / SETTINGS
-    if path.exists():
+    if os.path.lexists(path):
         return []
-    _write(path, {"plugins": [_entry(team)]})
+    _write(path, {"plugins": [_entry(team)]}, None)
     return [path]
 
 
 def refresh(team: Path, shown: Callable[[Path], str]) -> Refreshed:
+    from tigerharness import init
+
     path = team / SETTINGS
     if create(team):
         return Refreshed(changes=[f"Wrote {shown(path)}, with the guard."])
     try:
-        data = json.loads(path.read_text("utf-8"))
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("a link, or no file")
+        before = path.read_text("utf-8")
+        data = json.loads(before)
         plugins = data.get("plugins", [])
         others = [each for each in plugins if not _ours(each)]
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        wanted = [_entry(team), *others]
+        if plugins == wanted:
+            return Refreshed()
+        _write(path, {**data, "plugins": wanted}, before)
+    except (OSError, ValueError, TypeError, AttributeError,
+            init._ChangedUnderUs) as exc:
         return Refreshed(notes=[
             f"{shown(path)} was left as it is ({type(exc).__name__}): add "
             f"the guard to its \"plugins\" by hand: "
             f"{json.dumps(_entry(team))}"])
-    wanted = [_entry(team), *others]
-    if plugins == wanted:
-        return Refreshed()
-    _write(path, {**data, "plugins": wanted})
     return Refreshed(changes=[f"Put the guard into {shown(path)}."])
 
 
@@ -61,8 +68,12 @@ def _ours(entry: object) -> bool:
     return isinstance(package, str) and package.endswith(plugin.TAIL)
 
 
-def _write(path: Path, data: Mapping[str, object]) -> None:
-    path.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
+def _write(path: Path, data: Mapping[str, object],
+           before: str | None) -> None:
+    from tigerharness import init
+
+    init._replace_file(path, json.dumps(data, indent=2) + "\n",
+                       expected=before)
 
 
 @dataclass(frozen=True)

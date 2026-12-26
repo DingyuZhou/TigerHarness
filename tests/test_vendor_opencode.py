@@ -263,6 +263,21 @@ def test_a_slow_answer_is_a_no(tmp_path):
     assert "took more than" in refused(answer)
 
 
+@pytest.mark.parametrize("path", [
+    "opencode.json", "deep/OpenCode.jsonc", ".opencode/plugins/x.js",
+    "quiet/x.js", ".claude/settings.json", ".claude/hooks/hard-limits.py"])
+def test_what_a_chat_here_would_load_stays_as_it_is(tmp_path, path):
+    (tmp_path / ".opencode").mkdir()
+    (tmp_path / "quiet").symlink_to(tmp_path / ".opencode")
+    for each in (call(tmp_path, "write", path=path, content="x"),
+                 call(tmp_path, "patch", patchText="*** Begin Patch\n*** Add "
+                      f"File: ok.txt\n+x\n*** Add File: {path}\n+x\n"
+                      "*** End Patch")):
+        assert "which hooks and settings" in refused(
+            guard.judged(tmp_path, json.dumps(each).encode))
+    assert json.loads(ask(tmp_path, "read", path=path).out)["allow"] is True
+
+
 def test_a_sub_agents_call_says_so():
     raw = call("/t", "shell", command="ls")
     own, = guard.calls(raw)
@@ -472,6 +487,12 @@ def test_init_writes_the_guard_and_refresh_puts_it_back(tmp_path):
     assert opencode.setup.refresh(tmp_path, str).changes
     assert json.loads(path.read_text()) == {
         "model": "m", "plugins": [ours, "mine", {"package": "theirs"}]}
+    path.unlink()
+    path.symlink_to(tmp_path / "elsewhere")
+    assert opencode.setup.create(tmp_path) == []
+    assert "by hand" in opencode.setup.refresh(tmp_path, str).notes[0]
+    assert not (tmp_path / "elsewhere").exists()
+    path.unlink()
     for text in ("{ // a comment\n}", "[]", '{"plugins": 7}'):
         path.write_text(text)
         assert "by hand" in opencode.setup.refresh(tmp_path, str).notes[0]
