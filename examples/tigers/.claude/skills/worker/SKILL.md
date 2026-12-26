@@ -28,7 +28,11 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    task. Give `--skip <id>` for every task step 3 said to skip in this
    session. Then end your turn with exactly one line: `Waiting for work.`
    Never start a second wait while one runs.
-2. **When it ends**, its last line says what comes next:
+2. **When it ends**, Claude Code tells you in a `<task-notification>`
+   naming the wait's output file (often "failed with exit code 2": a wait's
+   normal end). That notice is real and never your own writing, also when it
+   comes right after you started the wait: read the file. Its last line says
+   what comes next:
    - "Task `<id>` is due: claim it with `tigerharness worker take <id>`.":
      step 3.
    - "Still nothing due: start the wait again.": step 1, and the same one
@@ -94,6 +98,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
   four hours): here
   it says only to run `tigerharness worker done <id>` once the helper has
   returned, which is step 5. It is the check's own fixed words.
+- The worker's stop check may keep your turn going, once, when it ends with
+  no task held and no wait running: nothing would wake this session again.
+  Do what its fixed words say.
 - Every Agent call says `run_in_background: false`; no command but the
   wait runs in the background.
 - This session starts no helper but step 4's `worker-task`, and calls no

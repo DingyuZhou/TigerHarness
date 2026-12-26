@@ -79,9 +79,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tigerharness import drive_slots, usage_guard
+from tigerharness import drive_slots, usage_guard, vendors
 from tigerharness._logging import ALSO_PRINTED
-from tigerharness.billing import BillingCheck, billing_check
+from tigerharness.billing import BillingCheck
 from tigerharness.journal import board, deps
 from tigerharness.journal.models import _utcnow_iso
 from tigerharness.journal.paths import JournalPaths
@@ -283,7 +283,8 @@ def check(paths: JournalPaths, cwd: Path, *,
     actionable = [s.id for s in result.actionable(parallel)]
     stale = [] if actionable else _stale(result, now)
     stuck = [] if actionable or result.pending else _stuck(result)
-    billing = billing_check(cwd) if actionable else BillingCheck()
+    billing = (vendors.adapter(usage_guard.vendor_of(paths)).billing(cwd)
+               if actionable else BillingCheck())
     refused = read_refusal(paths, now) if actionable else None
     malformed = [(m.task_id, m.error) for m in result.malformed]
     slots: drive_slots.Pool | None = None

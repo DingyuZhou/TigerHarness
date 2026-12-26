@@ -55,6 +55,8 @@ plus the worker's own additions, all from this one function:
   report hook, which gives the waiting session fixed words in place of a
   helper's answer (``PostToolUse`` on ``Agent|Task``; what the helper hands
   back in auto mode, :func:`tigerharness.web_check.handed_back`);
+- a ``Stop`` hook that tells a waiting session, once a turn, when it ends
+  its turn with no wait running (:mod:`tigerharness.worker_stop`);
 - auto-compact on, set explicitly, and the team's ``autoMemoryDirectory``
   (its ``.claude/settings.local.json`` does not load in the worker folder);
 - ``env``: the worker marker and the team's journal.
@@ -378,6 +380,12 @@ def stop_check_command(team_dir: Path) -> str:
     return _python_command("stop_check.py", "--team-dir", str(team_dir))
 
 
+def stop_command(team_dir: Path) -> str:
+    """The ``Stop`` hook's command. ``|| true``: a hook file that is gone or
+    broken lets the turn end (:mod:`tigerharness.worker_stop`)."""
+    return _python_command("worker_stop.py", str(team_dir)) + " || true"
+
+
 def hook_text_command(event: str, team_dir: Path) -> str:
     return _python_command("worker_hook.py", event, str(team_dir),
                            str(worker_dir(team_dir)))
@@ -462,6 +470,9 @@ def worker_settings(team_dir: Path) -> str:
     hooks["SubagentStart"].append({"hooks": [
         {"type": "command",
          "command": hook_text_command("subagent-start", team_dir)}]})
+    hooks.setdefault("Stop", []).append({"hooks": [
+        {"type": "command", "command": stop_command(team_dir),
+         "timeout": 30}]})
     return json.dumps(settings)
 
 

@@ -42,7 +42,9 @@ LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
 
 #: Counts kept here, not in the file: the first three are copied into
 #: teams, which know a shipped version by its hash, and the fourth is a
-#: guard file, which no branch touches without need.
+#: guard file, which no branch touches without need. ``stop_check.py``'s two
+#: stay: the variable Claude Code gives its hooks, and the plan's name in the
+#: message. Splitting a file that must run alone costs more than they do.
 KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2,
              "billing.py": 28}
 #: All the words there were when these lines were written. A sum past this

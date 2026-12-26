@@ -16,7 +16,6 @@ from tigerharness import (
     usage_guard, vendors,
 )
 from tests.conftest import usage_answer
-from tigerharness.journal import cost as journal_cost
 from tigerharness.journal import owner
 from tigerharness.vendors import answers
 from tigerharness.vendors.claude import ask as claude_ask
@@ -123,8 +122,10 @@ def test_an_answer_nobody_knows_is_a_mistake():
 
 def test_what_a_vendor_lacks_to_run_a_team(claude):
     assert claude.missing() == ()
-    assert _made_up().missing() == vendors.adapter("codex").missing() == (
-        "command", "ready", "ended", "session", "guard", "setup")
+    lacks = ("command", "ready", "ended", "session", "guard", "setup")
+    assert _made_up().missing() == lacks
+    assert vendors.adapter("codex").missing() == tuple(
+        name for name in lacks if name != "session")
     assert all(getattr(claude, name) is not None for name in OPTIONAL)
 
 
@@ -221,18 +222,33 @@ def _stat(pid: int, comm: str) -> owner.ProcStat:
 
 
 def test_which_process_is_a_session(claude, tmp_path):
-    env = {owner.SESSION_ID_ENV: "abc", owner.CLAUDE_PID_ENV: "7"}
-    assert claude.session(_stat(5, "claude"), {}, tmp_path) == Session()
-    assert claude.session(_stat(5, "claude"), env, tmp_path) == Session("abc")
-    assert claude.session(_stat(7, "odd"), env, tmp_path) == Session("abc")
+    env = {"CLAUDE_CODE_SESSION_ID": " abc ", "CLAUDE_PID": "7"}
+    session = claude.session.of
+    assert session(_stat(5, "claude"), {}, tmp_path) == Session()
+    assert session(_stat(5, "claude"), env, tmp_path) == Session("abc")
+    assert session(_stat(7, "odd"), env, tmp_path) == Session("abc")
     for other in ("codex", "bash"):
-        assert claude.session(_stat(5, other), env, tmp_path) is None
+        assert session(_stat(5, other), env, tmp_path) is None
+    assert claude.session.id(env) == "abc" and claude.session.id({}) is None
+
+
+def test_which_process_is_a_codex_session(tmp_path):
+    env = {"CLAUDE_CODE_SESSION_ID": "abc", "CLAUDE_PID": "5"}
+    session = vendors.adapter("codex").session
+    assert session.of(_stat(5, "codex"), env, tmp_path) == Session()
+    for other in ("claude", "bash", "node"):
+        assert session.of(_stat(5, other), env, tmp_path) is None
+    assert session.id(env) is None
+    (tmp_path / "5").mkdir()
+    (tmp_path / "5" / "cmdline").write_bytes(b"codex\0remote-control\0")
+    found = session.of(_stat(5, "codex"), env, tmp_path)
+    assert "nothing tells this one apart" in found.trouble
 
 
 def test_a_phone_session_without_an_id_is_trouble(claude, tmp_path):
     (tmp_path / "5").mkdir()
     (tmp_path / "5" / "cmdline").write_bytes(b"claude\0remote-control\0")
-    found = claude.session(_stat(5, "claude"), {}, tmp_path)
+    found = claude.session.of(_stat(5, "claude"), {}, tmp_path)
     assert found.id is None and "Remote Control server" in found.trouble
 
 
@@ -297,9 +313,9 @@ def test_limits_cost_and_the_stop_hook(claude, monkeypatch, sandbox_usage):
     sandbox_usage.out = usage_answer(12, 34, resets_at=None)
     assert claude.limits() == (usage_guard.Limit("5-hour", 12),
                                usage_guard.Limit("weekly", 34))
-    monkeypatch.setattr(journal_cost, "_count", lambda c, end: {**c, "to": end})
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/nowhere")
     assert claude.cost("abc", 1.0, 2.0) == {
-        "session": "abc", "from": 1.0, "to": 2.0}
+        "to": 1.0, "turns": 0, "usd": 0.0, "unpriced": [], "partial": False}
     monkeypatch.setattr(stop_check, "answer", lambda *a: {"said": a})
     assert claude.stop_hook({}, 1) == {"said": ({}, 1)}
 

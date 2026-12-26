@@ -445,7 +445,7 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
         # time (Sakuragi, T4b attack 1); a time to come counts as now
         taken_at = record["at"] if 0 < record["at"] <= now else now
     ww.write_lease(team_dir, session,
-                   env.get(_owner.SESSION_ID_ENV, "").strip(), now,
+                   _owner.session_id(env) or "", now,
                    task=task_id, taken_at=taken_at)
     log.info("worker take: task %s is this session's", task_id)
     print(TAKEN.format(id=task_id), file=out)
@@ -477,7 +477,7 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
         print(DONE_CANNOT_TELL.format(id=task_id), file=out)
         return REFUSED
     (leftovers or we.leftovers)(team_dir, session)
-    session_id = env.get(_owner.SESSION_ID_ENV, "").strip()
+    session_id = _owner.session_id(env) or ""
     try:
         held = ww.holding(paths, session)
     except ws.Unknown:

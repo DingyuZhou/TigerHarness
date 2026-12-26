@@ -205,6 +205,7 @@ loads and is dropped on the next write.
 ## Code
 
 `src/tigerharness/journal/owner.py` (the walk and the liveness check),
+`vendors/<name>/session.py` (which process is that vendor's session, and its id),
 `lock.py` (the per-task lock), `sweep.py` (`in_progress_class`,
 `at_claim_cap`, `is_paused`), `due.py` (the stale alert), `cli.py` (`cmd_claim`,
 `cmd_release`, `cmd_stop`, `cmd_resume`, `cmd_abort`), `models.py`

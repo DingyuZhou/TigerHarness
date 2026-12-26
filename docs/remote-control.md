@@ -264,7 +264,14 @@ A worker chat waits with `tigerharness worker wait`, run in the background
 by the bundled `worker` skill: a script that looks at the journal every
 minute and spends no tokens, ending when a task is due for a worker or
 after 90 minutes (the chat then writes one line, "Waiting for work.", and
-starts it again). Each task goes to a fresh helper, so it starts with a
+starts it again). A wait that finds a task at once still ends no sooner than
+20 seconds after its start, so that its news reaches the chat as a turn of
+its own. A chat that ends its turn with no task and no wait running would
+sleep for good: a `Stop` hook tells it so, once a turn, and one that sleeps
+all the same (two looks of the drive timer's check, at least ten minutes
+apart) counts as closed and is named once in the team's log channel, with
+what to do. The hook is in the server's settings, so a server started before
+an update that brought it has it after its next restart. Each task goes to a fresh helper, so it starts with a
 fresh context. The wait finds its chat from its own processes, never from a
 variable, and refuses to run anywhere else. The first wait of a chat names
 every tool the chat can use; when one is not on the reviewed list, is one
