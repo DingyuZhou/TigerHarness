@@ -244,6 +244,8 @@ LIMIT = "You've hit your usage limit. Try again at 2:57 AM."
         "message": LIMIT}}), 1, OUT_OF_PLAN, LIMIT),
     (lines({"type": "turn.failed", "error": "odd"}), 1, FAILED, "odd"),
     (lines({"type": "turn.failed"}), 0, FAILED, "the turn failed"),
+    (lines({"type": "turn.failed"}, {"type": "other"}), 0, FAILED,
+     "the turn failed"),
     (lines({"type": "turn.failed"}, {"type": "turn.completed"}), 0, DONE, ""),
     (b"", 0, DONE, ""), (b"", 1, FAILED, ""),
     (b"", -signal.SIGTERM, STOPPED, ""), (b"", 143, STOPPED, ""),
@@ -424,6 +426,7 @@ def test_while_a_job_runs_its_own_record_is_read(codex, tmp_path,
             '{"payload": {"type": "x", "y": "token_count"}, '
             '"z":"token_count"}', '{"type":"token_count", half']))
         (day / "b.jsonl").write_text(told(now - 300, 10) + "\n")
+        (day / "c.jsonl").write_text("{}")
         (day / "notes.txt").write_text(told(now, 77))
         assert codex.limits() == (Limit("5-hour", 40, 9.0),)
         assert "bought credits" in bill(codex, tmp_path)[0]

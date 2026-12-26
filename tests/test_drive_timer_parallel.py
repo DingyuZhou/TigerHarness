@@ -247,6 +247,11 @@ def test_dispatch_on_a_login_that_takes_one_job_at_a_time(
     assert len(systemd.started) == 1
     assert "one job at a time on one login; the rest wait" in (
         capsys.readouterr().out)
+    # One task, and nobody has the login: nothing to say.
+    board.write_parallel(paths, 1)
+    assert dt.dispatch(team, runner=systemd) == 0
+    assert len(systemd.started) == 2
+    assert "one login" not in capsys.readouterr().out
 
 
 def test_dispatch_with_the_default_is_one_at_a_time(team: Path) -> None:
