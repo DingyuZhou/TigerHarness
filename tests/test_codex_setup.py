@@ -267,6 +267,7 @@ def test_an_edited_sub_agent_is_kept_and_an_old_one_is_not(tmp_path, codex):
 @pytest.mark.parametrize("said, model", [
     ("gpt-5.6-luna", "gpt-5.6-luna"), ("' gpt-5.6-luna '", "gpt-5.6-luna"),
     ("'a\"b'", 'a"b'),
+    ('"\\ud83d"', "\N{REPLACEMENT CHARACTER}"),  # half an emoji
     ("inherit", None), ("default", None), ("''", None), ("7", None),
     # A team that came from Claude: Codex would send these on as they are.
     ("opus", None), ("Sonnet", None), ("opus[1m]", None),

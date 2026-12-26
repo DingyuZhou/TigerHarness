@@ -168,6 +168,13 @@ def _unedited(text: str) -> bool:
     return text == _stamped(text.partition("\n")[2])
 
 
+def _whole(said: str) -> str:
+    """*said* on one line, as UTF-8 can hold it: YAML may read an emoji as
+    two halves."""
+    return " ".join(said.encode("utf-16", "surrogatepass").decode(
+        "utf-16", "replace").split())
+
+
 def _model(front: dict[str, Any]) -> str | None:
     """The model an agent file pins for Codex; None is the chat's own. A model
     of Claude's, in a team that came from there, is none."""
@@ -176,7 +183,7 @@ def _model(front: dict[str, Any]) -> str | None:
     said = front.get("model")
     if not isinstance(said, str) or vendors._is_unset(said):
         return None
-    said = said.strip()
+    said = _whole(said)
     name = said.lower().partition("[")[0]  # "opus[1m]"
     return None if name in _CLAUDES or "claude" in name else said
 
@@ -187,9 +194,8 @@ def _agent_text(team: Path, persona: str) -> str:
 
     front = init._agent_front(layout.agent_file(team, persona))
     said = front.get("description")
-    if isinstance(said, str):  # an emoji may come as two escapes
-        said = " ".join(said.encode("utf-16", "surrogatepass").decode(
-            "utf-16", "replace").split())
+    if isinstance(said, str):
+        said = _whole(said)
     description = said if said and isinstance(said, str) else (
         f"{persona}, of this team.")
     rules = (f"You are {persona}. Before anything else read "
