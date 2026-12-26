@@ -740,6 +740,106 @@ class TestLog:
             world.proc.boot_id)
 
 
+class TestIdle:
+    """A worker that stopped waiting (2026-12-25: nine and a half hours)."""
+
+    @pytest.fixture
+    def looks(self, world, sandbox_worker_home):
+        """A session that waited for work once, and a look at a given
+        minute; what the log channel got is in ``posted``."""
+        world.posted, world.goes = [], True
+
+        class Channel:
+            def dm_text(self, text: str) -> bool:
+                world.posted.append(text)
+                return world.goes
+        ws.record(world.team, world.session(), ws.PASSED,
+                  home=sandbox_worker_home)
+
+        def look(minute: float, channel=Channel) -> wc.Look:
+            return wc.check(world.team, runner=world.runner,
+                            notifier=world.notifier, channel=channel,
+                            now=lambda: 1e9 + minute * 60)
+        world.look = look
+        return world
+
+    def test_it_is_said_once_after_ten_minutes(self, looks, caplog):
+        looks.wait()
+        assert looks.look(0).idle == []
+        looks.stop_waiting()
+        assert looks.look(25).idle == [wc.Seen(S1, START)]
+        looks.look(34)
+        assert looks.posted == [] and warnings(caplog) == []
+        looks.look(35)
+        looks.look(60)
+        assert looks.posted == [
+            "A worker of team stopped waiting for work: its chat is open "
+            "but does nothing. In the app, in team-worker, find the "
+            "chat that has been quiet longest and send: work. Or close it and "
+            "open a new one."]
+        (said,) = warnings(caplog)
+        assert f"(pid {S1}) stopped waiting for work" in said
+        assert looks.sent == [] and looks.open() == 0
+
+    def test_beside_a_waiting_one_it_is_said_too(self, looks):
+        looks.session(S2)
+        looks.wait(S2)
+        looks.look(0)
+        assert looks.look(20).open == [wc.Seen(S2, START)]
+        assert len(looks.posted) == 1
+
+    def test_one_that_waits_or_works_again_starts_anew(self, looks):
+        looks.look(0)
+        looks.wait()
+        looks.look(5)
+        looks.stop_waiting()
+        looks.look(11)
+        assert looks.posted == []
+        looks.holds()
+        assert looks.look(30).idle == [] and looks.posted == []
+
+    def test_a_post_that_did_not_go_is_tried_again(self, looks):
+        looks.goes = False
+        looks.look(0)
+        looks.look(20)
+        looks.goes = True
+        looks.look(40)
+        looks.look(60)
+        assert len(looks.posted) == 2
+
+    def test_no_channel_or_one_that_cannot_be_found(self, looks, caplog):
+        def broken():
+            raise OSError("xoxb-secret")
+        looks.look(0)
+        looks.look(20, broken)
+        assert "the log channel cannot be found: OSError" in caplog.text
+        assert "xoxb" not in caplog.text
+        looks.look(40, lambda: None)
+        looks.look(60, lambda: None)
+        assert sum("stopped waiting" in w for w in warnings(caplog)) == 2
+
+    def test_the_channel_is_the_teams_own(self, looks, monkeypatch):
+        from tigerharness.slack_bridge.notify import SlackNotifier
+        asked = []
+        monkeypatch.setattr(SlackNotifier, "for_log_channel",
+                            lambda base=None: asked.append(base))
+        looks.look(0)
+        looks.look(20, None)
+        assert asked == [looks.team.resolve()]
+
+    def test_a_chat_that_never_waited_is_left_alone(self, looks):
+        looks.proc.kill(S1)
+        looks.session(S2)
+        looks.look(0)
+        assert looks.look(20).idle == [] and looks.posted == []
+
+    def test_the_clock_set_back(self, looks):
+        looks.look(100)
+        looks.look(0)
+        looks.look(11)
+        assert len(looks.posted) == 1
+
+
 # ----------------------------------------------- a restart `install` makes
 
 

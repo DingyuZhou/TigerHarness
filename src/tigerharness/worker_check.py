@@ -43,6 +43,14 @@ runs and serves the team's own worker folder:
   the outage ending when a worker is seen open again. No DM when the
   worker server does not run: ``prepare`` tells its own troubles, and a
   server stopped by hand is the Operator's choice.
+- **An idle one.** A session that waited for work once and now neither
+  holds a task nor runs a wait has nothing to wake it: it counts as closed
+  from the second look on, as above, and once it has been so for
+  :data:`IDLE_S`, by two looks at least, one post in the team's log channel
+  and one line in the log say what to do (:func:`_say_idle`; a post that
+  did not go is tried again at the next look). A backup drive takes its
+  place only when no other worker is open. The worker's ``Stop`` hook
+  (:mod:`tigerharness.worker_stop`) is what should keep it from happening.
 - **The log.** A file put back, files in ``.worker`` that ``prepare`` did not
   write, a session refused for good, a worker held back, a session gone
   while it held a task: each one line in the check's log, in words someone
@@ -88,6 +96,10 @@ CMDLINE_MAX = 64 * 1024
 #: The words of a ``worker wait`` command line.
 WAIT_WORDS = b"\0worker\0wait\0"
 
+#: How long a session sits with no task and no wait before it is said, in
+#: seconds (the time between two looks can make it longer).
+IDLE_S = 600.0
+
 #: The reasons of the "what to open" DM, as kept in the look record.
 NONE_OPEN = "none-open"
 REFUSED = "refused"
@@ -117,7 +129,9 @@ class Look:
     (a few, of a plain shape). *held_back*: why no
     task is handed out now (fixed words), or "". *skipped*: the task ids
     (of a task id's shape) that every waiting session leaves out (``worker
-    wait --skip``: its claim was refused twice while it stayed due)."""
+    wait --skip``: its claim was refused twice while it stayed due).
+    *idle*: those that waited for work before and now have neither a task
+    nor a wait."""
 
     runs: bool = False
     live: list[Seen] = field(default_factory=list)
@@ -129,6 +143,7 @@ class Look:
     tools: str = ""
     held_back: str = ""
     skipped: list[str] = field(default_factory=list)
+    idle: list[Seen] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- the record
@@ -138,8 +153,9 @@ class Look:
 class Record:
     """The look record (:data:`LOOK`): the boot it was written in, the
     sessions active at that look, the refused ones said, the reasons told
-    in this outage, and fingerprints of the last stray list and hold said
-    (only compared, never shown)."""
+    in this outage, fingerprints of the last stray list and hold said
+    (only compared, never shown), and the idle sessions: when a look first
+    saw each so (epoch seconds), and whether it was said."""
 
     boot_id: str = ""
     sessions: list[Seen] = field(default_factory=list)
@@ -148,6 +164,8 @@ class Record:
     strays: str = ""
     held: str = ""
     skipped: str = ""
+    idle: dict[tuple[int, int], tuple[float, bool]] = field(
+        default_factory=dict)
 
 
 def _fingerprint(text: str) -> str:
@@ -186,6 +204,9 @@ def read_record(team_dir: Path, home: Path) -> Record:
                     for s in body["sessions"][:KEPT_MAX]]
         refused = body["refused"][:KEPT_MAX]
         told = body["told"]
+        idle = {(ws._ticks(i["pid"]), ws._ticks(i["starttime"])):
+                (float(ws._ticks(i["since"])), i["said"] is True)
+                for i in body.get("idle", [])[:KEPT_MAX]}
         if not (ws._is_uuid(boot)
                 and all(_key_shape(k) for k in refused)
                 and isinstance(told, list)
@@ -203,7 +224,8 @@ def read_record(team_dir: Path, home: Path) -> Record:
                     else type(exc).__name__)
         return Record()
     return Record(boot, sessions, refused, list(dict.fromkeys(told)),
-                  body["strays"], body["held"], body.get("skipped", ""))
+                  body["strays"], body["held"], body.get("skipped", ""),
+                  idle)
 
 
 def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
@@ -212,7 +234,10 @@ def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
                           "task": s.task} for s in record.sessions[:KEPT_MAX]],
             "refused": record.refused[-KEPT_MAX:], "told": record.told,
             "strays": record.strays, "held": record.held,
-            "skipped": record.skipped}
+            "skipped": record.skipped,
+            "idle": [{"pid": pid, "starttime": start, "since": int(since),
+                      "said": said} for (pid, start), (since, said)
+                     in list(record.idle.items())[:KEPT_MAX]]}
     with worker._state(team_dir, home, make=True) as state:
         worker._write_at(state, LOOK, json.dumps(body).encode("utf-8"))
 
@@ -297,6 +322,7 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
         session = ws.Session(seen.pid, seen.starttime, boot)
         try:
             why = ws.refused(team_dir, session, home=home)
+            waited = ws.belt(team_dir, session, home=home) == ws.PASSED
         except ws.Unknown:
             why = "its record cannot be looked at now"
         if why:
@@ -308,6 +334,8 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
                 why += f": {offered}" if offered else ""
             out.why[session.key] = why
             continue
+        if waited and seen.pid not in waiting:
+            out.idle.append(seen)
         if held_back:
             continue
         if seen.pid in waiting:
@@ -521,13 +549,15 @@ def check(team_dir: Path, *, proc_root: Path | None = None,
           runner: rc.Runner | None = None,
           notifier: worker.Notifier | None = None,
           home: Path | None = None,
-          now: Callable[[], float] = time.time) -> Look:
+          now: Callable[[], float] = time.time,
+          channel: worker.Notifier | None = None) -> Look:
     """The check's worker duties (module docstring), after each check.
     Does nothing when the team's worker server does not run but note the
-    sessions gone. Never raises."""
+    sessions gone. *channel* is for tests (default: the team's log
+    channel). Never raises."""
     try:
         return _check(Path(team_dir).resolve(), proc_root, runner, notifier,
-                      home or ws.passwd_home(), now)
+                      home or ws.passwd_home(), now, channel)
     except Exception as exc:  # the rest of the check's report must go on
         log.error("worker check: %s", type(exc).__name__, exc_info=True)
         return Look()
@@ -535,7 +565,8 @@ def check(team_dir: Path, *, proc_root: Path | None = None,
 
 def _check(team_dir: Path, proc_root: Path | None,
            runner: rc.Runner | None, notifier: worker.Notifier | None,
-           home: Path, now: Callable[[], float]) -> Look:
+           home: Path, now: Callable[[], float],
+           channel: worker.Notifier | None) -> Look:
     record = read_record(team_dir, home)
     root = _owner._root(proc_root)
     unit = worker.unit_name(team_dir)
@@ -557,6 +588,7 @@ def _check(team_dir: Path, proc_root: Path | None,
         return Look()
     boot = _owner.boot_id(root) or ""
     _say_changes(team_dir, found, record, boot)
+    _say_idle(team_dir, found, record, boot, now(), channel)
     if found.open:
         record.told = []
     elif found.runs:
@@ -572,6 +604,46 @@ def _check(team_dir: Path, proc_root: Path | None,
                   "closed between its steps, and a DM may come again",
                   worker._said(exc))
     return found
+
+
+def _say_idle(team_dir: Path, found: Look, record: Record, boot: str,
+              now: float, channel: worker.Notifier | None) -> None:
+    """Say each session idle for :data:`IDLE_S`, once (module docstring),
+    and keep in *record* since when each is. Never raises for a post."""
+    before = record.idle if record.boot_id == boot else {}
+    record.idle = {}
+    for seen in found.idle:
+        since, said = before.get((seen.pid, seen.starttime), (now, False))
+        since = min(since, now)  # the clock was set back
+        if now - since >= IDLE_S and not said:
+            log.warning(
+                "worker check: a worker chat (pid %d) stopped waiting for "
+                "work: it holds no task and runs no `worker wait`, so nothing "
+                "wakes it, and it counts as closed. Send `work` in that chat, "
+                "or close it and open a new one", seen.pid)
+            said = _post_idle(team_dir, channel)
+        record.idle[seen.pid, seen.starttime] = (since, said)
+
+
+def _post_idle(team_dir: Path, channel: worker.Notifier | None) -> bool:
+    """Post that a worker is idle in the team's log channel; False when it
+    did not go. A team with no channel has the check's log."""
+    from .slack_bridge.notify import SlackNotifier
+
+    try:
+        backend = (channel or (lambda: SlackNotifier.for_log_channel(team_dir)))()
+    except Exception as exc:  # not its repr, which can hold the .env
+        log.warning("worker check: the log channel cannot be found: %s",
+                    type(exc).__name__)
+        return False
+    if backend is None:
+        return True
+    return worker._send(
+        f"A worker of {team_dir.name} stopped waiting for work: its chat is "
+        f"open but does nothing. In the app, in "
+        f"{worker.worker_dir(team_dir).name}, find the chat that has been "
+        f"quiet longest and send: work. Or close it and open a new one.",
+        lambda: backend)
 
 
 def _say_changes(team_dir: Path, found: Look, record: Record,

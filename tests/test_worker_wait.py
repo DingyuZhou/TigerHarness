@@ -946,6 +946,24 @@ class TestTheSession:
         assert out.getvalue().strip() == ww.STILL
         assert clock.now == 90 * 60 and max(clock.slept) <= 60
 
+    @pytest.mark.parametrize("code, took, held", [
+        (2, 0, 20), (1, 3, 17), (3, 0, 20), (2, 20, 0), (2, 600, 0),
+        (0, 0, 0)])
+    def test_an_early_end_is_held_so_its_notice_is_a_turn_of_its_own(
+            self, team, monkeypatch, code, took, held):
+        clock, out = Clock(), io.StringIO()
+        monkeypatch.setattr(ws, "find", lambda team_dir: session())
+
+        def quick(*a, out, **k):
+            clock.now += took
+            print("its words", file=out)
+            return code
+        monkeypatch.setattr(ww, "wait", quick)
+        assert ww.main(team, GOOD, env={}, out=out, clock=clock,
+                       sleep=clock.sleep) == code
+        assert clock.slept == ([held] if held else [])
+        assert out.getvalue() == "its words\n"
+
     def test_main_hands_its_session_and_id_on(self, team, monkeypatch):
         got = {}
         monkeypatch.setattr(ws, "find", lambda team_dir: session())

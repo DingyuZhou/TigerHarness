@@ -204,6 +204,8 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
                                      worker.hook_text_command("session-start", team)}]}],
         "SubagentStart": [{"hooks": [{"type": "command", "command":
                                       worker.hook_text_command("subagent-start", team)}]}],
+        "Stop": [{"hooks": [{"type": "command", "timeout": 30,
+                             "command": worker.stop_command(team)}]}],
     }
     extra = set(settings) - set(drive)
     assert extra == {"enableAllProjectMcpServers", "allowedMcpServers",
