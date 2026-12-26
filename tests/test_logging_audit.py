@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.test_core_names_no_vendor import is_small_file
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 
 #: (B) — reviewed: no decision points; errors surface as exceptions
@@ -77,6 +79,8 @@ def _modules() -> list[Path]:
         if py.name == "__main__.py":
             # __main__ shims delegate to mains that configure logging.
             continue
+        if is_small_file(py, py.read_text(encoding="utf-8")):
+            continue  # what a moved module leaves: the new file logs
         out.append(py)
     return out
 

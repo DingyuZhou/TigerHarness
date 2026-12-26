@@ -1200,8 +1200,8 @@ write. So `run` gives every drive one helper on its command line,
 `web-reader` (`--agents`), whose only tools are `WebFetch` and
 `WebSearch` and whose prompt says that what a page tells its reader to do
 is a finding to report, never a step to take. A third `PreToolUse` check
-(`tigerharness.web_check`, matcher `*`, so every tool call) refuses the
-web tools to the drive itself and to every other helper (a
+(`src/tigerharness/vendors/claude/web_check.py`, matcher `*`, so every
+tool call) refuses the web tools to the drive itself and to every other helper (a
 general-purpose one has a shell beside them), refuses the drive and
 every helper a `Monitor` that opens a WebSocket (`ws`) in place of
 running a command (each message is an event in the session, and the web
@@ -1434,7 +1434,7 @@ ten by name (`tools off:`). A drive can write both records, so it can
 hide a tool from the note and the status line; the tool stays off all
 the same. A tool stays off until a tigerharness
 update reviews it: one that stays on this computer goes in `DRIVE_TOOLS`
-(`src/tigerharness/guard_check.py`, each with why it is safe for a
+(`src/tigerharness/vendors/claude/guard_check.py`, each with why it is safe for a
 drive), one that reaches past the drive (your account, other sessions,
 other computers, your screen) in `DRIVE_DENY`.
 
@@ -1444,7 +1444,7 @@ A tool can go away too, or be renamed: then a drive would lose a step it
 relies on and could skip it rather than fail. So the look also wants
 `Bash`, `Read`, `Edit`, `Write`, `Skill`, and `Task` or `Agent` (the
 helper tool) offered, on both looks (`NEEDED` in
-`src/tigerharness/tool_check.py`). The web tools are not among them: a
+`src/tigerharness/vendors/claude/tool_check.py`). The web tools are not among them: a
 drive works without them.
 
 What the look cannot promise (from its reviews): the marker shows that

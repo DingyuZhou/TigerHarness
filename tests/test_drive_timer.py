@@ -12,10 +12,11 @@ from tests.conftest import guard_team
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
+from tigerharness.vendors.claude import command
 
 # Captured at import, before the autouse sandbox replaces them.
 _REAL_PROBE = dt._probe
-_REAL_GUARD_CHECK = dt._guard_programs_missing
+_REAL_GUARD_CHECK = command.guard_lacks
 
 
 def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
@@ -83,7 +84,7 @@ def linux(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _install(tmp_path: Path, team: Path, run: Recorder | None = None,
              **kw) -> dt.Result:
-    kw.setdefault("claude_bin", _claude(tmp_path))
+    kw.setdefault("program", _claude(tmp_path))
     kw.setdefault("tigerharness_bin", _th(tmp_path))
     kw.setdefault("path_env", "/p")
     kw.setdefault("unit_dir", tmp_path / "units")
@@ -98,7 +99,7 @@ WATCHER = "claude-drive-shohoku.path"
 TEMPLATE = "claude-drive-shohoku@.service"
 
 
-def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
+def _write_units(service: Path, *, team_dir: Path, program: Path,
                  tigerharness_bin: Path, path_env: str = "/p",
                  settings: dt.DriveSettings | None = None) -> Path:
     """Write the dispatcher *service* and its drive template beside it, as
@@ -109,7 +110,7 @@ def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
         drives=settings.drives))
     template = dt.template_path(service)
     template.write_text(dt.render_drive(
-        team_dir=team_dir, claude_bin=claude_bin,
+        team_dir=team_dir, program=program,
         tigerharness_bin=tigerharness_bin, path_env=path_env, settings=settings))
     return template
 
@@ -172,7 +173,7 @@ def test_read_settings_round_trip(tmp_path: Path) -> None:
                          max_turns=200, interval_min=15)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
     _write_units(service, team_dir=tmp_path / "My 100% Team",
-                 claude_bin=Path("/c$/claude"),
+                 program=Path("/c$/claude"),
                  tigerharness_bin=Path("/t/tigerharness"), settings=s)
     timer.write_text(dt.render_timer(team_dir=tmp_path, settings=s))
     assert dt.read_settings(service, timer) == s
@@ -182,12 +183,12 @@ def test_read_settings_round_trip(tmp_path: Path) -> None:
 def test_read_settings_round_trip_with_drives_off(tmp_path: Path) -> None:
     s = dt.DriveSettings(drives=dt.OFF)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
-    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+    _write_units(service, team_dir=tmp_path / "t", program=Path("/c"),
                  tigerharness_bin=Path("/t"), settings=s)
     assert dt.read_settings(service, timer) == s
     words = dt._exec_words(service, "ExecStart")
     assert words[2].endswith(" --drives off") and dt.dispatches(service)
-    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+    _write_units(service, team_dir=tmp_path / "t", program=Path("/c"),
                  tigerharness_bin=Path("/t"))
     assert dt.read_settings(service, timer).drives == dt.BACKUP
     # As the backup, the check runs the command it ran before workers.
@@ -205,7 +206,7 @@ def test_read_settings_round_trip_with_an_apostrophe(tmp_path: Path) -> None:
     s = dt.DriveSettings(model="opus[1m]", max_turns=3)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
     claude, th = tmp_path / "b$n" / "claude", team / ".venv" / "bin" / "tigerharness"
-    _write_units(service, team_dir=team, claude_bin=claude, tigerharness_bin=th,
+    _write_units(service, team_dir=team, program=claude, tigerharness_bin=th,
                  settings=s)
     timer.write_text(dt.render_timer(team_dir=team, settings=s))
     assert dt.read_settings(service, timer) == s
@@ -317,7 +318,7 @@ def test_render_drive_contents(tmp_path: Path) -> None:
     slot wrapper, named and prompted with its task (%i)."""
     team = tmp_path / "Shohoku"
     text = dt.render_drive(
-        team_dir=team, claude_bin=Path("/c/claude"),
+        team_dir=team, program=Path("/c/claude"),
         tigerharness_bin=Path("/v/bin/tigerharness"), path_env="/c:/usr/bin:/v/bin",
         settings=dt.DriveSettings())
     lines = text.splitlines()
@@ -349,7 +350,7 @@ def test_the_drive_prompt_names_the_instance_only_where_meant(tmp_path: Path) ->
     """%i is written raw in exactly the prompt, the session name and the
     description; every other % in the text is escaped."""
     text = dt.render_drive(
-        team_dir=tmp_path / "A 50% team", claude_bin=Path("/c%d/claude"),
+        team_dir=tmp_path / "A 50% team", program=Path("/c%d/claude"),
         tigerharness_bin=Path("/t"), path_env="/p", settings=dt.DriveSettings())
     body = text.split("\n", 1)[1]
     raw = [m for m in __import__("re").findall(r"(?<!%)%[a-zA-Z]", body.replace("%%", ""))]
@@ -359,7 +360,7 @@ def test_the_drive_prompt_names_the_instance_only_where_meant(tmp_path: Path) ->
 
 def test_render_service_optional_flags(tmp_path: Path) -> None:
     text = dt.render_drive(
-        team_dir=tmp_path, claude_bin=Path("/c"), tigerharness_bin=Path("/t"),
+        team_dir=tmp_path, program=Path("/c"), tigerharness_bin=Path("/t"),
         path_env="/p", settings=dt.DriveSettings(
             model="opus", max_budget_usd="3", max_turns=9))
     assert "--name drive-" in text
@@ -372,7 +373,7 @@ def test_render_service_escapes_and_quotes(tmp_path: Path) -> None:
                                 tigerharness_bin=Path("/v$/tigerharness"),
                                 path_env="/p%x")
     drive = dt.render_drive(
-        team_dir=team, claude_bin=Path("/a b/claude"),
+        team_dir=team, program=Path("/a b/claude"),
         tigerharness_bin=Path("/v$/tigerharness"), path_env="/p%x",
         settings=dt.DriveSettings())
     esc = str(team).replace("%", "%%")
@@ -392,7 +393,7 @@ def test_render_service_takes_a_claude_path_with_a_quote(tmp_path: Path) -> None
     where systemd refuses a quote; read back, it is the same path."""
     team = _team(tmp_path)
     service = tmp_path / dt.service_name(team)
-    template = _write_units(service, team_dir=team, claude_bin=Path("/o'neil/claude"),
+    template = _write_units(service, team_dir=team, program=Path("/o'neil/claude"),
                             tigerharness_bin=Path("/t"))
     assert '"/o\'neil/claude" -p ' in template.read_text()
     assert dt.read_installed_bins(service) == (Path("/o'neil/claude"), Path("/t"))
@@ -405,7 +406,7 @@ def test_the_report_runs_through_sh_with_systemds_variables(tmp_path: Path) -> N
     _exe(th).write_text(f'#!/bin/sh\nprintf "%s|" "$@" "$SERVICE_RESULT" > "{log}"\n'
                         "exit 7\n")
     service = dt.render_service(team_dir=team, tigerharness_bin=th, path_env="/p")
-    drive = dt.render_drive(team_dir=team, claude_bin=Path("/c"),
+    drive = dt.render_drive(team_dir=team, program=Path("/c"),
                             tigerharness_bin=th, path_env="/p",
                             settings=dt.DriveSettings())
     for text in (service, drive):
@@ -474,7 +475,7 @@ def test_render_service_rejects_breakout(bad: str) -> None:
         dt.render_service(team_dir=Path(bad), tigerharness_bin=Path("/t"),
                           path_env="/p")
     with pytest.raises(ValueError, match="cannot put"):
-        dt.render_drive(team_dir=Path(bad), claude_bin=Path("/c"),
+        dt.render_drive(team_dir=Path(bad), program=Path("/c"),
                         tigerharness_bin=Path("/t"), path_env="/p",
                         settings=dt.DriveSettings())
 
@@ -605,18 +606,18 @@ def test_reinstall_reads_the_binaries_back(
     and tigerharness the Operator installed with."""
     team = _team(tmp_path)
     claude, th = _claude(tmp_path), _th(tmp_path)
-    assert _install(tmp_path, team, claude_bin=claude, tigerharness_bin=th).ok
+    assert _install(tmp_path, team, program=claude, tigerharness_bin=th).ok
     _exe(team / ".venv" / "bin" / "tigerharness")
     monkeypatch.setattr(rc, "find_claude", lambda: _exe(tmp_path / "other" / "claude"))
     probe = Probe()
-    res = _install(tmp_path, team, claude_bin=None, tigerharness_bin=None,
+    res = _install(tmp_path, team, program=None, tigerharness_bin=None,
                    probe=probe)
     assert res.ok and not res.changed
     assert dt.read_installed_bins(tmp_path / "units" / SERVICE) == (claude, th)
     assert probe.calls[0][0] == str(th)
     # Named explicitly, a path wins.
     other = _exe(tmp_path / "v2" / "bin" / "tigerharness")
-    res = _install(tmp_path, team, claude_bin=None, tigerharness_bin=other,
+    res = _install(tmp_path, team, program=None, tigerharness_bin=other,
                    path_env="/p")
     assert res.changed
     assert dt.read_installed_bins(tmp_path / "units" / SERVICE) == (claude, other)
@@ -627,9 +628,9 @@ def test_reinstall_refuses_when_the_installed_claude_is_gone(
 ) -> None:
     team = _team(tmp_path)
     claude = _exe(tmp_path / "old" / "claude")
-    _install(tmp_path, team, claude_bin=claude)
+    _install(tmp_path, team, program=claude)
     claude.unlink()
-    res = _install(tmp_path, team, claude_bin=None)
+    res = _install(tmp_path, team, program=None)
     assert not res.ok and "is not an executable file any more" in res.messages[0]
     assert "--claude PATH" in res.messages[0]
 
@@ -695,7 +696,7 @@ def test_install_derives_path_with_the_tigerharness_dir_last(
     team = _team(tmp_path)
     claude, th = _claude(tmp_path), _th(tmp_path)
     monkeypatch.setenv("PATH", "/nix/store/x/bin:/opt/bin")
-    res = _install(tmp_path, team, path_env=None, claude_bin=claude,
+    res = _install(tmp_path, team, path_env=None, program=claude,
                    tigerharness_bin=th)
     assert res.ok
     assert (f'Environment="PATH={claude.parent}:/opt/bin:/usr/bin:/bin:'
@@ -836,7 +837,7 @@ def test_install_without_claude(tmp_path: Path, linux: None,
 
 
 def test_install_without_tigerharness(tmp_path: Path, linux: None) -> None:
-    res = dt.install(_team(tmp_path), claude_bin=_claude(tmp_path), runner=Recorder())
+    res = dt.install(_team(tmp_path), program=_claude(tmp_path), runner=Recorder())
     assert not res.ok and "tigerharness was not found" in res.messages[0]
 
 
@@ -1029,7 +1030,7 @@ def test_install_refuses_when_the_guard_cannot_start(
     tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R-14: the guard fails open, and the drive bypasses permissions."""
-    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    monkeypatch.setattr(command, "guard_lacks", _REAL_GUARD_CHECK)
     team = _team(tmp_path)
     _guarded(team, HOOK)
     empty = tmp_path / "empty-bin"
@@ -1047,7 +1048,7 @@ def test_install_refuses_when_the_guard_cannot_start(
 
 def test_no_guard_no_python_check(tmp_path: Path, linux: None,
                                   monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    monkeypatch.setattr(command, "guard_lacks", _REAL_GUARD_CHECK)
     team = _team(tmp_path)
     assert _install(tmp_path, team, path_env=str(tmp_path / "nothing")).ok
 
@@ -1156,7 +1157,7 @@ def test_the_same_unstartable_script_is_named_once(tmp_path: Path) -> None:
 def test_install_refuses_a_script_hook_that_cannot_start(
     tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    monkeypatch.setattr(command, "guard_lacks", _REAL_GUARD_CHECK)
     team = _team(tmp_path)
     _guarded(team, SCRIPT_HOOK)
     script = _script(team, None)
@@ -1724,7 +1725,7 @@ def test_report_of_a_drive_refused_for_its_command(
     drive refused for --safe-mode is never told as "nothing wrong now"."""
     team = guard_team(_team(tmp_path))
     template = _write_units(rc.default_unit_dir() / SERVICE,
-                            team_dir=team.resolve(), claude_bin=_claude(tmp_path),
+                            team_dir=team.resolve(), program=_claude(tmp_path),
                             tigerharness_bin=_th(tmp_path))
     template.write_text("\n".join(
         edit(line) if line.startswith("ExecStart=") else line
@@ -2097,7 +2098,7 @@ def _installed_unit(tmp_path: Path, team: Path) -> Path:
     it; returns the tigerharness its gate runs."""
     th = _th(tmp_path)
     _write_units(rc.default_unit_dir() / SERVICE, team_dir=team.resolve(),
-                 claude_bin=_claude(tmp_path), tigerharness_bin=th)
+                 program=_claude(tmp_path), tigerharness_bin=th)
     return th
 
 

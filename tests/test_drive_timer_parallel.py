@@ -44,7 +44,7 @@ def _units(team: Path, unit_dir: Path | None = None) -> Path:
     service.write_text(dt.render_service(
         team_dir=team, tigerharness_bin=Path("/t"), path_env="/p"))
     dt.template_path(service).write_text(dt.render_drive(
-        team_dir=team, claude_bin=Path("/c"), tigerharness_bin=Path("/t"),
+        team_dir=team, program=Path("/c"), tigerharness_bin=Path("/t"),
         path_env="/p", settings=dt.DriveSettings()))
     return service
 
@@ -139,7 +139,7 @@ def test_install_refuses_without_systemctl_on_the_units_path(
         exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-    res = dt.install(team, claude_bin=claude, tigerharness_bin=th, path_env="/p",
+    res = dt.install(team, program=claude, tigerharness_bin=th, path_env="/p",
                      unit_dir=tmp_path / "units", runner=Systemd())
     assert not res.ok and "does not find systemctl" in res.messages[0]
     assert not (tmp_path / "units").exists()
@@ -565,7 +565,7 @@ def _installed(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
     units = tmp_path / "units"
-    res = dt.install(team, claude_bin=claude, tigerharness_bin=th,
+    res = dt.install(team, program=claude, tigerharness_bin=th,
                      path_env="/p", unit_dir=units, runner=Systemd())
     assert res.ok, res.messages
     return team, units, claude, th

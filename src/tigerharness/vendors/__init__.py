@@ -194,6 +194,16 @@ def backend_for_vendor(vendor: str) -> str:
     return VENDOR_BACKENDS[canon]
 
 
+def of_drives(team_dir: Path | None) -> Adapter:
+    """The adapter of the vendor that works *team_dir*'s drives: the
+    default vendor's, for every team. A team's ``default_vendor`` names who
+    is asked for a second opinion, and does not move its drives until
+    another adapter has every required answer (ADR 0019, step D): a drive
+    of a team that names one today runs on the default vendor, and goes on
+    doing so."""
+    return adapter(DEFAULT_VENDOR)
+
+
 def vendor_for_backend(backend: str) -> str | None:
     """Inverse lookup; ``None`` for a backend no vendor maps to (e.g. a
     custom registration)."""
