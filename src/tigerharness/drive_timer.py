@@ -500,6 +500,23 @@ def runs_in_slot(service: Path) -> bool:
         return False
 
 
+def _written_for_another(service: Path) -> Adapter | None:
+    """The vendor whose command the installed drive holds, when that is not
+    the team's: the team changed its vendor since. A command that nobody
+    writes is a person's edit, and None. Raises ValueError as
+    :func:`_exec_words` does."""
+    words = _drive_words(service)
+    own = vendors.of_drives(sd.read_working_directory(service))
+    if own.command is None or not own.command.read(words)[1]:
+        return None
+    for name in vendors.VENDORS:
+        other = vendors.adapter(name)
+        if (other.name != own.name and other.command is not None
+                and not other.command.read(words)[1]):
+            return other
+    return None
+
+
 def read_settings(
     service: Path, timer: Path, *, allow_unknown: bool = False,
 ) -> DriveSettings:
@@ -515,6 +532,9 @@ def read_settings(
     found: dict[str, object] = {}
     command = _command(sd.read_working_directory(service))
     values, unknown = command.read(_drive_words(service))
+    if unknown and _written_for_another(service):
+        # Another tool's model and limits are not this one's.
+        values, unknown = {}, []
     if unknown and not allow_unknown:
         raise HandEdited(service, unknown)
     found.update(values)
@@ -881,6 +901,8 @@ class _Plan:
     program: Path
     tigerharness_bin: Path
     path_env: str
+    #: The tool the installed units start, when the team's is another now.
+    before: str = ""
 
     def texts(self, team_dir: Path) -> dict[Path, str]:
         # The template before the service: a dispatcher must never start
@@ -931,7 +953,7 @@ def _plan(
             f"timers on one journal would compete; remove that unit first.")
     owned = service.exists() and owner == team_dir
     installed = DriveSettings()
-    program0 = th0 = None
+    program0 = th0 = before = None
     if owned:
         edited = [p.name for p in (service, timer, path, template)
                   if _edited_by_hand(p)]
@@ -945,6 +967,9 @@ def _plan(
         try:
             installed = read_settings(service, timer, allow_unknown=force)
             program0, th0 = read_installed_bins(service)
+            before = _written_for_another(service)
+            if before is not None:
+                program0 = None
         except HandEdited as exc:
             raise _Refused(
                 f"{exc}. A reinstall would drop them. Pass --force to drop "
@@ -978,7 +1003,8 @@ def _plan(
     program = program.absolute()
     tigerharness_bin = tigerharness_bin.absolute()
     if path_env is None:
-        kept = sd.read_unit_path_env(service) if owned else None
+        kept = (sd.read_unit_path_env(service) if owned and before is None
+                else None)
         path_env = sd.path_with_bin_dir(
             kept or sd.service_path(os.environ.get("PATH", ""), program),
             tigerharness_bin.parent)
@@ -987,7 +1013,7 @@ def _plan(
         program_from=program_from,
         settings=installed if settings is None else settings,
         program=program, tigerharness_bin=tigerharness_bin,
-        path_env=path_env)
+        path_env=path_env, before=before.title if before else "")
 
 
 def _unreadable(service: Path, team_dir: Path, exc: ValueError) -> str:
@@ -1152,6 +1178,11 @@ def install(
             f"{plan.tigerharness_bin} cannot run what the units need: {why}. "
             f"It is too old or broken; upgrade the team's tigerharness, or "
             f"pass --tigerharness PATH. Nothing was written.")
+    if plan.before:
+        result.messages.append(
+            f"the timer started {plan.before} until now, and starts "
+            f"{vendors.of_drives(team_dir).title} from now on. How often it "
+            f"looks stays; a model or a limit given for {plan.before} goes.")
     missing = _command(team_dir).guard_lacks(team_dir, plan.path_env)
     if missing:
         return result.fail(

@@ -1074,8 +1074,8 @@ def finish_setup(team_dir: Path, *, trust: bool,
     done = []
     if setup.persona_files is not None:
         done.append(setup.refresh(team_dir, shown))
-    if setup.trust is not None and trust:
-        done.append(setup.trust(team_dir))
+    if setup.trust is not None:
+        done.append(setup.trust(team_dir, trust))
     return [line for each in done
             for line in (*each.changes, *each.notes, *each.steps)]
 
@@ -2192,7 +2192,7 @@ def main(argv: list[str] | None = None) -> int:
              "Without this, a tool that runs a team's hook only after your "
              "yes gets that yes, for the guard's hook alone, so that the "
              "chats you open in the team's folder run it; with it, the tool "
-             "asks you there.",
+             "asks you there. A later --refresh remembers it.",
     )
     parser.add_argument(
         "--refresh-skills",
@@ -2233,8 +2233,8 @@ def main(argv: list[str] | None = None) -> int:
         link = ensure_agents_skills_link(team_dir)
         setup = team_setup(team_dir)
         own = setup.refresh(team_dir, lambda p: _format_path(p, search_root))
-        if setup.trust is not None and not args.no_trust:
-            said = setup.trust(team_dir)
+        if setup.trust is not None:
+            said = setup.trust(team_dir, not args.no_trust)
             own = replace(own, changes=[*own.changes, *said.changes],
                           notes=[*own.notes, *said.notes],
                           steps=[*own.steps, *said.steps])
@@ -2272,7 +2272,7 @@ def main(argv: list[str] | None = None) -> int:
                 # Files are current, but the operator still has a step.
                 msg = (
                     f"Bundled skills and .gitignore are already up to date "
-                    f"under {where}/; the settings.json step below is left."
+                    f"under {where}/; the step below is left."
                 )
             else:
                 msg = (

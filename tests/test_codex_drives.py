@@ -314,7 +314,7 @@ def test_who_pays(codex, tmp_path, sandbox_codex):
 
 
 @pytest.mark.parametrize("answer, says", [
-    ({}, "did not answer within 20 s"),
+    ({}, "gave no answer (it may take 20 s)"),
     ({2: {"error": {"message": "nope"}}}, "codex refused: nope"),
     ({2: {"error": "nope"}}, "codex refused: nope"),
     ({2: {"result": {"account": None}}}, "codex is not signed in"),

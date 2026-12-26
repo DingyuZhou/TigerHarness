@@ -32,9 +32,9 @@ def session(process: owner.ProcStat, env: Mapping[str, str],
             "this command runs in Codex's own sandbox, which hides the "
             "session from everybody else, so nobody could tell when its "
             "claim is over. Work the task in a session with that sandbox "
-            "off (`codex --sandbox danger-full-access`: then only the "
-            "guard and your own yes stand in its way), or let the drive "
-            "timer do it"))
+            "off (`codex --sandbox danger-full-access`: it may then run "
+            "commands without asking, and the guard is what stands in its "
+            "way), or let the drive timer do it"))
     if found is None and "remote-control" in argv:
         return Session(trouble=(
             f"pid {process.pid} is Codex's remote control, which hosts many "

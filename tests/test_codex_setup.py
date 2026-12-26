@@ -22,6 +22,7 @@ class Codex:
         self.calls: list[tuple[list[str], str, dict]] = []
         self.trusted: dict[str, str] = {}
         self.takes = self.lists = True
+        self.off: set[str] = set()
 
     def run(self, argv, env, timeout, ask):
         question = ask[-1]
@@ -49,7 +50,7 @@ class Codex:
             found.append({
                 "key": key, "eventName": "preToolUse", "matcher": None,
                 "command": hook["command"], "timeoutSec": hook["timeout"],
-                "sourcePath": str(path), "enabled": True,
+                "sourcePath": str(path), "enabled": key not in self.off,
                 "currentHash": guard._hash(hook["command"]),
                 "trustStatus": "trusted" if self.trusted.get(key)
                 == guard._hash(hook["command"]) else "untrusted"})
@@ -113,8 +114,12 @@ def test_codex_runs_the_team_from_now_on(tmp_path, codex):
 def test_no_trust_leaves_codex_alone(tmp_path, codex, capsys):
     team = _init(tmp_path, "--no-trust")
     _refresh(team, "--no-trust")
+    _refresh(team)  # the no is remembered
     assert codex.calls == []
     assert (team / HOOKS).exists()
+    (team / setup.NO_TRUST).unlink()
+    _refresh(team)
+    assert codex.trusted
 
 
 def test_a_second_persona_and_its_dismissal(tmp_path, codex):
@@ -212,6 +217,9 @@ def _inner(change):
     _more_hooks, _second_group, _matcher, _async,
     _command(lambda c: "true"), _command(lambda c: 7),
     _command(lambda c: "'"), _command(lambda c: c + " ; evil"),
+    _command(lambda c: '/bin/sh -c "%s"' % shlex.split(c)[2].replace(
+        "--team-dir ", "--team-dir $(evil)").replace("$?", "\\$?")),
+    lambda data: data.update(more=1),
     _inner(lambda c: c + "; evil"), _inner(lambda c: "evil; " + c),
     _inner(lambda c: c.replace(" -I ", " ")),
     _inner(lambda c: c.replace("guard.py", "guard.py $(evil)")),
@@ -225,7 +233,7 @@ def test_a_hooks_file_that_is_not_ours_is_kept(tmp_path, codex, edit, capsys):
     team = _init(tmp_path)
     data = json.loads((team / HOOKS).read_text())
     edit(data)
-    text = json.dumps(data)
+    text = json.dumps(data, indent=2) + "\n"
     (team / HOOKS).write_text(text)
     codex.trusted.clear()
     capsys.readouterr()
@@ -250,6 +258,16 @@ def test_an_edited_sub_agent_is_kept_and_an_old_one_is_not(tmp_path, codex):
     assert done.changes == [] and not done.steps
     assert done.notes == ["Left the hand-edited Scout.toml unchanged (delete "
                           "it to get the shipped one)."]
+
+
+def test_a_description_with_a_pair_of_halves(tmp_path, codex):
+    """An emoji as JSON writes it, which YAML reads as two halves."""
+    team = _init(tmp_path)
+    persona = team / ".claude/agents/Scout.md"
+    halves = json.dumps("\U0001F600")[1:-1]
+    persona.write_text(f'---\nname: Scout\ndescription: "x {halves}"\n---\n')
+    _refresh(team)
+    assert _toml(team / AGENTS / "Scout.toml")["description"] == "x \U0001F600"
 
 
 def test_who_gets_a_sub_agent_file(tmp_path, codex):
@@ -322,6 +340,17 @@ def test_trust_asks_without_the_login(tmp_path, codex):
         "hooks/list", "config/batchWrite", "hooks/list"]
 
 
+def test_a_hook_you_switched_off_stays_off(tmp_path, codex, capsys):
+    team = _init(tmp_path)
+    codex.off = set(codex.trusted)
+    asked = len(codex.calls)
+    _refresh(team)
+    out = capsys.readouterr().out
+    assert "you switched the team's guard off" in out
+    assert "the step below is left" in out
+    assert [c[1] for c in codex.calls[asked:]] == ["hooks/list"]
+
+
 def test_only_our_hook_is_trusted(tmp_path, codex):
     """One that Codex lists beside it, from another file, say, is not."""
     team = _init(tmp_path)
@@ -363,7 +392,7 @@ def _says_something_else(codex, monkeypatch):
 
 @pytest.mark.parametrize("spoil, why", [
     (_no_codex, "Codex is not on PATH"), (_does_not_list, "does not list it"),
-    (_does_not_take_it, "did not take it"), (_is_silent, "did not answer"),
+    (_does_not_take_it, "did not take it"), (_is_silent, "gave no answer"),
     (_says_something_else, "KeyError"),
 ])
 def test_trust_that_did_not_work_says_what_is_left(
@@ -423,3 +452,57 @@ def test_a_claude_timer_has_no_such_note(tmp_path):
     assert drive_timer._vendor_notes(tmp_path, SimpleNamespace(
         program=Path("/bin/true"), settings=drive_timer.DriveSettings(
             max_turns=5, max_budget_usd="2"))) == []
+
+
+# ------------------------------------------- a team that changes its vendor
+
+
+def test_a_timer_follows_the_teams_vendor(tmp_path, codex, monkeypatch):
+    from tests.test_drive_timer import Recorder, _exe
+    from tigerharness import drive_timer
+    from tigerharness.vendors.claude import remote_control
+
+    claude, th = _exe(tmp_path / "bin/claude"), _exe(tmp_path / "bin/tigerharness")
+    codex_bin = _exe(tmp_path / "other/codex")
+    monkeypatch.setattr(command, "program", lambda: codex_bin)
+    monkeypatch.setattr(remote_control, "find_claude", lambda: claude)
+    monkeypatch.setattr(drive_timer.sd, "_is_linux", lambda: True)
+    team = tmp_path / "crew"
+    roster = team / "configs/personas.yaml"
+    roster.parent.mkdir(parents=True)
+    units = tmp_path / "units"
+
+    def install(vendor, **more):
+        roster.write_text(f"default_vendor: {vendor}\n")
+        done = drive_timer.install(
+            team, unit_dir=units, runner=Recorder(), tigerharness_bin=th,
+            linger_dir=tmp_path, **more)
+        assert done.ok, done.messages
+        service = units / drive_timer.service_name(team)
+        return (" ".join(done.messages), drive_timer._drive_words(service),
+                drive_timer.current_settings(team, units))
+
+    settings = drive_timer.DriveSettings(model="opus", interval_min=7)
+    _, words, _ = install("claude", settings=settings)
+    assert words[0] == str(claude)
+    said, words, now = install("chatgpt", refresh=True)
+    assert "started Claude Code until now, and starts Codex" in said
+    assert words[:2] == [str(codex_bin), "exec"] and "opus" not in words
+    assert (now.model, now.interval_min) == (None, 7)
+    assert "PATH=" in (template := drive_timer.template_path(
+        units / drive_timer.service_name(team)).read_text())
+    assert str(codex_bin.parent) in template
+    said, words, now = install("claude")
+    assert "started Codex until now" in said and words[0] == str(claude)
+    assert now.interval_min == 7
+    assert "until now" not in install("claude")[0]
+
+
+def test_an_edited_command_is_nobody_elses(tmp_path, monkeypatch):
+    from tigerharness import drive_timer
+
+    monkeypatch.setattr(drive_timer, "_drive_words",
+                        lambda service: ["claude", "--odd", "--more"])
+    monkeypatch.setattr(drive_timer.sd, "read_working_directory",
+                        lambda service: tmp_path)
+    assert drive_timer._written_for_another(tmp_path / "x") is None

@@ -403,9 +403,10 @@ class Setup:
     The last two only where the tool needs them. *persona_files(team,
     name)*: the vendor's own files for one persona, which ``refresh``
     writes and which go with the persona; with this answer, ``init`` calls
-    ``refresh`` after a persona joined, too. *trust(team)*: have the tool
-    accept, in the user's own settings, the hook that was written, for the
-    sessions a person opens (``init --no-trust`` leaves it out)."""
+    ``refresh`` after a persona joined, too. *trust(team, wanted)*: have the
+    tool accept, in the user's own settings, the hook that was written, for
+    the sessions a person opens; not *wanted* (``init --no-trust``), leave
+    those settings alone, now and at each later refresh."""
 
     create: Callable[[Path], list[Path]]
     refresh: Callable[[Path, Callable[[Path], str]], Refreshed]
@@ -415,7 +416,7 @@ class Setup:
     agent_note: Callable[[str, str], str | None]
     leftovers: Callable[[Path], list[str]]
     persona_files: Callable[[Path, str], list[Path]] | None = None
-    trust: Callable[[Path], Refreshed] | None = None
+    trust: Callable[[Path, bool], Refreshed] | None = None
 
 
 class AskRefused(ValueError):

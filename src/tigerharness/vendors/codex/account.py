@@ -152,7 +152,7 @@ def _ask() -> Account:
 
 def _answer(said: dict[int, dict[str, Any]], question: int) -> dict[str, Any]:
     if question not in said:
-        raise Unreached(f"codex did not answer within {ASK_TIMEOUT_S:g} s")
+        raise Unreached(f"codex gave no answer (it may take {ASK_TIMEOUT_S:g} s)")
     if "result" not in said[question]:
         why = said[question].get("error")
         why = why.get("message") if isinstance(why, dict) else why

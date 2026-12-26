@@ -45,8 +45,12 @@ FOLDER = Path(".codex")
 HOOKS = FOLDER / "hooks.json"
 IGNORE = FOLDER / ".gitignore"
 AGENTS = FOLDER / "agents"
+#: The user's "leave my Codex settings alone", for the next refresh.
+NO_TRUST = FOLDER / "no-trust"
+_NO_TRUST = ("`tigerharness init` leaves your own Codex settings alone while "
+             "this file is here.\n")
 _IGNORED = ("# This computer's paths: `tigerharness init --refresh` writes it "
-            "on a new clone.\nhooks.json\n")
+            "on a new clone.\nhooks.json\nno-trust\n")
 
 #: How much of ``AGENTS.md`` Codex reads; the rest is left out in silence.
 MOST_RULES = 32_768
@@ -78,15 +82,19 @@ def ours(text: str) -> bool:
     on some computer, and nothing else: one hook, whose command is our
     guard's, whatever its words for a broken guard were."""
     try:
-        [event] = json.loads(text)["hooks"].items()
-        name, [group] = event
+        data = json.loads(text)
+        [(name, [group])] = data["hooks"].items()
         [hook] = group["hooks"]
         shell, flag, inner = shlex.split(hook["command"])
         program, rest = inner.split(" || ", 1)
         python, isolated, script, option, _team = shlex.split(program)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return False
-    return (name == "PreToolUse" and set(group) == {"hooks"}
+    # Written back, it is the same text: no doubled key, nothing beside it.
+    return (text == json.dumps(data, indent=2) + "\n"
+            and set(data) == {"hooks"}
+            and hook["command"] == shlex.join([shell, flag, inner])
+            and name == "PreToolUse" and set(group) == {"hooks"}
             and set(hook) == {"type", "command", "timeout"}
             and hook["type"] == "command"
             and (shell, flag, isolated, option)
@@ -158,8 +166,11 @@ def _agent_text(team: Path, persona: str) -> str:
 
     front = init._agent_front(layout.agent_file(team, persona))
     said = front.get("description")
-    description = (" ".join(said.split()) if isinstance(said, str) else ""
-                   ) or f"{persona}, of this team."
+    if isinstance(said, str):  # an emoji may come as two escapes
+        said = " ".join(said.encode("utf-16", "surrogatepass").decode(
+            "utf-16", "replace").split())
+    description = said if said and isinstance(said, str) else (
+        f"{persona}, of this team.")
     rules = (f"You are {persona}. Before anything else read "
              f"`{layout.AGENTS}/{persona}.md`, which says who you are and how "
              f"you work, and your notebook's index, "
@@ -267,9 +278,15 @@ def _listed(program: Path, team: Path) -> dict[str, Any] | None:
     return None
 
 
-def trust(team: Path) -> Refreshed:
-    """Have Codex run the hook of :data:`HOOKS` in the user's chats."""
+def trust(team: Path, wanted: bool = True) -> Refreshed:
+    """Have Codex run the hook of :data:`HOOKS` in the user's chats. The
+    user's no stands: a hook they switched off in Codex stays off, and
+    ``init --no-trust`` (not *wanted*) holds until its file is deleted."""
     team = team.resolve()
+    if not wanted:
+        _put(team, NO_TRUST, _NO_TRUST, lambda there: False)
+    if not wanted or os.path.lexists(team / NO_TRUST):
+        return Refreshed()
     try:
         if _read(team, HOOKS) != _hooks_text(team):
             return Refreshed()  # not ours: the refresh said so
@@ -282,7 +299,12 @@ def trust(team: Path) -> Refreshed:
         hook = _listed(program, team)
         if hook is None:
             return Refreshed(steps=[_by_hand("Codex does not list it")])
-        if hook["trustStatus"] == "trusted" and hook["enabled"]:
+        if not hook["enabled"]:
+            return Refreshed(steps=[
+                "note: you switched the team's guard off in your Codex "
+                "settings, so a chat you open here runs without it. `/hooks` "
+                "in such a chat switches it on."])
+        if hook["trustStatus"] == "trusted":
             return Refreshed()
         _asked(program, team, "config/batchWrite", {"edits": [{
             "keyPath": f"hooks.state.{_toml_string(hook['key'])}",
