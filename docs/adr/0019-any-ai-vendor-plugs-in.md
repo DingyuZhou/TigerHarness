@@ -129,7 +129,8 @@ team goes without, and that is said once, at install and in the vendor test. The
 list is in [vendors.md](../vendors.md). A required answer has no shim: nothing
 may stand in for the guard unless it truly stops the call.
 
-What a team *installs* is its own vendor's to say (`vendors.of_drives`). Whose a
+What a team *installs* is its own vendor's to say (`vendors.of_drives`), and
+that of a teammate on another one (section 10). Whose a
 running process or an installed unit is, the core asks every adapter that has
 the extra (`vendors.having`): a team that changed its vendor may still have the
 old one's server, and `dismiss`, the limit on tasks worked at once and
@@ -261,6 +262,105 @@ the drive, the vendor test and `ask` take the same turn (`one_login.py`).
 "Cannot tell" includes bought credits: Codex goes on with them when the plan is
 used up, so an account that has some does not drive.
 
+### 10. One teammate on another vendor
+
+Added 2026-12-26 (the Operator: "a dedicated team member being another AI
+vendor is useful. So we don't need to set up multiple teams"). `vendor:` on one
+persona in `configs/personas.yaml` means that this teammate's work always runs
+on that vendor's tool: Claude builds, a Codex teammate tests, on one board.
+
+[ADR 0012](0012-drive-lanes.md) had this once, with a daemon that started one
+session per lane, a lane view, `--any-lane`, a handoff between workflow steps
+and memory sweeps by lane. ADR 0014 took it out with the daemon, the workflows
+and the sweeps: Claude was to drive, and others to be called. What comes back is
+one question,
+`vendors.of_persona(team, persona)`, asked where work is given out. There are no
+lanes, no new unit, no new setting and no new field in a task. The model stays
+out of it: two teammates on one vendor are the same to the board.
+
+1. **Who runs a task: its persona's vendor.** `journal claim` refuses a session
+   of another vendor before it writes anything, a chat's too, in fixed words
+   (exit 1). There is no flag around it. The way to change who works it is the
+   roster, at once for all of that teammate's tasks. `sweep`, `list` and
+   `worker wait` offer a session only what it may claim, and show the rest with
+   its vendor.
+   - A vendor that is misspelled, or that cannot run a team yet, does not count
+     as unset for one persona: that teammate's tasks wait and the board says
+     why. The same when the roster cannot be read and a line of it starts with
+     `vendor:`. Without such a line all is as before (`of_drives`).
+2. **Each vendor's tasks are a queue of their own; the board's limit is one.**
+   "Finish before you start" holds within a vendor, so an unfinished task of
+   one never holds back the other's. `journal parallel` counts both together.
+   - Workers take the tasks of their own vendor. "Only while no worker is open"
+     and `--drives off` hold for the team's vendor and any that has workers;
+     for another teammate the timer starts drives beside open workers.
+   - A place that comes free goes to the first task in the board's order that
+     can start now, whichever vendor's it is: a worker leaves it free for an
+     older task of another vendor, so full workers never starve that teammate.
+     One that cannot start (point 3, a login in use, a job of it running
+     already where only one may) keeps no place.
+   - The timer keeps its units. `drive-timer run` looks up the task's persona;
+     for another vendor than the team's it builds the command itself, from that
+     adapter's `command`, instead of the unit's words. The unit's model and
+     limits are the team's vendor's. The teammate's model is the `model:` of its
+     agent file, when it is one of that vendor's; else the tool's default.
+   - What reads how a drive went (the report, the Slack feed, the tools that
+     were turned off) asks the vendor of that drive's task.
+3. **Limits and who pays, by vendor.** Every check of the plan, the login, the
+   cap on jobs, the vendor test and `ready` is asked of the vendor that would
+   run the task, and holds back that vendor's tasks alone. The team's usage
+   lines are the same numbers for each plan. The pause file and the mark of a
+   refused claim exist once per vendor; the team's own keep their names, since
+   hooks and open workers read them. Work hours, the drive slots and a board
+   that cannot be read stop everybody. The billing checks do not change.
+4. **Called by name inside a task.** A helper session is always the caller's
+   vendor, so it can never be this teammate. Two ways remain:
+   - **a job**, for work that runs or changes something (an attack, a fix):
+     `journal new --persona <Name>` with what a helper would have been told,
+     then `journal release <my task> --after <that job> --next-action "..."`.
+     The caller's task goes back to pending and waits; it starts again once the
+     job is done, and its claim prints where the teammate's note is. The caller
+     files it with `step-done --persona <Name>`. Each return is one of the
+     task's tries, so two teammates cannot send work back and forth for ever.
+   - **a question**, for something that only needs reading, answered in
+     minutes: `tigerharness ask <vendor>`, with the teammate's persona file in
+     the prompt.
+
+   A job that is blocked or parked keeps its caller waiting, and the Operator
+   hears of the job as of any other. A Claude session is not offered the
+   teammate as an agent: the refresh writes `Agent(<Name>)` under
+   `permissions.deny` in `.claude/settings.json` (measured on 2.1.346: the name
+   is gone from the list, with bypassPermissions too). A worker does not load
+   that file, so its agent check reads the same lines and refuses with the way
+   that works. Codex gets no sub-agent file for a teammate who is not on Codex.
+   Telling an unnamed helper "you are <Name>" is a rule in the skills, not a
+   wall. A chat that is asked for this teammate says which tool they work in,
+   and offers the job or the question.
+5. **Setup.** `init --refresh` calls the `setup` of every vendor in the roster:
+   both hooks, the agent files, the trust, the other program's folder on the
+   units' PATH. It then says what is left to a person: the vendor test for a
+   version that has none, the timer when the team has none (workers cannot take
+   these tasks). So the Operator changes one line and refreshes, and the same to
+   go back: the denied name and the unedited sub-agent files go, tasks that wait
+   are worked by the team's vendor. Between the edit and the refresh, claims
+   follow the roster already.
+6. **When the other vendor cannot work**, its tasks wait, and nobody else takes
+   them. `journal list`, `sweep` and `due` say why, by task. What only a person
+   can put right (signed out, bought credits, an untested version, no program)
+   is a DM, once, after it held a task for an hour. A plan that is used up is
+   the usual line in the log channel, and a DM once when it holds a task for a
+   day. While the team's own vendor works on, `journal due` does not fail for
+   the other's trouble.
+7. **A team with one vendor sees no change**: the same output, files, units and
+   settings, byte for byte, held by a test for each step below.
+
+What an agent misled by text could do with it: the roster is a file that a
+drive can write, so it could move a teammate to another vendor. It can choose
+only among the adapters here, and each of those starts with its guard, its
+billing check and its test. That is no more than `default_vendor` allows today.
+A teammate's note is a text to judge like any colleague's: the caller checks a
+finding before it changes code.
+
 ## The order
 
 Each step is small and live by itself.
@@ -272,6 +372,14 @@ Each step is small and live by itself.
 | C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
 | D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | all but the week: done |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape. As built (2026-12-26): opencode, by a helper with the page, the project and the program, in 19 minutes: one folder (8 files, some 820 lines), one line, one test file, no change to the core, and every required line of the vendor test passed. The model and the login were stand-ins | done |
+| F1 | **One teammate on another vendor** (section 10). Who runs a task: `of_persona`, the claim, and what `sweep` and `list` offer | next |
+| F2 | Limits, who pays and what is due, by vendor | after F1 |
+| F3 | The timer: a drive on its task's vendor, beside open workers | after F2 |
+| F4 | Workers: only their own tasks, and a place left for the other's | after F2 |
+| F5 | Setup: `init --refresh` for every vendor in the roster, and back | after F1 |
+| F6 | Called by name: `release --after`, the teammate's note, the agent check, the skills | after F5 |
+| F7 | When the other vendor cannot work: the Operator hears it once | after F3 |
+| F8 | The proof on the real tools, and a page for users | last |
 
 ## Considered and left
 
@@ -280,6 +388,12 @@ Each step is small and live by itself.
 - **Finding adapters by listing the folder.** One line saved; a stray folder
   would load.
 - **A guard per vendor.** Rules would drift apart.
+- **A second timer for a teammate's vendor** (section 10). Two dispatchers would
+  each count the team's limit, and turning the line back would have to remove
+  units.
+- **The caller starts the other tool itself and waits.** A drive has four hours
+  and the login takes one job at a time, so callers would sit and burn their own
+  plan; and a job that nobody sees on the board cannot be stopped or resumed.
 - **Codex first, tidy later.** Each `if vendor == ...` would have to come out
   again, and the second vendor would teach nobody how to add the third.
 

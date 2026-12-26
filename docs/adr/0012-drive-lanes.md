@@ -2,6 +2,8 @@
 
 - Status: superseded by
   [ADR 0014](0014-slim-harness-for-a-strong-model.md), which removed drive lanes. Was accepted.
+  A smaller form is back since 2026-12-26: [ADR 0019, section
+  10](0019-any-ai-vendor-plugs-in.md#10-one-teammate-on-another-vendor).
 - Date: 2026-09-13
 - Deciders: Operator (direction: "the driver is a coordinator; the persona's
   model setting decides the actual work", 2026-09-13), Shohoku (design +
