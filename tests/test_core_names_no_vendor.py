@@ -53,7 +53,7 @@ LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
 #: which know a shipped version by its hash. ``stop_check.py``'s two
 #: stay: the variable Claude Code gives its hooks, and the plan's name in the
 #: message. Splitting a file that must run alone costs more than they do.
-KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2}
+KEPT_HERE = {"hard_limits.py": 18, "stop_check.py": 2}
 #: A guard file that moved, and is only ever imported: its small file is
 #: this text, not ``_moved.py``'s, which is not a guarded file.
 IMPORTED_ONLY = {"billing.py": '''\
@@ -72,8 +72,6 @@ AT_THE_START = 691
 #: The file with the list of adapters.
 LIST = "vendors/__init__.py"
 ADAPTERS = {v.folder for v in vendors.VENDORS.values()}
-#: It moved into its adapter, and is counted no more.
-del KEPT_HERE["board_watch.py"]
 
 
 def words(source: str) -> int:
