@@ -3812,9 +3812,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rl.add_argument("--next-action", default=None)
     rl.add_argument(
-        "--after", action="append", default=None, metavar="JOB_ID",
+        "--after", action="append", default=None, metavar="JOB",
         help=(
-            "Let go of the task until JOB_ID, a task of this journal, is "
+            "Let go of the task until JOB, a task of this journal, is "
             "done: it goes back to pending and waits, as `journal after` "
             "sets it. Repeat for several. Only from the session that holds "
             "the task, and not at its last try."
