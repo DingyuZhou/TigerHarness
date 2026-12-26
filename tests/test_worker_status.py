@@ -63,6 +63,25 @@ def test_who_works_who_waits_and_how_many_to_open(world, sandbox_worker_home):  
     assert status(world)[1][-1] == "Work waits: open 1 more."
 
 
+@pytest.mark.parametrize("backwards", [False, True])
+def test_the_chats_are_listed_by_pid(world, monkeypatch, backwards):  # noqa: F811
+    """Whatever order the disk lists a folder in: the kernel lists /proc by
+    pid, but the suite's fake one lies on a disk, and each has its own order
+    (this file's tests failed on GitHub's runners only, 2026-12-26)."""
+    pids = [S1, S2, S3]
+    for pid in pids:
+        world.session(pid)
+    look = wst.wc.look
+
+    def ordered(*args, **kwargs):
+        found = look(*args, **kwargs)
+        found.live.sort(key=lambda seen: seen.pid, reverse=backwards)
+        return found
+    monkeypatch.setattr(wst.wc, "look", ordered)
+    assert [int(line.split("(pid ")[1].split(")")[0])
+            for line in status(world)[1] if "(pid " in line] == pids
+
+
 def test_never_more_than_the_limit(world):  # noqa: F811
     paths = JournalPaths(world.team / "journal")
     for pid in (S1, S2):
