@@ -906,6 +906,24 @@ def _shown(text: str) -> str:
     return "\n".join(lines)
 
 
+#: The longest task title in a message, in characters.
+TITLE_MAX = 90
+
+
+def _quoted_title(title: str) -> str:
+    """A task's *title*, which a drive wrote, as one quoted value: control
+    and format characters dropped, runs of whitespace made one space, cut to
+    :data:`TITLE_MAX`, and in double quotes with every quote and backslash
+    inside escaped. The board watch quotes it the same way, in a file that
+    runs without this package."""
+    text = " ".join("".join(
+        " " if unicodedata.category(c)[0] == "C" else c
+        for c in str(title)).split())
+    if len(text) > TITLE_MAX:
+        text = text[:TITLE_MAX - 3].rstrip() + "..."
+    return json.dumps(text, ensure_ascii=False)
+
+
 def _quoted_words(text: str) -> list[str]:
     """The sender's own *text* as Slack quote lines: cut to
     :data:`WORDS_MAX` characters, as it shows (:func:`_shown`), ``& < >``
@@ -1067,7 +1085,6 @@ def task_message(kind: str, status: Any, words: str,
     (:func:`_too_long`), and a question ends with where to answer it: in
     their chat with the team's default persona, who has the commands
     (they stay in ``questions.md``)."""
-    from tigerharness.board_watch import TITLE_MAX, quoted
     from tigerharness.journal.scaffold import resolve_default_persona
 
     too_long = _too_long(words) if dm else ""
@@ -1079,7 +1096,7 @@ def task_message(kind: str, status: Any, words: str,
     team = _team()
     persona = _on_roster(team, status.persona) or "a teammate"
     # A backtick could open a code block that runs on into the lines below.
-    title = quoted(status.title, TITLE_MAX).replace("`", "'")
+    title = _quoted_title(status.title).replace("`", "'")
     lines = [f"*{KINDS[kind]} from {persona}:* {slack_escape(title)}",
              *_quoted_words(words)]
     if kind == "question":

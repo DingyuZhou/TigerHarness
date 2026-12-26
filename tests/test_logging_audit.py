@@ -63,6 +63,11 @@ NO_LOGGER_BY_AUDIT = {
 #: meet in the list above.
 SAYS_WHY_NOT = "\n# no logger: "
 
+#: A moved file that logs under its old name: teams hold a copy of it, and
+#: a new name in it would make a new version of every copy for nothing.
+KEEPS_ITS_NAME = {
+    "tigerharness.vendors.claude.board_watch": "tigerharness.board_watch"}
+
 
 def _dotted(py: Path) -> str:
     rel = py.relative_to(SRC.parent)
@@ -92,7 +97,7 @@ def test_every_module_logs_or_is_allowlisted() -> None:
         mod = _dotted(py)
         text = py.read_text(encoding="utf-8")
         has = (
-            f'logging.getLogger("{mod}")' in text
+            f'logging.getLogger("{KEEPS_ITS_NAME.get(mod, mod)}")' in text
             or "logging.getLogger(__name__)" in text
         )
         if mod in NO_LOGGER_BY_AUDIT:

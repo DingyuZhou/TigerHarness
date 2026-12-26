@@ -8,8 +8,8 @@ step by step.
 from __future__ import annotations
 
 from tigerharness.vendors.answers import (
-    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Sessions, found, later,
-    part,
+    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Sessions, Setup, found,
+    later, part,
 )
 
 
@@ -37,7 +37,13 @@ ADAPTER = Adapter(
                      id=later(f"{__name__}.session", "session_id")),
     # The guard's words are Claude Code's own: nothing to translate.
     guard=GUARD_AS_IS,
-    setup=later("tigerharness.init", "_scaffold_claude_dir"),
+    setup=Setup(create=later(f"{__name__}.setup", "create"),
+                refresh=later(f"{__name__}.setup", "refresh"),
+                memory=later(f"{__name__}.setup", "memory"),
+                loads=later(f"{__name__}.setup", "loads"),
+                hears_stop=later(f"{__name__}.setup", "hears_stop"),
+                agent_note=later(f"{__name__}.setup", "agent_note"),
+                leftovers=later(f"{__name__}.setup", "leftovers")),
     look=later(f"{__name__}.tool_check", "check"),
     new_tool=later(f"{__name__}.tool_check", "is_new"),
     # guard_seen: not needed. Claude Code skips no hook in silence, and the
@@ -75,5 +81,5 @@ ADAPTER = Adapter(
     subagents=part(f"{__name__}.agent_check"),
     phone=part("tigerharness.remote_control"),
     workers=part("tigerharness.worker"),
-    board_watch=part("tigerharness.board_watch"),
+    board_watch=part(f"{__name__}.board_watch"),
 )

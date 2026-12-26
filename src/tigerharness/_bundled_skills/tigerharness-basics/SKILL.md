@@ -20,7 +20,7 @@ Run `tigerharness --help` for the list:
 - `tigerharness journal` (alias: `j`) — the task queue: tasks as folders
   under `journal/`.
 - `tigerharness drive-timer` (alias: `dt`) — a systemd user timer and
-  watcher that work the journal unattended through `claude -p`.
+  watcher that work the journal unattended, in headless sessions.
 - `tigerharness units` — every timer and service that works in the team's
   folder: when each runs next, how its last run ended. Read-only.
 - `tigerharness schedule` — tasks that repeat: a timer puts the same brief
@@ -160,7 +160,7 @@ as a task lands in `journal/active/` (a new task, an answered question),
 and the timer ten minutes after each check ends (`--interval`), which also
 resumes released or crashed tasks. The check runs `tigerharness journal
 due`, a file walk; only when work is due does it start a drive, one
-`claude -p` session running `drive-journal` on one task, for each task
+headless session running `drive-journal` on one task, for each task
 due, up to the team's `journal parallel` setting (default 1). A task made
 with `journal new --after <id>` waits until that task is done.
 Options: `--model`, `--max-budget-usd`, `--max-turns`. `status` shows the
@@ -169,7 +169,7 @@ next run, the watcher and the last result, `show` prints the units,
 drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
 drives may run at once on this computer, across every team (default 3);
 while every slot is in use, the check skips quietly and the drive starts
-at a later one. `usage [N]` shows how far the Claude plan is used, or sets
+at a later one. `usage [N]` shows how far the team's plan is used, or sets
 the percentage (default 75) of its 5-hour or weekly limit at which drives
 pause: no new one starts, running ones stop after their step, and work
 goes on by itself after the reset. That line counts for every team that
@@ -178,8 +178,8 @@ N` sets one team's line for each limit (either alone works), `none` drops
 one, and with no option it shows both lines and where each comes from.
 Only a person sets a line: a drive is refused.
 
-A drive refuses while the session would not run on the subscription:
-`claude auth status` must show the claude.ai login, and no API key,
+A drive refuses while the session would not run on the subscription. For
+Claude, `claude auth status` must show the claude.ai login, and no API key,
 profile, `CLAUDE_CODE_USE_*` provider switch or Console key may override
 it from the environment or a settings file. An unattended run is only
 worth paying for on the subscription.
@@ -227,8 +227,8 @@ how it works. Its memory is its notebook, `.claude/agent-memory/<Name>/`,
 committed with the team: `MEMORY.md` is the index, and the note files it
 links hold the details. A persona running as a subagent loads its
 notebook itself (`memory: project`). The main session runs as the
-team's `default_persona` and loads that persona's notebook through
-`autoMemoryDirectory`, which `init` sets in the machine-local
+team's `default_persona`; in Claude Code it loads that persona's notebook
+through `autoMemoryDirectory`, which `init` sets in the machine-local
 `.claude/settings.local.json`.
 
 A persona's model is the `model:` line of its agent file, not the
@@ -290,7 +290,7 @@ Kept by the tooling:
   notices fail three times in a row, and once more when they get through
   again: tell the Operator in the session, since Slack cannot.
 - `.claude/hooks/stop-check.py` — tells a session at work that the
-  Operator asked to stop its task, or a drive that the Claude plan is nearly used up
+  Operator asked to stop its task, or a drive that the team's plan is nearly used up
   or the team's work hours are over.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
