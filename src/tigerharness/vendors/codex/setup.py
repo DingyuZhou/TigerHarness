@@ -356,10 +356,11 @@ def _not_listed() -> str:
     return ("note: Codex was not told to trust the team's guard (Codex does "
             "not list it), so a chat you open here runs without the guard. "
             "Your Codex may have hooks switched off, and then it does not ask "
-            "about them either: look at the `hooks` line of `codex features "
-            "list`. If it says false, `codex features enable hooks` switches "
-            "them on, in every folder. Then run `tigerharness init "
-            "--refresh`.")
+            "about them either: in the team's folder, look at the `hooks` "
+            "line of `codex features list`. If it says false, `codex features "
+            "enable hooks` switches them on, your other hooks too; still "
+            "false, or true from the start: look for `hooks` in the team's "
+            "`.codex/config.toml`. Then run `tigerharness init --refresh`.")
 
 
 def _by_hand(why: str) -> str:
