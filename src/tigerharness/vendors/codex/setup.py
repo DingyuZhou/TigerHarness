@@ -327,7 +327,7 @@ def trust(team: Path, wanted: bool = True) -> Refreshed:
     try:
         hook = _listed(program, team)
         if hook is None:
-            return Refreshed(steps=[_by_hand("Codex does not list it")])
+            return Refreshed(steps=[_not_listed()])
         if not hook["enabled"]:
             return Refreshed(steps=[
                 "note: you switched the team's guard off in your Codex "
@@ -348,6 +348,18 @@ def trust(team: Path, wanted: bool = True) -> Refreshed:
         "Codex now runs the team's guard in the chats you open in this "
         "folder (its yes to that hook is in your Codex settings, "
         "config.toml)."])
+
+
+def _not_listed() -> str:
+    """With its hooks off (``[features] hooks = false``) Codex lists none, and
+    asks about none in a chat either."""
+    return ("note: Codex was not told to trust the team's guard (Codex does "
+            "not list it), so a chat you open here runs without the guard. "
+            "Your Codex may have hooks switched off, and then it does not ask "
+            "about them either: look at the `hooks` line of `codex features "
+            "list`. If it says false, `codex features enable hooks` switches "
+            "them on, in every folder. Then run `tigerharness init "
+            "--refresh`.")
 
 
 def _by_hand(why: str) -> str:
