@@ -134,7 +134,8 @@ model comes from depends on how the persona runs.
 | A background drive from the drive timer | `drive-timer install --model M`; without it, the `claude` CLI's own default ([drive-timer.md](drive-timer.md)). |
 | Codex, called with `tigerharness ask codex` | `ask --model M`; without it, Codex's own default ([ask.md](ask.md)). |
 
-The agent file's `model:` line takes:
+On a team that runs on Codex, [its own page](codex-team.md#the-files-codex-reads)
+says what the line does. In Claude Code, the agent file's `model:` line takes:
 
 - **`inherit`**, which `init` writes: the calling session's model. One
   choice, `/model` (or a drive's `--model`), then sets the model for the

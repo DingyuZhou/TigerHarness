@@ -21,7 +21,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +91,31 @@ def text(value: object, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise CannotRead(f"{what} is missing, or is no text")
     return value
+
+
+def kept(found: Sequence[dict[str, Any]], team: Path,
+         *settings: str) -> Sequence[dict[str, Any]]:
+    """The calls *found*, unless an edit among them changes what switches the
+    guard in this team's sessions (with links followed, and in any case):
+    *settings*, the files and folders that say which hooks a tool loads. A
+    name alone counts wherever it is, one with a ``/`` from the team's root."""
+    here = Path(os.path.realpath(team))
+    names = {each for each in settings if "/" not in each}
+    own = [hard_limits._folded(here / each) for each in settings
+           if each not in names]
+    for call in found:
+        if call["tool_name"] != "Write":
+            continue
+        path, cwd = call["tool_input"]["file_path"], Path(call["cwd"])
+        for place in hard_limits._judged_paths(path, cwd):
+            place = place and hard_limits._folded(place)
+            if place and (names & set(place.parts) or any(
+                    hard_limits._inside(place, each) for each in own)):
+                raise CannotRead(
+                    "it changes a file that says which hooks and settings a "
+                    "session of this team starts with: leave that to the "
+                    "person who runs the team")
+    return found
 
 
 def refuse(guard: Guard, why: str) -> HookAnswer:

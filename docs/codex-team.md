@@ -186,7 +186,7 @@ Beside what [every team has](new-team-setup.md#what-init-creates):
 | File | What it does |
 |---|---|
 | `.codex/hooks.json` | runs the guard before every step of a chat. It names this computer's folders, so git ignores it |
-| `.codex/agents/<Name>.toml` | lets a chat start a teammate by name. It points to `.claude/agents/<Name>.md`, which is the teammate; edit that one |
+| `.codex/agents/<Name>.toml` | lets a chat start a teammate by name. It points to `.claude/agents/<Name>.md`, which is the teammate; edit that one. A `model:` there other than `inherit` (one of Codex's, `gpt-5.6-luna` say) is the teammate's model when a chat starts it: run `tigerharness init --refresh --team-dir ~/teams/tigers` after you change it. A model of Claude's there is passed over |
 
 Codex runs a hook only after your yes. `init` gives it that yes in your own
 Codex settings (`~/.codex/config.toml`), for this hook alone: a hook that

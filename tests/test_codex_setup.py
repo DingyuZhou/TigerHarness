@@ -201,6 +201,10 @@ def _async(data: dict) -> None:
     data["hooks"]["PreToolUse"][0]["hooks"][0]["async"] = True
 
 
+def _timeout(data: dict) -> None:
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 7
+
+
 def _command(change):
     def edit(data: dict) -> None:
         hook = data["hooks"]["PreToolUse"][0]["hooks"][0]
@@ -214,7 +218,7 @@ def _inner(change):
 
 
 @pytest.mark.parametrize("edit", [
-    _more_hooks, _second_group, _matcher, _async,
+    _more_hooks, _second_group, _matcher, _async, _timeout,
     _command(lambda c: "true"), _command(lambda c: 7),
     _command(lambda c: "'"), _command(lambda c: c + " ; evil"),
     _command(lambda c: '/bin/sh -c "%s"' % shlex.split(c)[2].replace(
@@ -258,6 +262,30 @@ def test_an_edited_sub_agent_is_kept_and_an_old_one_is_not(tmp_path, codex):
     assert done.changes == [] and not done.steps
     assert done.notes == ["Left the hand-edited Scout.toml unchanged (delete "
                           "it to get the shipped one)."]
+
+
+@pytest.mark.parametrize("said, model", [
+    ("gpt-5.6-luna", "gpt-5.6-luna"), ("' gpt-5.6-luna '", "gpt-5.6-luna"),
+    ("'a\"b'", 'a"b'),
+    ('"\\ud83d"', "\N{REPLACEMENT CHARACTER}"),  # half an emoji
+    ("inherit", None), ("default", None), ("''", None), ("7", None),
+    # A team that came from Claude: Codex would send these on as they are.
+    ("opus", None), ("Sonnet", None), ("opus[1m]", None),
+    ("claude-opus-5-5", None), ("us.anthropic.claude-opus-5-5-v1:0", None),
+])
+def test_the_model_an_agent_file_pins(tmp_path, codex, said, model):
+    team = _init(tmp_path)
+    path = team / AGENTS / "Scout.toml"
+    persona = team / ".claude/agents/Scout.md"
+    assert "model" not in _toml(path)
+    persona.write_text(persona.read_text().replace(
+        "model: inherit", f"model: {said}"))
+    _refresh(team)
+    assert _toml(path).get("model") == model
+    persona.write_text(persona.read_text().replace(
+        f"model: {said}", "model: inherit"))
+    _refresh(team)  # and back
+    assert "model" not in _toml(path)
 
 
 def test_a_description_with_a_pair_of_halves(tmp_path, codex):

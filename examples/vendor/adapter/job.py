@@ -13,11 +13,13 @@ from pathlib import Path
 from tigerharness.vendors.answers import (
     DONE, FAILED, OUT_OF_PLAN, STOPPED, Command, Ended, Event, Job, Problem,
 )
+from tigerharness.vendors.guard import LOADER_ENV, SHELL_ENV
 
 from . import guard, setup
 
-#: Variables that could run something before the guard, or in its place.
-UNSAFE_ENV = ("BASH_ENV", "LD_PRELOAD", "PYTHONPATH", "PYTHONSTARTUP")
+#: Variables that could run something before the guard, or in its place: the
+#: shell's, the loader's, and (add your tool's own) Python's.
+UNSAFE_ENV = SHELL_ENV | LOADER_ENV | {"PYTHONPATH", "PYTHONSTARTUP"}
 
 
 def program() -> Path | None:
@@ -51,7 +53,7 @@ def start(team: Path, words: Sequence[str],
     could switch it off. (``PYTHONPATH`` cannot, here: ``-I`` ignores it. It
     goes all the same, since nothing in a job needs it.)"""
     dropped = {name: "it could run something before the guard"
-               for name in UNSAFE_ENV if name in env}
+               for name in env if name in UNSAFE_ENV}
     return Command([*words[:2], "--hook", guard.command(), *words[2:]],
                    {k: v for k, v in env.items() if k not in dropped},
                    dropped)
