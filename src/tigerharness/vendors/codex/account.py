@@ -54,10 +54,14 @@ WINDOWS = {300: "5-hour", 10_080: "weekly"}
 TAIL = 262_144
 FILES = 8
 
-_ASK = (
+#: How a talk with ``codex app-server`` starts.
+HELLO: tuple[dict[str, Any], ...] = (
     {"id": 1, "method": "initialize", "params": {
         "clientInfo": {"name": "tigerharness", "version": "0"}}},
     {"method": "initialized"},
+)
+_ASK = (
+    *HELLO,
     {"id": 2, "method": "account/read", "params": {}},
     {"id": 3, "method": "account/rateLimits/read"},
 )
@@ -84,8 +88,9 @@ class Unreached(NotRead):
 
 
 def _run_codex(argv: list[str], env: Mapping[str, str],
-               timeout: float) -> dict[int, dict[str, Any]]:
-    """Codex's answers to :data:`_ASK`, by the question's id. The real
+               timeout: float, ask: tuple[dict[str, Any], ...] = _ASK,
+               ) -> dict[int, dict[str, Any]]:
+    """Codex's answers to *ask*, by the question's id. The real
     runner: the suite replaces it (``tests/conftest.py``). In a group of its
     own, and ended as one: npm's ``codex`` is a launcher whose child would
     keep the pipe open."""
@@ -101,15 +106,16 @@ def _run_codex(argv: list[str], env: Mapping[str, str],
     stop = threading.Timer(timeout, end)
     stop.start()
     found: dict[int, dict[str, Any]] = {}
+    wanted = {q["id"] for q in ask if q.get("id", 1) > 1}
     try:
         assert child.stdin is not None and child.stdout is not None
-        child.stdin.write("".join(json.dumps(q) + "\n" for q in _ASK).encode())
+        child.stdin.write("".join(json.dumps(q) + "\n" for q in ask).encode())
         child.stdin.flush()  # and left open: Codex ends when it closes
         for line in child.stdout:
             said = json.loads(line)
-            if isinstance(said, dict) and said.get("id") in (2, 3):
+            if isinstance(said, dict) and said.get("id") in wanted:
                 found[said["id"]] = said
-            if len(found) == 2:
+            if len(found) == len(wanted):
                 break
     finally:
         stop.cancel()

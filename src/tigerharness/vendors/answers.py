@@ -398,7 +398,14 @@ class Setup:
     running session to stop in place there? *agent_note(name, text)* is a
     line on the new persona file *text* when the vendor's checks would
     refuse it, None when they do not. *leftovers(team)* names what
-    an older version left in the vendor's files, one line each."""
+    an older version left in the vendor's files, one line each.
+
+    The last two only where the tool needs them. *persona_files(team,
+    name)*: the vendor's own files for one persona, which ``refresh``
+    writes and which go with the persona; with this answer, ``init`` calls
+    ``refresh`` after a persona joined, too. *trust(team)*: have the tool
+    accept, in the user's own settings, the hook that was written, for the
+    sessions a person opens (``init --no-trust`` leaves it out)."""
 
     create: Callable[[Path], list[Path]]
     refresh: Callable[[Path, Callable[[Path], str]], Refreshed]
@@ -407,6 +414,8 @@ class Setup:
     hears_stop: Callable[[Path], bool]
     agent_note: Callable[[str, str], str | None]
     leftovers: Callable[[Path], list[str]]
+    persona_files: Callable[[Path, str], list[Path]] | None = None
+    trust: Callable[[Path], Refreshed] | None = None
 
 
 class AskRefused(ValueError):

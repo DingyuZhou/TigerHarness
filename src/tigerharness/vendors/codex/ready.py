@@ -11,8 +11,9 @@ in any session of theirs. Looked at here:
 - the computer's own files in ``/etc/codex``, which Codex loads all the same.
   They can take every hook but an administrator's away, or add some;
 - hooks and MCP servers in the team's ``.codex`` (and in the folders above it,
-  up to the repository's root). A job does not load them, but a chat you open
-  there may, and TigerHarness writes none: somebody put them there.
+  up to the repository's root), but for the one hook that ``init`` writes
+  there (:func:`.setup.ours`). A job does not load them, but a chat you open
+  there may: somebody put them there.
 
 And, before a job (*words* given): that its command is the one TigerHarness
 writes, that this very version of Codex passed the vendor test, since a Codex
@@ -22,7 +23,7 @@ ChatGPT login pays.
 # no logger: the drive timer logs what stops a job.
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from tigerharness.vendors.answers import Problem
@@ -80,6 +81,8 @@ def _job(team: Path, words: Sequence[str]) -> list[Problem]:
 
 
 def _files(team: Path) -> list[Problem]:
+    from . import setup
+
     found = [Problem(
         "codex-system", f"{path} is there, and Codex loads it before any "
         f"job: it can switch hooks off or add some",
@@ -90,7 +93,8 @@ def _files(team: Path) -> list[Problem]:
     for folder in _folders(team):
         for path, loud in ((folder / ".codex" / "hooks.json", ("",)),
                            (folder / ".codex" / "config.toml", _LOUD)):
-            if _says(path, loud):
+            if _says(path, loud) and not (
+                    path.name == "hooks.json" and _is_ours(path, setup.ours)):
                 found.append(Problem(
                     "codex-team", f"{path} names hooks or MCP servers, and "
                     f"TigerHarness did not write it",
@@ -106,6 +110,15 @@ def _folders(team: Path) -> list[Path]:
     root = next((i for i, folder in enumerate(above)
                  if (folder / ".git").exists()), 0)
     return above[:root + 1]
+
+
+def _is_ours(path: Path, ours: Callable[[str], bool]) -> bool:
+    """Whether the whole file is one that ``init`` wrote."""
+    try:
+        with path.open("rb") as fh:
+            return ours(fh.read(_MOST).decode("utf-8"))
+    except (OSError, ValueError):
+        return False
 
 
 def _says(path: Path, words: Sequence[str]) -> bool:

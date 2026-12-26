@@ -45,9 +45,9 @@ import shlex
 import shutil
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import layout, shims, shipped, vendors
 from ._create_once import create_once
@@ -1065,6 +1065,21 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def finish_setup(team_dir: Path, *, trust: bool,
+                 shown: Callable[[Path], str]) -> list[str]:
+    """After a persona joined: the vendor's own files for it, and the tool's
+    yes to the team's hook, for a vendor that needs either. Returns the
+    lines to print."""
+    setup = team_setup(team_dir)
+    done = []
+    if setup.persona_files is not None:
+        done.append(setup.refresh(team_dir, shown))
+    if setup.trust is not None and trust:
+        done.append(setup.trust(team_dir))
+    return [line for each in done
+            for line in (*each.changes, *each.notes, *each.steps)]
+
+
 def sync_memory(team_dir: Path) -> Memory:
     """Have the default persona's notebook load in the team's sessions: the
     main session runs as that persona without starting as an agent."""
@@ -1278,22 +1293,28 @@ def _drop_briefing_paragraphs(text: str) -> tuple[str, int]:
     return out, dropped
 
 
-def _agent_front_name(path: Path) -> str:
-    """The ``name`` in an agent file's front matter, "" when it has none
-    that can be read."""
+def _agent_front(path: Path) -> dict[str, Any]:
+    """An agent file's front matter, empty when it has none that can be
+    read."""
     try:
         text = path.read_text(encoding="utf-8")
         import yaml
     except (OSError, UnicodeDecodeError, ImportError):
-        return ""
+        return {}
     if not text.startswith("---\n"):
-        return ""
+        return {}
     end = text.find("\n---", 3)
     try:
         data = yaml.safe_load(text[4:end]) if end > 0 else None
     except (yaml.YAMLError, ValueError):
-        return ""
-    name = data.get("name") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _agent_front_name(path: Path) -> str:
+    """The ``name`` in an agent file's front matter, "" when it has none
+    that can be read."""
+    name = _agent_front(path).get("name")
     return name if isinstance(name, str) else ""
 
 
@@ -1698,6 +1719,17 @@ def init(
 # CLI entry point
 # ---------------------------------------------------------------------------
 
+#: What a team notices when its vendor does not have it, for the one line a
+#: new team gets.
+_GOES_WITHOUT = {
+    "phone": "sessions on your phone (Remote Control)",
+    "workers": "workers",
+    "board_watch": "a chat that wakes up when a task finishes",
+    "web": "web pages in unattended work (such a task asks you instead)",
+    "cost": "what a job cost in money",
+}
+
+
 def _maybe_install_remote_control(
     team_dir: Path, args: argparse.Namespace,
 ) -> None:
@@ -1711,11 +1743,13 @@ def _maybe_install_remote_control(
     """
     wanted = args.remote_control
     vendor = vendors.of_drives(team_dir)
+    lacks = [words for name, words in _GOES_WITHOUT.items()
+             if getattr(vendor, name) is None]
+    if lacks:
+        print(f"\nOn {vendor.title} a team goes without: {'; '.join(lacks)}. "
+              f"The rest works as on any vendor ({_DOCS_URL}/vendors.md).")
     phone = vendor.phone
     if phone is None:
-        if wanted is not False:
-            print(f"\nNo Remote Control server: {vendor.title} has no phone "
-                  f"sessions.")
         return
     if wanted is None:
         if args.yes:
@@ -2153,6 +2187,14 @@ def main(argv: list[str] | None = None) -> int:
              "already has one. Idempotent.",
     )
     parser.add_argument(
+        "--no-trust", action="store_true",
+        help="Leave the AI tool's own settings in your home folder alone. "
+             "Without this, a tool that runs a team's hook only after your "
+             "yes gets that yes, for the guard's hook alone, so that the "
+             "chats you open in the team's folder run it; with it, the tool "
+             "asks you there.",
+    )
+    parser.add_argument(
         "--refresh-skills",
         action="store_true",
         help="Alias for --refresh (kept for existing scripts). Note it "
@@ -2189,8 +2231,13 @@ def main(argv: list[str] | None = None) -> int:
         agent_files = write_missing_agent_files(team_dir)
         auto_memory = sync_memory(team_dir)
         link = ensure_agents_skills_link(team_dir)
-        own = team_setup(team_dir).refresh(
-            team_dir, lambda p: _format_path(p, search_root))
+        setup = team_setup(team_dir)
+        own = setup.refresh(team_dir, lambda p: _format_path(p, search_root))
+        if setup.trust is not None and not args.no_trust:
+            said = setup.trust(team_dir)
+            own = replace(own, changes=[*own.changes, *said.changes],
+                          notes=[*own.notes, *said.notes],
+                          steps=[*own.steps, *said.steps])
         env_mode = make_env_private(team_dir)
         timer = _refresh_drive_timer(team_dir)
         timer_quiet = timer is None or (timer.ok and not timer.changed
@@ -2359,6 +2406,11 @@ def main(argv: list[str] | None = None) -> int:
     except (EOFError, KeyboardInterrupt):
         print("\naborted.", file=sys.stderr)
         return 130
+
+    for line in finish_setup(
+            team_dir, trust=not args.no_trust,
+            shown=lambda p: _format_path(p, search_root)):
+        print(line)
 
     if not created:
         print("Nothing to do -- everything already exists.")

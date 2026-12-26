@@ -128,7 +128,7 @@ def test_what_a_vendor_lacks_to_run_a_team(claude):
     lacks = ("command", "ready", "ended", "session", "guard", "setup",
              "trial")
     assert _made_up().missing() == lacks
-    assert vendors.adapter("codex").missing() == ("setup",)
+    assert vendors.adapter("codex").missing() == ()
     assert all(getattr(claude, name) is not None for name in OPTIONAL)
 
 
@@ -385,12 +385,7 @@ def test_a_new_tool(claude):
         assert not claude.new_tool(known)
 
 
-def test_drives_run_on_the_default_vendor_whatever_the_team_asks(tmp_path):
-    """A team that names Codex has Claude drives today, and keeps them."""
-    (tmp_path / "configs").mkdir()
-    (tmp_path / "configs" / "personas.yaml").write_text(
-        "default_vendor: chatgpt\n")
-    assert vendors.of_drives(tmp_path).name == "claude"
+def test_with_no_team_the_default_vendor_counts():
     assert vendors.of_drives(None).name == "claude"
 
 

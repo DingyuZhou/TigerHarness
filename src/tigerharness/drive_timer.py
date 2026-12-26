@@ -1203,6 +1203,7 @@ def install(
             f"as `tigerharness journal parallel` says. Each drive: "
             f"{plan.settings.describe_drive()}."
         )
+        result.messages += _vendor_notes(team_dir, plan)
         user = user or os.environ.get("USER") or Path.home().name
         if not (linger_dir / user).exists():
             result.messages.append(
@@ -1211,6 +1212,29 @@ def install(
                 f"{user}` starts it at boot."
             )
     return result
+
+
+def _vendor_notes(team_dir: Path, plan: _Plan) -> list[str]:
+    """What the team's vendor makes of the install: the limits its tool does
+    not know, and the vendor test that a drive needs first (for a tool that
+    can skip the guard in silence)."""
+    from . import vendor_trial
+
+    vendor = vendors.of_drives(team_dir)
+    known, _ = _command(team_dir).read(_command(team_dir).words(Job(
+        program=str(plan.program), prompt="x", name="x",
+        max_budget_usd=plan.settings.max_budget_usd or "",
+        max_turns=str(plan.settings.max_turns or ""))))
+    unused = [f"--{name.replace('_', '-')}"
+              for name in ("max_budget_usd", "max_turns")
+              if getattr(plan.settings, name) and name not in known]
+    notes = [f"note: {vendor.title} has no such limit for one job, so "
+             f"{' and '.join(unused)} changes nothing."] if unused else []
+    untested = (vendor_trial.refusal(vendor, str(plan.program))
+                if vendor.guard_seen is not None else "")
+    if untested:
+        notes.append(f"note: no drive starts yet: {untested}.")
+    return notes
 
 
 def remove(

@@ -4569,11 +4569,15 @@ class TestNativePersonaCli:
             "{oops"
 
     def test_a_persona_on_another_vendor_gets_a_note(self, tmp_path, capsys):
-        assert main(["--dir", str(tmp_path), "--persona", "chief",
-                     "--team", "tigers", "--yes", "--vendor", "chatgpt"]) == 0
+        self._team(tmp_path, capsys)
+        roster = tmp_path / "tigers" / "configs" / "personas.yaml"
+        roster.write_text(roster.read_text() + "  - name: scout\n"
+                          "    vendor: chatgpt\n")
+        assert main(["--dir", str(tmp_path), "--persona", "scout",
+                     "--team", "tigers", "--yes"]) == 0
         err = capsys.readouterr().err
-        assert "note: chief runs on chatgpt (configs/personas.yaml)" in err
-        assert (tmp_path / "tigers" / ".claude" / "agents" / "chief.md"
+        assert "note: scout runs on chatgpt (configs/personas.yaml)" in err
+        assert (tmp_path / "tigers" / ".claude" / "agents" / "scout.md"
                 ).is_file()
 
     def test_an_older_persona_is_pointed_at_refresh(self, tmp_path, capsys):
@@ -4775,10 +4779,9 @@ class TestAgentCheckNote:
             "the team's name it quotes."]
 
 
-@pytest.mark.parametrize("flag, said", [
-    (None, True), (True, True), (False, False)])
-def test_a_vendor_without_phone_sessions_is_said_once(
-        flag, said, tmp_path, made_up_vendor, capsys, sandbox_systemd_user):
+@pytest.mark.parametrize("flag", [None, True, False])
+def test_what_a_team_goes_without_is_said_once(
+        flag, tmp_path, made_up_vendor, capsys, sandbox_systemd_user):
     made_up_vendor()
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "personas.yaml").write_text(
@@ -4786,6 +4789,9 @@ def test_a_vendor_without_phone_sessions_is_said_once(
     init_module._maybe_install_remote_control(tmp_path, argparse.Namespace(
         remote_control=flag, yes=False))
     assert capsys.readouterr().out == (
-        "\nNo Remote Control server: Made Up has no phone sessions.\n"
-        if said else "")
+        "\nOn Made Up a team goes without: sessions on your phone (Remote "
+        "Control); workers; a chat that wakes up when a task finishes; web "
+        "pages in unattended work (such a task asks you instead); what a job "
+        "cost in money. The rest works as on any vendor (https://github.com/"
+        "DingyuZhou/TigerHarness/blob/main/docs/vendors.md).\n")
     assert sandbox_systemd_user == []

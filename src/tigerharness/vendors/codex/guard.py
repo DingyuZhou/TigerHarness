@@ -66,7 +66,8 @@ OFF = ("--disable", "unified_exec_tty", "--disable", "plugins",
 
 BROKEN = ("Hard limit: the guard did not finish, so this call does not run. "
           "If every call says so, stop, and tell the person who runs this "
-          "team that its guard is broken.")
+          "team that its guard is broken (in a chat, `tigerharness init --refresh` "
+          "writes it again).")
 NOBODY_ASKED = (" Codex cannot ask for that OK here, so the answer is no. A "
                 "person who wants it does it in a terminal of their own.")
 

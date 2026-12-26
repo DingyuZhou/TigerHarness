@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import builtins
 import logging
 from pathlib import Path
@@ -326,12 +327,10 @@ def _on(root, text):
     return root
 
 
-def test_no_other_vendor_runs_a_team_yet(tmp_path, monkeypatch):
-    """Codex's adapter cannot run a team: Claude drives one that names it,
-    as before, and the roster is not even read."""
-    monkeypatch.setattr(vendors, "VENDORS", {
-        name: vendors.VENDORS[name] for name in ("claude", "chatgpt")})
-    monkeypatch.setattr(vendors, "read_personas_yaml", None)
+def test_a_vendor_that_lacks_an_answer_runs_no_team(tmp_path, monkeypatch):
+    whole = vendors.adapter("chatgpt")
+    monkeypatch.setattr("tigerharness.vendors.codex.ADAPTER",
+                        dataclasses.replace(whole, setup=None))
     assert vendors.of_drives(
         _on(tmp_path, "default_vendor: chatgpt\n")).name == "claude"
 
@@ -339,7 +338,7 @@ def test_no_other_vendor_runs_a_team_yet(tmp_path, monkeypatch):
 @pytest.mark.parametrize("text, name", [
     ("default_vendor: made-up\n", "made-up"),
     ("default_vendor: claude\n", "claude"), ("personas: []\n", "claude"),
-    ("default_vendor: chatgpt\n", "claude"),
+    ("default_vendor: chatgpt\n", "chatgpt"),
 ])
 def test_the_vendor_that_runs_a_team(tmp_path, made_up_vendor, text, name):
     made_up_vendor()
