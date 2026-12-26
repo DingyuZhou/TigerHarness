@@ -1040,9 +1040,10 @@ def _scaffold_repos_yaml(team_dir: Path, project: Path | None = None
 
 def _install_hook_copy(source_file: Path, target: Path,
                        prior: frozenset[str]) -> str:
-    """Copy a standard-library hook module into a team, the way
-    :func:`install_hard_limits_hook` describes: replace a copy that
-    matches a shipped version (*prior*), leave a hand-edited one alone."""
+    """Copy a standard-library hook module into a team, for the adapter's
+    ``setup``: ``"created"`` when it was missing, ``"updated"`` when it
+    matched a shipped version (*prior*), ``"current"``, or
+    ``"hand-edited"``: it matches none, and is left alone."""
     source = source_file.read_text(encoding="utf-8")
     if target.exists():
         on_disk = target.read_text(encoding="utf-8")
