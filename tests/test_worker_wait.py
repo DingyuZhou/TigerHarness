@@ -118,6 +118,165 @@ def state_files(home: Path) -> list[Path]:
     return sorted(p for p in root.rglob("*")) if root.exists() else []
 
 
+# ------------------------------------- the code changed under it; it breaks
+
+
+class Files:
+    """The package's files, changed by the test at a time on *clock*."""
+
+    def __init__(self, clock: Clock, *changes: tuple[float, object]) -> None:
+        self.clock, self.changes = clock, changes
+
+    def __call__(self):
+        now = frozenset({"start"})
+        for at, files in self.changes:
+            if self.clock.now >= at:
+                now = files
+        return now
+
+
+NEW, HALF, NONE = frozenset({"new"}), frozenset({"half"}), frozenset()
+
+
+class TestTheCodeChanged:
+    def ended(self, team, home, *changes, **kw):
+        clock = Clock()
+        looks: list[float] = []
+
+        def look():
+            looks.append(clock.now)
+            return None
+        code, out, _ = run(team, home, clock=clock, look=look,
+                           code=ww.Code(Files(clock, *changes)), **kw)
+        return code, out.strip(), clock.now, looks
+
+    def test_the_wait_ends_and_hands_out_nothing_on_the_old_code(
+            self, team, home, caplog):
+        caplog.set_level("INFO")
+        assert self.ended(team, home, (90, NEW)) == (
+            ww.WAKE, ww.STILL, 130, [0, 60])
+        assert "code changed since this wait started" in caplog.text
+
+    def test_not_before_an_update_is_whole(self, team, home):
+        *_, at, looks = self.ended(
+            team, home, (60, HALF), (65, NONE), (85, NEW))
+        assert (at, looks) == (100, [0])
+
+    def test_the_same_files_again_are_no_change(self, team, home):
+        *_, at, looks = self.ended(
+            team, home, (60, HALF), (65, frozenset({"start"})))
+        assert at == 90 * 60 and looks[:3] == [0, 70, 130]
+
+    def test_a_session_refused_for_good_takes_no_turn_for_it(self, team, home):
+        ws.record(team, session(), ws.REFUSED, home=home)
+        code, out, at, looks = self.ended(team, home, (60, NEW))
+        assert (code, at, looks) == (ww.FOR_GOOD, 90 * 60, [])
+        assert out.endswith(ww.FOR_GOOD_WORDS)
+
+    def test_the_files_on_disk(self, tmp_path):
+        (tmp_path / "sub").mkdir()
+        one, two = tmp_path / "a.py", tmp_path / "sub" / "b.py"
+        one.write_text("1")
+        two.write_text("2")
+        code = ww.Code(lambda: ww.code_files(tmp_path))
+        (tmp_path / "sub" / "b.pyc").write_text("a cache is no code")
+        assert code.changed() is False
+        # As git writes one: a new file in its place, of the same size.
+        (tmp_path / "new").write_text("3")
+        os.replace(tmp_path / "new", two)
+        assert [code.changed(), code.changed()] == [None, True]
+        (tmp_path / "sub" / "gone.py").symlink_to("nowhere")
+        assert ww.code_files(tmp_path) == frozenset()
+
+    def test_by_default_it_is_this_package(self):
+        names = {Path(entry[0]).name for entry in ww.code_files()}
+        assert {"worker_wait.py", "usage_guard.py"} <= names
+        assert ww.Code().changed() is False
+
+
+class TestLooksThatFail:
+    @pytest.fixture
+    def fails(self, team, home):
+        """Runs a wait whose looks at the minutes *bad* break; what the log
+        channel got is in ``posted``."""
+        class Kit:
+            posted: list[str] = []
+
+            def dm_text(self, text: str) -> bool:
+                self.posted.append(text)
+                return True
+
+            def run(self, bad, start: float = 0.0, **kw):
+                clock = Clock()
+
+                def look():
+                    if clock.now / 60 in bad:
+                        raise AttributeError("a task's text")
+                out = io.StringIO()
+                code = ww.wait(
+                    team, session(), tools=GOOD, out=out, session_id=SID,
+                    home=home, alive=lambda: True, look=look,
+                    holds=lambda: None, channel=lambda: self, clock=clock,
+                    sleep=clock.sleep,
+                    epoch=lambda: 1_800_000_000.0 + start + clock.now, **kw)
+                assert out.getvalue().strip() == ww.STILL
+                return code, clock.now / 60
+        Kit.posted = []
+        return Kit()
+
+    def test_three_in_a_row_end_the_wait_and_are_said_once(
+            self, fails, caplog):
+        assert fails.run(range(5, 90)) == (ww.WAKE, 7)
+        (said,) = fails.posted
+        assert "takes no task" in said
+        assert "a look failed, 3 in a row (AttributeError)" in caplog.text
+        assert "a task's text" not in caplog.text + said
+        # A new start did not help: no turn every three minutes for it.
+        assert fails.run(range(90), start=600) == (ww.WAKE, 90)
+        assert fails.run(range(90), start=3 * 3600) == (ww.WAKE, 2)
+        assert len(fails.posted) == 1
+        fails.run(range(90), start=25 * 3600)
+        assert len(fails.posted) == 2
+
+    def test_fewer_are_nothing(self, fails):
+        assert fails.run({1, 2, 4, 5, 7}) == (ww.WAKE, 90)
+        assert fails.posted == []
+
+    def test_a_record_that_cannot_be_written_ends_no_wait(
+            self, fails, monkeypatch, caplog):
+        def full(*args):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        monkeypatch.setattr(worker, "_keep_told", full)
+        assert fails.run(range(90)) == (ww.WAKE, 90)
+        assert len(fails.posted) == 1
+        assert "it goes on looking" in caplog.text
+
+    def test_the_default_look_tells_a_refusal_from_a_failure(
+            self, team, home, monkeypatch, caplog):
+        from tigerharness import usage_guard
+
+        paths = JournalPaths(team / "journal")
+        _task(paths, TASK)
+
+        def broken(paths, now):
+            raise AttributeError
+        monkeypatch.setattr(usage_guard, "why_paused", broken)
+        with pytest.raises(ww.LookFailed, match="cannot be judged .Attr"):
+            ww.due_now(paths, 0.0)
+        clock, out = Clock(), io.StringIO()
+        assert ww.wait(team, session(), tools=GOOD, out=out, home=home,
+                       alive=lambda: True, channel=lambda: None, clock=clock,
+                       sleep=clock.sleep,
+                       epoch=lambda: 1.8e9 + clock.now) == ww.WAKE
+        assert clock.now == 120
+
+        def unusable(paths, now):
+            raise usage_guard.LineError("a line")
+        monkeypatch.setattr(usage_guard, "why_paused", unusable)
+        assert ww.due_now(paths, 0.0) is None
+        assert "`tigerharness journal usage` says why" in caplog.text
+
+
 # ------------------------------------------------------------ the loop
 
 

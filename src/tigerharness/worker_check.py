@@ -51,6 +51,12 @@ runs and serves the team's own worker folder:
   did not go is tried again at the next look). A backup drive takes its
   place only when no other worker is open. The worker's ``Stop`` hook
   (:mod:`tigerharness.worker_stop`) is what should keep it from happening.
+- **A task nobody takes.** When the same task is due (``worker wait``'s
+  rules) at two looks at least :data:`DUE_S` apart while an open worker has
+  no task, whatever the cause, one post in the log channel and one line in
+  the log say so, once while it lasts (:func:`_say_due`), but for a task
+  every waiting worker was told to skip. A wait can run and take nothing
+  (2026-12-26: it ran the code from before an update).
 - **The log.** A file put back, files in ``.worker`` that ``prepare`` did not
   write, a session refused for good, a worker held back, a session gone
   while it held a task: each one line in the check's log, in words someone
@@ -100,6 +106,10 @@ WAIT_WORDS = b"\0worker\0wait\0"
 #: seconds (the time between two looks can make it longer).
 IDLE_S = 600.0
 
+#: How long a task stays due beside a worker with none before it is said, in
+#: seconds: a wait takes one within about a minute.
+DUE_S = 600.0
+
 #: The reasons of the "what to open" DM, as kept in the look record.
 NONE_OPEN = "none-open"
 REFUSED = "refused"
@@ -130,6 +140,8 @@ class Look:
     task is handed out now (fixed words), or "". *skipped*: the task ids
     (of a task id's shape) that every waiting session leaves out (``worker
     wait --skip``: its claim was refused twice while it stayed due).
+    *left_out*: the same, but of the waiting sessions alone, whatever
+    others work on.
     *idle*: those that waited for work before and now have neither a task
     nor a wait."""
 
@@ -143,6 +155,7 @@ class Look:
     tools: str = ""
     held_back: str = ""
     skipped: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
     idle: list[Seen] = field(default_factory=list)
 
 
@@ -154,8 +167,9 @@ class Record:
     """The look record (:data:`LOOK`): the boot it was written in, the
     sessions active at that look, the refused ones said, the reasons told
     in this outage, fingerprints of the last stray list and hold said
-    (only compared, never shown), and the idle sessions: when a look first
-    saw each so (epoch seconds), and whether it was said."""
+    (only compared, never shown), the idle sessions: when a look first
+    saw each so (epoch seconds), and whether it was said; and the task due
+    beside a worker with none, with the same two."""
 
     boot_id: str = ""
     sessions: list[Seen] = field(default_factory=list)
@@ -166,6 +180,7 @@ class Record:
     skipped: str = ""
     idle: dict[tuple[int, int], tuple[float, bool]] = field(
         default_factory=dict)
+    due: tuple[str, float, bool] | None = None
 
 
 def _fingerprint(text: str) -> str:
@@ -207,6 +222,11 @@ def read_record(team_dir: Path, home: Path) -> Record:
         idle = {(ws._ticks(i["pid"]), ws._ticks(i["starttime"])):
                 (float(ws._ticks(i["since"])), i["said"] is True)
                 for i in body.get("idle", [])[:KEPT_MAX]}
+        due = body.get("due")
+        if due is not None:
+            due = ((due["task"], float(ws._ticks(due["since"])),
+                    due["said"] is True)
+                   if ww.is_task_id(due["task"]) else None)
         if not (ws._is_uuid(boot)
                 and all(_key_shape(k) for k in refused)
                 and isinstance(told, list)
@@ -225,7 +245,7 @@ def read_record(team_dir: Path, home: Path) -> Record:
         return Record()
     return Record(boot, sessions, refused, list(dict.fromkeys(told)),
                   body["strays"], body["held"], body.get("skipped", ""),
-                  idle)
+                  idle, due)
 
 
 def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
@@ -237,7 +257,10 @@ def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
             "skipped": record.skipped,
             "idle": [{"pid": pid, "starttime": start, "since": int(since),
                       "said": said} for (pid, start), (since, said)
-                     in list(record.idle.items())[:KEPT_MAX]]}
+                     in list(record.idle.items())[:KEPT_MAX]],
+            "due": record.due and {"task": record.due[0],
+                                   "since": int(record.due[1]),
+                                   "said": record.due[2]}}
     with worker._state(team_dir, home, make=True) as state:
         worker._write_at(state, LOOK, json.dumps(body).encode("utf-8"))
 
@@ -344,8 +367,10 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
         elif (seen.pid, seen.starttime) in was_active:
             out.open.append(seen)
     waits = [waiting[s.pid] for s in out.active if s.pid in waiting]
-    if waits and len(waits) == len(out.open):
-        out.skipped = sorted(set.intersection(*waits))
+    if waits:
+        out.left_out = sorted(set.intersection(*waits))
+        if len(waits) == len(out.open):
+            out.skipped = out.left_out
     return out
 
 
@@ -589,6 +614,7 @@ def _check(team_dir: Path, proc_root: Path | None,
     boot = _owner.boot_id(root) or ""
     _say_changes(team_dir, found, record, boot)
     _say_idle(team_dir, found, record, boot, now(), channel)
+    _say_due(team_dir, found, record, boot, now(), channel)
     if found.open:
         record.told = []
     elif found.runs:
@@ -621,29 +647,49 @@ def _say_idle(team_dir: Path, found: Look, record: Record, boot: str,
                 "work: it holds no task and runs no `worker wait`, so nothing "
                 "wakes it, and it counts as closed. Send `work` in that chat, "
                 "or close it and open a new one", seen.pid)
-            said = _post_idle(team_dir, channel)
+            said = worker.post_log(
+                team_dir, f"A worker of {team_dir.name} stopped waiting for "
+                f"work: its chat is open but does nothing (unless you are "
+                f"using it now). In the app, in "
+                f"{worker.worker_dir(team_dir).name}, find the chat that has "
+                f"been quiet longest and send: work. Or close it and open a "
+                f"new one.", channel)
         record.idle[seen.pid, seen.starttime] = (since, said)
 
 
-def _post_idle(team_dir: Path, channel: worker.Notifier | None) -> bool:
-    """Post that a worker is idle in the team's log channel; False when it
-    did not go. A team with no channel has the check's log."""
-    from .slack_bridge.notify import SlackNotifier
+def _say_due(team_dir: Path, found: Look, record: Record, boot: str,
+             now: float, channel: worker.Notifier | None) -> None:
+    """Say, once while it lasts, that a task stays due while an open worker
+    has none (module docstring), and keep in *record* since when."""
+    from . import worker_wait as ww
 
-    try:
-        backend = (channel or (lambda: SlackNotifier.for_log_channel(team_dir)))()
-    except Exception as exc:  # not its repr, which can hold the .env
-        log.warning("worker check: the log channel cannot be found: %s",
-                    type(exc).__name__)
-        return False
-    if backend is None:
-        return True
-    return worker._send(
-        f"A worker of {team_dir.name} stopped waiting for work: its chat is "
-        f"open but does nothing (unless you are using it now). In the app, in "
-        f"{worker.worker_dir(team_dir).name}, find the chat that has been "
-        f"quiet longest and send: work. Or close it and open a new one.",
-        lambda: backend)
+    before = record.due if record.boot_id == boot else None
+    record.due = None
+    free = [s.pid for s in found.open if not s.task]
+    if not free:
+        return
+    task = ww.due_task(JournalPaths(team_dir / "journal"), now,
+                       skip=frozenset(found.left_out))
+    if task is None:
+        return
+    since, said = (before[1:] if before and before[0] == task
+                   else (now, False))
+    since = min(since, now)  # the clock was set back
+    if now - since >= DUE_S and not said:
+        minutes = int((now - since) // 60)
+        log.warning(
+            "worker check: task %s has been due for %d minutes, and open "
+            "worker(s) with no task (pid %s) do not take it; no backup drive "
+            "starts while a worker is open. tigerharness's log says what "
+            "their `worker wait` last saw. Close those chats and open new "
+            "ones", task, minutes, ", ".join(map(str, free)))
+        said = worker.post_log(
+            team_dir, f"A task of {team_dir.name} has been ready for "
+            f"{minutes} minutes, and a worker with nothing to do does not "
+            f"take it. In the app, in {worker.worker_dir(team_dir).name}, "
+            f"close each chat whose last line is \"Waiting for work.\", and "
+            f"open a new one for each: send work.", channel)
+    record.due = (task, since, said)
 
 
 def _say_changes(team_dir: Path, found: Look, record: Record,
