@@ -578,6 +578,7 @@ def test_last(tmp_path):
     ran = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          f"--basetemp={base}", "test_it.py"], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
         capture_output=True, text=True, timeout=120)
     assert "1 failed, 2 passed, 1 skipped" in ran.stdout, ran.stdout
     kept = {p.name for p in base.glob("test_*") if not p.is_symlink()}
