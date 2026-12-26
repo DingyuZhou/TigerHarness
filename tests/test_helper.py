@@ -1740,8 +1740,8 @@ class TestContinue:
 
 class TestKnock:
     """ADR 0016: the lead asks in the roll call's own text whether a
-    helper is there; one that waits or works sees it within a minute or
-    two, and answers in its own comment, once for each knock."""
+    helper is there; one that waits or works sees it within about five
+    minutes, and answers in its own comment, once for each knock."""
 
     @pytest.fixture
     def c(self, fake, cfg, tmp_path):
@@ -1754,7 +1754,8 @@ class TestKnock:
             f"{ROLL_CALL}\nWho is around.\n"
             f"{numbered_mark(PING_HEAD, 'Kim', 9)}\n"
             f"{numbered_mark(PING_HEAD, name, n)}")
-        fake.issues[number].updated += 1
+        fake.issues[number].updated = 1 + max(
+            i.updated for i in fake.issues.values())
 
     def answers(self, fake, number=50):
         return [numbered(b, ANSWER_HEAD, "Sai") for b in fake.posted(number)]
@@ -1765,38 +1766,42 @@ class TestKnock:
                            now=clock.wall, today=lambda: "2026-12-17",
                            epoch=lambda: clock.wall().timestamp(), **kw)
 
-    def test_a_wait_answers_within_a_minute(self, fake, c, tmp_path):
+    def test_a_wait_answers_within_five_minutes(self, fake, c, tmp_path):
         seen = {}
 
         def then(clock):
-            if clock.now == 180:
+            if clock.now == 360:
                 self.ask(fake, 3)
             for n in self.answers(fake):
                 seen.setdefault(n, clock.now)
         self.wait(c, tmp_path, Clock(then))
-        assert seen == {None: 60, 3: 240}  # seen after each minute's nap
+        assert seen == {None: 60, 3: 660}  # seen after each minute's nap
         [mine] = fake.posted(50)
         assert mine == (f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"
                         f"{HEARS}\n{numbered_mark(ANSWER_HEAD, 'Sai', 3)}")
 
-    def test_a_quiet_minute_costs_one_conditional_call(self, fake, c,
-                                                       tmp_path):
-        """Nothing changed: one call a minute, which GitHub answers "not
-        modified" and does not count; the whole look stays at ten."""
-        self.wait(c, tmp_path, Clock(), minutes=9)
+    def test_quiet_minutes_cost_one_conditional_call_in_five(
+            self, fake, c, tmp_path):
+        """The Operator's choice, 2026-12-26. Nothing changed: one call,
+        which GitHub answers "not modified" and does not count; the whole
+        look stays at ten."""
+        self.wait(c, tmp_path, Clock(), minutes=29)
         lists = [q for call, q in zip(fake.calls, fake.queries)
                  if call == "GET /repos/owner/project/issues"]
         quick = [q for q in lists if q["per_page"] == ["1"]]
-        # Its own line changed the roll call: one more whole look.
-        assert len(quick) == 10 and len(lists) - len(quick) == 3
+        # Each five minutes from 0 to 25, and at its time limit; the others:
+        # whole looks at 0, 5 (its own line changed the roll call), 15 and
+        # 25, and the read that found the roll call to write that line in.
+        assert len(quick) == 7 and len(lists) - len(quick) == 5
         assert quick[0] == {"state": ["open"], "sort": ["updated"],
                             "direction": ["desc"], "per_page": ["1"]}
 
-    def test_an_order_is_seen_within_a_minute_too(self, fake, c, tmp_path):
-        clock = Clock(lambda k: k.now == 180 and fake.issue(
+    def test_an_order_is_seen_within_five_minutes_too(self, fake, c,
+                                                      tmp_path):
+        clock = Clock(lambda k: k.now == 660 and fake.issue(
             4, OPERATOR[0], order(), created="2026-12-18T12:00:00Z"))
         assert self.wait(c, tmp_path, clock) == helper.WAKE
-        assert clock.now == 180 and "issue #4" in c.out.getvalue()
+        assert clock.now == 900 and "issue #4" in c.out.getvalue()
 
     def test_an_answer_that_failed_is_tried_again(self, fake, c, tmp_path):
         self.ask(fake, 1)
@@ -1828,9 +1833,15 @@ class TestKnock:
         fake.issue(4, OPERATOR[0], order())
         clock = Clock(lambda k: k.now == 120 and self.ask(fake, 7))
         monkeypatch.setattr(usage, "hold", lambda cfg, now: (
-            usage.Hold() if clock.now < 600 else None))
+            usage.Hold() if clock.now < 660 else None))
+        asked = []
+        real = GitHub.tag
+        monkeypatch.setattr(GitHub, "tag", lambda *a: asked.append(
+            clock.now) or real(*a))
         assert self.wait(c, tmp_path, clock) == helper.WAKE
-        assert clock.now == 600
+        assert clock.now == 660
+        # Its usage is read each minute; GitHub is asked each five.
+        assert asked == [0, 300, 600, 660]
         [mine] = fake.posted(50)
         assert usage.Hold().roll_line() in mine
         assert self.answers(fake) == [7]
@@ -1868,7 +1879,7 @@ class TestKnock:
             now += seconds
             if now - began == 60:
                 self.ask(fake, 2)
-            if now - began >= 240:
+            if now - began >= 360:
                 helper.stop_watch(c.working, 4)
         began = now
         assert helper.watch(c, 4, tmp_path / "tool", (), clock=lambda: now,
@@ -1876,6 +1887,26 @@ class TestKnock:
         assert self.answers(fake) == ([] if paused else [2])
         if not paused:
             assert "\non #4 · " in fake.posted(50)[0]
+
+    def test_a_clock_set_back_an_hour_stops_no_watcher(self, fake, c,
+                                                       tmp_path):
+        """The round ends early, and the next one answers."""
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        naps, back = [], 0
+
+        def sleep(seconds):
+            nonlocal back
+            naps.append(seconds)
+            if len(naps) == 1:
+                back = 3600
+                self.ask(fake, 2)
+            if len(naps) == 3:
+                helper.stop_watch(c.working, 4)
+        began = time.time()
+        assert helper.watch(c, 4, tmp_path / "tool", (), sleep=sleep,
+                            clock=lambda: began + sum(naps) - back) == 0
+        assert self.answers(fake) == [2]
 
     def test_an_answer_says_how_long_ago_the_work_moved(self, fake, c):
         self.ask(fake, 3)
@@ -3983,12 +4014,12 @@ class TestWatch:
                             said.append(moved()) or "")
 
         def then(clock):
-            if len(said) == 3:
+            if len(said) == 3 and tree.exists():
                 shutil.rmtree(tree)
             if len(said) == 4:
                 fake.issues[4].state = "closed"
         self.run(c, WatchClock(then))
-        assert said[:4] == [31, 32, 33, 0]
+        assert said[:4] == [30, 35, 40, 0]
 
     def test_one_that_ends_by_itself_is_not_started_again(
             self, fake, cfg, tmp_path):

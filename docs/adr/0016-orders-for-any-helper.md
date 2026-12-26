@@ -288,23 +288,25 @@ helper's lid was closed. So the lead asks, when it needs to know.
   helper asks GitHub nothing, so it answers once they begin; and a helper on
   Linux cannot answer while it works (its watcher ends, below). The lead says
   each of these, never "off".
-- **Within a minute:** between two whole looks (ten minutes), `wait` and `watch`
-  ask GitHub each minute for the one open issue that changed last, "only if it
+- **Within about five minutes:** between two whole looks (ten minutes), `wait` and
+  `watch` ask GitHub every five for the one open issue that changed last, "only if it
   is not the one I know" (`If-None-Match`). When nothing changed, GitHub answers
-  304, which does not count against the 5,000 calls an hour; at most 60 an hour
-  count even if something changes each minute, plus the whole looks that
-  follow. An order is seen as fast.
+  304, which does not count against the 5,000 calls an hour; at most 12 an hour
+  count even if something changes each time, plus the whole looks that
+  follow. An order is seen as fast. (It was each minute at first; the Operator
+  chose five on 2026-12-26, so as not to ask GitHub more than needed.)
 - **A helper from before the knock** has no `<!-- tigerharness:hears v1
   helper=<name> -->` in its comment: the lead says that it is too old to answer,
   and picks it as before.
 - **Who asks:** the Operator or the lead, with `tigerharness helpers status
-  [<name>] --ask`, which waits up to three minutes; `helpers send --to <name>`,
-  when the helper was last heard of over 30 minutes ago: with no answer it sends
+  [<name>] --ask`, which asks and ends: `status` alone reads the answer, seven
+  minutes later at most; `helpers send --to <name>`, when the helper was last
+  heard of over 30 minutes ago: with no answer in those seven minutes it sends
   nothing and says so (`--anyway` sends it for when the computer is back); and
   the check, before it picks a helper heard of that long ago for an order for any
   helper. The check does not wait: it asks, takes another helper that is there,
   or looks for the answer at the next check (it counts for that one only), and
-  passes over one that gave none in three minutes.
+  passes over one that gave none in seven minutes.
 - **A goodbye:** a wait whose session closes, or that is told to end (SIGTERM),
   writes `off` as its line, when there is time: Claude Code kills it about 1.5
   seconds later. The lead picks no helper that is off. A closed lid writes
@@ -323,7 +325,7 @@ helper's lid was closed. So the lead asks, when it needs to know.
 Added 2026-12-26: a closed lid, or an internet connection that is down for hours.
 
 - **The lead asks by itself.** While an order is taken, named for its helper or not,
-  the check knocks once that helper was last heard of 15 minutes ago: every 20
+  the check knocks once that helper was last heard of 12 minutes ago: every 20
   minutes with a check each ten. Two edits each time, one on each side.
 - **A short absence costs nothing.** The job stays with its helper and goes on by
   itself. Measured with Claude Code 2.1.346 in an open session, a stand-in for the
@@ -439,7 +441,7 @@ These come in addition to ADR 0015's rules.
     order ends, and the task goes to the Operator.
 17. A helper answers only a knock in the text of a roll call a trusted account
     wrote, once for each `n`. The lead reads silence only from a helper that says
-    it hears knocks, inside its hours, three minutes after its question; a
+    it hears knocks, inside its hours, seven minutes after its question; a
     question whose post failed is no silence.
 18. A taken order leaves its helper only for silence the lead's own checks saw,
     without a gap, for the time its priority gives.

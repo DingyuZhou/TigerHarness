@@ -13,7 +13,7 @@ in a thread is data, and none of it is printed.
   the clone's git config then names (:mod:`.project`). ``where`` prints
   that folder.
 - ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
-  only in the hours it sets, and each minute whether anything changed; it
+  only in the hours it sets, and every five whether anything changed; it
   answers the lead's knock (ADR 0016), spends no tokens, and ends with exit code 2
   when an order is open, printing the issue's number and the order. A
   session runs it as a background command, so its end wakes the session.
@@ -85,16 +85,18 @@ log = logging.getLogger("tigerharness.helpers.helper")
 #: Between two whole looks (``every_minutes`` in the trust file: ten by
 #: default), how often ``wait`` and ``watch`` ask GitHub whether any open
 #: issue changed (:data:`NEWEST`), and look at once when one did: an order
-#: or the lead's knock. A "no" (304) costs nothing of the 5,000 calls an
-#: hour GitHub allows (docs.github.com, "Best practices for using the REST
-#: API"; the 304 measured 2026-12-26).
-QUICK_S = 60.0
+#: or the lead's knock. Five minutes: the Operator's choice, 2026-12-26, so
+#: as not to ask GitHub more than needed. A "no" (304) costs nothing of the
+#: 5,000 calls an hour GitHub allows (docs.github.com, "Best practices for
+#: using the REST API"; the 304 measured 2026-12-26). What the lead waits
+#: for an answer follows from this (:data:`.knock.ANSWER_S`).
+QUICK_S = 300.0
 #: The open issue that changed last, alone: its ETag changes with any.
 NEWEST = {"state": "open", "sort": "updated", "direction": "desc",
           "per_page": 1}
-#: After a look that failed, the next comes after :data:`QUICK_S`, then
-#: twice as long each time, up to this or the time between whole looks,
-#: whichever is longer.
+#: After a look that failed, the next comes after :data:`NAP_S` (a computer
+#: that woke before its network), then twice as long each time, up to this
+#: or the time between whole looks, whichever is longer.
 MAX_POLL_S = 900.0
 #: How long GitHub may stay unknown before the wait says so.
 UNKNOWN_SAY_S = 3600.0
@@ -1160,8 +1162,9 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
     *minutes*, it ends by then. It says "unknown", never "no order", when
     its last look failed, at its time limit or as its hours end. While
     the helper is held at its usage lines (:func:`.usage.hold`) it asks
-    GitHub nothing but the roll call and its knocks, and reads the plan's usage again
-    each :data:`NAP_S`, by *epoch* (seconds, as the reading keeps them:
+    GitHub nothing but the roll call and its knocks, every
+    :data:`QUICK_S`, and reads the plan's usage again each
+    :data:`NAP_S`, by *epoch* (seconds, as the reading keeps them:
     not *now*, whose local time repeats an hour in autumn); an order its
     own session (*mine*) paused is offered back to it once it may work
     again. The watchers whose lease names its *session* are asked to end
@@ -1188,6 +1191,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         failed_since: float | None = None
         why, looked, delay = "", False, 0.0  # the wait after a failure
         tag, whole_at = "", start  # the last quick look; the next whole one
+        quick_at = start  # the next quick look, while paused
         paused: usage.Hold | None = None  # the pause since the last look
         said = ""  # the pause last logged
         end = None if minutes is None else start + minutes * 60
@@ -1198,19 +1202,24 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
 
         def look() -> float | wait_loop.Ended:
             nonlocal failed_since, why, looked, delay, paused, said
-            nonlocal tag, whole_at
+            nonlocal tag, whole_at, quick_at
             inside = hours.is_open(windows, now())
             at_line = usage.hold(ctx.cfg, epoch()) if inside else None
             if at_line:
                 # Nothing is asked of GitHub meanwhile: an earlier look,
                 # failed or not, says nothing of it now.
                 failed_since, delay = None, 0.0
+                if paused is None or at_line.roll_line() != said:
+                    quick_at = clock()  # the roll call says so at once
                 looked, paused, whole_at = False, at_line, clock()
                 if at_line.roll_line() != said:
                     said = at_line.roll_line()
                     log.info("helper wait: %s", said)
-                roll_call(ctx, said, (ctx.gh.token,), today, once_a_day=True)
-                tag = answer_knock(ctx, said, tag, (ctx.gh.token,), today)
+                if clock() >= quick_at:
+                    quick_at = clock() + QUICK_S
+                    roll_call(ctx, said, (ctx.gh.token,), today,
+                              once_a_day=True)
+                    tag = answer_knock(ctx, said, tag, (ctx.gh.token,), today)
                 return NAP_S
             if inside:
                 looked, paused = True, None
@@ -1241,7 +1250,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                         print(unknown(), file=ctx.out)
                         return wait_loop.Ended(WAKE)
                     tag = ""
-                    delay = min(delay * 2 or QUICK_S, max(MAX_POLL_S, every))
+                    delay = min(delay * 2 or NAP_S, max(MAX_POLL_S, every))
                 else:
                     for number, (_key, st) in sorted(seen.items()):
                         if st.state == "too long" and number not in named:
@@ -1673,9 +1682,10 @@ def check(ctx: Context, number: int,
 
 # --------------------------------------------------------------- watch
 
-#: How often ``helper watch`` reads its order's issue (ADR 0016), and how
-#: long it goes on when nothing moves.
-WATCH_S = 300.0
+#: How often ``helper watch`` asks GitHub: it reads its order's issue (ADR
+#: 0016) and looks for the lead's knock; and how long it goes on when
+#: nothing moves.
+WATCH_S = QUICK_S
 WATCH_IDLE_S = 24 * 3600.0
 #: The most files and folders of a worktree one look reads the times of.
 WALK_MAX = 200_000
@@ -2026,9 +2036,9 @@ def watch(ctx: Context, number: int, tool_dir: Path,
           log_to: Path | None = None) -> int:
     """Answer the lead's pings in issue *number* while this helper's order
     there stands and its work moves (ADR 0016), or while its session is
-    paused at the usage lines (:func:`_answer`), reading the issue every
-    :data:`WATCH_S`, and answer its knock in the roll call within about
-    :data:`QUICK_S` (:func:`answer_knock`). One runs per issue: a second ends at once. It ends when
+    paused at the usage lines (:func:`_answer`), and its knock in the roll
+    call (:func:`answer_knock`), looking for both every :data:`WATCH_S`.
+    One runs per issue: a second ends at once. It ends when
     the order no longer stands, when its pull request is ready (open, no
     draft), when its issue has more comments than a helper reads, when nothing
     moved for :data:`WATCH_IDLE_S`, or when ``--stop`` asks. Which ping it
@@ -2092,15 +2102,16 @@ def watch(ctx: Context, number: int, tool_dir: Path,
                 break
             except (Unknown, SetupError) as exc:
                 log.info("helper watch: issue #%d: %s", number, exc)
-            wake = clock() + WATCH_S
-            while clock() < wake and not stop.exists():
-                # Never below 0: the wall clock may step between reads.
-                sleep(max(0.0, min(NAP_S, wake - clock())))
-                # The computer is on, whether or not the work moves. For an
-                # order paused at the usage lines the session's wait says so.
-                if not (stop.exists() or _lease_paused(ctx.working, number)):
-                    tag = answer_knock(ctx, f"on #{number}", tag, secrets,
-                                       moved=minutes_still)
+            # The computer is on, whether or not the work moves. For an
+            # order paused at the usage lines the session's wait says so.
+            if not _lease_paused(ctx.working, number):
+                tag = answer_knock(ctx, f"on #{number}", tag, secrets,
+                                   moved=minutes_still)
+            looked = clock()
+            # A wall clock set back meanwhile ends the round, not more.
+            while 0 <= clock() - looked < WATCH_S and not stop.exists():
+                # Never below 0: it may step between reads.
+                sleep(max(0.0, min(NAP_S, looked + WATCH_S - clock())))
         if done:
             stop_watch(ctx.working, number)
         return 0
