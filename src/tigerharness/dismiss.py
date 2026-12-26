@@ -893,7 +893,7 @@ def build_persona_plan(
     if persona_file(team_dir, persona) is None:
         raise ValueError(
             f"persona {persona!r} not found in team {team!r} (expected "
-            f"{team_dir / '.claude' / 'agents' / persona}.md or "
+            f"{layout.agent_file(team_dir, persona)} or "
             f"{persona_dir}/prompt.md)"
         )
 

@@ -1,8 +1,7 @@
 """Claude Code's adapter (ADR 0019): the first one, with every answer.
 
-Most of its code still stands in the core. Each answer has its place here
-already, a line below or a file beside this one, and its code moves there
-step by step.
+All that is Claude Code's is here, a line below or a file beside this one,
+but for what ADR 0019, section 7, names.
 """
 # no logger: what it calls logs, and raises to its caller.
 from __future__ import annotations
@@ -52,6 +51,7 @@ ADAPTER = Adapter(
     new_tool=later(f"{__name__}.tool_check", "is_new"),
     # guard_seen: not needed. Claude Code skips no hook in silence, and the
     # checks before a drive read what could switch the hooks off.
+    backend=later(f"{__name__}.claude_p", "ClaudePBackend"),
     ask=Ask(config=later(f"{__name__}.ask", "ask"), runs="claude -p",
             names="claude (also anthropic)",
             reach="claude only reads and searches files in --cwd (and edits "

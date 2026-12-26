@@ -73,9 +73,15 @@ src/tigerharness/
     drive_feed.py            The drives' status feed in the Slack log channel
     usage_guard.py           Pauses drives when the AI plan is nearly used up
     hard_limits.py           The PreToolUse guard init copies into each team (standard library only)
-    board_watch.py           The SessionStart board watch init copies into each team (standard library only)
     stop_check.py            The PostToolUse stop check init copies into each team (standard library only)
-    ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
+    ask.py                   `tigerharness ask`: one question to a vendor's tool, reading only
+    schedule.py              `tigerharness schedule`: tasks that repeat
+    work_hours.py            `journal hours`: when unattended work may run
+    board_message.py         The board in one Slack message
+    report.py                `tigerharness report`: a bug report, ready to post
+    local_reports.py         The same between two teams of one computer
+    markers.py               Whether this process runs in a drive or a worker
+    wait_loop.py             The wait that spends no tokens
     vendor_trial.py          `tigerharness vendor`: the list, and the test that has a
                              vendor's tool try each feature in a throwaway team
     vendor_trial_hook.py     The hook of that test (standard library only)
@@ -85,11 +91,16 @@ src/tigerharness/
         billing.py           The shape of a login check's answer; each vendor's check
                              (what would bill an API) is <name>/billing.py
         claude/, codex/      One vendor's own code each; nothing else imports them.
-                             Claude's has the extras: remote_control.py (phone
-                             sessions), worker*.py, board_watch.py
+                             Its agent_sdk backend is there too (claude_p.py,
+                             codex_exec.py). Claude's has the extras:
+                             remote_control.py (phone sessions), worker*.py,
+                             board_watch.py (the SessionStart hook init copies
+                             into each team; standard library only)
     shims/                   Fill in for a feature a vendor's tool lacks
     layout.py                Where a team's persona files, notebooks and skills are
+    team_text.py             What the files of every new team say (text only)
     _moved.py                The small file a moved module leaves at its old path
+                             (board_watch.py, worker.py ... beside it are such files)
     memory_export.py         `tigerharness memory export`: 0.6.x tiger-memory stores ->
                              native agent-memory notebooks
     _create_once.py          Write a file only if it is not there yet
@@ -103,7 +114,9 @@ src/tigerharness/
         factory.py           get_backend / register_backend / list_backends
         retry.py             run_with_retry (exponential backoff)
         errors.py            Exception hierarchy
-        backends/            claude_p (claude -p), codex_exec (codex exec)
+        backends/            _base.py, what backends share; the backends
+                             themselves are the adapters'
+    helpers/                 Several computers on one project, through GitHub
     slack_bridge/            Outbound Slack (the package keeps its name for `python -m` callers)
         notify.py            Outbound DM/file CLI (`tigerharness notify`)
         notify_health.py     Transport-health sidecar for notify
@@ -119,6 +132,11 @@ src/tigerharness/
         board.py             journal/board.json: how many tasks at once
         owner.py             Which process holds a claim, and is it alive (/proc)
         lock.py              The per-task flock every state change holds
+        important.py         The important mark
+        limit.py             The limit on tasks at once, for drives and workers
+        cost.py              What a task cost
+        operator_words.py    The Operator's recorded words
+        final_check.py       `journal final-check`
         ids.py               Task ids
         paths.py             Journal root resolution (team root / TIGERHARNESS_JOURNAL_DIR)
         worklog.py           Persona-stamped worklog notes
@@ -166,7 +184,7 @@ docs/
     release-notes.md         What is new in the newest release (the GitHub Release's text)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
-    adr/                     Architecture Decision Records 0001-0014
+    adr/                     Architecture Decision Records 0001-0019
                              (annotated list in docs/INDEX.md)
 ```
 
@@ -226,9 +244,9 @@ persona's notebook, which is why it is gitignored and removed here.
    (`src/tigerharness/vendors/__init__.py`) and a folder beside it, its
    adapter. [docs/add-a-vendor.md](docs/add-a-vendor.md) goes through it, from
    an example to copy to the pull request.
-8. Code that names a vendor goes into its adapter. `# vendor words left: N`
-   in a core file counts what is still to move; it only goes down
-   (`tests/test_core_names_no_vendor.py`).
+8. Code that names a vendor goes into its adapter:
+   `tests/test_core_names_no_vendor.py` fails for a core file that does, and
+   lists the few that may, each with its reason.
 
 ## Adding a custom persona
 

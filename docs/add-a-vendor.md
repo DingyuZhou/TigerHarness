@@ -25,8 +25,8 @@ often behind the program:
 | Its own sandbox. If commands run in one with processes of its own, the journal cannot see who holds a task: that sandbox has to be off for a job | `trial`, `command` |
 
 No hook that can say no? Then it cannot run a team. It can still give second
-opinions: such an adapter needs only `find`, `billing` and `ask`, and a backend
-in `src/tigerharness/agent_sdk/backends/` that `ask` starts.
+opinions: such an adapter needs only `find`, `billing`, `ask`, and `backend`,
+the class that `ask` starts the tool through (as `vendors/codex/codex_exec.py`).
 
 ## 2. May it?
 

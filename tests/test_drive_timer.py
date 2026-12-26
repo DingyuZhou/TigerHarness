@@ -2573,3 +2573,12 @@ def test_cli_remove_status_report(tmp_path: Path, capsys: pytest.CaptureFixture[
 def test_cli_help_lists_drive_timer(capsys: pytest.CaptureFixture[str]) -> None:
     cli_main(["--help"])
     assert "drive-timer (dt)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--claude", "--codex"])
+def test_a_drives_program_is_named_by_any_vendors_flag(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str) -> None:
+    """A team on another vendor is told to pass its own program's name."""
+    assert dt.main(["show", "--team-dir", str(_team(tmp_path)), flag,
+                    "/c/tool", "--tigerharness", "/t"]) == 0
+    assert "/c/tool" in capsys.readouterr().out

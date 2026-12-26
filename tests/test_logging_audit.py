@@ -55,6 +55,7 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.shipped",               # a reader: its errors raise to callers
     "tigerharness.slack_bridge",          # re-exports
     "tigerharness.stop_check",            # a per-tool-call hook: stays tiny
+    "tigerharness.team_text",             # the words of a team's files
     "tigerharness.vendor_trial_hook",     # one line per call in its record
     "tigerharness.wait_loop",             # the naps only: its callers log
 }

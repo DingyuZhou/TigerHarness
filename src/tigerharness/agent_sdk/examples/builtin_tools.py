@@ -1,4 +1,5 @@
-"""Use Claude Code's built-in tools (Read, Bash) via the claude_p backend.
+"""Use Claude Code's built-in tools (Read, Bash) via the default
+backend (``claude_p``).
 
 Run:
     python -m tigerharness.agent_sdk.examples.builtin_tools
@@ -7,8 +8,6 @@ Note: this example uses ``permission_mode="bypassPermissions"`` so the agent
 doesn't pause to ask for tool approval. Only run it in directories where
 you're comfortable letting the agent read files and run shell commands.
 """
-
-# vendor words left: 1 (ADR 0019)
 
 from __future__ import annotations
 
@@ -26,7 +25,7 @@ from tigerharness.agent_sdk import (
 
 
 async def main() -> None:
-    backend = get_backend("claude_p")
+    backend = get_backend()
     cfg = AgentConfig(
         name="dev",
         instructions=(

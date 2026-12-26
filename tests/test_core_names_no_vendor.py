@@ -1,17 +1,12 @@
 """The core names no vendor, and imports no adapter (ADR 0019, section 7).
 
 **The words.** A vendor's name in a core file's code (a name, a string, an
-import) is counted; comments, docstrings and the team layout's paths
-(``.claude/...``, ``CLAUDE.md``) are not. What is left is written in the
-file itself, on a line of its own::
-
-    # vendor words left: 12 (ADR 0019)
-
-so that two branches that lower two files' counts never meet in one list.
-The number is exact: lower it in the commit that takes words out. It never
-goes up: vendor's code belongs in its adapter, ``vendors/<name>/``. A file
-without the line has none. The files whose text has a reason to stay as it
-is are in :data:`KEPT_HERE`.
+import) fails; what is one vendor's goes into its adapter,
+``vendors/<name>/``. Comments, docstrings and the team layout's paths
+(``layout.py``'s: ``.claude/agents``, not ``.claude/settings.json``) do not
+count. What may name one, each with its reason, is written here and in the
+ADR: :data:`WHOLE_FILES`, :data:`PHRASES` and :data:`IN_THE_LIST`. A new line
+there needs a reason that holds for good.
 
 **The imports.** A core file imports no adapter, by any spelling, and no
 adapter imports another: ``vendors.adapter(name)`` is the way.
@@ -23,11 +18,12 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from tigerharness import _moved, vendors
+from tigerharness import _moved, layout, vendors
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 
@@ -45,15 +41,33 @@ def _pattern(listed: dict[str, vendors.Vendor]) -> re.Pattern[str]:
 
 
 WORD = _pattern(vendors.VENDORS)
-#: A folder's name, so with no word before its dot (``vendors.claude``).
-LAYOUT = re.compile(r"(?<!\w)\.claude(?=[/\"' ]|$)|CLAUDE\.md", re.I)
-LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
+#: The team's folders, whatever vendor it runs on.
+LAYOUT = re.compile("(?:%s)(?![\\w-])" % "|".join(re.escape(path) for path in (
+    layout.AGENTS, layout.NOTEBOOKS, layout.LOCAL_NOTEBOOKS, layout.SKILLS)))
 
-#: Counts kept here, not in the file: they are copied into teams,
-#: which know a shipped version by its hash. ``stop_check.py``'s two
-#: stay: the variable Claude Code gives its hooks, and the plan's name in the
-#: message. Splitting a file that must run alone costs more than they do.
-KEPT_HERE = {"hard_limits.py": 18, "stop_check.py": 2}
+#: Files that may name vendors anywhere.
+WHOLE_FILES = {
+    "hard_limits.py": "the guard: its rules are also about starting "
+                      "`claude` or `codex` past it, whoever does it",
+    "team_text.py": "what every team's files say: what a thing is called in "
+                    "each vendor's tool. Text only (a test below)",
+}
+#: Words that stay, by file: none may be gone from it.
+PHRASES = {
+    # Installed units keep their names.
+    "drive_timer.py": ("claude-drive-",),
+    "schedule.py": ("claude-schedule-",),
+    # The variable Claude Code gives its hooks, and the plan's name in the
+    # message. It is copied into teams and runs alone: splitting it costs
+    # more than they do.
+    "stop_check.py": ("CLAUDE_PROJECT_DIR", "the Claude plan"),
+}
+#: The file with the list of adapters, and what may name vendors in it: the
+#: list, the default vendor, and two public names from before the list.
+LIST = "vendors/__init__.py"
+IN_THE_LIST = {"VENDORS", "DEFAULT_VENDOR", "CLAUDE_BACKEND", "CODEX_BACKEND"}
+ADAPTERS = {v.folder for v in vendors.VENDORS.values()}
+
 #: A guard file that moved, and is only ever imported: its small file is
 #: this text, not ``_moved.py``'s, which is not a guarded file.
 IMPORTED_ONLY = {"billing.py": '''\
@@ -64,18 +78,9 @@ from tigerharness.vendors.claude import billing
 
 sys.modules[__name__] = billing
 '''}
-#: All the words there were when these lines were written. A sum past this
-#: means that somebody raised one; below it, whoever reviews a branch
-#: watches for a line that goes up.
-AT_THE_START = 691
 
-#: The file with the list of adapters.
-LIST = "vendors/__init__.py"
-ADAPTERS = {v.folder for v in vendors.VENDORS.values()}
-
-
-def words(source: str) -> int:
-    """The vendor words in *source*'s code."""
+def words(source: str, but: Sequence[str] = ()) -> int:
+    """The vendor words in *source*'s code, without the phrases *but*."""
     tree = ast.parse(source)
     docs = {id(node.body[0].value) for node in ast.walk(tree)
             if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
@@ -98,7 +103,12 @@ def words(source: str) -> int:
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             said += [a.name for a in node.names]
             said.append(getattr(node, "module", None) or "")
-    return sum(len(WORD.findall(LAYOUT.sub("", text))) for text in said)
+    found = 0
+    for text in said:
+        for phrase in but:
+            text = text.replace(phrase, "")
+        found += len(WORD.findall(LAYOUT.sub("", text)))
+    return found
 
 
 def is_small_file(path: Path, source: str) -> bool:
@@ -123,35 +133,28 @@ def core() -> dict[str, str]:
 
 
 def _without_the_list(source: str) -> str:
-    """The list of adapters names every vendor, and grows by one line for
-    each new one."""
+    """The list's file without :data:`IN_THE_LIST`."""
     tree = ast.parse(source)
-    tree.body = [node for node in tree.body
-                 if not (isinstance(node, ast.AnnAssign)
-                         and isinstance(node.target, ast.Name)
-                         and node.target.id == "VENDORS")]
+
+    def named(node: ast.stmt) -> set[str]:
+        targets = (node.targets if isinstance(node, ast.Assign) else
+                   [node.target] if isinstance(node, ast.AnnAssign) else [])
+        return {t.id for t in targets if isinstance(t, ast.Name)}
+
+    tree.body = [node for node in tree.body if not named(node) & IN_THE_LIST]
     return ast.unparse(tree)
 
 
-def count_problems(files: dict[str, str]) -> list[str]:
-    found, total = [], 0
+def word_problems(files: dict[str, str]) -> list[str]:
+    found = []
     for name, source in files.items():
-        lines = [int(n) for n in LINE.findall(source)]
-        want = KEPT_HERE.get(name, lines[0] if lines else 0)
-        have = words(_without_the_list(source) if name == LIST else source)
-        total += have
-        if len(lines) > 1 or (lines and name in KEPT_HERE):
-            found.append(f"{name}: one place for its count")
-        elif have > want:
-            found.append(
-                f"{name}: {have} vendor words, {want} allowed: what names a "
-                f"vendor goes into its adapter, vendors/<name>/")
-        elif have < want:
-            found.append(f"{name}: {have} vendor words left, not {want}: "
-                         f"lower its count")
-    if total > AT_THE_START:
-        found.append(f"{total} vendor words in the core, more than the "
-                     f"{AT_THE_START} there were at the start")
+        if name in WHOLE_FILES:
+            continue
+        have = words(_without_the_list(source) if name == LIST else source,
+                     PHRASES.get(name, ()))
+        if have:
+            found.append(f"{name}: {have} vendor words: what names a vendor "
+                         f"goes into its adapter, vendors/<name>/")
     return found
 
 
@@ -189,12 +192,30 @@ def import_problems(files: dict[str, str]) -> list[str]:
                 name.split("/")[1:2] if name.startswith("vendors/") else ()))]
 
 
-def test_the_core_names_no_vendor_it_did_not_name():
-    assert count_problems(core()) == []
+def test_the_core_names_no_vendor():
+    assert word_problems(core()) == []
 
 
-def test_the_files_whose_count_is_kept_here_exist():
-    assert set(KEPT_HERE) <= set(core())
+def test_what_may_name_one_is_still_there():
+    files = core()
+    assert set(WHOLE_FILES) <= set(files)
+    assert [phrase for name, phrases in PHRASES.items() for phrase in phrases
+            if words(files[name]) == words(files[name], [phrase])] == []
+    assert all(re.search(rf"^{name}\b", files[LIST], re.M)
+               for name in IN_THE_LIST)
+
+
+def test_the_teams_text_is_text_only():
+    """A file whose words nobody counts holds nothing that could act on
+    them."""
+    tree = ast.parse(core()["team_text.py"])
+    kinds = {type(node) for stmt in tree.body
+             if not isinstance(stmt, ast.ImportFrom)
+             for node in ast.walk(stmt.value)}
+    assert kinds <= {ast.Constant, ast.Tuple, ast.BinOp, ast.Add, ast.Name,
+                     ast.Load}
+    assert [stmt.module for stmt in tree.body
+            if isinstance(stmt, ast.ImportFrom)] == ["__future__"]
 
 
 def test_no_core_file_imports_an_adapter():
@@ -223,26 +244,26 @@ def test_no_adapter_imports_another():
     ('f"{a} Claude {b}"', 1),
     ("# claude", 0),
     ('"""Claude."""\ndef f():\n    """Codex."""', 0),
-    ('p = ".claude/agents"\nq = "CLAUDE.md"\nr = root / ".claude"', 0),
+    ('p = ".claude/agents"\nq = "in .claude/agent-memory-local/x"', 0),
+    ('p = ".claude/settings.json"', 1),
+    ('p = ".claude/skills-of-claude"', 2),
+    ('q = "CLAUDE.md"\nr = root / ".claude"', 2),
 ])
 def test_what_counts(code, count):
     assert words(code) == count
 
 
-def test_a_count_that_grew_fails():
-    line = "# vendor words left: 1 (ADR 0019)\n"
-    assert count_problems({"a.py": line + "claude = 1"}) == []
-    assert "2 vendor words, 1 allowed" in count_problems(
-        {"a.py": line + "claude = codex"})[0]
-    assert "1 vendor words, 0 allowed" in count_problems(
-        {"a.py": "claude = 1"})[0]
+def test_a_word_fails_in_any_file_but_those_named():
+    assert "a.py: 2 vendor words" in word_problems({"a.py": "claude = codex"})[0]
+    assert word_problems({"a.py": "x = 1", "hard_limits.py": "claude = 1"}) == []
 
 
-def test_a_count_that_was_not_lowered_fails():
-    line = "# vendor words left: 2 (ADR 0019)\n"
-    assert "lower its count" in count_problems({"a.py": line + "claude"})[0]
-    assert "one place" in count_problems({"a.py": line * 2})[0]
-    assert "one place" in count_problems({"stop_check.py": line})[0]
+def test_a_phrase_that_stays_covers_itself_alone():
+    unit = 'UNIT_PREFIX = "claude-drive-"\n'
+    assert word_problems({"drive_timer.py": unit}) == []
+    assert "1 vendor words" in word_problems({"schedule.py": unit})[0]
+    assert "1 vendor words" in word_problems(
+        {"drive_timer.py": unit + 'x = "claude"'})[0]
 
 
 def test_a_new_vendors_name_counts_as_a_whole_word():
@@ -251,19 +272,13 @@ def test_a_new_vendors_name_counts_as_a_whole_word():
     assert found("amp_bin Amp claude_p") == ["amp", "Amp", "claude"]
 
 
-def test_a_new_vendor_is_one_line_in_the_list():
-    line = "# vendor words left: 1 (ADR 0019)\nx = 'claude'\n"
-    listed = "VENDORS: dict = {'claude': 1, 'codex': 2}\n"
-    assert count_problems({LIST: line + listed}) == []
-    assert "3 vendor words" in count_problems({"a.py": line + listed})[0]
-    assert "2 vendor words" in count_problems(
-        {LIST: line + listed + "y = 'codex'"})[0]
-
-
-def test_a_raised_line_shows_in_the_sum():
-    n = AT_THE_START + 1
-    source = f"# vendor words left: {n} (ADR 0019)\nx = '{'codex ' * n}'"
-    assert [p for p in count_problems({"a.py": source}) if "at the start" in p]
+def test_only_the_list_itself_may_name_vendors_in_its_file():
+    listed = ("VENDORS: dict = {'claude': 1, 'codex': 2}\n"
+              "DEFAULT_VENDOR = 'claude'\n")
+    assert word_problems({LIST: listed}) == []
+    assert "3 vendor words" in word_problems({"a.py": listed})[0]
+    assert "2 vendor words" in word_problems(
+        {LIST: listed + "y = 'codex'\nif x == 'claude': pass"})[0]
 
 
 @pytest.mark.parametrize("name, code", [

@@ -113,7 +113,6 @@ how a run ends) is asked of the adapter of the vendor that works the
 team's drives (:func:`tigerharness.vendors.of_drives`, ADR 0019).
 """
 
-# vendor words left: 2 (ADR 0019)
 from __future__ import annotations
 
 import argparse
@@ -2589,7 +2588,8 @@ def main(argv: list[str] | None = None) -> int:
                                 "is open (default); off: start none")
         if name not in ("install", "show"):
             continue
-        p.add_argument("--claude", dest="program", default=None, type=Path,
+        p.add_argument(*(f"--{cli}" for cli in vendors.VENDOR_CLIS.values()),
+                       dest="program", default=None, type=Path,
                        help="the program the drives run (default: the "
                             "installed unit's, else the one found in "
                             "~/.local/bin or on PATH)")

@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from tigerharness import layout
 from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.lock import (
     WAIT_S, after_lock, task_lock, worker_claim_lock,
@@ -218,7 +219,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
                 f"error: default_persona {persona!r} (from "
                 f"{team_root / 'configs' / 'personas.yaml'}) has no "
                 f"agent file at "
-                f"{team_root / '.claude' / 'agents' / persona}.md. Fix "
+                f"{layout.agent_file(team_root, persona)}. Fix "
                 "the typo in personas.yaml's default_persona, or add the "
                 "persona via `tigerharness init --persona <name>`.",
                 file=sys.stderr,

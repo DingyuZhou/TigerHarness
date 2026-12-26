@@ -6,7 +6,10 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from ..errors import StreamNotConsumedError
-from ..types import Event, RunResult, StreamHandle
+from ..types import (
+    ContentPart, Event, InputMessage, NormalizedMessage, RunResult,
+    StreamHandle, TextPart, ThinkingPart,
+)
 
 
 class BaseStreamHandle:
@@ -80,3 +83,63 @@ async def run_via_stream(handle: StreamHandle) -> RunResult:
     async for _ in handle:
         pass
     return handle.result
+
+
+def _input_to_text(content: str | list[ContentPart]) -> str:
+    if isinstance(content, str):
+        return content
+    parts: list[str] = []
+    for p in content:
+        if isinstance(p, TextPart):
+            parts.append(p.text)
+        elif isinstance(p, ThinkingPart):
+            # Don't forward thinking content to the model.
+            continue
+        else:
+            # ToolUsePart / ToolResultPart in user input is unusual — skip.
+            continue
+    return "\n\n".join(parts)
+
+
+def _input_to_transcript(
+    prompt: str | list[InputMessage],
+) -> list[NormalizedMessage]:
+    """Normalize the caller-supplied prompt for inclusion in the transcript.
+
+    The CLI doesn't echo the user's input back, so we seed the transcript
+    here. The user input counts as part of the transcript.
+    """
+    if isinstance(prompt, str):
+        return [NormalizedMessage(role="user", content=[TextPart(text=prompt)])]
+
+    seeded: list[NormalizedMessage] = []
+    for m in prompt:
+        if isinstance(m.content, str):
+            content_list: list[ContentPart] = [TextPart(text=m.content)]
+        else:
+            content_list = list(m.content)
+        seeded.append(NormalizedMessage(role=m.role, content=content_list))
+    return seeded
+
+
+def _to_json_schema(value: Any) -> dict[str, Any] | None:
+    """Coerce ``output_schema`` to a JSON Schema dict."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value
+    # Pydantic v2
+    model_json_schema = getattr(value, "model_json_schema", None)
+    if callable(model_json_schema):
+        return model_json_schema()  # type: ignore[no-any-return]
+    # Pydantic v1
+    schema_json = getattr(value, "schema", None)
+    if callable(schema_json):
+        try:
+            return schema_json()  # type: ignore[no-any-return]
+        except TypeError:
+            pass
+    raise TypeError(
+        f"AgentConfig.output_schema must be a JSON Schema dict or a pydantic "
+        f"model; got {type(value).__name__}."
+    )

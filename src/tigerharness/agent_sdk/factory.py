@@ -1,13 +1,16 @@
 """Backend registry. Switch backends by changing one string.
 
 Built-in registrations:
-    "claude_p"        -> ClaudePBackend
+    "claude_p"        -> ClaudePBackend (``vendors/claude/claude_p.py``)
                          Spawns ``claude -p`` as a subprocess. Always available;
                          requires the Claude Code CLI on ``PATH``.
-    "codex_exec"      -> CodexExecBackend
+    "codex_exec"      -> CodexExecBackend (``vendors/codex/codex_exec.py``)
                          Spawns ``codex exec`` as a subprocess (OpenAI's Codex
                          CLI, ChatGPT-subscription billed). Always available;
                          requires the ``codex`` CLI on ``PATH``.
+
+They come from the list of adapters (:data:`tigerharness.vendors.VENDORS`,
+ADR 0019): each vendor's adapter answers ``backend``.
 
 Both are subscription-billed CLIs. The API-key SDK backends
 (``anthropic_sdk``, the ``openai_sdk`` stub) were removed in ADR 0014.
@@ -24,14 +27,13 @@ You can register your own backends:
     backend = get_backend("mine")
 """
 
-# vendor words left: 13 (ADR 0019)
-
 from __future__ import annotations
 
 import logging
-
+from functools import partial
 from typing import Any, Callable
 
+from .. import vendors
 from .errors import AgentSDKError
 from .types import AgentBackend
 
@@ -48,7 +50,9 @@ def register_backend(name: str, factory: Callable[..., AgentBackend]) -> None:
     _REGISTRY[name] = factory
 
 
-def get_backend(name: str = "claude_p", **kwargs: Any) -> AgentBackend:
+def get_backend(
+    name: str = vendors.VENDOR_BACKENDS[vendors.DEFAULT_VENDOR], **kwargs: Any,
+) -> AgentBackend:
     """Look up and instantiate a backend by name.
 
     Backend-specific kwargs are forwarded to the backend's constructor.
@@ -71,19 +75,18 @@ def list_backends() -> list[str]:
     return sorted(_REGISTRY)
 
 
-# ----- Lazy registrations of built-in backends -----
-# Each factory imports its module on demand so the SDK doesn't pay the
-# import cost (or fail to import) for backends the caller isn't using.
+# ----- The adapters' backends -----
+# An adapter is loaded when its backend is asked for, so that the SDK does
+# not pay the import cost (or fail to import) for one the caller does not use.
 
-def _claude_p_factory(**kw: Any) -> AgentBackend:
-    from .backends.claude_p import ClaudePBackend
-    return ClaudePBackend(**kw)
+def _from_adapter(vendor: str, **kwargs: Any) -> AgentBackend:
+    adapter = vendors.adapter(vendor)
+    if adapter.backend is None:
+        raise AgentSDKError(
+            f"{adapter.title} has no backend: its adapter "
+            f"(vendors/{vendors.VENDORS[vendor].folder}/) has no `backend`")
+    return adapter.backend(**kwargs)
 
 
-def _codex_exec_factory(**kw: Any) -> AgentBackend:
-    from .backends.codex_exec import CodexExecBackend
-    return CodexExecBackend(**kw)
-
-
-register_backend("claude_p", _claude_p_factory)
-register_backend("codex_exec", _codex_exec_factory)
+for _vendor, _name in vendors.VENDOR_BACKENDS.items():
+    register_backend(_name, partial(_from_adapter, _vendor))

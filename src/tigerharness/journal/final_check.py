@@ -26,6 +26,7 @@ import logging
 import sys
 import tempfile
 
+from tigerharness import layout
 from tigerharness.journal.paths import JournalPaths
 
 log = logging.getLogger("tigerharness.journal.final_check")
@@ -159,7 +160,7 @@ def cmd_final_check(args: argparse.Namespace) -> int:
             return 2
         if validate_personas(team, {persona}):
             print(f"error: default_persona {persona!r} has no agent file "
-                  f"in {team / '.claude' / 'agents'}, so no drive could "
+                  f"in {layout.agents(team)}, so no drive could "
                   f"work the check. Nothing was queued.", file=sys.stderr)
             return 2
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md",

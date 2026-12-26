@@ -52,9 +52,9 @@ Built-in registrations:
 | `claude_p` | `ClaudePBackend` — spawns `claude -p` as a subprocess | Always registered; requires the Claude Code CLI on `PATH`. |
 | `codex_exec` | `CodexExecBackend` — spawns `codex exec --json` as a subprocess (OpenAI's Codex CLI, ChatGPT-subscription billed) | Always registered; requires the Codex CLI (`codex`) on `PATH`, signed in via `codex login`. |
 
-Each built-in factory imports its backend module lazily, so the SDK
-never pays the import cost (or fails to import) for a backend you aren't
-using. Register a custom backend the same way:
+Each comes from its vendor's adapter ([vendors.md](vendors.md)), which is
+loaded when you ask for the backend, so the SDK never pays the import cost
+(or fails to import) for one you aren't using. Register a custom backend the same way:
 
 ```python
 from tigerharness.agent_sdk import register_backend, get_backend
@@ -110,7 +110,7 @@ Key data types (all dataclasses in `types.py`):
 ## Per-backend configuration
 
 Backend-specific knobs go in `AgentConfig.extra` (and a few in the
-backend constructor). For `claude_p` (`agent_sdk/backends/claude_p.py`):
+backend constructor). For `claude_p` (`vendors/claude/claude_p.py`):
 
 - Constructor: `get_backend("claude_p", cli="claude", env=None, cwd=None)` — `cli`
   defaults to `"claude"` and is resolved via `shutil.which`; the backend
@@ -125,7 +125,7 @@ Because `claude_p` shells out, the Claude Code CLI must be on `PATH`. A
 systemd user unit's own `PATH` is only `/usr/bin:/bin`, so a service that
 uses this must set one.
 
-For `codex_exec` (`agent_sdk/backends/codex_exec.py`) — the same shape,
+For `codex_exec` (`vendors/codex/codex_exec.py`) — the same shape,
 so a config written for `claude_p` runs unchanged:
 
 - Constructor: `get_backend("codex_exec", cli="codex", env=None, cwd=None)`;

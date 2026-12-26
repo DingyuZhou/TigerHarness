@@ -79,8 +79,8 @@ ADAPTER = Adapter(
     events=later(f"{__name__}.job", "events"),
     # limits=: how much of the plan is used. Acme cannot say.
     # cost=: a session's tokens and their price.
-    # ask=: one question, reading only (`tigerharness ask acme`). It needs a
-    #   backend in src/tigerharness/agent_sdk/backends/ too.
+    # ask=: one question, reading only (`tigerharness ask acme`). It needs
+    #   backend= too, the class that starts it: vendors/codex/codex_exec.py.
     # stop_hook=: a hook's answer that tells a running session to stop.
     # helper=, web=, subagents=, phone=, workers=, board_watch=: extras that
     #   only Claude's adapter has so far. Leave them for a later change: the

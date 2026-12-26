@@ -18,7 +18,7 @@ import pytest
 
 from tigerharness import billing
 from tigerharness.agent_sdk import CLIError
-from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
+from tigerharness.vendors.claude.claude_p import ClaudePBackend
 from tigerharness.helpers import lead, sort
 from tigerharness.helpers.github import GitHub, SetupError
 from tigerharness.helpers.helper import REFUSED, UNKNOWN
