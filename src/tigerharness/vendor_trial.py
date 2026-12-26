@@ -548,15 +548,16 @@ def checks_lines(adapter: Adapter, stand: Stand) -> list[Line]:
 def try_all(adapter: Adapter, stand: Stand) -> list[Line]:
     trial: Trial = shims.answer(adapter, "trial")
     lines = checks_lines(adapter, stand)
-    lacks = adapter.missing()
-    if lacks:
-        lines.append(_required("the adapter is complete",
-                               f"it has no `{'`, `'.join(lacks)}` yet"))
     work = run_job(adapter, stand, "work", work_prompt(stand))
     trial.plant(stand.team, _wrap(stand.record("planted"), "allow"))
     guard = run_job(adapter, stand, "guard", guard_prompt(stand))
-    return [*lines, *work_lines(adapter, stand, work),
-            *guard_lines(stand, work, guard), *optional_lines(adapter, work)]
+    lines += [*work_lines(adapter, stand, work),
+              *guard_lines(stand, work, guard)]
+    # Last of what is required: the lines above say what to write next.
+    if lacks := adapter.missing():
+        lines.append(_required("the adapter is complete",
+                               f"it has no `{'`, `'.join(lacks)}` yet"))
+    return [*lines, *optional_lines(adapter, work)]
 
 
 # ----------------------------------------------------------- what is kept

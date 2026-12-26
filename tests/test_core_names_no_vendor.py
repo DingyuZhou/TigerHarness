@@ -31,11 +31,20 @@ from tigerharness import _moved, vendors
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 
-#: The companies and products, and what the list of adapters calls each.
-WORD = re.compile("|".join(sorted(
-    {"claude", "anthropic", "codex", "openai", "chatgpt"}
-    | {re.escape(word.lower()) for name, v in vendors.VENDORS.items()
-       for word in (name, v.folder, v.cli)})), re.I)
+FIRST = {"claude", "anthropic", "codex", "openai", "chatgpt"}
+
+
+def _pattern(listed: dict[str, vendors.Vendor]) -> re.Pattern[str]:
+    """The companies and products of the first two adapters, and the name
+    and folder of each one added since. Those as whole words: ``amp`` is in
+    "example", and a program may be called ``agent``."""
+    since = {word.lower() for name, v in listed.items()
+             for word in (name, v.folder)} - FIRST
+    return re.compile("|".join([*sorted(FIRST), *(
+        rf"(?<![a-z]){re.escape(w)}(?![a-z])" for w in sorted(since))]), re.I)
+
+
+WORD = _pattern(vendors.VENDORS)
 #: A folder's name, so with no word before its dot (``vendors.claude``).
 LAYOUT = re.compile(r"(?<!\w)\.claude(?=[/\"' ]|$)|CLAUDE\.md", re.I)
 LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
@@ -226,6 +235,12 @@ def test_a_count_that_was_not_lowered_fails():
     assert "lower its count" in count_problems({"a.py": line + "claude"})[0]
     assert "one place" in count_problems({"a.py": line * 2})[0]
     assert "one place" in count_problems({"billing.py": line})[0]
+
+
+def test_a_new_vendors_name_counts_as_a_whole_word():
+    found = _pattern({"amp": vendors.Vendor("amp", "amp", "agent")}).findall
+    assert found("an example agent") == []
+    assert found("amp_bin Amp claude_p") == ["amp", "Amp", "claude"]
 
 
 def test_a_new_vendor_is_one_line_in_the_list():

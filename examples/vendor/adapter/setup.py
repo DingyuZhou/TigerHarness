@@ -12,7 +12,8 @@ leaves the rest.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+import shlex
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def refresh(team: Path, shown: Callable[[Path], str]) -> Refreshed:
     if create(team):
         return Refreshed(changes=[f"Wrote {shown(path)}, with the guard."])
     try:
-        data = json.loads(path.read_text("utf-8"))
+        data = read(path)
         others = [c for c in data["before_tool"] if not _ours(c)]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return Refreshed(notes=[f"{shown(path)} was left as it is "
@@ -52,11 +53,27 @@ def refresh(team: Path, shown: Callable[[Path], str]) -> Refreshed:
     return Refreshed(changes=[f"Put the guard into {shown(path)}."])
 
 
+def read(path: Path) -> dict[str, list[str]]:
+    """The hooks file. A person may have edited it: raises for another shape
+    than ours."""
+    data: dict[str, list[str]] = json.loads(path.read_text("utf-8"))
+    hooks = data["before_tool"]
+    if not isinstance(hooks, list) or not all(
+            isinstance(c, str) for c in hooks):
+        raise TypeError("before_tool is no list of commands")
+    return data
+
+
 def _ours(command: str) -> bool:
-    return command.endswith("/guard.py") and "/tigerharness/vendors/" in command
+    try:
+        script = shlex.split(command)[-1]
+    except (ValueError, IndexError):
+        return False
+    return Path(script).name == "guard.py" and (
+        "/tigerharness/vendors/" in script)
 
 
-def _write(path: Path, data: dict[str, object]) -> None:
+def _write(path: Path, data: Mapping[str, object]) -> None:
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
 

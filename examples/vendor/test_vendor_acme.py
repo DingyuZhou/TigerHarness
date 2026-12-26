@@ -80,7 +80,7 @@ def ask(team: Path, tool: str, **args) -> HookAnswer:
     """What the hook answers to one of Acme's calls in *team*."""
     return guard.judged(json.dumps({
         "session": "a1", "root": str(team), "folder": str(team),
-        "tool": tool, "args": args}))
+        "tool": tool, "args": args}).encode)
 
 
 def refused(said: HookAnswer) -> str:
@@ -109,9 +109,22 @@ def test_an_ask_is_a_no(tmp_path):
 
 
 @pytest.mark.parametrize("text", [
-    "", "[]", "{}", '{"root": "/", "tool": "shell", "args": {}}'])
+    b"", b"\xff", b"[]", b"{}", b'{"root": "/", "tool": "shell", "args": {}}'])
 def test_a_call_it_cannot_read_is_a_no(text):
-    assert "could not judge" in refused(guard.judged(text))
+    assert "could not judge" in refused(guard.judged(lambda: text))
+
+
+@pytest.mark.parametrize("odd", [None, "", " ", 7, ["git", "status"]])
+def test_an_odd_command_or_path_is_a_no(tmp_path, odd):
+    for said in (ask(tmp_path, "shell", cmd=odd),
+                 ask(tmp_path, "edit", path=odd, text="x"),
+                 ask(tmp_path, "read", path=odd)):
+        assert "ValueError" in refused(said)
+
+
+def test_a_call_that_does_nothing_is_a_no(tmp_path, monkeypatch):
+    monkeypatch.setattr(guard, "calls", lambda raw: [])
+    assert "ValueError" in refused(ask(tmp_path, "shell", cmd="ls"))
 
 
 def test_a_tool_nobody_reviewed_is_a_no(tmp_path):
@@ -171,7 +184,7 @@ def test_what_stops_a_job(tmp_path):
     assert acme.ready(tmp_path, []) == []
     setup.create(tmp_path)
     assert acme.ready(tmp_path, ["acme", "run", "Work."]) == []
-    (tmp_path / setup.HOOKS).write_text("{")
+    (tmp_path / setup.HOOKS).write_text('{"before_tool": "ls"}')
     assert [p.key for p in acme.ready(tmp_path, ["acme", "--no-hooks"])] == [
         "no-hooks", "hooks-file"]
 
@@ -217,13 +230,14 @@ def test_init_writes_the_guard_and_refresh_puts_it_back(tmp_path):
     assert acme.setup.create(tmp_path) == [path]
     assert acme.setup.create(tmp_path) == []
     assert acme.setup.refresh(tmp_path, str).changes == ()
-    old = "python -I /old/tigerharness/vendors/acme/guard.py"
-    path.write_text(json.dumps({"before_tool": ["mine", old]}))
+    old = "python -I '/My Code/tigerharness/vendors/acme/guard.py'"
+    path.write_text(json.dumps({"before_tool": ["mine", old, "it's"]}))
     assert acme.setup.refresh(tmp_path, str).changes
-    assert hooks(tmp_path) == [guard.command(), "mine"]
-    path.write_text("{")
-    assert "by hand" in acme.setup.refresh(tmp_path, str).notes[0]
-    assert path.read_text() == "{"
+    assert hooks(tmp_path) == [guard.command(), "mine", "it's"]
+    for text in ("{", '{"before_tool": "ls"}', '{"before_tool": [{}]}'):
+        path.write_text(text)
+        assert "by hand" in acme.setup.refresh(tmp_path, str).notes[0]
+        assert path.read_text() == text
     path.unlink()
     assert "Wrote" in acme.setup.refresh(tmp_path, str).changes[0]
 

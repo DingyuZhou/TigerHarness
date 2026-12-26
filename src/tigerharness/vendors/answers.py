@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
@@ -78,8 +79,9 @@ def found(path: str | None) -> Found | None:
         log.warning("vendors: %s did not say its version: %s", path,
                     type(exc).__name__)
         return Found(path)
-    words = proc.stdout.split()
-    return Found(path, next((w for w in words if w[0].isdigit()), ""))
+    said = re.search(r"(?<![\w.])v?(\d+\.\d[\w.+-]*)|(?<![\w.])(\d\S*)",
+                     proc.stdout)
+    return Found(path, (said[1] or said[2]) if said else "")
 
 
 # ---------------------------------------------------------------- a drive

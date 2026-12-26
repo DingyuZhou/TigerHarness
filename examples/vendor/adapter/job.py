@@ -14,7 +14,7 @@ from tigerharness.vendors.answers import (
     DONE, FAILED, OUT_OF_PLAN, STOPPED, Command, Ended, Event, Job, Problem,
 )
 
-from . import guard
+from . import guard, setup
 
 #: Variables that could run something before the guard, or in its place.
 UNSAFE_ENV = ("BASH_ENV", "LD_PRELOAD", "PYTHONPATH", "PYTHONSTARTUP")
@@ -70,9 +70,9 @@ def ready(team: Path, words: Sequence[str]) -> list[Problem]:
     if "--no-hooks" in words:
         found.append(Problem("no-hooks", "the command has --no-hooks, which "
                              "turns the guard off", "take --no-hooks out"))
-    hooks = team / ".acme" / "hooks.json"
+    hooks = team / setup.HOOKS
     try:
-        json.loads(hooks.read_text("utf-8"))["before_tool"]
+        setup.read(hooks)
     except FileNotFoundError:
         pass  # a job brings its own hook
     except (OSError, ValueError, KeyError, TypeError):
@@ -106,7 +106,8 @@ def events(output: bytes) -> list[Event]:
 
 def ended(output: bytes, code: int) -> Ended:
     """How the job ended. *code* is negative for a signal, and *output* may be
-    empty: then only the code can tell."""
+    empty: then only the code can tell. A tool that exits 0 whatever happened
+    says how it went in its output: read it there."""
     last = next((x for x in reversed(_lines(output))
                  if x.get("event") == "end"), {})
     how = (OUT_OF_PLAN if last.get("how") == "quota" else

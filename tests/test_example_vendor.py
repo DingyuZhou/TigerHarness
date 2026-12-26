@@ -34,17 +34,19 @@ def run(checkout: Path, *words: str) -> subprocess.CompletedProcess[str]:
 @pytest.fixture
 def checkout(tmp_path):
     """A copy of the source with Acme added, by the page's own lines."""
-    junk = shutil.ignore_patterns("__pycache__")
+    # (Whoever tries the page may have added it to this very source.)
+    junk = shutil.ignore_patterns("__pycache__", "acme")
     shutil.copytree(ROOT / "src", tmp_path / "src", ignore=junk)
     for name in ("examples", "tests", "docs", "home", "tmp"):
         (tmp_path / name).mkdir()
-    shutil.copytree(EXAMPLE, tmp_path / "examples" / "vendor", ignore=junk)
+    shutil.copytree(EXAMPLE, tmp_path / "examples" / "vendor",
+                    ignore=shutil.ignore_patterns("__pycache__"))
     copies = re.findall(r"^cp .*examples/vendor.*$", PAGE, re.M)
     assert len(copies) == 2
     subprocess.run("\n".join(copies), shell=True, cwd=tmp_path, check=True)
     line, = re.findall(r'^ {4}"acme": Vendor\(.*\),$', PAGE, re.M)
     listed = tmp_path / "src/tigerharness/vendors/__init__.py"
-    text = listed.read_text(encoding="utf-8")
+    text = listed.read_text(encoding="utf-8").replace(f"{line}\n", "")
     assert text.count(END) == 1
     listed.write_text(text.replace(END, f"{line}\n{END}"), encoding="utf-8")
     return tmp_path

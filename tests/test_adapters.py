@@ -150,6 +150,14 @@ def test_find_codex(tmp_path, monkeypatch):
     assert vendors.adapter("codex").find() == Found(str(here), "0.154.0")
 
 
+@pytest.mark.parametrize("said, version", [
+    ("Bolt CLI v3.4.1 (build 88)", "3.4.1"), ("tool 2025.1-beta", "2025.1-beta"),
+    ("tool2 7", "7"), ("tool2", "")])
+def test_the_version_in_what_a_program_says(tmp_path, said, version):
+    here = _program(tmp_path, "tool", f"echo '{said}'")
+    assert answers.found(str(here)).version == version
+
+
 def test_a_program_that_says_no_version_is_found(tmp_path, caplog):
     here = _program(tmp_path, "tool", "echo hello")
     assert answers.found(str(here)) == Found(str(here), "")

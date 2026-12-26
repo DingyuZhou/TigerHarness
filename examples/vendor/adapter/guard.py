@@ -17,6 +17,7 @@ import os
 import shlex
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -45,29 +46,40 @@ def calls(raw: dict[str, Any]) -> list[dict[str, Any]]:
     ``Read`` with a ``file_path``, and ``agent_id`` for a sub-agent's call.
 
     Everything the tool can do must come out as one of these, or be known as
-    harmless. Never let an unknown tool through: raise, and it is a no."""
+    harmless. Never let an unknown tool through: raise, and it is a no. Nor
+    an odd value: the guard has no objection to an edit of no file."""
     tool, args = raw["tool"], raw["args"]
     if tool == "shell":
-        name, given = "Bash", {"command": args["cmd"]}
+        name, given = "Bash", {"command": _text(args["cmd"])}
     elif tool == "edit":
-        name, given = "Write", {"file_path": args["path"],
+        name, given = "Write", {"file_path": _text(args["path"]),
                                 "content": args["text"]}
     elif tool == "read":
-        name, given = "Read", {"file_path": args["path"]}
+        name, given = "Read", {"file_path": _text(args["path"])}
     elif tool in HARMLESS:
         name, given = tool, args
     else:
         raise ValueError(f"a tool that nobody has reviewed: {tool!r}")
-    found = {"session_id": raw["session"], "cwd": raw["folder"],
+    found = {"session_id": raw["session"], "cwd": _text(raw["folder"]),
              "tool_name": name, "tool_input": given}
     if raw.get("helper"):
         found["agent_id"] = raw["helper"]
     return [found]
 
 
+def _text(value: object) -> str:
+    """*value*, which must be words. (A tool that sends a command as a list:
+    ``shlex.join`` it first.)"""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("a command or a path that is no text")
+    return value
+
+
 def answer(said: HookAnswer) -> HookAnswer:
     """The guard's answer, as Acme reads one. The guard says nothing when it
-    has no objection. Acme has no "ask the user", so an "ask" is a no."""
+    has no objection, and Acme takes silence for a yes: a tool that does not
+    must get its yes in words here. Acme has no "ask the user", so an "ask"
+    is a no."""
     if not said.out.strip():
         return HookAnswer()
     verdict = json.loads(said.out)["hookSpecificOutput"]
@@ -86,16 +98,20 @@ def _alarm(signum: int, frame: object) -> None:
     raise TooSlow
 
 
-def judged(text: str) -> HookAnswer:
-    """The answer to the hook call *text*. Whatever goes wrong is a no."""
+def judged(read: Callable[[], bytes]) -> HookAnswer:
+    """The answer to the hook call that *read* reads. Whatever goes wrong, in
+    the reading too, is a no."""
     signal.signal(signal.SIGALRM, _alarm)
     signal.alarm(TIMEOUT_S)
     try:
-        raw = json.loads(text)
-        for call in calls(raw):
+        raw = json.loads(read())
+        team = Path(_text(raw["root"]))
+        found = calls(raw)
+        if not found:
+            raise ValueError("a call that does nothing")
+        for call in found:
             verdict = hard_limits.decide(
-                call, team_root=Path(raw["root"]), home=Path.home(),
-                env=os.environ)
+                call, team_root=team, home=Path.home(), env=os.environ)
             if verdict is not None:  # a no, or an ask: one is enough
                 return answer(HookAnswer(out=json.dumps(verdict)))
         return answer(HookAnswer())
@@ -107,6 +123,6 @@ def judged(text: str) -> HookAnswer:
 
 
 if __name__ == "__main__":  # pragma: no cover (a test runs it as a program)
-    said = judged(sys.stdin.read())
+    said = judged(sys.stdin.buffer.read)
     sys.stdout.write(said.out)
     sys.exit(said.code)

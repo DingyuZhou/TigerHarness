@@ -16,16 +16,17 @@ often behind the program:
 
 | Look for | You need it for |
 |---|---|
-| The command that does one job and ends (`acme run "..."`), its output for a program (JSON), its exit codes | `trial`, `command`, `ended` |
+| The command that does one job and ends (`acme run "..."`), its output for a program (JSON), its exit codes (some tools exit 0 whatever happened: then the output has to tell) | `trial`, `command`, `ended` |
 | A hook: a command of yours that the tool runs **before** each tool call, and that can say no. What it gets on its input, how it says no, and what the tool does when it says nothing, crashes, or takes too long | `guard` |
 | The tool's full list of tools, and the names of their inputs. Write a hook that only saves what it gets, and have the tool use each of them once | `guard` |
 | Whether its sub-agents' calls reach the hook too, and what marks them | `guard` |
 | How to see which login is in use, and what makes it bill an API key | `billing` |
-| The name of its process, and a session id in its shells' environment | `session` |
+| The name of its process, and a session id in its shells' environment (none is fine, unless one process serves many sessions) | `session` |
 | Its own sandbox. If commands run in one with processes of its own, the journal cannot see who holds a task: that sandbox has to be off for a job | `trial`, `command` |
 
 No hook that can say no? Then it cannot run a team. It can still give second
-opinions: such an adapter needs only `find`, `billing` and `ask`.
+opinions: such an adapter needs only `find`, `billing` and `ask`, and a backend
+in `src/tigerharness/agent_sdk/backends/` that `ask` starts.
 
 ## 2. May it?
 
@@ -37,7 +38,8 @@ run at once.
 
 Write what you found at the top of your adapter's `__init__.py`: the address
 of the page, the day you read it, and one sentence on what it says. If it is
-not clear, write that, and ask the vendor. Terms that forbid it end the matter
+not clear, write that, and ask the vendor. An adapter has no field for a limit on
+jobs at once: write it there too, for the reviewer. Terms that forbid it end the matter
 for unattended work, whatever the tool can do.
 
 ## 3. Copy the example
@@ -63,7 +65,9 @@ Then the one line, at the end of `VENDORS` in
     "acme": Vendor("acme", backend="acme", cli="acme"),
 ```
 
-The first word is what people write in a team's roster. Then come your folder;
+The first word is what people write in a team's roster. (Is it an ordinary
+word, like `cursor`? Call the vendor and the folder `cursor_cli`, and make
+`cursor` an alias: a test looks for your vendor's name in the core.) Then come your folder;
 the name of the backend that `tigerharness ask` would start (nothing reads it
 until you write `ask`); and the program. `aliases=("acme-cli",)` adds other
 spellings.
@@ -91,10 +95,13 @@ Then go round:
    gives your tool two short jobs, looks at what happened, and prints one line
    for each feature. This uses a little of your plan.
 2. Take the first line that says **do not run alone**, write the answer it
-   needs, and put its line back.
+   needs, and put its line back. (The last of them lists what is missing.)
 3. When you cannot tell why, look in the folder that `--keep` left:
    `work.out` and `guard.out` hold what the tool said, `work.jsonl` and
    `guard.jsonl` each call its hook saw.
+
+Look at the first line of the result too: it must show your tool's version,
+since a result counts for that version alone.
 
 | The line | The answer | The example's file |
 |---|---|---|
@@ -107,13 +114,16 @@ Then go round:
 | runs a job by itself, and says how it ended | `ended` | `job.py` |
 | lets the journal see whether its job still runs | `session` | `session.py` |
 | its own checks before a job pass | `ready` | `job.py` |
-| the adapter is complete | what it names: `command`, `ready` | `job.py` |
-| | `setup` | `setup.py` |
+| the adapter is complete | what it names: `command`, `ready`, `setup` | `job.py`, `setup.py` |
 | plan limits, a live view, the cost | `limits`, `events`, `cost`: leave out what the tool does not have | `job.py` |
 
 An answer you leave out is `None`: "not there". For an optional one, the team
 goes without, and the test says what that means. Nothing stands in for a
 required one: the tool then runs no unattended work.
+
+The test starts your tool through `trial`, never through `command`, and it
+tries one new file and one change, no delete and no move. Your own tests have
+to cover the rest.
 
 A line that stays at **do not run alone** because of the tool, not your code,
 is a finding, not a failure. Say it in your pull request. An adapter that
@@ -131,12 +141,27 @@ write a **translator**, and it never decides:
   and `agent_id` for a sub-agent's call. It returns a list, one call for each
   thing your tool would do.
 - `answer` turns what the guard said into what your tool reads as a no, or as
-  "go on".
+  "go on". Acme takes silence for a yes. Where yours takes it for an error, say
+  the yes in words.
 
-The rules for both:
+The program around it, the hook, asks `hard_limits.decide` with the
+**team's root**, the folder the session was started in. Acme sends it with each
+call; if your tool does not, put it on the hook's command line.
 
-- **What you cannot read is a no.** A tool that is not in your list, a missing
-  field, a patch that you cannot take apart completely: raise.
+**Can your tool take a hook from a settings file only?** Then `start` writes
+that file anew for each job, whole (a temporary file, then `os.replace`), in a
+folder that no job may edit, such as `~/.config/tigerharness/`. The team's own
+settings file is not enough: a misled job can change it for the next one.
+
+The rules:
+
+- **What you cannot read is a no.** A tool that is not in your list, a field
+  that is missing, empty or of another type, a patch that you cannot take apart
+  completely: raise. The guard has no objection to a call it finds nothing in.
+- **A command that comes as a list**: `shlex.join` it.
+- **A relative path** is read from the call's `cwd`. If your tool reads it from
+  elsewhere, make it absolute first.
+- **`agent_id`** can be any text, as long as only a sub-agent's call has one.
 - **An edit that touches several files** is one `Write` for each file; a move
   is two, one for each end. One no stops it all.
 - **An "ask" is a no** where your tool has no way to ask the person.
