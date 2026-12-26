@@ -54,6 +54,7 @@ from tigerharness import (
     __version__, drive_slots, layout, markers, shims, usage_guard, vendors,
 )
 from tigerharness import vendor_trial_hook as hook
+from tigerharness._logging import ALSO_PRINTED
 from tigerharness.journal import scaffold
 from tigerharness.journal.models import State, read_status
 from tigerharness.journal.paths import JournalPaths
@@ -672,7 +673,8 @@ def _test(name: str, *, yes: bool, keep_folder: bool) -> int:
     try:
         lines = try_all(adapter, build(root, name))
     except Exception as exc:  # an adapter being written may raise anything
-        log.warning("vendor test: %s could not be tested", name, exc_info=True)
+        log.warning("vendor test: %s could not be tested", name,
+                    exc_info=True, extra=ALSO_PRINTED)
         print(f"vendor test: it could not be done, and the last result "
               f"stays: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_NOT_PASSED
