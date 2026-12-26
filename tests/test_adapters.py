@@ -293,13 +293,13 @@ def test_what_a_helpers_clone_holds(claude, tmp_path):
     """The names said twice agree, and the old path hands out the same
     module."""
     from tigerharness.helpers import sandbox as at_the_old_path
-    from tigerharness.vendors.claude import sandbox
+    from tigerharness.vendors.claude import sandbox, session
 
     assert at_the_old_path is sandbox
     helper = claude.helper
     assert tmp_path / helper.settings == sandbox.settings_path(tmp_path)
     assert f"/{helper.settings}" in helper.ignored
-    assert helper.session_env == (owner.CLAUDE_PID_ENV, owner.SESSION_ID_ENV)
+    assert helper.session_env == (session.PID_ENV, session.ID_ENV)
     assert helper.kept(tmp_path)[:2] == [
         tmp_path / ".local/share/claude", tmp_path / ".claude/settings.json"]
     assert tmp_path / ".claude/skills" in helper.kept(tmp_path)
