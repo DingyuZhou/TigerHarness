@@ -661,7 +661,9 @@ Then run step 3 again: it finds the line and writes no hook.
 
 ## 6. Choose when to look for work (optional)
 
-By default the helper looks every 10 minutes, at any hour. To change that:
+By default the helper looks every 10 minutes, at any hour, and each minute asks
+GitHub whether anything changed, so an order is seen within about a minute. To
+change the 10 minutes:
 
 ```sh
 tigerharness helper schedule --every 15
@@ -702,6 +704,20 @@ answers the lead together with the command that started it (ADR 0016).
 
 **Check:** `tigerharness helpers list` on the lead's computer shows `Kim`, and
 when it looks for work.
+
+**Is it on?** On the lead's computer, in the team's folder:
+
+```sh
+tigerharness helpers status Kim --ask
+```
+
+It asks the helper, waits up to three minutes, and says `On.` or `No answer ...:
+its computer is asleep or off, or its helper session ended`. Without `--ask` it
+shows when the helper was last seen, on what; without the name, every helper.
+`tigerharness helpers send --to Kim` asks by itself when the helper was last heard
+of over 30 minutes ago, and sends nothing when no answer comes (`--anyway` sends
+the order for when that computer is back). A helper installed before 2026-12-27
+cannot say so: `too old to answer` (update it).
 
 ## 8. Start the loop
 

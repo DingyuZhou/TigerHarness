@@ -1,6 +1,7 @@
 # ADR 0016 — Orders for any helper: the lead chooses
 
-- Status: accepted; amends [ADR 0015](0015-several-computers-through-github.md)
+- Status: accepted; amends [ADR 0015](0015-several-computers-through-github.md);
+  the knock added 2026-12-26
 - Date: 2026-12-17
 - Deciders: Operator (direction, 2026-12-17: an order any free helper can do, the lead
   doing it itself when no helper can; after five reviews of a first draft, "the lead
@@ -60,6 +61,7 @@ held, the most urgent first and the older first among equals:
    - not withdrawn for going quiet in the last day;
    - not paused at its usage lines (ADR 0015), as its line in the roll call says:
      it takes no order then;
+   - not silent when asked whether it is there (the knock, below);
    - seen in the roll call today or yesterday, with a line of `here v2` (a helper
      that runs the watcher below). A helper on Linux writes `here v1` for now
      (below), so it gets only the orders the Operator names for it.
@@ -265,6 +267,49 @@ held, the most urgent first and the older first among equals:
 - **It is public:** like every comment, pull request and push of a helper, the times of
   its edits show roughly when that computer is on. See the open questions.
 
+### Is a helper there now: the knock
+
+Added 2026-12-26. A line written once a day cannot tell a helper that waits from
+one whose computer went to sleep: the lead saw "waiting" all night while the
+helper's lid was closed. So the lead asks, when it needs to know.
+
+- **The question** is a line in the roll call's own text, which the lead alone
+  writes: `<!-- tigerharness:ping v1 helper=<name> n=<k> -->`, one for each helper
+  asked, edited with the next `n`. A question not answered yet stays, and the
+  helper answers it when its computer wakes; no other is asked meanwhile.
+- **The answer** is a line `<!-- tigerharness:answer v1 helper=<name> n=<k> -->` in
+  the helper's one comment there, under its usual line. The time GitHub gives
+  that edit is when the helper was last seen. `helper wait` answers, paused at
+  the usage lines too, and so does `helper watch`, whether or not the work
+  moves: the question is only whether the computer is on. Outside its hours a
+  helper asks GitHub nothing, so it answers once they begin; and a helper on
+  Linux cannot answer while it works (its watcher ends, below). The lead says
+  each of these, never "off".
+- **Within a minute:** between two whole looks (ten minutes), `wait` and `watch`
+  ask GitHub each minute for the one open issue that changed last, "only if it
+  is not the one I know" (`If-None-Match`). When nothing changed, GitHub answers
+  304, which does not count against the 5,000 calls an hour; at most 60 an hour
+  count even if something changes each minute, plus the whole looks that
+  follow. An order is seen as fast.
+- **A helper from before the knock** has no `<!-- tigerharness:hears v1
+  helper=<name> -->` in its comment: the lead says that it is too old to answer,
+  and picks it as before.
+- **Who asks:** the Operator or the lead, with `tigerharness helpers status
+  [<name>] --ask`, which waits up to three minutes; `helpers send --to <name>`,
+  when the helper was last heard of over 30 minutes ago: with no answer it sends
+  nothing and says so (`--anyway` sends it for when the computer is back); and
+  the check, before it picks a helper heard of that long ago for an order for any
+  helper. The check does not wait: it asks, takes another helper that is there,
+  or looks for the answer at the next check (it counts for that one only), and
+  passes over one that gave none in three minutes.
+- **A goodbye:** a wait whose session closes, or that is told to end (SIGTERM),
+  writes `off` as its line, when there is time: Claude Code kills it about 1.5
+  seconds later. The lead picks no helper that is off. A closed lid writes
+  nothing.
+- **What it makes public:** the answers to the lead's own questions, and the
+  goodbye. A line every ten minutes would show anyone when that computer
+  sleeps, and so when its owner does: not chosen.
+
 ### The lead's helper list
 
 - **Where it lives:** `~/.config/tigerharness/helpers.json`, on the lead's computer
@@ -333,6 +378,10 @@ These come in addition to ADR 0015's rules.
     told to the Operator once; the order stays where it is. Unless it answered "not
     found" at every read all that time, while the project could be read: then the
     order ends, and the task goes to the Operator.
+17. A helper answers only a knock in the text of a roll call a trusted account
+    wrote, once for each `n`. The lead reads silence only from a helper that says
+    it hears knocks, inside its hours, three minutes after its question; a
+    question whose post failed is no silence.
 
 ## Costs
 
@@ -340,11 +389,13 @@ These come in addition to ADR 0015's rules.
   as in ADR 0015.
 - **Calls to GitHub:** for each helper, one roll-call write a day, and one when it
   takes or returns an order. While it works an order, its watcher reads the issue
-  every five minutes (twelve reads an hour) and edits one comment per ping.
+  every five minutes (twelve reads an hour) and edits one comment per ping. Each
+  minute, one conditional read, free while nothing changed; one edit on each
+  side for a knock.
 - **Delay:**
   - When the first helper picked is around, work starts within one look of the lead's
-    check and one look of that helper: up to 20 minutes at the default ten-minute
-    looks.
+    check and one look of that helper: about eleven minutes, and a check more
+    (ten minutes) when the helper has to be asked first.
   - Each helper that is away when picked adds the time the lead waits for it: the
     order's waiting time, at most an hour.
   - **A helper whose work stops** loses the order at most a waiting time and two of
