@@ -12,6 +12,10 @@ GitHub token and no session can post a team's text by itself.
 What it takes out is what a machine can know: keys and tokens, the values of
 the ``.env`` files, home folders, the user name, email addresses. A project's
 name or a customer's is for the person to see, which is why the text is shown.
+
+**A team on this computer may take the reports** (``--take``): then every other
+team here hands its report over directly, with no link and no person
+(:mod:`tigerharness.local_reports`). ``--github`` makes the link all the same.
 """
 from __future__ import annotations
 
@@ -25,12 +29,15 @@ import urllib.parse
 from collections import Counter
 from pathlib import Path
 
+from . import local_reports
 from ._version import describe
 from .helpers.github import TOKEN_HEADS, clean, leaks
 from .helpers.lead import COMMON_USERS, _user_name
 from .helpers.project import PROJECT_URL
 
 log = logging.getLogger("tigerharness.report")
+
+ReportError = local_reports.ReportError
 
 NEW_ISSUE = f"{PROJECT_URL}/issues/new"
 #: GitHub's private form for a security hole.
@@ -208,23 +215,47 @@ def _refuse(why: str) -> int:
     return 1
 
 
-def report(path: Path, cwd: Path) -> int:
+def _read_text(path: Path) -> str:
+    """The text in *path*. Raises ``ReportError`` when it cannot be used."""
     try:
         with path.open("rb") as fh:
             raw = fh.read(FILE_MAX + 1)
     except OSError as exc:
-        return _refuse(f"cannot read {path}: {exc.strerror}")
+        raise ReportError(f"cannot read {path}: {exc.strerror}") from exc
     if len(raw) > FILE_MAX:
-        return _refuse(f"{path} is over {FILE_MAX // 1024} KB: keep the "
-                       "command and the end of its error")
-    folders = _folders(path, cwd)
+        raise ReportError(f"{path} is over {FILE_MAX // 1024} KB: keep the "
+                          "command and the end of its error")
+    return clean(raw.decode(errors="replace"), FILE_MAX)
+
+
+def _without_private(path: Path, folders: list[Path]
+                     ) -> tuple[str, Counter, list[str]]:
+    """The text in *path* without what must not go out (:func:`scrub`), how
+    many of each, and what was not looked for."""
+    text = _read_text(path)
     private, careful = secrets(folders)
-    text, took = scrub(clean(raw.decode(errors="replace"), FILE_MAX),
-                       folders, private)
+    text, took = scrub(text, folders, private)
     left = leaks(text)
     if left:
-        return _refuse(f"{path}: {', '.join(left)}. Take it out, then run "
-                       "this again")
+        raise ReportError(f"{path}: {', '.join(left)}. Take it out, then run "
+                          "this again")
+    return text, took, careful
+
+
+def _say_text(readers: str, title: str, body: str, took: Counter,
+              careful: list[str]) -> None:
+    print(f"This is what {readers} will be able to read:\n")
+    print(f"# {title}\n\n{body}\n")
+    print("Taken out: " + (", ".join(f"{what} ({n}x)" for what, n
+                                     in sorted(took.items()))
+                           or "nothing") + ".")
+    for why in careful:
+        print(f"careful: {why}.")
+
+
+def report(path: Path, cwd: Path, github: bool = False) -> int:
+    folders = _folders(path, cwd)
+    text, took, careful = _without_private(path, folders)
     title, _, body = text.strip().partition("\n")
     title, body = title.lstrip("# ").strip(), body.strip()
     if not title or not body:
@@ -233,6 +264,23 @@ def report(path: Path, cwd: Path) -> int:
     if len(title) > TITLE_MAX:
         return _refuse(f"the title, the first line of {path}, is over "
                        f"{TITLE_MAX} characters: shorten it")
+    to = None if github else local_reports.taker()
+    team = next(filter(_is_team, folders), None)
+    if to and team and team.resolve() == to.team:
+        return _refuse("this team takes this computer's reports itself: "
+                       "queue it as a task (`tigerharness journal new`), or "
+                       "add --github for a public issue")
+    if to and team:
+        versions = where()
+        said = local_reports.send(team.resolve(), to, title, body, versions)
+        _say_text(to.team.name, title, f"{body}\n\n---\n{versions}", took,
+                  careful)
+        print(f"\n{said}")
+        log.info("report: handed to a team on this computer")
+        return 0
+    if to:
+        print(f"note: {to.team.name}, on this computer, takes reports "
+              "directly, but only from a team: run this in a team's folder.\n")
     body = f"{body}\n\n---\n{where()}"
     url = link(title, body)
     if len(url) > LINK_MAX:
@@ -240,13 +288,7 @@ def report(path: Path, cwd: Path) -> int:
             f"the report is too long for a link: {len(url)} characters, once "
             f"written as an address, of at most {LINK_MAX}. Shorten {path}: "
             "the command and the end of its error are enough")
-    print("This is what everybody will be able to read:\n")
-    print(f"# {title}\n\n{body}\n")
-    print("Taken out: " + (", ".join(f"{what} ({n}x)" for what, n
-                                     in sorted(took.items()))
-                           or "nothing") + ".")
-    for why in careful:
-        print(f"careful: {why}.")
+    _say_text("everybody", title, body, took, careful)
     print(f"Still a private name in it, or words of the team's work? Change "
           f"{path} and run this again.\n")
     print("Nothing was sent. To post it, a person opens this link, reads the "
@@ -263,22 +305,79 @@ def _say_private() -> None:
           f"not open the link above; use {PRIVATE}")
 
 
+def _team_here(cwd: Path) -> Path:
+    for place in (cwd, *cwd.parents):
+        if _is_team(place):
+            return place.resolve()
+    raise ReportError("run this in a team's folder")
+
+
+def _between_teams(args: argparse.Namespace, cwd: Path) -> str:
+    """The commands of two teams on one computer; what to say."""
+    if args.take is not None:
+        return local_reports.take(_team_here(cwd), args.take, args.part)
+    if args.stop_taking:
+        return local_reports.stop_taking(_team_here(cwd))
+    if args.sent:
+        return local_reports.sent(_team_here(cwd))
+    if args.file is None:
+        raise ReportError("--answer needs a file with the answer")
+    text, _, _ = _without_private(args.file, _folders(args.file, cwd))
+    return local_reports.answer(args.answer, text, args.fixed)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tigerharness report",
-        description="A bug report on tigerharness: a link that opens "
-                    "GitHub's new-issue page filled in, for a person to read "
-                    "and submit. Sends nothing by itself.")
+        description="A report on tigerharness. When a team on this computer "
+                    "takes reports, it is handed to that team directly. "
+                    "Otherwise you get a link that opens GitHub's new-issue "
+                    "page filled in, for a person to read and submit; "
+                    "nothing is sent by itself.")
     parser.add_argument(
         "file", nargs="?", type=Path,
         help="the report: a title in the first line, then what happened, the "
              "command and its error. Keys, .env values, home folders, the "
              "user name and email addresses are taken out of what is shown "
-             "and linked; the file stays as it is. Without a file, the link "
+             "and sent; the file stays as it is. Without a file, the link "
              "opens an empty form with the versions in it")
+    parser.add_argument("--github", action="store_true",
+                        help="the link, even when a team here takes reports")
+    what = parser.add_mutually_exclusive_group()
+    what.add_argument("--sent", action="store_true",
+                      help="what became of the reports this team handed over")
+    what.add_argument("--take", metavar="PERSONA",
+                      help="this team takes the reports of every other team "
+                           "on this computer, each as a task for PERSONA")
+    what.add_argument("--stop-taking", action="store_true",
+                      help="undo --take")
+    what.add_argument("--answer", metavar="ID",
+                      help="answer a report this team took: the answer is in "
+                           "the file")
+    parser.add_argument("--part", action="append", default=[],
+                        metavar="WORD=PERSONA",
+                        help="with --take, may be repeated: a report that "
+                             "names WORD (timer, say) goes to that persona")
+    parser.add_argument("--fixed", action="store_true",
+                        help="with --answer: a change of this team fixes it")
     args = parser.parse_args(argv)
-    if args.file is not None:
-        return report(args.file, Path.cwd())
+    if args.part and args.take is None:
+        parser.error("--part goes with --take")
+    if args.fixed and args.answer is None:
+        parser.error("--fixed goes with --answer")
+    if args.file is not None and (args.sent or args.stop_taking
+                                  or args.take is not None):
+        parser.error("a file goes with none of --sent, --take and "
+                     "--stop-taking")
+    try:
+        if (args.sent or args.stop_taking or args.take is not None
+                or args.answer is not None):
+            print(_between_teams(args, Path.cwd()))
+            return 0
+        if args.file is not None:
+            return report(args.file, Path.cwd(), args.github)
+    except (ReportError, OSError) as exc:
+        return _refuse(str(exc))
     body = f"{FORM}---\n{where()}"
     print("Open this link, fill the page in and submit it. Everybody can "
           "read it there, so leave out names, keys and private text:\n")
