@@ -402,6 +402,13 @@ class TestWorkingStuckOrGone:
         (0, 47, "on #51. Stuck: it is on, but its work has not moved for 51 "
                 "minutes."),
         (-100, 1, "on #51. Whether it is on now is not known"),
+        (2, 28, "on #51. Working: its work moved in the last 30 minute(s)."),
+        # Too old an answer says neither: it may have moved since.
+        (2, 29, "on #51. Whether its work still moves is not known: 2 "
+                "minute(s) ago it had last moved 29 minute(s) before. --ask "
+                "asks it."),
+        (-16, 11, "on #51. Whether its work still moves is not known: 20 "
+                  "minute(s) ago"),
     ])
     def test_status_says_which(self, fake, path, root, at_, ago, words):
         moved(fake, at_, ago)
@@ -536,6 +543,71 @@ class TestAway:
         assert argv[argv.index("resume") + 1] == task
         assert "branch helper/issue-51 of" in argv[argv.index("--by") + 1]
 
+    def test_a_check_that_ends_before_the_board_took_it_says_the_same_next(
+            self, fake, path, root, task, taken):
+        """What the helper left is not lost with it (Ryonan's report)."""
+        taken("P0")
+        checks(fake, path, root, 40)
+
+        class Ends(Board):
+            def __call__(self, argv):
+                raise SystemExit
+        with pytest.raises(SystemExit):
+            check(fake, path, root, 50, board=Ends())
+        assert status_of(root, task) == "paused"
+        board = Board()
+        check(fake, path, root, 60, board=board)
+        [argv] = board.calls
+        assert argv[argv.index("resume") + 1] == task
+        assert f"branch helper/issue-51 of {SAI[1]}'s fork" in \
+            argv[argv.index("--by") + 1]
+        assert state(root)["resume"] == [] and \
+            state(root)["resume_left"] == {}
+
+    def test_a_board_that_refuses_the_task_is_told_with_the_branch(
+            self, fake, path, root, task, taken):
+        """Whoever resumes it by hand hears of the work (review finding)."""
+        taken("P0")
+        slack = Slack()
+        checks(fake, path, root, 50, board=Board(1), slack=slack)
+        [said] = [s for s in slack.said if "Resuming task" in s]
+        assert f"branch helper/issue-51 of {SAI[1]}'s fork" in said
+
+    def test_the_longest_order_still_says_where_the_work_is(
+            self, fake, path, root, task, tmp_path):
+        """Ryonan's report: 19,800 characters went out, and the next helper
+        was never told of the branch."""
+        here(fake, minutes=0)
+        file = order_file(tmp_path)
+
+        def send_any(length):
+            file.write_text("y" * length)
+            return run(fake, path, "send", task, "--to", "any", "--order",
+                       str(file), "--title", "T", "--priority", "P0")
+        code, out = send_any(19_800)
+        over = int(out.split(" characters too long")[0].split()[-1])
+        assert code == REFUSED and "Nothing was sent" in out
+        assert status_of(root, task) != "paused"
+        assert send_any(19_801 - over)[0] == REFUSED
+        assert send_any(19_800 - over)[0] == 0
+        check(fake, path, root)
+        take(fake)
+        moved(fake, 0, 1)
+        checks(fake, path, root, 40)
+        here(fake, "Rukawa", minutes=49)
+        assert check(fake, path, root, 50)[-1] == sent_to(task, "Rukawa")
+        order = find_order(lead_says(fake)[-1], "Rukawa")
+        assert order.startswith("y" * (19_800 - over) + "\n\n")
+        assert f"branch helper/issue-51 of {SAI[1]}'s fork" in order
+
+    @pytest.mark.parametrize("lefts", [[], {"../x": "a:b"}, {"t": 1}])
+    def test_a_record_of_what_was_left_of_another_shape_is_refused(
+            self, root, lefts):
+        lead.write_state(root, {"sent": {}, "reviewed": [],
+                                "resume_left": lefts})
+        with pytest.raises(SetupError, match="resume_left"):
+            lead.read_state(root)
+
     def test_one_back_in_the_same_minute_does_not_work_on(
             self, fake, path, root, task, taken):
         """It answers just after the check read the roll call: its order is
@@ -587,6 +659,7 @@ class TestAway:
         checks(fake, path, root, 140, board=Board(1), slack=slack)
         assert "Sai is offline, but its task could not be resumed" in \
             slack.said[0]
+        assert "branch helper/issue-51 of" in slack.said[0]
 
     def test_work_that_moves_is_no_silence_of_four_hours(self, fake, path,
                                                          root, named):
@@ -639,3 +712,8 @@ def test_what_a_helper_left_never_makes_an_order_too_long():
     task_["left"] += " kim-bot:helper/issue-5"
     body = choose._order_body(task_, "Mia", "o/p")
     assert "of sai-bot's fork" in body and "of kim-bot's fork" in body
+    # Room for one: the latest, who was told of the other.
+    task_["order"] = "x" * (20_002 - len(body))  # one too long for both
+    body = choose._order_body(task_, "Mia", "o/p")
+    assert "sai-bot" not in body and "of kim-bot's fork" in body
+    assert len(body) <= 20_000 and find_order(body, "Mia")

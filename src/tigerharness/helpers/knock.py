@@ -287,13 +287,22 @@ def _describe(ck: Check, data: dict[str, Any], h: Known,
 
 
 def _working(ck: Check, entry: dict[str, Any]) -> str:
-    """Of a helper that is on: is its order's work going on, or stuck?"""
+    """Of a helper that is on: is its order's work going on, or stuck?
+    Its last answer says; one too old to tell says neither: the work may
+    have moved since, and a helper at work is asked only every 20
+    minutes."""
     if "moved" not in entry:
         return "On."
-    moved = entry["moved"] + int(max(ck.now - _seconds(entry["at"]), 0) // 60)
-    if entry["moved"] < STUCK_MIN:
-        return f"Working: its work moved in the last {moved} minute(s)."
-    return f"Stuck: it is on, but its work has not moved for {moved} minutes."
+    since = int(max(ck.now - _seconds(entry["at"]), 0) // 60)
+    moved = entry["moved"] + since
+    if entry["moved"] >= STUCK_MIN:
+        return (f"Stuck: it is on, but its work has not moved for {moved} "
+                f"minutes.")
+    if moved > STUCK_MIN:
+        return (f"Whether its work still moves is not known: {since} "
+                f"minute(s) ago it had last moved {entry['moved']} minute(s) "
+                f"before. --ask asks it.")
+    return f"Working: its work moved in the last {moved} minute(s)."
 
 
 def status(ck: Check, name: str | None, ask: bool, out: TextIO,
