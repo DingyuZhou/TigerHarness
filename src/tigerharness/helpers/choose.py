@@ -35,14 +35,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .github import (
-    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PAUSED_LINE,
+    ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, OFF_LINE, ORDER_END,
+    ORDER_HEAD, PAUSED_LINE,
     PING_HEAD, ROLL_CALL, Config, Gone, Refused, SetupError, TooLong, Unknown,
-    has_line, leaks,
-    mark, marked_names, numbered, numbered_mark, same_name,
+    has_line, has_mark, leaks, mark, marked_names, numbered, numbered_mark,
+    same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
-    NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _copied, _did,
+    NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _copied, _did, _is_stamp,
     _names_this_computer, _review, _task_files, Slow, _seconds, _stamp,
     for_order, names_order, past_limit, repo_readable, resume_argv,
     write_state,
@@ -58,8 +59,9 @@ WITHDRAWN_S = 30 * 24 * 3600
 TELL_MAX = 50
 ROLL_TITLE = "Roll call of the helpers"
 ROLL_BODY = (f"{ROLL_CALL}\nEach helper keeps one line here, edited: whether "
-             f"it waits for work, or which order it is on. Written by "
-             f"`tigerharness` (ADR 0016).")
+             f"it waits for work, or which order it is on. The "
+             f"lead may ask here whether a helper is there, and it answers "
+             f"in its line. Written by `tigerharness` (ADR 0016).")
 
 
 def waiting_s(ck: Check, task: dict[str, Any]) -> float:
@@ -267,8 +269,14 @@ def pick(ck: Check, data: dict[str, Any], task: dict[str, Any],
     one its roll-call line says is paused at its usage lines, which takes
     no order then. With no roll call to read (*roll* None), by its hours
     alone, among the helpers the last good read showed with a ``here v2``
-    line."""
+    line. One last heard of a while ago is asked whether it is there
+    (:func:`.knock.there`): one that did not answer is passed over, and
+    while an answer may still come, and no other helper is there, the pick
+    waits for the next check (:class:`Unknown`)."""
+    from .knock import there
+
     quiet = data.get("quiet", {})
+    asked, silent = None, ""
     for h in ck.cfg.helpers:
         if (any(same_name(h.name, t) for t in task["asked"])
                 or ck.now - _seconds(quiet.get(h.name, "1970-01-01T00:00:"
@@ -277,8 +285,22 @@ def pick(ck: Check, data: dict[str, Any], task: dict[str, Any],
                 or _paused(data, h, roll)
                 or not _seen(data, h, roll, ck.now)):
             continue
-        return h
-    return None
+        answers = True if roll is None else there(ck, data, h, roll[h.name])
+        if answers:
+            asked = None
+            break
+        if answers is None:
+            asked = asked or h
+        else:
+            silent += f"helper {h.name} does not answer, so its computer is " \
+                      f"asleep or off; "
+    else:
+        h = None
+    if asked is not None:
+        raise Unknown(f"helper {asked.name} was asked whether it is there")
+    if silent:
+        task["note"] = task.get("note", "") + silent
+    return h
 
 
 def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
@@ -302,11 +324,11 @@ def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
 
 def _paused(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
     """Does *h*'s line in the roll call say it is held at its usage lines
-    (:data:`.github.PAUSED_LINE`)? With no roll call to read, as the last
+    (:data:`.github.PAUSED_LINE`), or ended on purpose? With no roll call to read, as the last
     good read showed it."""
     lines = roll if roll is not None else data.get("roll", {}).get("seen", {})
     line = (lines.get(h.name) or {}).get("line", "")
-    return line.startswith(PAUSED_LINE)
+    return line.startswith(PAUSED_LINE) or line == OFF_LINE
 
 
 def _seen(data: dict[str, Any], h: Known, roll: dict | None,
@@ -882,7 +904,9 @@ def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
 
 def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
     """The listed helpers' lines, by name: ``line``, ``day``, ``v2``, and
-    the ``account`` that wrote it. Those of this roll call, and, for a
+    the ``account`` that wrote it, when it was last edited (``at``),
+    whether it ``hears`` the lead's knock, and the last one it answered
+    (``answer``, 0 for none; :mod:`.knock`). Those of this roll call, and, for a
     helper with none here, its line in an earlier roll call (one closed
     after a flood, or deleted): it stands until its day is past (pick),
     since helpers write once a day. The roll call is opened when there
@@ -894,6 +918,7 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
     number = None
     try:
         number, issue = _roll_issue(ck, state)
+        ck.roll_body = _post(issue).text if issue else ROLL_BODY
         raw = _comments(ck, number, issue)
     except Unknown as exc:
         log.info("helpers check: the roll call: %s", exc)
@@ -938,8 +963,12 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                                    f"that name {h.name}.")
                     continue
                 what, _sep, day = line.rpartition(" · ")
-                own[h.name] = {"line": what, "day": day, "v2": v2,
-                               "account": h.account}
+                own[h.name] = {
+                    "line": what, "day": day, "v2": v2, "account": h.account,
+                    "hears": has_mark(post.text, HEARS_HEAD, name),
+                    "answer": numbered(post.text, ANSWER_HEAD, name) or 0}
+                if _is_stamp(comment.get("updated_at")):
+                    own[h.name]["at"] = comment["updated_at"]
     if state.get("seen_in") != number:  # a new roll call
         state["carried"] = state.get("carried", {}) | state.get("own", {})
     carried = {}

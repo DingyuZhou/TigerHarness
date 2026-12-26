@@ -974,7 +974,8 @@ class TestNextSort:
                              "--title", "T")
         assert code == 0, out
         done = lead.check(ck(fake, cfg_path, root, now=NOON + 2 * HOUR))
-        assert done == ["issue #2: told, not taken",
+        # #2 is the roll call `send` opened: #1 took the first one's place.
+        assert done == ["issue #3: told, not taken",
                         f"issue #1: sorting task {task_of(root, 1)}"]
 
 

@@ -18,6 +18,7 @@ import plistlib
 import pwd
 import shutil
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -34,7 +35,8 @@ from tigerharness import billing, usage_guard
 from tigerharness.helpers import (
     github, helper, hours, notebook, project, reach, sandbox, usage)
 from tigerharness.helpers.github import (
-    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
+    ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, OFF_LINE, ORDER_END, ORDER_HEAD,
+    PING_HEAD,
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub,
     SetupError, Unknown, account, clean, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, mark, numbered,
@@ -55,6 +57,10 @@ FORK_URL = "git@github.com:helper-bot/project.git"
 
 def order(text: str = "Fix the thing.", name: str = "Sai") -> str:
     return f"{mark(ORDER_HEAD, name)}\n{text}\n{ORDER_END}"
+
+
+#: What ends a helper's roll-call comment: it answers the lead's knock.
+HEARS = "\n" + mark(HEARS_HEAD, "Sai")
 
 
 #: The real ``detach``, before :func:`spawned` replaces it in every test.
@@ -923,15 +929,16 @@ class TestWait:
 
     def test_github_away_is_unknown_and_waits_longer(self, fake, cfg,
                                                      tmp_path, monkeypatch):
-        """Rule 6: a failed look is not "no work": the next waits longer,
-        and a working one sets the pace back."""
+        """Rule 6: a failed look is not "no work": the next comes after a
+        minute (a computer that woke before its network), each later one
+        waits twice as long, and a working one sets the pace back."""
         fake.fail = ["500", "500"]
         clock = Clock()
         looks = looking(monkeypatch, clock, lambda n: n == 5 and fake.issue(
             1, OPERATOR[0], order()))
         code, out = wait(fake, cfg, tmp_path, clock)
         assert code == helper.WAKE and "Fix the thing." in out
-        assert looks == [0, 900, 1800, 2400, 3000]
+        assert looks == [180, 780, 1380, 1980, 2580]
         assert max(clock.slept) == helper.NAP_S
 
     def test_github_away_for_an_hour_is_said(self, fake, cfg, tmp_path):
@@ -979,7 +986,7 @@ class TestWait:
         looks = looking(monkeypatch, clock)
         cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids, every_minutes=3)
         wait(fake, cfg, tmp_path, clock, minutes=10)
-        assert looks == [0, 180, 360, 540, 600]
+        assert looks == [0, 180, 360, 540]
 
     def test_outside_its_hours_it_asks_github_nothing(
             self, fake, cfg, tmp_path, monkeypatch):
@@ -1731,6 +1738,195 @@ class TestContinue:
 
 # ------------------------------------------------------ the roll call
 
+class TestKnock:
+    """ADR 0016: the lead asks in the roll call's own text whether a
+    helper is there; one that waits or works sees it within a minute or
+    two, and answers in its own comment, once for each knock."""
+
+    @pytest.fixture
+    def c(self, fake, cfg, tmp_path):
+        fake.issue(50, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        return helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                              HELPER[0], working=tmp_path / "working")
+
+    def ask(self, fake, n, name="Sai", number=50):
+        fake.issues[number].body = (
+            f"{ROLL_CALL}\nWho is around.\n"
+            f"{numbered_mark(PING_HEAD, 'Kim', 9)}\n"
+            f"{numbered_mark(PING_HEAD, name, n)}")
+        fake.issues[number].updated += 1
+
+    def answers(self, fake, number=50):
+        return [numbered(b, ANSWER_HEAD, "Sai") for b in fake.posted(number)]
+
+    def wait(self, c, tmp_path, clock, minutes=30, **kw):
+        return helper.wait(c, tmp_path / "helper.lock", alive=lambda: True,
+                           minutes=minutes, clock=clock, sleep=clock.sleep,
+                           now=clock.wall, today=lambda: "2026-12-17",
+                           epoch=lambda: clock.wall().timestamp(), **kw)
+
+    def test_a_wait_answers_within_a_minute(self, fake, c, tmp_path):
+        seen = {}
+
+        def then(clock):
+            if clock.now == 180:
+                self.ask(fake, 3)
+            for n in self.answers(fake):
+                seen.setdefault(n, clock.now)
+        self.wait(c, tmp_path, Clock(then))
+        assert seen == {None: 60, 3: 240}  # seen after each minute's nap
+        [mine] = fake.posted(50)
+        assert mine == (f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"
+                        f"{HEARS}\n{numbered_mark(ANSWER_HEAD, 'Sai', 3)}")
+
+    def test_a_quiet_minute_costs_one_conditional_call(self, fake, c,
+                                                       tmp_path):
+        """Nothing changed: one call a minute, which GitHub answers "not
+        modified" and does not count; the whole look stays at ten."""
+        self.wait(c, tmp_path, Clock(), minutes=9)
+        lists = [q for call, q in zip(fake.calls, fake.queries)
+                 if call == "GET /repos/owner/project/issues"]
+        quick = [q for q in lists if q["per_page"] == ["1"]]
+        # Its own line changed the roll call: one more whole look.
+        assert len(quick) == 10 and len(lists) - len(quick) == 3
+        assert quick[0] == {"state": ["open"], "sort": ["updated"],
+                            "direction": ["desc"], "per_page": ["1"]}
+
+    def test_an_order_is_seen_within_a_minute_too(self, fake, c, tmp_path):
+        clock = Clock(lambda k: k.now == 180 and fake.issue(
+            4, OPERATOR[0], order(), created="2026-12-18T12:00:00Z"))
+        assert self.wait(c, tmp_path, clock) == helper.WAKE
+        assert clock.now == 180 and "issue #4" in c.out.getvalue()
+
+    def test_an_answer_that_failed_is_tried_again(self, fake, c, tmp_path):
+        self.ask(fake, 1)
+        fake.fail_on["POST /repos/owner/project/issues/50/comments"] = [
+            "500"]
+        clock = Clock(lambda k: None)
+        self.wait(c, tmp_path, clock, minutes=1)
+        assert self.answers(fake) == [1]
+
+    @pytest.mark.parametrize("why", ["strangers", "comment", "code"])
+    def test_only_a_trusted_knock_in_its_own_text_counts(self, fake, c,
+                                                         tmp_path, why):
+        self.ask(fake, 1)
+        roll = fake.issues[50]
+        if why == "strangers":
+            fake.issue(60, STRANGER[0], roll.body)
+            roll.body = ROLL_CALL
+        elif why == "comment":
+            fake.comment(50, STRANGER[0], roll.body)
+            roll.body = ROLL_CALL
+        else:
+            roll.body = f"{ROLL_CALL}\n```\n{roll.body}\n```"
+        self.wait(c, tmp_path, Clock(), minutes=3)
+        assert self.answers(fake) == [None]
+
+    def test_a_paused_helper_answers_that_it_is_paused(
+            self, fake, c, tmp_path, monkeypatch):
+        """And the first look once it may work again is a whole one."""
+        fake.issue(4, OPERATOR[0], order())
+        clock = Clock(lambda k: k.now == 120 and self.ask(fake, 7))
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: (
+            usage.Hold() if clock.now < 600 else None))
+        assert self.wait(c, tmp_path, clock) == helper.WAKE
+        assert clock.now == 600
+        [mine] = fake.posted(50)
+        assert usage.Hold().roll_line() in mine
+        assert self.answers(fake) == [7]
+
+    def test_a_take_keeps_the_answer(self, fake, cfg_path):
+        fake.issue(50, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        working = cfg_path.parent / "working"
+        working.mkdir()
+        (working / "roll-call.json").write_text('{"answered": 5}')
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert self.answers(fake) == [5]
+
+    @pytest.mark.parametrize("note", ['{"answered": "5"}', "[]", "{",
+                                      '{"answered": -1}',
+                                      '{"answered": 1000000}'])
+    def test_an_odd_note_answers_nothing(self, tmp_path, note):
+        path = tmp_path / "roll-call.json"
+        path.write_text(note)
+        assert helper._answered(path) == 0
+
+    @pytest.mark.parametrize("paused", [False, True])
+    def test_a_watcher_answers_while_the_order_is_worked(
+            self, fake, c, tmp_path, paused):
+        """Whether or not its work moves; not for an order paused at the
+        usage lines, whose session's wait says so."""
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        helper.write_lease(helper.lease_path(c.working, 4), {
+            "issue": 4, "take": 1, "paused": paused})
+        now = time.time()
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if now - began == 60:
+                self.ask(fake, 2)
+            if now - began >= 240:
+                helper.stop_watch(c.working, 4)
+        began = now
+        assert helper.watch(c, 4, tmp_path / "tool", (), clock=lambda: now,
+                            sleep=sleep) == 0
+        assert self.answers(fake) == ([] if paused else [2])
+        if not paused:
+            assert "\non #4 · " in fake.posted(50)[0]
+
+    def test_a_failed_look_or_answer_looks_again(self, fake, c, tmp_path):
+        self.ask(fake, 2)
+        fake.fail = ["500"]
+        assert helper.answer_knock(c, "waiting", "", ()) == ""
+        fake.fail_on["POST /repos/owner/project/issues/50/comments"] = [
+            "500"]
+        assert helper.answer_knock(c, "waiting", "", ()) == ""
+        tag = helper.answer_knock(c, "waiting", "", ())
+        assert tag and self.answers(fake) == [2]
+        tag = helper.answer_knock(c, "waiting", tag, ())  # its own edit
+        fake.calls.clear()
+        assert helper.answer_knock(c, "waiting", tag, ()) == tag
+        assert len(fake.calls) == 1
+        c.working = None
+        assert helper.answer_knock(c, "waiting", tag, ()) == ""
+
+    def test_no_answer_from_github_is_unknown(self, monkeypatch):
+        with pytest.raises(Unknown, match="no answer from GitHub"):
+            GitHub(TOKEN, "http://127.0.0.1:1").tag("/x", {}, "")
+
+    # ------------------------------------------------------- the goodbye
+
+    def test_a_wait_told_to_end_says_off(self, fake, c, tmp_path):
+        """Claude Code sends SIGTERM as it closes."""
+        clock = Clock(lambda k: k.now == 120 and signal.raise_signal(
+            signal.SIGTERM))
+        before = signal.getsignal(signal.SIGTERM)
+        assert self.wait(c, tmp_path, clock) == 128 + signal.SIGTERM
+        assert signal.getsignal(signal.SIGTERM) is before
+        assert f"\n{OFF_LINE} · 2026-12-17" in fake.posted(50)[0]
+        # The next wait is back.
+        self.wait(c, tmp_path, Clock(), minutes=0)
+        assert "\nwaiting · 2026-12-17" in fake.posted(50)[0]
+
+    def test_a_wait_whose_session_is_gone_says_off(self, fake, c, tmp_path):
+        assert helper.wait(c, tmp_path / "helper.lock",
+                           alive=lambda: False) == 0
+        assert f"\n{OFF_LINE} · " in fake.posted(50)[0]
+
+    def test_a_wait_in_another_thread_takes_no_signal(self, fake, c,
+                                                      tmp_path):
+        """Python lets only the main thread handle one."""
+        codes = []
+        t = threading.Thread(target=lambda: codes.append(
+            self.wait(c, tmp_path, Clock(), minutes=0)))
+        t.start()
+        t.join()
+        assert codes == [helper.WAKE]
+
+
 class TestOneOrderPerProject:
     """ADR 0018, section 1: a project works one order at a time on this
     computer. ``take`` refuses another while one is in progress, with an
@@ -1881,10 +2077,11 @@ class TestRollCall:
         fake.issue(4, OPERATOR[0], order())
         day = helper.utc_day()
         assert run(fake, cfg_path, "take", "4")[0] == 0
-        assert self.mine(fake) == [f"{mark(HERE_HEAD, 'Sai')}\non #4 · {day}"]
+        assert self.mine(fake) == [
+            f"{mark(HERE_HEAD, 'Sai')}\non #4 · {day}{HEARS}"]
         assert run(fake, cfg_path, "return", "4", "--why", "cannot")[0] == 0
         assert self.mine(fake) == [
-            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · {day}"]
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · {day}{HEARS}"]
         assert "PATCH /repos/owner/project/issues/comments/50001" in (
             fake.calls)
 
@@ -1897,7 +2094,7 @@ class TestRollCall:
         fake.issue(4, OPERATOR[0], order())
         assert run(fake, cfg_path, "take", "4")[0] == 0
         assert fake.posted(50) == [
-            f"{mark(HERE_HEAD, 'Sai')}\non #4 · {helper.utc_day()}"]
+            f"{mark(HERE_HEAD, 'Sai')}\non #4 · {helper.utc_day()}{HEARS}"]
         assert HERE_HEAD.endswith("here v2 helper=")
 
     def test_a_strangers_line_in_its_name_is_not_its_own(self, fake,
@@ -1948,7 +2145,7 @@ class TestRollCall:
             writes.append(len([c for c in fake.calls
                                if c.startswith(("POST", "PATCH"))]))
         assert writes == [1, 1, 2]
-        assert self.mine(fake)[0].endswith("\nwaiting · 2026-12-18")
+        assert self.mine(fake)[0].endswith("\nwaiting · 2026-12-18" + HEARS)
 
     @pytest.mark.parametrize("fail", [
         ["", "", "", "", "500"],
@@ -1982,7 +2179,8 @@ class TestRollCall:
         run(fake, path, "take", "4")
         code, out = run(fake, path, "return", "4", "--why", "cannot")
         assert code == 0
-        assert self.mine(fake)[0].endswith("on #4 · " + helper.utc_day())
+        assert self.mine(fake)[0].endswith(
+            "on #4 · " + helper.utc_day() + HEARS)
 
     def test_with_no_roll_call_it_looks_again_at_each_write(
             self, fake, cfg, tmp_path):
@@ -1999,7 +2197,7 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert self.mine(fake) == [
-            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17{HEARS}"]
 
     def test_a_memory_it_cannot_write_stops_nothing(self, fake, cfg,
                                                     tmp_path):
@@ -2022,7 +2220,8 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert json.loads((working / "roll-call.json").read_text()) == {
-            "line": "waiting", "day": "2026-12-17", "here": HERE_HEAD}
+            "line": "waiting", "day": "2026-12-17", "here": HERE_HEAD,
+            "answered": 0}
 
     def test_a_helper_updated_today_writes_v2_at_once(self, fake, cfg,
                                                       tmp_path):
@@ -2038,7 +2237,7 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert self.mine(fake) == [
-            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17{HEARS}"]
 
     def test_an_issue_list_of_another_shape_is_unknown(self, fake, cfg):
         fake.fail = ['raw:[{"number": "50"}]']
@@ -3279,7 +3478,7 @@ class TestHereOnLinux:
                            HELPER[0], working=tmp_path / "working")
         helper.roll_call(c, "waiting", (), lambda: "2026-12-23")
         assert fake.posted(50) == [
-            f"{mark(head, 'Sai')}\nwaiting · 2026-12-23"]
+            f"{mark(head, 'Sai')}\nwaiting · 2026-12-23{HEARS}"]
         assert json.loads((tmp_path / "working" / "roll-call.json")
                           .read_text())["here"] == head
 

@@ -16,6 +16,9 @@ folder of its own (:func:`lead_token`).
 - ``send`` posts a work order for one helper, from text written for the
   public (never the task's own brief, never a task marked private), once
   the board's task is paused, so that the lead's own drives leave it.
+- ``status`` shows when each helper was last seen, and with ``--ask``
+  asks it whether it is there (:mod:`.knock`), as ``send`` does before an
+  order goes to one last heard of a while ago.
 - ``check`` runs without a model, after each check of the drive timer,
   once the report's own lines are out, within :data:`CHECK_S`: a ready
   pull request from a known helper becomes a review task, once; an order
@@ -1117,7 +1120,15 @@ ANY_FIELDS: Fields = {
 #: A helper's line in the roll call, as the record keeps it.
 ROLL_LINE_FIELDS: Fields = {
     "line": (_is_text, True), "day": (_is_text, True),
-    "v2": (_is_bool, True), "account": (_is_number, True)}
+    "v2": (_is_bool, True), "account": (_is_number, True),
+    "at": (_is_stamp, False), "hears": (_is_bool, False),
+    "answer": (lambda v: type(v) is int and v >= 0, False)}
+
+#: The lead's last knock at a helper (:mod:`.knock`): its number, when,
+#: and whether a check waits for its answer.
+KNOCK_FIELDS: Fields = {
+    "n": (_is_number, True), "at": (_is_stamp, True),
+    "wanted": (_is_bool, False)}
 
 
 def _roll_lines(value: Any) -> bool:
@@ -1131,6 +1142,9 @@ ROLL_FIELDS: Fields = {
     "issue": (_is_number, False),
     "told": (_all(_is_text), False),
     "seen_in": (_is_number, False),
+    "knocks": (lambda v: isinstance(v, dict) and all(
+        _is_helper(k) and _unfit_fields(x, KNOCK_FIELDS) is None
+        for k, x in v.items()), False),
     **{name: (_roll_lines, False) for name in ("own", "carried", "seen")},
 }
 
@@ -1454,7 +1468,8 @@ def _names_this_computer(text: str, cfg: LeadConfig) -> list[str]:
 def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
          order_file: Path, title: str, issue: int | None, out: TextIO,
          journal: Journal, now: float, priority: str = "P2",
-         others: tuple[str, ...] = ()) -> int:
+         others: tuple[str, ...] = (), anyway: bool = False,
+         sleep: Callable[[float], None] = time.sleep) -> int:
     """Post a work order for helper *name* about task *task_id* of the
     lead team's board: in a new issue titled *title*, or under issue
     *issue*. Neither may hold a private word of the list's, nor *others*,
@@ -1462,7 +1477,9 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
     works it meanwhile, and the order goes out only once it is. For
     *name* ``any``, nothing is posted: the task becomes one for any
     helper, of *priority*, which each check gives to a helper it picks
-    (ADR 0016, :mod:`.choose`)."""
+    (ADR 0016, :mod:`.choose`). A named helper last heard of a while ago
+    is asked first whether it is there (:func:`.knock.silent`): when it
+    does not answer, nothing is sent, unless *anyway*."""
     from ..journal import deps
     from ..journal.paths import JournalPaths
 
@@ -1528,7 +1545,8 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
             print(f"Task {task_id!r} is not named as the journal names "
                   f"tasks. Nothing was sent.", file=out)
             return REFUSED
-        _signed_in(gh)  # the sign-in works, before the task is paused
+        # The sign-in works, before the task is paused.
+        lead_id, lead_login = _signed_in(gh)
         if for_any:
             return _for_any(cfg, data, task_id, title, text, priority, out,
                             journal, now)
@@ -1542,6 +1560,16 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
             if str(issue) in data["sent"]:
                 print(f"Issue #{issue} holds an order of the lead's already. "
                       f"Nothing was sent.", file=out)
+                return REFUSED
+        if not anyway:
+            from .knock import silent
+            why = silent(Check(cfg, gh, root, lambda text: None, journal, now,
+                               lead_id=lead_id, lead_login=lead_login), data,
+                         helper, out, sleep)
+            if why:
+                print(f"{why}. Nothing was sent, and task {task_id} stays on "
+                      f"the board. To send it all the same, for when that "
+                      f"computer is back: add --anyway.", file=out)
                 return REFUSED
         if not _paused(root, task_id, journal):
             print(f"Task {task_id} is not paused: a session may still work "
@@ -1664,6 +1692,8 @@ class Check:
     #: them (:func:`.choose.closed_pulls`).
     closed: list[Any] | None = None
     done: list[str] = field(default_factory=list)
+    #: The roll call's own text, as :func:`.choose.read_roll` read it.
+    roll_body: str = ""
     #: Set when it stopped for lack of time, or waited for the lock.
     late: bool = False
     #: The orders whose issue this check read, and whether a read failed.
@@ -2684,6 +2714,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--title", default="", help="the new issue's title")
     p.add_argument("--issue", type=int, default=None,
                    help="post under this issue instead of opening one")
+    p.add_argument("--anyway", action="store_true",
+                   help="send it also to a helper that does not answer")
+    p = sub.add_parser("status", help="show when each helper was last seen "
+                                      "and what it does; with --ask, ask it "
+                                      "whether it is there")
+    p.add_argument("name", nargs="?", default=None)
+    p.add_argument("--ask", action="store_true",
+                   help="ask now, and wait for the answer: up to 3 minutes")
     p = sub.add_parser("hours", help="show or set when a helper looks for "
                                      "work, as its helper schedule says")
     p.add_argument("name")
@@ -2793,7 +2831,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
          notify: Notify | None = None,
          clock: Callable[[], float] = time.time,
          sorter: Callable[[Path, str | None], Sorter] = model_sorter,
-         ) -> int:
+         sleep: Callable[[float], None] = time.sleep) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
@@ -2832,7 +2870,12 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
         if args.cmd == "send":
             return send(gh, cfg, args.task_id, args.to, args.order,
                         args.title, args.issue, out, journal, clock(),
-                        args.priority, others)
+                        args.priority, others, args.anyway, sleep)
+        if args.cmd == "status":
+            from .knock import status
+            return status(Check(cfg, gh, Path(cfg.journal), lambda text: None,
+                                journal, clock()), args.name, args.ask, out,
+                          clock, sleep)
         if args.cmd == "sort":
             from .sort import sort
             return sort(gh, cfg, args.issue,
