@@ -270,7 +270,12 @@ its own. A chat that ends its turn with no task and no wait running would
 sleep for good: a `Stop` hook tells it so, once a turn, and one that sleeps
 all the same (two looks of the drive timer's check, at least ten minutes
 apart) counts as closed and is named once in the team's log channel, with
-what to do. The hook is in the server's settings, so a server started before
+what to do. A wait also ends early, with the words of its 90 minutes, when
+tigerharness itself was updated under it (the next wait loads the new code)
+or when three of its looks in a row broke; the second is said in the log
+channel, once a day. And whatever keeps it so: a task that is due for ten
+minutes beside an open worker with nothing to do is named once in the log
+channel. The hook is in the server's settings, so a server started before
 an update that brought it has it after its next restart. Each task goes to a fresh helper, so it starts with a
 fresh context. The wait finds its chat from its own processes, never from a
 variable, and refuses to run anywhere else. The first wait of a chat names
