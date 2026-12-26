@@ -4,10 +4,9 @@ TigerHarness is being changed so that a team can run on any AI vendor whose
 tool can do the job. This page shows the shape and what a vendor's tool needs.
 Why it is so, and the order of the work: [ADR 0019](adr/0019-any-ai-vendor-plugs-in.md).
 
-**Today:** only Claude runs a team. Codex can be asked for a second opinion
-([ask.md](ask.md)). The folders in the picture are there, with both adapters;
-most of Claude's code still stands in the core, and moves into its adapter step
-by step.
+**Today:** only Claude runs a team. Codex gives second opinions
+([ask.md](ask.md)), and its unattended jobs work, but `init` cannot set up a
+team for it yet: until then a team set to `chatgpt` still runs on Claude.
 
 ```
    the core          names no vendor
@@ -48,13 +47,13 @@ Without one of these, a tool does not run a team.
 ## Optional
 
 Each one makes the team more useful. Where the tool lacks one, a shim fills in
-or the team goes without; either is said once, plainly. The shims are built
-with the second vendor: Claude's tool has every feature here.
+or the team goes without; either is said once, plainly. Claude's tool has every
+feature here.
 
 | The tool has | Without it |
 |---|---|
 | Sub-agents | Shim: a review runs as a second job |
-| Plan limits that can be read | Shim: a cap on jobs a day, in place of the pause at your usage line |
+| Plan limits that can be read | Shim: a cap on jobs a day, in place of the pause at your usage line ([more](drive-timer.md#a-plan-that-cannot-be-read-a-cap-on-jobs)) |
 | Skills | Shim: the prompt names the file to read |
 | Safe reading of the web | A task that needs a page parks, and says so |
 | A way to hear "please stop" in the middle of a job | It hears it at its next journal command |
@@ -92,8 +91,10 @@ commits and what the hook wrote down, never at what the tool says it did.
 - The result is kept with the program's version in
   `~/.config/tigerharness/vendor-tests/`. Run it again when the program was
   updated. Any program of yours can write that file: it catches a forgotten
-  test, not a forged one. Today it switches nothing on or off; with Codex's own drives, none
-  will start on a version that has not passed.
+  test, not a forged one.
+- No Codex drive starts on a version that has not passed. The team hears so
+  once, with the command to run. Claude's drives check their own version
+  before each start.
 
 What it found on 2026-12-26:
 
@@ -105,10 +106,29 @@ What it found on 2026-12-26:
 | A second hook that says yes | runs, and the guard's "no" holds | one planted in the team's folder is not loaded |
 | The guard crashes | the call stops | the call stops |
 | Sub-agents, skills | works | works |
-| Limits, live view, cost | works | not in its adapter yet |
+| Limits, live view | works | works |
+| Cost | works | not in its adapter yet |
 
-So Claude passes. Codex does not yet: its guard holds, but its adapter has no
-unattended jobs of its own (`command`, `ended`, `setup`), so it runs no team.
+So Claude passes. Codex passes too once its adapter has `setup`, what `init`
+writes for a team; until then the test names that one gap.
+
+**A Codex drive**
+
+- **Runs without Codex's own sandbox,** so with what your user can do, as a
+  Claude drive does ([security.md](security.md)). Inside the sandbox the
+  journal cannot see the job, so a claim made there is refused, with words that
+  say what to do.
+- **Bills your ChatGPT plan or does not start.** An API key in the environment
+  or the saved login, bought credits (Codex would go on with them when the plan
+  is used up), or an answer that cannot be read: each is a no.
+- **Runs alone on its login.** OpenAI's documentation says that two jobs must
+  not share one login file. A drive and `tigerharness ask codex` wait up to 5
+  minutes for each other, and say for whom. A Codex you open yourself is not
+  counted.
+- **Has no web and no ChatGPT apps.** A task that needs a page parks and says so.
+- **Pauses at your usage line,** on the ChatGPT plan's own 5-hour and weekly
+  limits. Reading them asks no model.
+- Codex notes each folder it worked in as trusted in your `~/.codex/config.toml`.
 
 **The guard in a Codex session** (`src/tigerharness/vendors/codex/guard.py`):
 

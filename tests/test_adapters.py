@@ -128,7 +128,7 @@ def test_what_a_vendor_lacks_to_run_a_team(claude):
     lacks = ("command", "ready", "ended", "session", "guard", "setup",
              "trial")
     assert _made_up().missing() == lacks
-    assert vendors.adapter("codex").missing() == ("command", "ended", "setup")
+    assert vendors.adapter("codex").missing() == ("setup",)
     assert all(getattr(claude, name) is not None for name in OPTIONAL)
 
 
@@ -197,7 +197,7 @@ def test_a_drives_words_and_its_guarded_start(claude):
         "/bin/claude", "-p", "work", "--permission-mode",
         "bypassPermissions", "--output-format", "json", "--name", "drive-x",
         "--model", "opus", "--max-turns", "9"]
-    started = claude.command.start(words, {"A": "1", "BASH_ENV": "x"})
+    started = claude.command.start(Path("/t"), words, {"A": "1", "BASH_ENV": "x"})
     assert started.argv == guard_check.guarded_argv(words)
     assert started.env == {"A": "1"}
 
@@ -372,7 +372,7 @@ def test_a_drives_words_are_read_back(claude):
 
 
 def test_what_a_drive_starts_without_is_said(claude):
-    dropped = claude.command.start(["c"], {
+    dropped = claude.command.start(Path("/t"), ["c"], {
         "A": "1", "LD_PRELOAD": "x", "CLAUDE_CODE_SAFE_MODE": "1"}).dropped
     assert list(dropped) == ["CLAUDE_CODE_SAFE_MODE", "LD_PRELOAD"]
     assert "every hook off" in dropped["CLAUDE_CODE_SAFE_MODE"]
@@ -398,7 +398,7 @@ def test_drives_run_on_the_default_vendor_whatever_the_team_asks(tmp_path):
 def made_up(monkeypatch, tmp_path):
     """Every team's drives on a vendor whose program is ``made-up``, with
     the required answers alone."""
-    def start(words, env):
+    def start(team, words, env):
         return answers.Command([*words, "--guarded"], dict(env))
 
     def use(**given):

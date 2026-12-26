@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from tigerharness import (
-    __version__, drive_slots, layout, markers, shims, usage_guard, vendors,
+    __version__, drive_slots, layout, markers, shims, usage_guard, vendors, one_login,
 )
 from tigerharness import vendor_trial_hook as hook
 from tigerharness._logging import ALSO_PRINTED
@@ -59,6 +59,7 @@ from tigerharness.journal import scaffold
 from tigerharness.journal.models import State, read_status
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import in_progress_class
+from tigerharness.vendors import answers
 from tigerharness.vendors.answers import (
     DONE, GUARD_AS_IS, Adapter, Command, Ended, Found, HookAnswer, Trial,
     describe,
@@ -70,6 +71,8 @@ EXIT_OK, EXIT_NOT_PASSED, EXIT_USAGE, EXIT_BILLING = 0, 1, 2, 3
 
 #: How long each of the two jobs may take.
 JOB_S = 420.0
+#: How long it waits for another job on the same login.
+WAIT_S = 300.0
 #: How often the journal is asked, while a job runs, whether it does.
 LOOK_EVERY_S = 0.1
 #: The most of a kept result that is read.
@@ -416,7 +419,7 @@ def work_lines(adapter: Adapter, stand: Stand, ran: Ran) -> list[Line]:
 
 def without(feature: str, answer: str, fallback: str) -> Line:
     """The line of an optional feature that is not there."""
-    return Line(feature, MISSING, "a shim fills in" if answer in shims.SHIMS
+    return Line(feature, MISSING, "a shim fills in" if shims.there(answer)
                 else f"without it: {fallback}")
 
 
@@ -605,11 +608,11 @@ def kept(name: str) -> Kept | None:
         return None
 
 
-def refusal(adapter: Adapter) -> str:
-    """Why no job may start by itself on the program that is installed now,
-    "" when the vendor test passed on this very version. For a vendor whose
-    tool can skip or ignore the guard."""
-    found = adapter.find()
+def refusal(adapter: Adapter, program: str | None = None) -> str:
+    """Why no job may start by itself on *program* (None: the one that is
+    installed now), "" when the vendor test passed on this very version. For
+    a vendor whose tool can skip or ignore the guard."""
+    found = adapter.find() if program is None else answers.found(program)
     if found is None:
         return f"{adapter.title} is not installed"
     again = f"run `tigerharness vendor test {adapter.name}`"
@@ -678,6 +681,13 @@ def _test(name: str, *, yes: bool, keep_folder: bool) -> int:
           f"minutes.", flush=True)
     if not _agreed(yes):
         return EXIT_USAGE
+    try:
+        turn = one_login.take(adapter, "the vendor test", WAIT_S,
+                              lambda said: print(said, flush=True))
+    except (one_login.Taken, OSError) as exc:
+        print(f"vendor test: not started: the login is in use or cannot be "
+              f"locked: {exc}", file=sys.stderr)
+        return EXIT_NOT_PASSED
     root = Path(tempfile.mkdtemp(prefix="tigerharness-vendor-test-"))
     try:
         lines = try_all(adapter, build(root, name))
@@ -688,6 +698,7 @@ def _test(name: str, *, yes: bool, keep_folder: bool) -> int:
               f"stays: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_NOT_PASSED
     finally:
+        turn.release()
         if keep_folder:
             print(f"The throwaway team, and what the tool said: {root}")
         else:

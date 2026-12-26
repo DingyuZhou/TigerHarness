@@ -8,8 +8,8 @@ import os
 import pytest
 
 from tests.journal.test_cli import _seed
-from tigerharness import usage_guard, vendors
-from tigerharness.journal import cost
+from tigerharness import drive_timer, usage_guard, vendors
+from tigerharness.journal import cost, due
 from tigerharness.journal.cli import main
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
@@ -106,6 +106,14 @@ def test_the_vendor_that_claims_says_who_pays(paths, sandbox_proc, monkeypatch,
     said = capsys.readouterr().err
     assert "nothing shows that the hard-limits guard" in said
     assert "tigerharness vendor test chatgpt" in said
+    # Loud once: the next checks refuse too, instead of a new session each.
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    refused = due.check(paths, tmp_path)
+    assert refused.code == due.DUE_REFUSED
+    assert ("because nothing showed that the hard-limits guard looks at its "
+            "calls (a Codex session; `tigerharness vendor test chatgpt`") in (
+        refused.problems()[0])
+    assert drive_timer._gate_failure(tmp_path, "x")[0] == "gate:guard"
     guard.note_seen(paths.root.parent, "01a2b1a0-ad54")
     assert claim(paths) == 0
 

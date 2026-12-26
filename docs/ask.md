@@ -95,6 +95,13 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
 | 2 | Usage error: unknown vendor, unreadable or empty prompt, a `claude` prompt that starts with `/`, bad `--cwd` or `--timeout`. |
 | 3 | Refused: the CLI would bill the API instead of the subscription. |
 
+## One Codex job at a time
+
+Two jobs must not share one ChatGPT login file, says OpenAI's documentation. So
+`ask codex` waits up to 5 minutes while a Codex drive or another `ask codex`
+works, says who has the login, and then gives up with exit 1. Try again later.
+Inside a Codex drive it is refused at once: that drive has the login.
+
 ## Billing refusal
 
 `ask` exists to use the vendor's subscription, so it refuses before
@@ -104,7 +111,8 @@ starting anything when the CLI would bill the API instead:
   or Codex's saved login is an API key: `$CODEX_HOME/auth.json`
   (`~/.codex/auth.json` by default) holds a non-empty `OPENAI_API_KEY`,
   or an `auth_mode` naming an API key. An `auth.json` that cannot be read
-  or parsed refuses too.
+  or parsed refuses too. (A Codex drive asks more: it also refuses when the
+  account has bought credits.)
 - **claude:** anything `journal due` would refuse on in `--cwd`:
   `claude auth status` not showing the claude.ai login, an API key, a
   profile or a cloud-provider switch in the environment or a settings

@@ -118,6 +118,10 @@ since a result counts for that version alone.
 | the adapter is complete | what it names: `command`, `ready`, `setup` | `job.py`, `setup.py` |
 | plan limits, a live view, the cost | `limits`, `events`, `cost`: leave out what the tool does not have | `job.py` |
 
+Two fields are for a tool like Codex. `login` names the login file, if two
+jobs must not use it at once: TigerHarness then runs one at a time. `capped=True`
+puts a cap on jobs a day for when `limits` cannot be read.
+
 An answer you leave out is `None`: "not there". For an optional one, the team
 goes without, and the test says what that means. Nothing stands in for a
 required one: the tool then runs no unattended work.
@@ -149,7 +153,8 @@ The program around it, the hook, asks `hard_limits.decide` with the
 **team's root**, the folder the session was started in. Acme sends it with each
 call; if your tool does not, put it on the hook's command line.
 
-**Can your tool take a hook from a settings file only?** Then `start` writes
+**Can your tool take a hook from a settings file only?** Then `start`, which is
+given the team's root, writes
 that file anew for each job, whole (a temporary file, then `os.replace`),
 outside the team's and the project's folders: `~/.config/tigerharness/`, say,
 where the guard refuses a job's edits. A shell line can still write there, so

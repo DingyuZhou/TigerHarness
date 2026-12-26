@@ -45,7 +45,8 @@ def read(words: Sequence[str]) -> tuple[dict[str, str], list[str]]:
     return {}, options
 
 
-def start(words: Sequence[str], env: Mapping[str, str]) -> Command:
+def start(team: Path, words: Sequence[str],
+          env: Mapping[str, str]) -> Command:
     """What really runs: *words* with the guard on, and *env* without what
     could switch it off. (``PYTHONPATH`` cannot, here: ``-I`` ignores it. It
     goes all the same, since nothing in a job needs it.)"""

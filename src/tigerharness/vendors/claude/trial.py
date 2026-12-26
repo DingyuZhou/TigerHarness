@@ -21,7 +21,7 @@ def start(team: Path, prompt: str, wrap: Callable[[str], str],
 
     words = command.words(Job(program=billing._claude_path() or "claude",
                               prompt=prompt, name="tigerharness vendor test"))
-    made = command.start(words, {
+    made = command.start(team, words, {
         k: v for k, v in env.items()
         if k == _KEPT or not k.startswith("CLAUDE")})
     at = made.argv.index("--settings") + 1

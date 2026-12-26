@@ -225,6 +225,35 @@ def test_dispatch_says_why_it_starts_nothing(
         lease.release()
 
 
+def test_dispatch_on_a_login_that_takes_one_job_at_a_time(
+        team: Path, monkeypatch, tmp_path, capsys) -> None:
+    from dataclasses import replace as with_
+
+    from tigerharness import one_login, vendors
+
+    vendor = with_(vendors.of_drives(team), login=lambda: tmp_path / "login")
+    monkeypatch.setattr(vendors, "of_drives", lambda team: vendor)
+    monkeypatch.setattr(one_login, "_ours", lambda pid: False)
+    paths = _journal(team)
+    for tid in ("a", "b"):
+        _task(paths, tid)
+    board.write_parallel(paths, 2)
+    systemd = Systemd()
+    with one_login.take(vendor, "a question"):
+        assert dt.dispatch(team, runner=systemd) == 0
+    assert systemd.started == []
+    assert "and a question (pid" in capsys.readouterr().out
+    assert dt.dispatch(team, runner=systemd) == 0
+    assert len(systemd.started) == 1
+    assert "one job at a time on one login; the rest wait" in (
+        capsys.readouterr().out)
+    # One task, and nobody has the login: nothing to say.
+    board.write_parallel(paths, 1)
+    assert dt.dispatch(team, runner=systemd) == 0
+    assert len(systemd.started) == 2
+    assert "one login" not in capsys.readouterr().out
+
+
 def test_dispatch_with_the_default_is_one_at_a_time(team: Path) -> None:
     paths = _journal(team)
     _task(paths, "t1")

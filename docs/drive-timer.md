@@ -779,6 +779,20 @@ do not pause at the line, and why. It gets one more when the plan can be
 read again. A pause that ends because no reading counts any more says so
 at once. A team with nothing to do says nothing.
 
+#### A plan that cannot be read: a cap on jobs
+
+For a vendor whose plan may not be readable (Codex, not Claude), a cap stands
+in: while there is no reading that counts, at most 12 jobs of that vendor start
+in 24 hours on this computer, all teams together. A reading that counts puts
+the usage lines back in charge.
+
+```bash
+tigerharness drive-timer jobs       # how many started, and the cap
+tigerharness drive-timer jobs 20    # another cap; refused in a drive or a worker
+```
+
+At the cap, drives pause as at a usage line. An `ask` counts as no job.
+
 **One model's own limit is left out.** Claude Code can also tell of a
 weekly limit for a single model (`weekly_scoped`; on the plan this was
 written on, Fable's, at half the weekly limit). It stops only sessions on
@@ -1512,6 +1526,8 @@ was offered the same less `WebFetch`, offline too, and `WebFetch` only
 when its API address was not the default.
 
 ## Billing guard
+
+This is Claude's check. A Codex drive has [its own](vendors.md#the-test).
 
 `journal due` refuses (exit 255) when there is work and a session in the
 team root would not run on the subscription. Two checks, and both must pass:

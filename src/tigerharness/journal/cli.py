@@ -78,6 +78,7 @@ from tigerharness import (
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 from tigerharness.vendors.answers import Adapter
+from tigerharness.vendors.billing import BillingCheck
 
 if TYPE_CHECKING:  # pragma: no cover
     from tigerharness.vendors.answers import Workers
@@ -1658,13 +1659,22 @@ def cmd_claim(args: argparse.Namespace) -> int:
             log.warning("claim refused: %s inside %s: the guard was not "
                         "seen in this %s session", args.task_id, unit,
                         vendor.title, extra=ALSO_PRINTED)
+            from tigerharness.journal import due
+
+            # As above: loud once, not a new session every ten minutes.
+            due.record_refusal(paths, BillingCheck(unchecked=(
+                f"a {vendor.title} session; `tigerharness vendor test "
+                f"{vendor.name}` shows whether the guard works",)), unit,
+                due.NO_GUARD)
             print(
                 f"error: claim refused: this session runs by itself, and "
                 f"nothing shows that the hard-limits guard looks at its "
                 f"calls ({vendor.title} skips a hook that it was not told "
                 f"to trust, without a word; or the guard could not write "
                 f"to ~/.config/tigerharness/guard-seen). Nothing was "
-                f"claimed. Stop here, and say so: a person has to look. "
+                f"claimed. Stop here, and say so: a person has to look, "
+                f"and until then, or for a day, no drive starts (journal/"
+                f"{due.REFUSAL_MARKER}). "
                 f"`tigerharness vendor test {vendor.name}` shows whether "
                 f"the guard works.", file=sys.stderr)
             return 1

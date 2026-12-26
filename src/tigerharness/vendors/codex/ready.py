@@ -13,6 +13,11 @@ in any session of theirs. Looked at here:
 - hooks and MCP servers in the team's ``.codex`` (and in the folders above it,
   up to the repository's root). A job does not load them, but a chat you open
   there may, and TigerHarness writes none: somebody put them there.
+
+And, before a job (*words* given): that its command is the one TigerHarness
+writes, that this very version of Codex passed the vendor test, since a Codex
+that reads its hooks another way skips the guard without a word, and that the
+ChatGPT login pays.
 """
 # no logger: the drive timer logs what stops a job.
 from __future__ import annotations
@@ -44,6 +49,37 @@ def environment(env: Mapping[str, str]) -> tuple[dict[str, str],
 
 
 def ready(team: Path, words: Sequence[str]) -> list[Problem]:
+    # A lone `true` is the drive timer's health check: no Codex, no bill.
+    job = words and list(words) != ["true"]
+    return _files(team) + (_job(team, words) if job else [])
+
+
+def _job(team: Path, words: Sequence[str]) -> list[Problem]:
+    from tigerharness import vendor_trial, vendors
+
+    from . import billing, command
+
+    if not command.as_written(words):
+        return [Problem(
+            "codex-command", "the job's command holds words that "
+            "TigerHarness does not write, and one may keep the guard out",
+            f"`tigerharness drive-timer install --force --team-dir {team}` "
+            f"writes it again")]
+    found = []
+    untested = vendor_trial.refusal(vendors.adapter("chatgpt"), words[0])
+    if untested:
+        found.append(Problem("codex-untested", untested,
+                             "run that test (it uses a little of the plan); drives "
+                             "go on by themselves once it has passed"))
+    bill = billing.billing_check(team)
+    if bill:
+        found.append(Problem("codex-billing", bill.describe().rstrip("."),
+                             "sign in with ChatGPT (`codex login`), with no "
+                             "API key set and no credits bought"))
+    return found
+
+
+def _files(team: Path) -> list[Problem]:
     found = [Problem(
         "codex-system", f"{path} is there, and Codex loads it before any "
         f"job: it can switch hooks off or add some",
