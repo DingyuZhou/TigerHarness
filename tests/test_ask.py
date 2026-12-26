@@ -29,6 +29,7 @@ from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
 from tigerharness.agent_sdk.backends.codex_exec import CodexExecBackend
 from tigerharness.cli import main as cli_main
 from tigerharness.vendors.claude import ask as claude_ask
+from tigerharness.vendors.codex import billing as codex_billing
 
 
 class _Handle(BaseStreamHandle):
@@ -487,7 +488,7 @@ class TestCodexAuthJson:
         self._auth(home / ".codex", {"OPENAI_API_KEY": "k"})
         moved = tmp_path / "codex-home"
         monkeypatch.setenv("CODEX_HOME", str(moved))
-        assert ask.codex_auth_json() == moved / "auth.json"
+        assert codex_billing.codex_auth_json() == moved / "auth.json"
         assert _ask(["codex", "prompt.md"], factory) == 0
         self._auth(moved, {"OPENAI_API_KEY": "k"})
         assert _ask(["codex", "prompt.md"], factory) == 3

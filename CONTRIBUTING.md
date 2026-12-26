@@ -71,7 +71,6 @@ src/tigerharness/
     drive_slots.py           The drive limit every team on a computer shares
     drive_feed.py            The drives' status feed in the Slack log channel
     usage_guard.py           Pauses drives when the AI plan is nearly used up
-    billing.py               Finds what would make a Claude Code session bill the API
     hard_limits.py           The PreToolUse guard init copies into each team (standard library only)
     board_watch.py           The SessionStart board watch init copies into each team (standard library only)
     stop_check.py            The PostToolUse stop check init copies into each team (standard library only)
@@ -79,6 +78,8 @@ src/tigerharness/
     vendors/                 AI vendors (ADR 0019): the list of adapters, and which
                              vendor a persona is on (configs/personas.yaml)
         answers.py           What an adapter answers
+        billing.py           The shape of a login check's answer; each vendor's check
+                             (what would bill an API) is <name>/billing.py
         claude/, codex/      One vendor's own code each; nothing else imports them
     shims/                   Fill in for a feature a vendor's tool lacks
     layout.py                Where a team's persona files, notebooks and skills are

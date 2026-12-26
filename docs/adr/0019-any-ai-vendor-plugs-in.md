@@ -63,6 +63,7 @@ src/tigerharness/
     vendors/
         __init__.py     the names people write, the list of adapters, today's public functions
         answers.py      what an adapter answers
+        billing.py      the shape of a login check's answer; the checks are the adapters'
         claude/         everything that is Claude Code's
         codex/          everything that is Codex's
     shims/              one file per missing feature it fills in for
@@ -101,7 +102,7 @@ until they have moved (the end of step B).
 | `guard` | the vendor's hook call in the guard's words, and the answer back | yes |
 | `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor (hooks, settings) | yes |
-| `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
+| `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`), and who pays for it, where that is another check than `billing` | optional |
 | `helper` | the command line and sandbox of a session on a helper computer | optional |
 | `limits` | how much of the plan is used | optional |
 | `events` | what a running job is doing | optional |
@@ -175,7 +176,9 @@ commands and open worker sessions name files by their old path.
 - **An old import path** (`tigerharness.billing`, say) leaves a small module
   that hands out the same module object, for as long, however the file is loaded
   (some hooks load the file beside them by its path). `_moved.text` writes such
-  a file for any of these ways in. Only `agent_sdk`,
+  a file for any of these ways in. A guard file that is only ever imported
+  (`billing.py`) leaves a few lines that need no helper, so that nothing
+  unguarded stands between a caller and the check. Only `agent_sdk`,
   `vendors` and `python -m tigerharness.slack_bridge.notify` are public API; the
   others keep working as a courtesy.
 - `init --refresh` brings a team's files to the new paths.

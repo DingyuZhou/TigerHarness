@@ -116,7 +116,7 @@ import stat
 import sys
 from pathlib import Path
 
-from tigerharness import billing, markers, shipped
+from tigerharness import markers, shipped
 from tigerharness.init import (
     BOARD_WATCH_HOOK,
     GUARDED_TOOLS,
@@ -130,6 +130,7 @@ from tigerharness.init import (
 )
 # `key` and `describe` are the core's; the worker asks for them here.
 from tigerharness.vendors.answers import Problem, describe, told_key as key
+from tigerharness.vendors.claude import billing
 
 log = logging.getLogger("tigerharness.vendors.claude.guard_check")
 

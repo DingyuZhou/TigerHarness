@@ -116,7 +116,8 @@ def test_with_no_agent_above_the_teams_vendor_is_asked(
                         ("chatgpt", "Codex", "ChatGPT")])
 def on(request, monkeypatch) -> tuple[str, str, str]:
     """A team that runs on that vendor: its name, its tool's, its plan's."""
-    monkeypatch.setattr(vendors, "driving", lambda team: request.param[0])
+    vendor = vendors.adapter(request.param[0])
+    monkeypatch.setattr(vendors, "of_drives", lambda team: vendor)
     return request.param
 
 

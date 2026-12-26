@@ -6,10 +6,9 @@ that let it run a team."""
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
 
 from tigerharness.vendors.answers import (
-    Adapter, Ask, Bill, Found, Sessions, found, later,
+    Adapter, Ask, Found, Sessions, found, later,
 )
 
 
@@ -17,27 +16,17 @@ def _find() -> Found | None:
     return found(shutil.which("codex"))
 
 
-def _billing(folder: Path, *, auth: bool = True) -> Bill:
-    """No login file is "cannot tell": Codex can keep its login elsewhere.
-    *auth* changes nothing: this reads files only."""
-    from tigerharness import ask, billing
-
-    auth = ask.codex_auth_json()
-    return billing.BillingCheck(
-        sources=tuple(ask.billing_sources("chatgpt", folder)),
-        unchecked=() if auth.exists() else (f"{auth} (no login there)",))
-
-
 ADAPTER = Adapter(
     name="chatgpt",
     title="Codex",
     plan="ChatGPT",
     find=_find,
-    billing=_billing,
+    billing=later(f"{__name__}.billing", "billing_check"),
     session=Sessions(of=later(f"{__name__}.session", "session"),
                      id=later(f"{__name__}.session", "session_id")),
     ask=Ask(config=later(f"{__name__}.ask", "ask"), runs="codex exec",
             names="codex (also chatgpt, openai)",
             about="codex runs without the ChatGPT account's apps or a web "
-                  "tool"),
+                  "tool",
+            billing=later(f"{__name__}.billing", "asked")),
 )
