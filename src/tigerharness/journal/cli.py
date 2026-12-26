@@ -66,6 +66,7 @@ from tigerharness.journal.sweep import (
     at_claim_cap,
     in_progress_class,
     is_paused,
+    other_tools,
     sweep,
 )
 from tigerharness.journal import important as _important
@@ -648,6 +649,31 @@ def _marked_id(status: Status, marks: set[str]) -> str:
     return ("[important] " if status.id in marks else "") + status.id
 
 
+#: Said wherever a task's other tool is shown, until the timer starts a
+#: drive on it (ADR 0019, step F4).
+_TOOL_NOTE = ("the `vendor:` of a task's persona in configs/personas.yaml "
+              "asks for it. For now the team's own tool still works these "
+              "tasks")
+
+
+def _tool_words(tool: Adapter | vendors.NoTool) -> str:
+    """The tool a task needs, or why there is none, for a person."""
+    return (f"none ({tool.why})" if isinstance(tool, vendors.NoTool)
+            else tool.title)
+
+
+def _tools_json(tools: dict[str, Adapter | vendors.NoTool]) -> dict[str, object]:
+    """The JSON's ``tools``, by task id, and what they mean; neither key
+    when every task needs the team's own tool."""
+    if not tools:
+        return {}
+    return {"tools": {
+        tid: ({"vendor": None, "why": tool.why}
+              if isinstance(tool, vendors.NoTool)
+              else {"vendor": tool.name, "why": ""})
+        for tid, tool in tools.items()}, "tools_note": _TOOL_NOTE}
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     """The tasks in ``active/``, then those parked in ``needs_input/``."""
     paths = _paths_from_args(args)
@@ -661,6 +687,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     folders = {**{s.id: paths.active / s.id for s in rows},
                **{s.id: paths.needs_input / s.id for s in parked}}
     marks = {t for t, f in folders.items() if _important.marked(f)}
+    tools = other_tools(paths, rows + parked)
 
     if args.format == "json":
         # Status.to_dict() (not dataclasses.asdict) so each row has the
@@ -672,6 +699,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                 "needs_input": [s.to_dict() for s in parked],
                 "malformed": malformed,
                 "important": sorted(marks),
+                **_tools_json(tools),
             },
             indent=2,
         ))
@@ -691,22 +719,37 @@ def cmd_list(args: argparse.Namespace) -> int:
     # The mark has a column of its own, where no title can reach; only
     # when a task is marked, so a team that marks none sees the old table.
     mark_head, mark_rule = ("IMPORTANT  ", "---------  ") if marks else ("", "")
+    # So has the tool, in a team with more than one vendor.
+    tool_cells = {tid: "none" if isinstance(tool, vendors.NoTool)
+                  else tool.title for tid, tool in tools.items()}
+    tool_wide = max(map(len, ["TOOL", *tool_cells.values()]))
+    tool_head, tool_rule = (
+        (f"{'TOOL':{tool_wide}}  ", "-" * tool_wide + "  ") if tools
+        else ("", ""))
     print(
         f"{'ID':{wide}}  {'STATE':12}  {'KIND':8}  "
-        f"{'PERSONA':12}  {mark_head}TITLE"
+        f"{'PERSONA':12}  {tool_head}{mark_head}TITLE"
     )
     print(
         f"{'-'*wide}  {'-'*12}  {'-'*8}  "
-        f"{'-'*12}  {mark_rule}-----"
+        f"{'-'*12}  {tool_rule}{mark_rule}-----"
     )
     for s, state_cell in cells:
         persona_cell = s.persona if s.persona else "(none)"
         mark_cell = f"{_mark_word(s.id, marks, folders):9}  " if marks else ""
+        tool_cell = (f"{tool_cells.get(s.id, ''):{tool_wide}}  " if tools
+                     else "")
         print(
             f"{s.id:{wide}}  {state_cell:12}  {s.kind:8}  "
-            f"{persona_cell:12}  {mark_cell}"
+            f"{persona_cell:12}  {tool_cell}{mark_cell}"
             f"{operator_words.printable(s.title)}"
         )
+    if tools:
+        print()
+        print(f"TOOL, where it is not the team's own: {_TOOL_NOTE}.")
+        for tid, tool in tools.items():
+            if isinstance(tool, vendors.NoTool):
+                print(f"  - {tid}: {_tool_words(tool)}")
     retired = [s.id for s in rows + parked
                if s.retired and s.state is not State.DONE]
     if retired:
@@ -733,6 +776,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     status = _load_task(paths, args.task_id)
     if status is None:
         return 1
+    # Beside the JSON, which is the task's status.json as it is.
+    for tool in other_tools(paths, [status]).values():
+        print(f"note: tool: {_tool_words(tool)}. Not the team's own: "
+              f"{_TOOL_NOTE}.", file=sys.stderr)
     print(json.dumps(status.to_dict(), indent=2))
     return 0
 
@@ -798,6 +845,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             ],
             "provenance_unknown": result.provenance_unknown,
             "important": sorted(result.important),
+            **_tools_json(result.tools),
         }
         if driver:
             payload["driver"] = driver
@@ -821,6 +869,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print(f"Pending work waits: {len(result.in_progress_busy)} busy "
               f"task(s) fill this team's setting of {parallel} at once "
               f"(`tigerharness journal parallel` shows it).")
+    if result.tools:
+        print()
+        print(f"Another tool than the team's own ({_TOOL_NOTE}):")
+        for tid, tool in result.tools.items():
+            print(f"  - {tid}  {_tool_words(tool)}")
     if result.in_progress_busy:
         print()
         print("Busy (LEAVE ALONE -- a live session owns these):")

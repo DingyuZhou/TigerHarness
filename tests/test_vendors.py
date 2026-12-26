@@ -351,3 +351,118 @@ def test_a_roster_that_cannot_be_used_counts_as_unset(
     assert vendors.of_drives(
         _on(tmp_path, "default_vendor: chatgtp\n")).name == "claude"
     assert "cannot tell the vendor of" in caplog.text
+
+
+# ------------------------------------------- whose tool a persona's tasks need
+
+
+ROSTER = """default_vendor: claude
+personas:
+  - name: Ada
+  - name: Bo
+    aliases: [Bobby]
+    vendor: made-up
+  - name: Cy
+    vendor: default
+  - name: Di
+    vendor: chatgtp
+  - name: Ed
+    vendor: [chatgpt]
+"""
+
+
+@pytest.mark.parametrize("persona, name", [
+    ("Ada", "claude"), ("Cy", "claude"), ("Gone", "claude"), (None, "claude"),
+    ("Bo", "made-up"), ("bobby", "made-up"),
+])
+def test_the_vendor_that_works_a_personas_tasks(
+        tmp_path, made_up_vendor, persona, name):
+    made_up_vendor()
+    assert vendors.of_persona(_on(tmp_path, ROSTER), persona).name == name
+
+
+@pytest.mark.parametrize("persona", ["Di", "Ed"])
+def test_a_misspelled_vendor_is_never_the_teams(
+        tmp_path, made_up_vendor, persona):
+    made_up_vendor()
+    none = vendors.of_persona(_on(tmp_path, ROSTER), persona)
+    assert isinstance(none, vendors.NoTool)
+    assert "none of chatgpt, claude, made-up, opencode" in none.why
+    assert "chatgtp" not in none.why  # the roster's own words stay out
+
+
+def test_a_personas_vendor_that_lacks_an_answer(tmp_path, monkeypatch):
+    whole = vendors.adapter("chatgpt")
+    monkeypatch.setattr("tigerharness.vendors.codex.ADAPTER",
+                        dataclasses.replace(whole, setup=None))
+    none = vendors.of_persona(_on(
+        tmp_path, "personas:\n  - {name: Bo, vendor: codex}\n"), "Bo")
+    assert isinstance(none, vendors.NoTool)
+    assert "Codex, cannot run a team" in none.why
+
+
+def test_a_persona_with_no_vendor_gets_the_teams_with_its_fallback(
+        tmp_path, made_up_vendor):
+    made_up_vendor()
+    team = _on(tmp_path, ROSTER.replace("claude", "chatgtp", 1))
+    assert vendors.of_persona(team, "Ada").name == "claude"
+    assert vendors.of_persona(team, "Bo").name == "made-up"
+
+
+@pytest.mark.parametrize("text", [
+    "personas: [\n    vendor: chatgpt\n",
+    "- {name: Bo, vendor: chatgpt}\n",  # no mapping
+    "personas:\n  Bo: {vendor: chatgpt}\n",  # no list
+    "x: !!int ''\npersonas:\n  - {name: Bo, vendor: chatgpt}\n",
+    "x: !!bool zz\npersonas:\n  - {name: Bo, vendor: chatgpt}\n",
+])
+def test_a_broken_roster_that_names_a_vendor_leaves_nobody_a_tool(
+        tmp_path, text):
+    team = _on(tmp_path, text)
+    for persona in ("Ada", None):
+        none = vendors.of_persona(team, persona)
+        assert isinstance(none, vendors.NoTool) and "fix the file" in none.why
+
+
+def test_a_broken_roster_that_names_none_is_as_before(tmp_path):
+    team = _on(tmp_path, "default_vendor: chatgpt\npersonas: [\n# vendor: x\n")
+    assert vendors.of_persona(team, "Ada").name == "claude"
+
+
+def test_no_roster_is_as_before(tmp_path, monkeypatch):
+    assert vendors.of_persona(None, "Ada").name == "claude"
+    assert vendors.of_persona(tmp_path, "Ada").name == "claude"
+    team = _on(tmp_path, ROSTER)
+
+    def no(self):
+        raise PermissionError("no")
+    with monkeypatch.context() as m:
+        m.setattr(type(team), "read_bytes", no)
+        assert vendors.of_persona(team, "Di").name == "claude"
+
+
+@pytest.mark.parametrize("text, found", [
+    ("vendor: x", True), ("  vendor : x", True), ('  "vendor": x', True),
+    ("- {name: Bo, vendor: x}", True), ("default_vendor: a\nvendor: x", True),
+    ("default_vendor: x", False), ("my-vendor: x", False),
+    ("vendors: x", False), ("a vendor", False), ("the vendor is: x", False),
+    ("# vendor: x", False), ("  # vendor: x", False), ("a: b\t# vendor: x", False),
+    ("a: b # vendor: x", False), ("a#b vendor: x", True),
+    ('- {is: "a # b", vendor: x}', True), ("- {is: 'a # b', vendor: x}", True),
+    # In doubt, yes: a parser decides.
+    ('- {is: "a" # vendor: x', True), ("", False),
+    ("- {is: \"it's\", at: 'x # y', vendor: x}", True),
+])
+def test_the_word_vendor_outside_a_comment(text, found):
+    assert vendors._names_a_vendor(text) is found
+
+
+def test_who_is_not_on_the_teams_vendor(tmp_path, made_up_vendor, monkeypatch):
+    made_up_vendor()
+    team = _on(tmp_path, ROSTER + "  - {name: Flo, vendor: claude_p}\n")
+    found = vendors.not_the_teams(team, ["Ada", "Bo", "Di", "Flo", "Gone", None])
+    assert set(found) == {"Bo", "Di"} and found["Bo"].name == "made-up"
+    assert set(vendors.not_the_teams(team, ["Di"])) == {"Di"}
+    # Nobody asks for the team's vendor (and hears its warnings) for nothing.
+    monkeypatch.setattr(vendors, "of_drives", None)
+    assert vendors.not_the_teams(team, ["Ada", "Cy"]) == {}

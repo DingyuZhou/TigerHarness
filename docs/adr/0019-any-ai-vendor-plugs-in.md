@@ -391,8 +391,8 @@ Each step is small and live by itself.
 | C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
 | D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | all but the week: done |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape. As built (2026-12-26): opencode, by a helper with the page, the project and the program, in 19 minutes: one folder (8 files, some 820 lines), one line, one test file, no change to the core, and every required line of the vendor test passed. The model and the login were stand-ins | done |
-| F1 | **One teammate on another vendor** (section 10). `of_persona`, and `list` and `sweep` show whose tool a task needs. Nothing is refused yet | next |
-| F2 | The plan's pause, the cap, the login and the mark of a refused claim, by vendor | after F1 |
+| F1 | **One teammate on another vendor** (section 10). `of_persona`, and `list` and `sweep` show whose tool a task needs. Nothing is refused yet | done |
+| F2 | The plan's pause, the cap, the login and the mark of a refused claim, by vendor | next |
 | F3 | What is due, by vendor, and who hears of trouble | after F2 |
 | F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | after F3 |
 | F5 | Workers: only their own tasks, and a place left for the other's | after F4 |

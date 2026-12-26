@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import logging
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
+from tigerharness import vendors
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.journal import deps as _deps, important as _important
 from tigerharness.journal import owner as _owner
@@ -54,6 +56,9 @@ from tigerharness.journal.models import (
     read_status,
 )
 from tigerharness.journal.paths import JournalPaths
+
+if TYPE_CHECKING:
+    from tigerharness.vendors.answers import Adapter
 
 log = logging.getLogger("tigerharness.journal.sweep")
 
@@ -130,6 +135,17 @@ def age_text(status: Status, now: float) -> str:
     return f"{minutes // (24 * 60)}d"
 
 
+def other_tools(paths: JournalPaths, tasks: Iterable[Status],
+                ) -> dict[str, Adapter | vendors.NoTool]:
+    """By task id, the tool that each unfinished task of *tasks* needs when
+    it is not the team's own: its persona's vendor is another, or none can
+    take it (:func:`tigerharness.vendors.of_persona`). Empty for a team
+    with one vendor."""
+    tasks = [s for s in tasks if s.state is not State.DONE and not s.retired]
+    found = vendors.not_the_teams(paths.root.parent, (s.persona for s in tasks))
+    return {s.id: found[s.persona] for s in tasks if s.persona in found}
+
+
 @dataclass
 class MalformedEntry:
     """A task directory whose ``status.json`` could not be parsed. The
@@ -190,6 +206,9 @@ class SweepResult:
       the ``needs_input/`` tray, whose folder holds the important mark
       (:mod:`tigerharness.journal.important`). They go first inside
       their group: see :meth:`resumable` and :meth:`startable`.
+    - ``tools``: the tool each unfinished task needs when it is not the
+      team's own (:func:`other_tools`).
+    - ``team``: the folder the journal is in, whose roster says so.
     """
 
     archived: list[str] = field(default_factory=list)
@@ -214,6 +233,26 @@ class SweepResult:
     misplaced: list[tuple[str, str]] = field(default_factory=list)
     provenance_unknown: list[str] = field(default_factory=list)
     important: set[str] = field(default_factory=set)
+    tools: dict[str, Adapter | vendors.NoTool] = field(default_factory=dict)
+    team: Path | None = None
+
+    def of_vendor(self, name: str) -> SweepResult:
+        """This sweep for the sessions of the vendor *name* (as
+        :attr:`Adapter.name`): of the pending, idle and crashed tasks only
+        those its tool works, everything else as it is. So on the result
+        :meth:`actionable` and :meth:`picks` finish before they start
+        within the vendor, and count the busy tasks of all (ADR 0019,
+        section 10). A task no tool can take is in no vendor's."""
+        teams_own = vendors.of_drives(self.team).name == name
+
+        def its(tasks: list[Status]) -> list[Status]:
+            return [s for s in tasks if (
+                teams_own if (tool := self.tools.get(s.id)) is None
+                else not isinstance(tool, vendors.NoTool) and tool.name == name)]
+
+        return replace(self, pending=its(self.pending),
+                       in_progress_idle=its(self.in_progress_idle),
+                       in_progress_crashed=its(self.in_progress_crashed))
 
     def resumable(self) -> list[Status]:
         """Idle and crashed tasks: the important ones first, then the one
@@ -382,7 +421,7 @@ def sweep(
     console names each once (:data:`tigerharness._logging.ALSO_PRINTED`).
     """
     said = ALSO_PRINTED if caller_says_why else None
-    result = SweepResult()
+    result = SweepResult(team=paths.root.parent)
     # Every status read, by id, so a waiting task's dependencies in
     # active/ are not read twice; pending tasks are split once all are in.
     known: dict[str, Status] = {}
@@ -510,4 +549,5 @@ def sweep(
                      ", ".join(f"{dep} ({state})" for dep, state in unmet))
         else:
             result.pending.append(status)
+    result.tools = other_tools(paths, known.values())
     return result
