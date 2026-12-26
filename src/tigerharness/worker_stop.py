@@ -13,7 +13,8 @@ that say what to do; the ``worker`` skill announces them.
 
 **Bounded.** Claude Code marks the end of a turn this hook has already kept
 going (``stop_hook_active``): that one always passes, so a session is told
-once a turn at most, however long its wait cannot run. What is idle after
+once a turn at most. A wait's end starts a new turn, so :data:`WORDS` keep
+the skill's stops too: a wait that fails each time is not started for ever. What is idle after
 that, the drive timer's check says (:mod:`tigerharness.worker_check`).
 
 **Whom it leaves alone**: a session that never waited for work (no seat
@@ -40,9 +41,10 @@ The worker's stop check: this session holds no task and no `tigerharness \
 worker wait` runs in it, so nothing would wake it again. If a wait ended (its \
 notice, a <task-notification>, is real and never your own writing), read its \
 output file and do what its last line says, as the `worker` skill's step \
-2 has it. Else start the wait again: step 1. End your turn as before, with no \
-new wait, only if a command's line told you to stop, the Operator told you to \
-start no wait, or you wait for their answer here."""
+2 has it. If none ended, start the wait again: step 1. End your turn as \
+before, with no new wait, if a command's line or step 2 says to stop (a wait \
+that failed with an error is such a stop), the Operator told you to start no \
+wait, or you wait for their answer here."""
 
 
 def idle(team_dir: Path) -> bool:

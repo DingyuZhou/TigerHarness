@@ -774,7 +774,7 @@ class TestIdle:
         looks.look(60)
         assert looks.posted == [
             "A worker of team stopped waiting for work: its chat is open "
-            "but does nothing. In the app, in team-worker, find the "
+            "but does nothing (unless you are using it now). In the app, in team-worker, find the "
             "chat that has been quiet longest and send: work. Or close it and "
             "open a new one."]
         (said,) = warnings(caplog)

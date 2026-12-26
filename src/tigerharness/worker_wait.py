@@ -523,15 +523,23 @@ def main(team_dir: Path, tools: str | None, *,
          sleep: Callable[[float], None] = time.sleep) -> int:
     """``worker wait``: :func:`_main`, its end held until :data:`HOLD_S`
     after its start (module docstring; *clock* and *sleep* are for tests).
-    Not when its session is gone: nobody would read it."""
+    Not when its session is gone: nobody would read it. One that breaks is
+    held too, and says so in the log."""
     out = sys.stdout if out is None else out
     start = clock()
-    code = _main(team_dir, tools, skip, env, out, clock, sleep)
-    left = start + HOLD_S - clock()
-    if left > 0 and code != GONE:
-        out.flush()  # its words are in the output file meanwhile
-        sleep(left)
-    return code
+    code = None
+    try:
+        code = _main(team_dir, tools, skip, env, out, clock, sleep)
+        return code
+    except Exception as exc:
+        log.error("worker wait: it broke (%s); no wait runs now",
+                  type(exc).__name__)
+        raise
+    finally:
+        left = start + HOLD_S - clock()
+        if left > 0 and code != GONE:
+            out.flush()  # its words are in the output file meanwhile
+            sleep(left)
 
 
 def _main(team_dir: Path, tools: str | None, skip: Iterable[str],

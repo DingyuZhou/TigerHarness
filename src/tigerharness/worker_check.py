@@ -640,7 +640,7 @@ def _post_idle(team_dir: Path, channel: worker.Notifier | None) -> bool:
         return True
     return worker._send(
         f"A worker of {team_dir.name} stopped waiting for work: its chat is "
-        f"open but does nothing. In the app, in "
+        f"open but does nothing (unless you are using it now). In the app, in "
         f"{worker.worker_dir(team_dir).name}, find the chat that has been "
         f"quiet longest and send: work. Or close it and open a new one.",
         lambda: backend)

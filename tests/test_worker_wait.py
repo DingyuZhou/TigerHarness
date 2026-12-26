@@ -964,6 +964,17 @@ class TestTheSession:
         assert clock.slept == ([held] if held else [])
         assert out.getvalue() == "its words\n"
 
+    def test_one_that_breaks_is_held_too(self, team, monkeypatch, caplog):
+        def broken(team_dir):
+            raise RuntimeError("a task's text")
+        clock = Clock()
+        monkeypatch.setattr(ws, "find", broken)
+        with pytest.raises(RuntimeError):
+            ww.main(team, GOOD, env={}, out=io.StringIO(), clock=clock,
+                    sleep=clock.sleep)
+        assert clock.slept == [20]
+        assert "it broke (RuntimeError)" in caplog.text
+
     def test_main_hands_its_session_and_id_on(self, team, monkeypatch):
         got = {}
         monkeypatch.setattr(ws, "find", lambda team_dir: session())
