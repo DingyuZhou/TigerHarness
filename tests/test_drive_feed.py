@@ -625,6 +625,17 @@ def test_an_ending_says_what_became_of_the_task(
     assert slack.posts[0][1] == "ts0"
 
 
+def test_an_ending_of_a_task_that_waits_for_a_job(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    """``release --after`` puts a task that was worked back to pending."""
+    status = _task(paths, TASK, after=["20261209-221808-a-job"])
+    status.sessions = 1
+    paths.status_json(TASK).write_text(status.to_json())
+    assert _ended(team, paths, slack, {})[0] == (
+        "Waiting for another task after 10 min.")
+
+
 @pytest.mark.parametrize("env, said", [
     ({"EXIT_CODE": "killed", "EXIT_STATUS": "TERM"}, "Stopped"),
     ({"SERVICE_RESULT": "exit-code", "EXIT_STATUS": "143"}, "Stopped"),

@@ -30,7 +30,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Sequence
 
 from tigerharness import layout
 from tigerharness.journal.ids import is_safe_task_id
@@ -1915,6 +1915,11 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     # waited for no longer applies. Dropping the list keeps `after` on
     # pending tasks only, all in active/, where `journal after --clear`
     # reaches them before a rollback (an older tigerharness rejects the key).
+    # A task that let go to wait for these (`release --after`) is told where
+    # their notes are; one that never started has its brief.
+    waited = list(status.after) if status.sessions else []
+    if status.sessions and status.state is State.PENDING:
+        claim_reason = "resume"
     if status.after:
         log.info("claim: %s no longer waits for %s", status.id,
                  ", ".join(status.after))
@@ -1990,8 +1995,29 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     log.info("claimed %s session_ref=%s sessions=%d/%d kind=%s",
              status.id, token, status.sessions, status.max_sessions,
              status.kind)
-    _print_claim(args, status, already_held=False)
+    notes = [_waited_line(paths, dep) for dep in waited]
+    for note in notes:
+        # Also in the log: a worker's session claims, its helper reads.
+        _log_progress(paths, status.id, f"goes on, having waited for {note}")
+    _print_claim(args, status, already_held=False, waited_for=notes)
     return 0
+
+
+def _waited_line(paths: JournalPaths, dep: str) -> str:
+    """One finished job a task waited for: whose it was, and where their
+    note is."""
+    try:
+        persona, note = deps.note_of(paths, dep)
+    except (JournalModelError, OSError) as exc:
+        log.warning("claim: cannot look for the note of %s: %s", dep, exc)
+        return f"{dep}: done, but its folder cannot be read now"
+    who = " ".join(persona.split()) or "nobody named"
+    if note is None:
+        return f"{dep} ({who}): done, with no work note; see its progress.md"
+    where = note.relative_to(paths.root)
+    moves = (" (in done/ after the next sweep)"
+             if where.parts[0] == paths.active.name else "")
+    return f"{dep} ({who}): done; the note: {paths.root.name}/{where}{moves}"
 
 
 def _unanswered(paths: JournalPaths, status: Status) -> str | None:
@@ -2117,9 +2143,10 @@ def _grandfathered_words(task_dir: Path,
 
 
 def _print_claim(args: argparse.Namespace, status: Status, *,
-                 already_held: bool) -> None:
+                 already_held: bool, waited_for: Sequence[str] = ()) -> None:
     """Report a successful claim, fresh or one this session already held.
-    Either way this session is the owner, so ``owner`` is set."""
+    Either way this session is the owner, so ``owner`` is set. *waited_for*:
+    a line for each job the task let go to wait for (:func:`_waited_line`)."""
     assert status.owner is not None
     if getattr(args, "format", "text") == "json":
         print(json.dumps({
@@ -2131,6 +2158,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
             "owner": status.owner.to_dict(),
             "already_held": already_held,
             "operator_words": _words_line(_paths_from_args(args), status.id),
+            **({"waited_for": list(waited_for)} if waited_for else {}),
         }, indent=2))
         return
     if already_held:
@@ -2142,6 +2170,8 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     print(f"  kind:        {status.kind}")
     print(f"  owner:       {_owner.describe(status.owner)}")
     print(f"  operator:    {_words_line(_paths_from_args(args), status.id)}")
+    for line in waited_for:
+        print(f"  waited for:  {line}")
     _print_stop_notice(_paths_from_args(args), status)
 
 
@@ -2215,14 +2245,63 @@ def _origin_thread_line(task_dir: Path) -> str | None:
 
 
 def cmd_release(args: argparse.Namespace) -> int:
-    """``journal release`` under the task's lock: see
-    :func:`_release_locked`."""
+    """``journal release`` under the task's lock, and with ``--after`` the
+    journal's :func:`~tigerharness.journal.lock.after_lock` too, as
+    ``journal after``: see :func:`_release_locked`."""
     paths = _paths_from_args(args)
     rc = _resolve_driver(args, paths)
     if rc:
         return rc
-    return _run_locked(paths, args.task_id,
-                       lambda: _release_locked(args, paths))
+
+    def body() -> int:
+        if not args.after:
+            return _release_locked(args, paths)
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(after_lock(paths))
+            except JournalPathError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            return _release_locked(args, paths)
+    return _run_locked(paths, args.task_id, body)
+
+
+def _refuse_after(args: argparse.Namespace, paths: JournalPaths,
+                  status: Status) -> int:
+    """0 when this session may let go of *status* until the tasks
+    ``--after`` names are done, else the exit code, after saying why."""
+    code = 1
+    if args.state != State.IN_PROGRESS.value:
+        code, why = 2, (f"--after puts the task back to wait, so it does not "
+                        f"go with --state {args.state}")
+    elif (status.state is not State.IN_PROGRESS or status.owner is None
+            or status.owner != _owner.current_owner()):
+        why = (f"only the session that holds task {status.id} can release it "
+               f"with --after")
+    elif at_claim_cap(status) and not status.stop_asked:
+        # Pending at its cap, nothing could take it or put it back.
+        why = (f"this is the task's last try ({status.sessions} of "
+               f"{status.max_sessions}), so no session could go on with it "
+               f"after the wait. Do that part yourself if you can. If it "
+               f"needs the job, release without --after and name the job in "
+               f"--next-action: once the job is done, a person gives the "
+               f"task one more try")
+    else:
+        try:
+            deps.check_new_after(paths, status.id, args.after)
+        except deps.DepError as exc:
+            code, why = 2, f"--after: {exc}"
+        else:
+            never = deps.never([(dep, deps.dep_state(paths, dep))
+                                for dep in args.after])
+            if not never:
+                return 0
+            code, why = 2, (f"--after: {', '.join(never)} never finishes, so "
+                            f"the task would never go on")
+    log.warning("release --after refused: %s: %s", status.id, why,
+                extra=ALSO_PRINTED)
+    print(f"error: {why}. Nothing was changed.", file=sys.stderr)
+    return code
 
 
 def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
@@ -2231,7 +2310,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     Clears ``session_ref`` and ``owner`` (detach) so the next session can
     resume the task **immediately**. Sets the exit ``--state``
     (default ``in_progress`` = clean stop; ``done`` / ``blocked`` for
-    terminal stops) and optional ``--next-action``, then refreshes
+    terminal stops; ``--after`` = back to ``pending``, waiting for those
+    tasks) and optional ``--next-action``, then refreshes
     ``updated_at``. With work left and a stop asked for (``journal
     stop``), the task becomes ``paused`` instead of resumable. A task at
     its claim cap that a person puts back (blocked, idle or crashed, and
@@ -2284,7 +2364,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         waits = ("" if not status.after else
                  f" It waits for {', '.join(status.after)}; `tigerharness "
                  f"journal after {status.id} --clear` lifts that.")
-        print(f"error: task {status.id} is pending: no session has claimed "
+        print(f"error: task {status.id} is pending: no session "
+              f"{'holds' if status.sessions else 'has claimed'} "
               f"it, so there is nothing to release.{waits} `tigerharness "
               f"journal stop {status.id}` holds it back.", file=sys.stderr)
         return 1
@@ -2311,6 +2392,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.after:
+        rc = _refuse_after(args, paths, status)
+        if rc:
+            return rc
     try:
         new_state = State(args.state)
     except ValueError:  # pragma: no cover -- unreachable: argparse `choices`
@@ -2360,7 +2445,12 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
                      and in_progress_class(status) in ("idle", "crashed")))
     if one_more:
         status.max_sessions = status.sessions + 1
-    if status.stop_asked and new_state is State.IN_PROGRESS:
+    if args.after:
+        # Not cut short: the claim it let go of counts, so that two tasks
+        # cannot send work back and forth for ever.
+        status.after = list(args.after)
+        new_state = State.PAUSED if status.stop_asked else State.PENDING
+    elif status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
     elif (new_state is State.IN_PROGRESS and status.owner is not None
             and status.owner == _owner.current_owner()
@@ -2398,6 +2488,11 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         status.next_action = args.next_action
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
+    jobs = ", ".join(status.after)
+    if args.after:
+        _log_progress(paths, status.id, f"released to wait for {jobs}"
+                      + (" (the Operator asked to stop it: paused)"
+                         if new_state is State.PAUSED else ""))
 
     if new_state is State.NEEDS_INPUT:
         # Move active/<id>/ -> needs_input/<id>/ eagerly: the park's whole
@@ -2437,6 +2532,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
               f"`tigerharness journal resume {status.id}` starts it again.")
     else:
         print(f"Released {status.id} (state={new_state.value}, detached)")
+    if args.after:
+        print(f"{'Once resumed, it' if new_state is State.PAUSED else 'It'} "
+              f"starts again when these are done: {jobs}. The claim then "
+              f"says where their notes are.")
     if spent and new_state is State.DONE:
         print(f"Cost: {spent}. End your line for the log channel with it.")
     elif spent:
@@ -2881,7 +2980,8 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     """Put a stopped task back in the queue, or call off a stop its
     session has not acted on yet.
 
-    A task nobody had claimed goes back to ``pending``, any other to
+    A task nobody had claimed, or one that let go to wait for others
+    (``release --after``), goes back to ``pending``, any other to
     ``in_progress`` with no session (resumable): the claim of a session
     that ended without letting go is cleared. One at its claim cap gets
     one more claim, or no drive would ever be offered it."""
@@ -2904,7 +3004,8 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         status.session_ref = None
         status.owner = None
     if status.state is State.PAUSED:
-        status.state = State.IN_PROGRESS if status.sessions else State.PENDING
+        status.state = (State.IN_PROGRESS if status.sessions
+                        and not status.after else State.PENDING)
     if at_claim_cap(status):
         # A session that had heard of the stop may let go of it yet.
         status.max_sessions = status.sessions + 1
@@ -3706,6 +3807,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     rl.add_argument("--next-action", default=None)
+    rl.add_argument(
+        "--after", action="append", default=None, metavar="JOB_ID",
+        help=(
+            "Let go of the task until JOB_ID, a task of this journal, is "
+            "done: it goes back to pending and waits, as `journal after` "
+            "sets it. Repeat for several. Only from the session that holds "
+            "the task, and not at its last try."
+        ),
+    )
     rl.add_argument(
         "--force", action="store_true",
         help=(

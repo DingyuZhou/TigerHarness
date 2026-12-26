@@ -212,10 +212,11 @@ once and a crashed one be rescued as soon as its process is gone.
 | `pending` | `in_progress` | driver | the drive picks this task | `journal claim`: `sessions += 1`, `session_ref` and `owner` set, `after` dropped |
 | `in_progress` (crashed) | `in_progress` | driver | **rescue**: the claiming process is gone and the drive picks the task | `journal claim` re-sets `session_ref` and `owner`, `sessions += 1`; the driver reads the tail of `progress.md` to see where the last session stopped |
 | `in_progress` | `in_progress` | driver | clean stop with work left (`journal release`) | `session_ref` and `owner` cleared (idle), `next_action` rewritten; `sessions` unchanged (a drive's release in a usage pause raises `max_sessions` by one) |
+| `in_progress` | `pending` | driver | a teammate's job must be done first: `journal release <id> --after <job-id>`, from the session that holds the task and not at its last try | `after` set, detached, the job's id in `progress.md`; the next claim says where the job's note is. With `stop_asked` set it becomes `paused`, and keeps `after` |
 | `pending` / `in_progress` (idle, crashed) | `paused` | Operator | `journal stop <id>` | no drive picks or claims it |
 | `in_progress` (busy) | `paused` | driver | `journal stop <id>`, then the session's own release with work left | `stop_asked` set, then cleared; `next_action` rewritten |
 | `in_progress` (busy) | `paused` | Operator | `journal stop <id> --now` | the drive's unit is stopped; `session_ref` and `owner` cleared, `next_action` warns that a step was cut off |
-| `paused` | `in_progress`, or `pending` if never claimed | Operator | `journal resume <id>` | detached (idle); `max_sessions` raised by one when the task is at its cap |
+| `paused` | `in_progress`, or `pending` if never claimed or with an `after` | Operator | `journal resume <id>` | detached (idle); `max_sessions` raised by one when the task is at its cap |
 | `in_progress` / `blocked` | `done` | driver | acceptance criteria met | `next_action` kept unless `--next-action` is given; the next sweep archives it |
 | `in_progress` | `blocked` | driver | a real blocker (a person, another team, outside input) | `next_action` names the blocker |
 | `pending` / `in_progress` | `blocked` | `journal claim` | a claim at `max_sessions` | `session_ref` and `owner` cleared, `next_action` names the cap; the claim exits 1 |
@@ -227,7 +228,7 @@ once and a crashed one be rescued as soon as its process is gone.
 | any but `done` | `done` | a person | `journal abort <id> [--reason TEXT]` | `session_ref` and `owner` cleared, a postmortem `next_action`, the folder moved to `done/`. Refuses a done task, an id already in `done/`, and a task another live session holds (`--now` ends its drive first) |
 
 `journal release` refuses a task nobody could be letting go of: a
-`paused` one, and a `pending` one, which no session has claimed and which
+`paused` one, and a `pending` one, which no session holds and which
 may still be waiting for others (`--state done`, for work done by hand, it
 takes). It refuses a `needs_input` one too, but to park it again.
 

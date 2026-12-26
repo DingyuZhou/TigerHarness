@@ -151,6 +151,11 @@ journal parallel`, default 1); a person starts one by asking for the
   session (clears `session_ref` and `owner`) and records how it stopped:
   - work left: `--next-action "<where to pick up>"`. The task stays
     `in_progress` and idle, and the next drive resumes it.
+  - waiting for a teammate's job: `--after <job-id> --next-action "..."`,
+    the job queued before with `journal new --persona <Name>`. The task
+    goes back to `pending` and waits; once the job is done it starts
+    again, and the claim and `progress.md` say where the job's note is.
+    Not at the last try (each return is one).
   - done: `--state done --output <note.md>`. The note is the task
     persona's record of the work, so the gate refuses `done` without
     it. Build it from `progress.md`, `artifacts/` and the worklog rather
