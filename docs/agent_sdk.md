@@ -54,7 +54,8 @@ Built-in registrations:
 
 Each comes from its vendor's adapter ([vendors.md](vendors.md)), which is
 loaded when you ask for the backend, so the SDK never pays the import cost
-(or fails to import) for one you aren't using. Register a custom backend the same way:
+(or fails to import) for one you aren't using. Register your own the same
+way:
 
 ```python
 from tigerharness.agent_sdk import register_backend, get_backend
