@@ -208,7 +208,12 @@ its folder, so a team's worker server shows as `<Team>-worker`
 (`Shohoku-worker`, `Sai-worker`). To open a worker, pick that name in the
 app, under Code, start a chat there and send `work`, or tell your main chat
 "open a worker" (the `tigerharness-basics` skill says how); each chat is one
-more worker. As it starts, the chat gives Claude Code the title `<Team> worker`
+more worker. You need not do either: your main session, the chat you talk
+to, opens a worker when work waits and closes one when little is left, never
+more of them than `tigerharness journal parallel` says (1 unless you set
+it), and never one that works a task. `tigerharness worker status` shows it
+and you the same: the limit, each worker chat's id, the task it works or
+since when it waits, and how many more to open. As it starts, the chat gives Claude Code the title `<Team> worker`
 (else its title is its first message); a name you give it later stays.
 
 A server installed before 2026-12-25 serves `<team>/.worker` itself, shows
@@ -262,7 +267,9 @@ session edits
 
 A worker chat waits with `tigerharness worker wait`, run in the background
 by the bundled `worker` skill: a script that looks at the journal every
-minute and spends no tokens, ending when a task is due for a worker or
+minute and spends no tokens, ending when a task is due for a worker (and
+the team works fewer tasks than `journal parallel` allows, workers and
+drives together: at that limit the wait goes on) or
 after 90 minutes (the chat then writes one line, "Waiting for work.", and
 starts it again). A wait that finds a task at once still ends no sooner than
 20 seconds after its start, so that its news reaches the chat as a turn of
@@ -294,7 +301,9 @@ chat's later waits (`--skip`), so it costs no turn a minute.
 
 When a task is due, the chat runs `tigerharness worker take <id>`, which
 claims it for that chat through `journal claim` (a worker chat holds one
-task at a time: there `journal claim` itself refuses a second one), and
+task at a time: there `journal claim` itself refuses a second one, and any
+past the team's limit, so two that take at the same moment cannot pass
+it), and
 hands it to one fresh `worker-task` helper with a drive's prompt. `take`
 hands out nothing while Claude Code has been updated under the server (one
 Slack message a day says to restart it: `systemctl --user restart

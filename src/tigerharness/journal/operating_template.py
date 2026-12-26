@@ -115,6 +115,8 @@ journal parallel`, default 1); a person starts one by asking for the
    a task, its question has no answer in `operator/` (parked again), or
    this session cannot be identified.
    Exit 2: `--driver` is not on the roster, or see "Billing".
+   Exit 3, in a drive or a worker: the team works as many tasks at once
+   as its setting allows. Nothing was claimed; stop.
 4. **Read and adopt.** Read `task.md`, `next_action`, the tail of
    `progress.md`, and `operator/<task-id>.md`. Then work as the
    task's `persona`: read its agent file (`.claude/agents/<persona>.md`)
