@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 
 from tests.journal.test_cli import _note, _seed, _seed_workflow
-from tigerharness import drive_feed, remote_control as rc
+from tigerharness import drive_feed
+from tigerharness import systemd as sd
 from tigerharness.vendors.claude.setup import STOP_CHECK_HOOK
 from tigerharness.journal import deps
 from tigerharness.journal.cli import main
@@ -90,7 +91,7 @@ def drive(sandbox_proc, monkeypatch):
             if live.error:
                 raise live.error
         return subprocess.CompletedProcess(args, live.code, "", "no bus\n")
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     return live
 
 

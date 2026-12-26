@@ -1,6 +1,7 @@
 """Tests for tigerharness.init team-based scaffolding."""
 from __future__ import annotations
 
+import argparse
 import builtins
 import logging
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tigerharness import init as init_module
 from tigerharness import shipped
 from tigerharness.init import (
     _GITIGNORE,
@@ -3633,8 +3635,8 @@ class TestRefreshMemoryLeftovers:
         local_data["env"] = {"TIGER_MEMORY_CLI": "/bin/tm",
                              "TIGERHARNESS_SWEEP_FLOOR": "12", "KEEP": "1"}
         local.write_text(json.dumps(local_data))
-        from tigerharness import remote_control
-        unit_dir = remote_control.default_unit_dir()
+        from tigerharness import systemd as sd
+        unit_dir = sd.default_unit_dir()
         (unit_dir / "tigermemory-doctor.service").write_text(
             f"[Service]\nWorkingDirectory={team}\n"
             f"ExecStart={team}/scripts/doctor_cron.py\n")
@@ -3767,7 +3769,7 @@ class TestRefreshBridgeLeftovers:
     def test_every_bridge_leftover_is_named_and_kept(
         self, tmp_path: Path, capsys, sandbox_systemd_user,
     ):
-        from tigerharness import remote_control
+        from tigerharness import systemd as sd
         team = self._team(tmp_path, capsys)
         fragment = team / "configs" / "slack-bridge.yaml"
         fragment.write_text("allowed_user_ids:\n  - U0CEO\n")
@@ -3780,7 +3782,7 @@ class TestRefreshBridgeLeftovers:
                        "export SLACK_NOTIFY_CHANNEL=C0OPS\n"
                        "TIGER_MEMORY_CLI=/bin/tm\n"
                        "SLACK_APP_TOKEN=xapp-again\n", encoding="utf-8")
-        unit_dir = remote_control.default_unit_dir()
+        unit_dir = sd.default_unit_dir()
         mine = self._unit(unit_dir, "slack-bridge-root-aa.service", multi_env)
         theirs = self._unit(unit_dir, "slack-bridge-other-bb.service",
                             tmp_path.parent / "elsewhere" / "multi-bridge.env")
@@ -4772,3 +4774,18 @@ class TestAgentCheckNote:
             "configs/personas.yaml: its description, or the persona's or "
             "the team's name it quotes."]
 
+
+@pytest.mark.parametrize("flag, said", [
+    (None, True), (True, True), (False, False)])
+def test_a_vendor_without_phone_sessions_is_said_once(
+        flag, said, tmp_path, made_up_vendor, capsys, sandbox_systemd_user):
+    made_up_vendor()
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "personas.yaml").write_text(
+        "default_vendor: made-up\n")
+    init_module._maybe_install_remote_control(tmp_path, argparse.Namespace(
+        remote_control=flag, yes=False))
+    assert capsys.readouterr().out == (
+        "\nNo Remote Control server: Made Up has no phone sessions.\n"
+        if said else "")
+    assert sandbox_systemd_user == []

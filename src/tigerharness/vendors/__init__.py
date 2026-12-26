@@ -168,6 +168,14 @@ def adapter(name: str) -> Adapter:
     return found
 
 
+def having(answer: str) -> list[Any]:
+    """The optional *answer* of every adapter that has it. For what may be
+    installed or running whatever vendor the team is on now: a unit, a
+    process. (What to install is :func:`of_drives`' to say.)"""
+    found = [getattr(adapter(name), answer) for name in VENDORS]
+    return [each for each in found if each is not None]
+
+
 def of_drives(team_dir: Path | None) -> Adapter:
     """The adapter of the vendor whose tool runs *team_dir*'s unattended
     work: its default vendor's, once that adapter can run a team

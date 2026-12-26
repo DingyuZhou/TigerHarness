@@ -66,7 +66,8 @@ src/tigerharness/
     cli.py                   Unified CLI entry point (init / dismiss / journal / remote-control / drive-timer / ask / vendor / notify / memory export)
     init.py                  Project scaffolding (tigerharness init; --refresh brings a team current)
     dismiss.py               Symmetric teardown (tigerharness dismiss)
-    remote_control.py        The team's always-on Remote Control server: a systemd user unit
+    systemd.py               What tigerharness's systemd user units share (paths, quoting, the render stamp)
+    units.py                 `tigerharness units`: every timer and service that works in a team's folder
     drive_timer.py           Journal drive timer: systemd units gated by `journal due`
     drive_slots.py           The drive limit every team on a computer shares
     drive_feed.py            The drives' status feed in the Slack log channel
@@ -83,7 +84,9 @@ src/tigerharness/
         answers.py           What an adapter answers
         billing.py           The shape of a login check's answer; each vendor's check
                              (what would bill an API) is <name>/billing.py
-        claude/, codex/      One vendor's own code each; nothing else imports them
+        claude/, codex/      One vendor's own code each; nothing else imports them.
+                             Claude's has the extras: remote_control.py (phone
+                             sessions), worker*.py, board_watch.py
     shims/                   Fill in for a feature a vendor's tool lacks
     layout.py                Where a team's persona files, notebooks and skills are
     _moved.py                The small file a moved module leaves at its old path

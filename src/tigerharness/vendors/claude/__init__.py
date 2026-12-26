@@ -8,8 +8,8 @@ step by step.
 from __future__ import annotations
 
 from tigerharness.vendors.answers import (
-    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Sessions, Setup, Trial,
-    found, later, part,
+    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Phone, Sessions, Setup,
+    Trial, Workers, found, later, part,
 )
 
 
@@ -29,7 +29,7 @@ ADAPTER = Adapter(
                   words=later(f"{__name__}.command", "words"),
                   start=later(f"{__name__}.command", "start"),
                   read=later(f"{__name__}.command", "read"),
-                  program=later("tigerharness.remote_control", "find_claude"),
+                  program=later(f"{__name__}.remote_control", "find_claude"),
                   guard_lacks=later(f"{__name__}.command", "guard_lacks")),
     ready=later(f"{__name__}.command", "ready"),
     ended=later(f"{__name__}.events", "ended"),
@@ -82,9 +82,22 @@ ADAPTER = Adapter(
     events=later(f"{__name__}.events", "events"),
     cost=later(f"{__name__}.cost", "cost"),
     stop_hook=later("tigerharness.stop_check", "answer"),
+    phone=Phone(app="the Claude app",
+                main=later(f"{__name__}.remote_control", "main"),
+                owned=later(f"{__name__}.remote_control", "owned_units"),
+                inside=later(f"{__name__}.remote_control", "_inside"),
+                install=later(f"{__name__}.remote_control", "install"),
+                refresh=later(f"{__name__}.remote_control", "refresh")),
+    workers=Workers(prefix="claude-worker-",  # worker.UNIT_PREFIX
+                    main=later(f"{__name__}.worker", "main"),
+                    unit=later(f"{__name__}.worker", "unit_name"),
+                    owned=later(f"{__name__}.worker", "owned_units"),
+                    inside=later(f"{__name__}.worker", "_inside"),
+                    open=later(f"{__name__}.worker_check", "open_count"),
+                    check=later(f"{__name__}.worker_check", "after_check"),
+                    end=later(f"{__name__}.worker_end", "end"),
+                    way_out=later(f"{__name__}.worker_end", "way_out")),
     web=part(f"{__name__}.web_check"),
     subagents=part(f"{__name__}.agent_check"),
-    phone=part("tigerharness.remote_control"),
-    workers=part("tigerharness.worker"),
     board_watch=part(f"{__name__}.board_watch"),
 )

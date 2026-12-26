@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -19,8 +20,11 @@ import pytest
 from tests.conftest import guard_team
 from tigerharness import drive_feed, guard_check, init, tool_check, web_check
 from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness import worker, worker_hook
 from tigerharness.cli import main as cli_main
+
+SRC = Path(init.__file__).resolve().parent
 
 LESSON = "A lesson line every session reads."
 
@@ -119,7 +123,7 @@ def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _unit(team: Path, home: Path, claude: Path = Path("/bin/claude")) -> Path:
     """The unit ``install`` would have written for *team* under *home*,
     which ``prepare`` checks it runs for (made when missing)."""
-    unit = rc.default_unit_dir(home) / worker.unit_name(team)
+    unit = sd.default_unit_dir(home) / worker.unit_name(team)
     if not unit.exists():
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text(worker.render_unit(
@@ -219,12 +223,46 @@ def test_the_hook_commands_are_the_packages_own_files() -> None:
     py = sys.executable
     stop = worker.stop_check_command(Path("/t/O'Neil"))
     assert stop.startswith(py) and " -I " in stop
-    assert stop.endswith(str(Path(worker.__file__).with_name("stop_check.py").resolve())
+    assert stop.endswith(str(SRC / "stop_check.py")
                          + " --team-dir '/t/O'\"'\"'Neil'")
     text = worker.hook_text_command("session-start", Path("/t/O'Neil"))
     quoted = "'/t/O'\"'\"'Neil"
     assert "worker_hook.py" in text and text.endswith(
         f"session-start {quoted}' {quoted}/.worker/O'\"'\"'Neil-worker'")
+
+
+def _hook_commands(settings: str) -> list[tuple[str, str]]:
+    """Each hook of the settings: its event and its command."""
+    return [(event, hook["command"])
+            for event, groups in json.loads(settings)["hooks"].items()
+            for group in groups for hook in group["hooks"]]
+
+
+def test_each_hook_command_runs_from_the_top_of_the_package(tmp_path) -> None:
+    """An open worker's settings, and those written now, name each hook
+    where it has always been: the code may have moved, and an undone update
+    takes the new file away again (ADR 0019, section 6). Each command
+    works."""
+    team = tmp_path / "team"
+    team.mkdir()
+    ran = set()
+    for event, command in _hook_commands(worker.worker_settings(team)):
+        words = shlex.split(command)
+        if words[0] != sys.executable:
+            continue  # the MCP refusal, an echo
+        file = Path(words[2])
+        assert file.parent == SRC and file.exists(), command
+        if not file.name.startswith("worker_"):
+            continue  # the checks' own tests run those by both paths
+        done = subprocess.run(
+            ["sh", "-c", command], cwd=team, capture_output=True, text=True,
+            input=json.dumps({"hook_event_name": event, "tool_name": "Agent",
+                              "agent_type": "worker-task"}))
+        assert done.returncode == 0, command
+        # The Stop hook says nothing here: this is no worker.
+        assert done.stdout or "(NotAWorker)" in done.stderr, command
+        ran.add(event)
+    assert ran == {"SessionStart", "SubagentStart", "PostToolUse", "Stop"}
 
 
 def test_every_drive_tool_is_reviewed_again_for_a_worker() -> None:
@@ -1548,7 +1586,7 @@ def test_remove_and_dismiss_find_the_unit_when_the_folder_became_a_link(
 
     teams = tmp_path / "teams"
     team = _team(teams, "Shohoku")
-    unit_dir = rc.default_unit_dir(home)
+    unit_dir = sd.default_unit_dir(home)
     unit_dir.mkdir(parents=True)
     unit = unit_dir / worker.unit_name(team)
     unit.write_text(f"[Service]\nWorkingDirectory={worker.worker_dir(team)}\n")
@@ -1598,7 +1636,7 @@ def test_remove_never_takes_another_teams_unit_through_a_link(
     second = _team(tmp_path / "b", "Shohoku")
     (second / ".worker").mkdir()
     (first / ".worker").symlink_to(second / ".worker")
-    unit_dir = rc.default_unit_dir(home)
+    unit_dir = sd.default_unit_dir(home)
     unit_dir.mkdir(parents=True)
     unit = unit_dir / worker.unit_name(second)
     unit.write_text(f"[Service]\nWorkingDirectory=-{second / '.worker'}\n")
@@ -1852,7 +1890,7 @@ def test_the_units_text_is_pinned() -> None:
                               claude_bin=Path("/b/claude"),
                               tigerharness_bin=Path("/b/tigerharness"),
                               path_env="/usr/bin:/bin")
-    assert rc.stamp_matches(text)
+    assert sd.stamp_matches(text)
     assert text.split("\n", 1)[1] == PINNED.replace(
         "UNSET", " ".join(worker.unset_names()))
     unset = set(worker.unset_names())
@@ -1903,7 +1941,7 @@ class Recorder:
 def installable(team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Linux, a claude, and the team's own tigerharness (a temporary
     folder's on PATH would not do: a unit would outlive it)."""
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
     claude = _claude(tmp_path)
     assert os.access(team / ".venv" / "bin" / "tigerharness", os.X_OK)
     units = tmp_path / "units"
@@ -1922,7 +1960,7 @@ def test_install_writes_enables_and_starts(team: Path, installable) -> None:
     result = _install(team, installable, runner)
     assert result.ok and result.changed
     unit = installable[1] / "claude-worker-shohoku.service"
-    assert rc.read_working_directory(unit) == worker.worker_dir(team)
+    assert sd.read_working_directory(unit) == worker.worker_dir(team)
     assert (worker.worker_dir(team)).is_dir()
     assert runner.calls == [["daemon-reload"], ["enable", unit.name],
                             ["start", unit.name]]
@@ -1989,9 +2027,9 @@ def test_install_refuses_what_it_cannot_run(
     claude, units = installable
     kwargs: dict = {}
     if what == "not-linux":
-        monkeypatch.setattr(rc, "_is_linux", lambda: False)
+        monkeypatch.setattr(sd, "_is_linux", lambda: False)
     elif what == "no-systemctl":
-        monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+        monkeypatch.setattr(sd, "_have_systemctl", lambda: False)
     elif what == "no-team":
         (team / "configs" / "personas.yaml").unlink()
     elif what == "no-claude":
@@ -2115,7 +2153,7 @@ def test_dismiss_refuses_inside_the_worker_server(
     home = tmp_path / "home"
     teams = tmp_path / "teams"
     team = _team(teams, "Shohoku")
-    unit_dir = rc.default_unit_dir(home)
+    unit_dir = sd.default_unit_dir(home)
     unit_dir.mkdir(parents=True)
     unit = unit_dir / "claude-worker-shohoku.service"
     unit.write_text(f"[Service]\nWorkingDirectory={worker.worker_dir(team)}\n")
@@ -2138,12 +2176,12 @@ def test_nothing_installs_the_server_by_itself() -> None:
     """Until the plan's T8 only a person runs ``worker install``: no
     module but this one's own command calls it, and no other module
     names the unit's prefix to write one."""
-    src = Path(worker.__file__).parent
-    for path in src.rglob("*.py"):
+    for path in SRC.rglob("*.py"):
         if path.name != "worker.py":
             text = path.read_text()
             assert "worker.install" not in text, path
-            assert "claude-worker" not in text, path
+            assert ("claude-worker" not in text  # the adapter's prefix
+                    or path == SRC / "vendors" / "claude" / "__init__.py"), path
     assert "worker" not in Path(init.__file__).read_text().replace(
         "workers", "").replace("worker_", "")
 
@@ -2158,7 +2196,7 @@ def test_show_prints_the_unit(
     assert cli_main(["worker", "show", "--team-dir", str(team),
                      "--claude", str(claude)]) == 0
     out, err = capsys.readouterr()
-    assert rc.stamp_matches(out) and "--no-chrome" in out
+    assert sd.stamp_matches(out) and "--no-chrome" in out
     assert "would be saved as" in err
 
 
@@ -2190,7 +2228,7 @@ def test_install_and_remove_from_the_command_line(
         "open there is one more worker, which takes the team's tasks one "
         "after another. Or tell your main chat: open a worker.")
     assert worker.main(["remove", "--team-dir", str(team)]) == 0
-    monkeypatch.setattr(rc, "_is_linux", lambda: False)
+    monkeypatch.setattr(sd, "_is_linux", lambda: False)
     assert worker.main(["install", "--team-dir", str(team)]) == 1
 
 

@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness import drive_timer, worker
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness import worker_end as we
 from tigerharness import worker_session as ws
 from tigerharness import worker_take as wt
@@ -508,7 +508,7 @@ class TestEnd:
 
     def test_the_command(self, world, monkeypatch, capsys):
         self.outside(world)
-        monkeypatch.setattr(rc, "_systemctl", world.runner)
+        monkeypatch.setattr(sd, "_systemctl", world.runner)
         monkeypatch.setattr(we, "SIGNALLER", world.signals)
         world.other_session(4242, starttime=300)
         held(world, TASK, 4242, 300)
@@ -536,7 +536,7 @@ class TestStopNow:
     def worker_task(self, world, monkeypatch):
         (world.proc.root / str(os.getpid()) / "cgroup").write_text(
             "0::/user.slice/session-2.scope\n")  # the Operator's terminal
-        monkeypatch.setattr(rc, "_systemctl", world.runner)
+        monkeypatch.setattr(sd, "_systemctl", world.runner)
         monkeypatch.setattr(we, "SIGNALLER", world.signals)
         monkeypatch.delenv(worker.INSIDE_ENV)
         world.other_session(4242, starttime=300)
@@ -1415,7 +1415,7 @@ class TestTheHardStopsLock:
                                            "unreadable", "gone"])
     def test_a_claim_that_changed_meanwhile_ends_nobody(
             self, holding, monkeypatch, caplog, meanwhile):
-        caplog.set_level(logging.INFO, logger="tigerharness.worker_end")
+        caplog.set_level(logging.INFO, logger="tigerharness.vendors.claude.worker_end")
         real = we._hard_stops
         path = holding.team / "journal" / "active" / TASK2 / "status.json"
 
@@ -1558,7 +1558,7 @@ class TestSignalsHeldBack:
         code = SIGNALLED_IN_BETWEEN.format(sig=int(sig))
         # The child imports the package this test runs on (a mutant's copy
         # too), not whatever its own path finds.
-        package = Path(we.__file__).resolve().parents[1]
+        package = Path(we.__file__).resolve().parents[3]
         done = subprocess.run([sys.executable, "-I", "-c", code, str(marker),
                                str(package)],
                               capture_output=True, text=True, timeout=60)
@@ -1729,7 +1729,7 @@ class TestAttack2:
             self, holding, monkeypatch, caplog):
         from tigerharness.journal.lock import task_lock
         from tigerharness.journal.paths import JournalPaths
-        caplog.set_level(logging.INFO, logger="tigerharness.worker_end")
+        caplog.set_level(logging.INFO, logger="tigerharness.vendors.claude.worker_end")
         monkeypatch.setattr(we, "CHECK_LOCK_WAIT_S", 0.05)
         took(holding, 4242, 300, TASK2, 1.0)
         real = we._hard_stops

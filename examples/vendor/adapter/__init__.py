@@ -83,5 +83,6 @@ ADAPTER = Adapter(
     #   backend in src/tigerharness/agent_sdk/backends/ too.
     # stop_hook=: a hook's answer that tells a running session to stop.
     # helper=, web=, subagents=, phone=, workers=, board_watch=: extras that
-    #   only Claude's adapter has so far. Leave them for a later change.
+    #   only Claude's adapter has so far. Leave them for a later change: the
+    #   team goes without, and `tigerharness worker` and `remote-control` say so.
 )

@@ -10,6 +10,7 @@ import pytest
 from tests.test_drive_timer import (
     SERVICE, TEMPLATE, FakeSlack, Recorder, _drive_end, _install, _task, _team,
 )
+from tigerharness import systemd as sd
 from tigerharness import drive_timer as dt
 
 
@@ -85,9 +86,8 @@ def test_a_refresh_brings_the_limits_to_an_installed_team(
 
 @pytest.fixture
 def linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tigerharness import remote_control as rc
 
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
 
 
 # ------------------------------------------------- what the report says
@@ -160,7 +160,7 @@ def test_a_check_its_limit_stopped_says_its_own_size(
 
     _cgroup(tmp_path, monkeypatch, limit=str(512 * 2**20))
     team = _team(tmp_path)
-    _write_units(dt.rc.default_unit_dir() / SERVICE, team_dir=team,
+    _write_units(sd.default_unit_dir() / SERVICE, team_dir=team,
                  program=Path("/c"), tigerharness_bin=Path("/t"))
     slack = FakeSlack()
     res = dt.report(team, env={**OOM, "TIGERHARNESS_DRIVE_UNIT": SERVICE},
@@ -325,7 +325,7 @@ def test_a_check_that_reached_its_process_limit_says_its_own(
 
     _cgroup(tmp_path, monkeypatch, oom="0", pids_hit="1", pids_max="64")
     team = _team(tmp_path)
-    _write_units(dt.rc.default_unit_dir() / SERVICE, team_dir=team,
+    _write_units(sd.default_unit_dir() / SERVICE, team_dir=team,
                  program=Path("/c"), tigerharness_bin=Path("/t"))
     slack = FakeSlack()
     dt.report(team, env={"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",

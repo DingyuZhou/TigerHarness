@@ -9,6 +9,7 @@ import pytest
 
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.dismiss import build_team_plan
 from tigerharness.init import main as init_main
 
@@ -30,12 +31,12 @@ def _linux_with_binaries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     th.parent.mkdir(parents=True)
     th.write_text("#!/bin/sh\n")
     th.chmod(0o755)
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
     monkeypatch.setattr(rc, "find_claude", lambda: claude)
 
 
 def _service() -> Path:
-    return rc.default_unit_dir() / SERVICE
+    return sd.default_unit_dir() / SERVICE
 
 
 def _argv(tmp_path: Path, *extra: str) -> list[str]:
@@ -58,7 +59,7 @@ class TestInit:
         sandbox_systemd_user: list[list[str]],
     ) -> None:
         assert init_main(_argv(tmp_path, "--yes", "--drive-timer")) == 0
-        assert rc.read_working_directory(_service()) == (tmp_path / "tigers").resolve()
+        assert sd.read_working_directory(_service()) == (tmp_path / "tigers").resolve()
         assert ["enable", "--now", TIMER] in sandbox_systemd_user
         assert "checks the journal 2 minutes" in capsys.readouterr().out
 
@@ -143,7 +144,7 @@ class TestRefresh:
         assert init_main(_argv(tmp_path, "--yes", "--drive-timer")) == 0
         team = tmp_path / "tigers"
         assert dt.install(team, settings=dt.DriveSettings(max_turns=8)).ok
-        timer = rc.default_unit_dir() / TIMER
+        timer = sd.default_unit_dir() / TIMER
         # What an older release rendered: a different body, its own stamp.
         body = timer.read_text().partition("\n")[2]
         timer.write_text(dt._stamped(body.replace("AccuracySec=30s",
@@ -240,12 +241,12 @@ class TestPercentInTheTeamPath:
         team = (root / "tigers").resolve()
         assert "WorkingDirectory=" + str(team).replace("%", "%%") \
             in _service().read_text()
-        assert rc.read_working_directory(_service()) == team
+        assert sd.read_working_directory(_service()) == team
         assert ("PathChanged=" + str(team).replace("%", "%%") + "/journal/active"
-                in (rc.default_unit_dir() / WATCHER).read_text())
-        template = rc.default_unit_dir() / "claude-drive-tigers@.service"
-        assert dt.owned_units(team) == [rc.default_unit_dir() / WATCHER,
-                                        rc.default_unit_dir() / TIMER,
+                in (sd.default_unit_dir() / WATCHER).read_text())
+        template = sd.default_unit_dir() / "claude-drive-tigers@.service"
+        assert dt.owned_units(team) == [sd.default_unit_dir() / WATCHER,
+                                        sd.default_unit_dir() / TIMER,
                                         _service(), template]
         capsys.readouterr()
         assert init_main(["--dir", str(root), "--refresh",
@@ -254,8 +255,8 @@ class TestPercentInTheTeamPath:
         plan = build_team_plan(team="tigers", teams_root=root)
         assert [s.target for s in plan.service_actions
                 if s.kind == "remove_unit_file"] == [
-            str(rc.default_unit_dir() / WATCHER),
-            str(rc.default_unit_dir() / TIMER), str(_service()), str(template)]
+            str(sd.default_unit_dir() / WATCHER),
+            str(sd.default_unit_dir() / TIMER), str(_service()), str(template)]
         # A template never runs; its running drives are what dismiss stops.
         assert [s.target for s in plan.service_actions
                 if s.kind == "stop_disable_unit"][-1] == "claude-drive-tigers@*.service"
@@ -264,7 +265,7 @@ class TestPercentInTheTeamPath:
 class TestDismiss:
     def _units(self, tmp_path: Path) -> tuple[Path, Path, Path]:
         home = tmp_path / "home"
-        unit_dir = rc.default_unit_dir(home)
+        unit_dir = sd.default_unit_dir(home)
         unit_dir.mkdir(parents=True)
         root = tmp_path / "teams"
         root.mkdir()
