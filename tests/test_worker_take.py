@@ -7,6 +7,7 @@ request. No test starts a real ``claude`` or asks the real systemd:
 ``/proc`` is the suite's fake tree, the session a stand-in."""
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import os
@@ -21,6 +22,7 @@ from tigerharness import stop_check, worker, worker_hook
 from tigerharness import worker_session as ws
 from tigerharness import worker_take as wt
 from tigerharness import worker_wait as ww
+from tigerharness.journal import board
 from tigerharness.journal import cli as journal_cli
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
@@ -179,6 +181,17 @@ class TestTake:
         for t in threads:
             t.join()
         assert sorted(results) == [0, 1]
+
+    def test_at_the_teams_limit_it_never_says_skip(self, team, sandbox_proc,
+                                                   worker_env):
+        """Another took the last place first: the task waits, and is no
+        task to leave out for good."""
+        task(team, TASK2, state=State.IN_PROGRESS, owner=sandbox_proc.add(
+            4300, "claude", unit="claude-worker-team.service"))
+        task(team, TASK)
+        for _ in range(3):
+            code, said = take(team, sandbox_proc)
+            assert (code, lines(said)) == (wt.REFUSED, [wt.AT_LIMIT])
 
     def test_a_refusal_that_comes_again_says_skip(self, team, sandbox_proc,
                                                   worker_env, monkeypatch):
@@ -506,6 +519,79 @@ class TestClaimInAWorker:
         task(team, TASK2)
         assert self.run(team, "claim", TASK) == 0
         assert self.run(team, "claim", TASK2) == 0
+
+    def test_the_teams_limit(self, team, sandbox_proc, worker_env, capsys):
+        """One task at once unless the Operator set more: a drive's and a
+        worker's count, their own chat's does not."""
+        busy = {TASK2: "claude-drive-team@x.service",
+                "20261224-010206-d-task-3a1b2c3d": "claude-rc-team.service"}
+        for pid, (tid, unit) in enumerate(busy.items(), start=4300):
+            task(team, tid, state=State.IN_PROGRESS,
+                 owner=sandbox_proc.add(pid, "claude", unit=unit))
+        task(team, TASK)
+        assert journal_cli.main(["--journal-dir", str(team / "journal"),
+                                 "claim", TASK]) == journal_cli.AT_LIMIT
+        assert "work 1 task already" in capsys.readouterr().err
+        assert status(team, TASK).state is State.PENDING
+        board.write_parallel(JournalPaths(team / "journal"), 2)
+        assert self.run(team, "claim", TASK) == 0
+
+    def test_a_drive_is_held_to_it_and_a_person_is_not(
+            self, team, sandbox_proc, monkeypatch):
+        from tigerharness.journal import limit
+
+        task(team, TASK2, state=State.IN_PROGRESS, owner=sandbox_proc.add(
+            4300, "claude", unit="claude-worker-team.service"))
+        task(team, TASK)
+        paths = JournalPaths(team / "journal")
+        args = argparse.Namespace(task_id=TASK, driver=None, format="text",
+                                  journal_dir=str(team / "journal"))
+        me = sandbox_proc.owner(os.getppid(), 500, session_id=SID)
+        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", "claude-drive-team@t")
+        with ww.quiet():
+            assert journal_cli.claim_as(args, paths, me) == journal_cli.AT_LIMIT
+            monkeypatch.delenv("TIGERHARNESS_DRIVE_UNIT")
+            assert journal_cli.claim_as(args, paths, me) == 0
+        assert limit.worked(ww.read_journal(paths)) == [TASK, TASK2]
+
+    def test_a_limit_that_cannot_be_read_refuses(self, team, sandbox_proc,
+                                                 worker_env, capsys):
+        task(team, TASK)
+        board.board_file(JournalPaths(team / "journal")).write_text("[]")
+        assert self.run(team, "claim", TASK) == 1
+        assert status(team, TASK).state is State.PENDING
+
+    def test_two_sessions_at_once_cannot_pass_the_limit(
+            self, team, sandbox_proc, worker_env, monkeypatch):
+        """Two workers claim two tasks at the same moment with one place
+        left: each task's own lock would let both in."""
+        task(team, TASK)
+        task(team, TASK2)
+        owners = [sandbox_proc.add(pid, "claude",
+                                   unit="claude-worker-team.service")
+                  for pid in (4300, 4301)]
+        real = journal_cli._at_limit
+
+        def slow(paths, task_id):
+            found = real(paths, task_id)
+            time.sleep(0.2)
+            return found
+        monkeypatch.setattr(journal_cli, "_at_limit", slow)
+        codes = []
+
+        def claim(tid, me):
+            codes.append(journal_cli.claim_as(
+                argparse.Namespace(task_id=tid, driver=None, format="text",
+                                  journal_dir=str(team / "journal")),
+                JournalPaths(team / "journal"), me))
+        threads = [threading.Thread(target=claim, args=pair)
+                   for pair in zip((TASK, TASK2), owners)]
+        with ww.quiet():
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        assert sorted(codes) == [0, journal_cli.AT_LIMIT]
 
     def test_two_claims_at_once_hold_one(self, team, sandbox_proc,
                                          worker_env):

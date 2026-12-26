@@ -325,7 +325,9 @@ tigerharness journal due --format json
 tigerharness journal claim <task-id> --driver Ayako
 # Inside the drive timer's unit or a worker server (TIGERHARNESS_DRIVE_UNIT
 # or TIGERHARNESS_WORKER_UNIT set), claim also refuses with exit 2,
-# changing nothing, when a session would bill the API.
+# changing nothing, when a session would bill the API, and with exit 3
+# while workers and drives already work as many tasks as `journal
+# parallel` allows (a task your own session claimed does not count).
 
 # Record one finished step of a claimed (in_progress) task: the note at
 # --output becomes a worklog entry filed under the assigned persona, or
@@ -556,6 +558,12 @@ still works); it no longer does.
   names the kind of error only (`POST chat.postMessage: TimeoutError`):
   the rest of it can quote whatever answered in Slack's place, and the
   session reads an update as the watch's own words.
+- It also tells a session when no worker of the team is open while work
+  waits ([remote-control.md](remote-control.md#the-worker-server)): the
+  drive check leaves a note in `journal/.board-watch/`, one session's watch
+  takes it, and that session opens a worker and tells you nothing. Only when
+  no session took the note by a later check (two minutes at least) does a DM
+  ask you to open one.
 - If it cannot read the board or save its record ten times in a row
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an

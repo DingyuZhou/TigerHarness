@@ -38,9 +38,12 @@ runs and serves the team's own worker folder:
   holds a task.
 - **What to open.** When work waits for a worker (``worker wait``'s rules:
   nothing during the usage pause or
-  outside the work hours) and none is open, one DM says what to
-  open, or why the open ones take no task: once per outage for each reason,
-  the outage ending when a worker is seen open again. No DM when the
+  outside the work hours, or at the team's limit) and none is open, the
+  main session opens one: the check leaves a note (:data:`NOTE`) that the
+  board watch of a session the Operator opened hears of and takes away.
+  Only when no session took it for :data:`TAKEN_S` does one DM say what to
+  open. When the open ones take no task, one DM says why. Each once per
+  outage, the outage ending when a worker is seen open again. No DM when the
   worker server does not run: ``prepare`` tells its own troubles, and a
   server stopped by hand is the Operator's choice.
 - **An idle one.** A session that waited for work once and now neither
@@ -110,6 +113,13 @@ IDLE_S = 600.0
 #: seconds: a wait takes one within about a minute.
 DUE_S = 600.0
 
+#: The note to the main session that no worker is open, in the board
+#: watch's folder of the journal, and how long a session's watch has to take
+#: it, in seconds (it looks every 30) before the Operator is told instead.
+NOTE_FOLDER = ".board-watch"
+NOTE = "worker-wanted.json"
+TAKEN_S = 120.0
+
 #: The reasons of the "what to open" DM, as kept in the look record.
 NONE_OPEN = "none-open"
 REFUSED = "refused"
@@ -168,8 +178,10 @@ class Record:
     sessions active at that look, the refused ones said, the reasons told
     in this outage, fingerprints of the last stray list and hold said
     (only compared, never shown), the idle sessions: when a look first
-    saw each so (epoch seconds), and whether it was said; and the task due
-    beside a worker with none, with the same two."""
+    saw each so (epoch seconds), and whether it was said; the task due
+    beside a worker with none, with the same two; and when the main session
+    was asked for a worker in this outage (0: not asked, or it did not
+    answer)."""
 
     boot_id: str = ""
     sessions: list[Seen] = field(default_factory=list)
@@ -181,6 +193,7 @@ class Record:
     idle: dict[tuple[int, int], tuple[float, bool]] = field(
         default_factory=dict)
     due: tuple[str, float, bool] | None = None
+    asked: float = 0.0
 
 
 def _fingerprint(text: str) -> str:
@@ -227,6 +240,7 @@ def read_record(team_dir: Path, home: Path) -> Record:
             due = ((due["task"], float(ws._ticks(due["since"])),
                     due["said"] is True)
                    if ww.is_task_id(due["task"]) else None)
+        asked = float(ws._ticks(body.get("asked", 0)))
         if not (ws._is_uuid(boot)
                 and all(_key_shape(k) for k in refused)
                 and isinstance(told, list)
@@ -245,7 +259,7 @@ def read_record(team_dir: Path, home: Path) -> Record:
         return Record()
     return Record(boot, sessions, refused, list(dict.fromkeys(told)),
                   body["strays"], body["held"], body.get("skipped", ""),
-                  idle, due)
+                  idle, due, asked)
 
 
 def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
@@ -258,6 +272,7 @@ def _keep_record(team_dir: Path, home: Path, record: Record) -> None:
             "idle": [{"pid": pid, "starttime": start, "since": int(since),
                       "said": said} for (pid, start), (since, said)
                      in list(record.idle.items())[:KEPT_MAX]],
+            "asked": int(record.asked),
             "due": record.due and {"task": record.due[0],
                                    "since": int(record.due[1]),
                                    "said": record.due[2]}}
@@ -617,6 +632,9 @@ def _check(team_dir: Path, proc_root: Path | None,
     _say_due(team_dir, found, record, boot, now(), channel)
     if found.open:
         record.told = []
+        if record.asked:
+            _take_back(team_dir)
+            record.asked = 0.0
     elif found.runs:
         _tell(team_dir, found, record, notifier, now)
     record.boot_id = boot
@@ -728,13 +746,68 @@ def _say_changes(team_dir: Path, found: Look, record: Record,
                         found.held_back)
 
 
+def _ask_main(team_dir: Path, waiting: int) -> bool:
+    """Leave the note that *waiting* tasks wait and no worker is open for
+    the main session's board watch; True when it is there."""
+    try:
+        with worker._opened(team_dir, "journal") as journal:
+            folder = worker._open_dir(journal, NOTE_FOLDER, make=True)
+            try:
+                worker._write_at(folder, NOTE, json.dumps(
+                    {"waiting": waiting}).encode("utf-8"))
+            finally:
+                os.close(folder)
+    except (OSError, worker._Refused) as exc:
+        log.warning("worker check: the note to the main session cannot be "
+                    "written (%s); the Operator is told instead",
+                    worker._said(exc))
+        return False
+    return True
+
+
+def _take_back(team_dir: Path) -> bool:
+    """Take the note back; True when it was still there: no session took
+    it."""
+    try:
+        with worker._opened(team_dir, "journal", NOTE_FOLDER) as folder:
+            os.unlink(NOTE, dir_fd=folder)
+    except FileNotFoundError:
+        return False
+    except (OSError, worker._Refused) as exc:
+        log.warning("worker check: the note to the main session cannot be "
+                    "taken back (%s)", worker._said(exc))
+    return True
+
+
+def _main_opens(team_dir: Path, record: Record, waiting: int,
+                now: float) -> bool:
+    """Whether the main session is left to open a worker (module
+    docstring): it was asked just now, or took the note."""
+    if not record.asked:
+        if not _ask_main(team_dir, waiting):
+            return False
+        record.asked = now
+        log.info("worker check: no worker is open and %d task(s) wait; the "
+                 "main session is asked to open one", waiting)
+        return True
+    if 0 <= now - record.asked < TAKEN_S:
+        return True
+    if _take_back(team_dir):
+        record.asked = 0.0  # asks anew should the DM not go
+        log.info("worker check: no session took the note that a worker is "
+                 "wanted; the Operator is told")
+        return False
+    return True  # a session took it: asked once in this outage
+
+
 def _tell(team_dir: Path, found: Look, record: Record,
           notifier: worker.Notifier | None, now: Callable[[], float]) -> None:
     """The "what to open" DM, once per outage for each reason, when work
-    waits for a worker and none is open."""
+    waits for a worker, none is open and no main session opens one."""
     if found.held_back in (worker.BINARY_MOVED, worker.BINARY_UNREAD):
         return  # each wait tells it (worker.tell_binary)
-    waiting = _waiting(team_dir, now())
+    at = now()
+    waiting = _waiting(team_dir, at)
     if not waiting:
         return
     # Held back, a new chat would take no task either: it loads the same
@@ -744,6 +817,8 @@ def _tell(team_dir: Path, found: Look, record: Record,
               else HELD_BACK if found.live and len(found.refused) == len(found.live)
               else NONE_OPEN)
     if reason in record.told:
+        return
+    if reason == NONE_OPEN and _main_opens(team_dir, record, waiting, at):
         return
     if worker._send(what_to_open(team_dir, reason, waiting, found.tools),
                     notifier, base=team_dir):

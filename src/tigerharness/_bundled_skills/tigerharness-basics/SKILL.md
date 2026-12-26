@@ -191,19 +191,36 @@ user service, so the claude.ai and mobile apps can open sessions in this
 folder. `show` prints the unit; `remove` deletes it. It needs the normal
 claude.ai login.
 
-## Opening a worker
+## Opening and closing workers
 
 A team with the worker server (`tigerharness worker`, the project's
 `docs/remote-control.md`) has its tasks worked by chats in the folder
-`<Team>-worker`. When the Operator says "open a worker", their main chat
-does it, if it has the Claude app's session tools: `list_environments`,
+`<Team>-worker`. The main session, the chat the Operator talks to, opens
+and closes them as the work needs, without asking; the Operator hears one
+line only when it matters to them. Drives, workers and helpers open and
+close none.
+
+**Look first**, when tasks were queued or finished, or the board watch says
+no worker is open: `tigerharness worker status`, in the team's folder. It
+gives the limit, each worker chat's id, the task it works or since when it
+waits, and its last line says how many to open. The limit is `tigerharness
+journal parallel`: never more workers open than it says, and it is the
+Operator's to change, never yours unless they say so. The code holds to it
+too: past it a worker gets no task.
+
+**Open** one when work waits and fewer are open than the limit, if you have
+the Claude app's session tools: `list_environments`,
 find the one environment whose name holds `<Team>-worker` (none, or two: say
 so and open nothing), then `create_session` there with the first message
 `work` and the title `<Team> worker <N>`. It works when, within a minute,
 it says `Waiting for work.` or takes a task. If it says `Stopped: ...` or
-nothing, tell the Operator what it said and open no other. Each worker is one more task
-worked at the same time, so open as many as the Operator asked for, never
-more, and none on your own idea.
+nothing, tell the Operator what it said and open no other.
+
+**Close** one when little work is left, or when it is stuck, with
+`archive_session`: only one that `worker status`, run just before, shows
+with no task, and none the Operator is writing in. Its id there and in the
+app's list are the same after the first `_` (`cse_...`, `session_...`). A
+stuck one that holds a task is not yours to close: tell the Operator.
 
 ## `tigerharness ask`
 

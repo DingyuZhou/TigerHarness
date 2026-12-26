@@ -72,6 +72,9 @@ one); it records who drove. Claiming a task you already hold is a no-op.
   (tell the Operator it waits for their answer, then stop), or this
   session cannot be identified as an owner (report that; nothing was
   claimed).
+- Exit 3 (a drive or a worker only): the team works as many tasks at
+  once as its limit allows (`journal parallel`, the Operator's to
+  change). Nothing was claimed; stop, the task waits for its turn.
 - Exit 2: `--driver` names no roster persona; or, inside the drive timer,
   this session would bill the API instead of the subscription. That
   refusal also leaves `journal/.billing-refused`, which stops the timer's
