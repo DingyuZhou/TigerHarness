@@ -273,10 +273,12 @@ Now **👤 ask the person**:
 >
 >     cd ~/teams/tigers && claude
 >
-> It asks if you trust this folder. Say yes. Then type **work the journal**.
-> It asks before it runs things; that is normal. For `tigerharness journal`
-> commands, pick the answer that says it won't ask again: they touch only the
-> team's to-do list. The task takes a few minutes. When it says the task is done, come back here.
+> It asks if you trust this folder. Choose *Yes, I trust this folder* with the
+> arrow keys, then press Enter (Enter alone may leave). Then type **work the
+> journal**. It may ask before it runs things; that is normal. For
+> `tigerharness journal` commands, pick the answer that says it won't ask
+> again: they touch only the team's to-do list. The task takes a few minutes.
+> When it says the task is done, come back here.
 
 ```bash
 cd ~/teams/tigers

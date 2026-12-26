@@ -93,13 +93,10 @@ limactl shell --start helper helper-up
   enable helper`. The helper in it still wants the line above.
 - To start over: `limactl delete --force helper` deletes the machine and all that
   is in it; then do the steps again. The helper's fork on GitHub stays.
-- For another project than TigerHarness, step 3 is `helper-connect Kim --repo
-  OWNER/NAME --trust LOGIN`: whose orders count is `LOGIN`. Then `helper-up
-  ~/NAME`.
-  The machine runs the newest code from `develop`, which fits TigerHarness's
-  own helpers. For another project, take the release your main computer has:
-  before `helper-connect`, and at each update in place of the first line below,
-  run `uv tool install --no-config --force 'tigerharness[all]>=0.8'`.
+- A helper for another project than TigerHarness is not ready yet. The skill
+  that waits for work orders, `helper-loop`, is in TigerHarness's own repository
+  only, so in a clone of another project the helper would be set up and then
+  have no loop to start.
 - To bring it up to date, end it first (`/exit`), then in the machine:
 
   ```sh
