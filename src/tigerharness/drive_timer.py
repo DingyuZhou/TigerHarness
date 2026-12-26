@@ -1638,10 +1638,11 @@ def _guard_failure(team_dir: Path) -> tuple[str, str]:
     if not found and words:
         found = _tools_problems(team_dir, words)
     if not found:
+        was = ("the hard-limits guard was not in force" if adapter.login is None
+               else "the guard was not in force, or who pays could not be told,")
         return "guard:gone", (
-            f"{team_dir.name}: a drive did not start, because the "
-            f"hard-limits guard was not in force when it started. A look "
-            f"now finds nothing wrong in the team's guard files, in the "
+            f"{team_dir.name}: a drive did not start, because {was} "
+            f"when it started. A look now finds nothing wrong in the team's guard files, in the "
             f"drive's command in its unit file, or in the tools that "
             f"command is offered. The log shows what was wrong.")
     if about_tools(found) or guard_is_fine(found):
@@ -2322,8 +2323,8 @@ def run_drive(
     not in force, or a flag in *argv* that would keep it off (``ready``,
     before any slot is taken): :data:`GUARD_EXIT`, and no session.
     Another job on a login that takes one at a time
-    (:mod:`tigerharness.one_login`): it waits :data:`LOGIN_WAIT_S`, then
-    :data:`NO_SLOT_EXIT`.
+    (:mod:`tigerharness.one_login`): before that check, which may have to ask
+    who pays, it waits :data:`LOGIN_WAIT_S`, then :data:`NO_SLOT_EXIT`.
     Otherwise the program gets the guard on its own command line, and
     starts without the variables that turn every hook off or can run
     something before the guard (``command``). With a slot taken, a look
@@ -2361,13 +2362,6 @@ def run_drive(
               file=sys.stderr)
         return 2
     adapter = vendors.of_drives(team_dir)
-    found = shims.answer(adapter, "ready")(team_dir, argv)
-    if found:
-        print(f"drive-timer run: no drive started in {team_dir}: "
-              f"{describe(found)}", file=sys.stderr)
-        return GUARD_EXIT
-    look = (None if _offers_no_tools(argv) else
-            probe or shims.answer(adapter, "look"))
     # Before the slot: a drive that waits here holds nobody else's up.
     try:
         turn = one_login.take(
@@ -2384,12 +2378,21 @@ def run_drive(
               file=sys.stderr)
         return SLOT_ERROR_EXIT
     with turn:
-        return _run_in_turn(team_dir, adapter, unit, argv, look, env, popen,
-                            kill)
+        with one_login.lent():
+            found = shims.answer(adapter, "ready")(team_dir, argv)
+        if found:
+            print(f"drive-timer run: no drive started in {team_dir}: "
+                  f"{describe(found)}", file=sys.stderr)
+            return GUARD_EXIT
+        look = (None if _offers_no_tools(argv) else
+                probe or shims.answer(adapter, "look"))
+        return _run_in_turn(team_dir, adapter, turn, unit, argv, look, env,
+                            popen, kill)
 
 
 def _run_in_turn(
-    team_dir: Path, adapter: "Adapter", unit: str, argv: list[str],
+    team_dir: Path, adapter: "Adapter", turn: one_login.Turn, unit: str,
+    argv: list[str],
     look: Callable[..., "Look"] | None, env: Mapping[str, str],
     popen: Callable[..., "subprocess.Popen[bytes]"],
     kill: Callable[[int, int], None],
@@ -2440,7 +2443,7 @@ def _run_in_turn(
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     if not _offers_no_tools(argv):
         jobs.note(adapter, time.time())
-    with lease:
+    with lease, turn:
         # SIGCHLD ignored by whoever started this process would have the
         # kernel reap the child unseen: no wake-up, and its exit code lost.
         chld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -2472,7 +2475,7 @@ def _run_in_turn(
                 pass
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             signal.signal(signal.SIGCHLD, chld)
-    if feed:  # the slot is free by now: a slow Slack holds up nothing
+    if feed:  # slot and login are free by now: a slow Slack holds up nothing
         feed.finish()
     if code in RESERVED_EXITS:
         print(f"drive-timer run: {argv[0]} exited {code}, which is one of "

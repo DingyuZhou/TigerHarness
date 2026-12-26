@@ -49,7 +49,9 @@ def environment(env: Mapping[str, str]) -> tuple[dict[str, str],
 
 
 def ready(team: Path, words: Sequence[str]) -> list[Problem]:
-    return _files(team) + (_job(team, words) if words else [])
+    # A lone `true` is the drive timer's health check: no Codex, no bill.
+    job = words and list(words) != ["true"]
+    return _files(team) + (_job(team, words) if job else [])
 
 
 def _job(team: Path, words: Sequence[str]) -> list[Problem]:

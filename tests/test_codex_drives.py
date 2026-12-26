@@ -15,7 +15,7 @@ import pytest
 from tigerharness import (
     drive_slots, drive_timer, one_login, usage_guard, vendor_trial, vendors,
 )
-from tigerharness.journal import owner
+from tigerharness.journal import due, owner
 from tigerharness.usage_guard import Limit
 from tigerharness.vendors import answers
 from tigerharness.vendors.answers import (
@@ -118,7 +118,7 @@ def test_so_does_one_that_is_gone(codex, tmp_path):
     words = words_of(codex)
     words.remove("--dangerously-bypass-approvals-and-sandbox")
     assert keys(codex, tmp_path, words) == ["codex-command"]
-    assert keys(codex, tmp_path, ["true"]) == ["codex-command"]
+    assert keys(codex, tmp_path, ["codex"]) == ["codex-command"]
 
 
 def test_a_version_that_has_not_passed_the_vendor_test(codex, tmp_path):
@@ -171,6 +171,15 @@ def test_the_timer_starts_none_and_tells_the_operator_once(
     assert "nobody changed it on purpose" not in sent[0]
 
 
+def test_a_no_that_is_gone_when_the_report_looks(codex, tmp_path,
+                                                 monkeypatch):
+    monkeypatch.setattr(vendors, "of_drives", lambda team: codex)
+    monkeypatch.setattr(drive_timer, "_drive_words",
+                        lambda service: words_of(codex))
+    key, said = drive_timer._guard_failure(tmp_path)
+    assert key == "guard:gone" and "or who pays could not be told" in said
+
+
 def test_a_drive_runs_and_ends(codex, tmp_path, monkeypatch, capfd):
     """The timer's own ``run``, with a stand-in for ``codex``."""
     monkeypatch.setattr(vendors, "of_drives", lambda team: codex)
@@ -180,6 +189,36 @@ def test_a_drive_runs_and_ends(codex, tmp_path, monkeypatch, capfd):
     assert drive_timer.run_drive(tmp_path, words_of(codex), env={}) == 3
     assert "did: Work." in capfd.readouterr().out
     assert one_login.taken(codex) == ""
+
+
+def test_the_health_check_runs_without_codex(codex, tmp_path, monkeypatch,
+                                             sandbox_codex):
+    monkeypatch.setattr(vendors, "of_drives", lambda team: codex)
+    assert drive_timer.run_drive(tmp_path, ["true"], env={}) == 0
+    assert sandbox_codex.asked == 0
+
+
+def test_a_drive_waits_for_the_login_before_it_asks_who_pays(
+        codex, tmp_path, monkeypatch, capfd):
+    """Nobody can be asked while a question runs on the login: that is a
+    wait, not a bill."""
+    monkeypatch.setattr(vendors, "of_drives", lambda team: codex)
+    monkeypatch.setattr(one_login, "_ours", lambda pid: False)
+    monkeypatch.setattr(drive_timer, "LOGIN_WAIT_S", 0.0)
+    with one_login.take(codex, "a question"):
+        assert drive_timer.run_drive(tmp_path, words_of(codex), env={}
+                                     ) == drive_timer.NO_SLOT_EXIT
+        found, busy = due._billing(codex, tmp_path)
+        assert not found and "a question (pid" in busy
+        # A key found is said at once, whoever has the login.
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        assert due._billing(codex, tmp_path)[0].sources
+        monkeypatch.delenv("OPENAI_API_KEY")
+    assert "a question" in capfd.readouterr().err
+    # Cannot tell, and nobody has the login: a no.
+    (tmp_path / "codex-home" / "auth.json").unlink()
+    found, busy = due._billing(codex, tmp_path)
+    assert found.unchecked and busy == ""
 
 
 # ------------------------------------------------------------- how it ends
@@ -320,6 +359,38 @@ def test_the_last_answer_counts_for_a_while(codex, tmp_path, sandbox_codex,
     assert bill(codex, tmp_path) != []
 
 
+SIGNED_IN = {2: {"result": {"account": {"type": "chatgpt"}}}}
+
+
+@pytest.mark.parametrize("answer", [
+    {2: {"result": {"account": None}}},
+    {2: {"error": {"message": "token revoked"}}},
+    {**SIGNED_IN, 3: {"result": {"rateLimits": {
+        "primary": None, "secondary": None, "credits": {"balance": "20"}}}}},
+])
+def test_a_no_is_not_overruled_by_an_older_yes(codex, tmp_path, sandbox_codex,
+                                               answer):
+    good = sandbox_codex.answers
+    assert bill(codex, tmp_path) == []
+    sandbox_codex.answers = answer
+    assert bill(codex, tmp_path)
+    with one_login.take(codex, "a question"):  # nor later
+        assert bill(codex, tmp_path)
+    # Its servers cannot be reached: the older answer counts.
+    sandbox_codex.answers = good
+    assert bill(codex, tmp_path) == []
+    sandbox_codex.answers = {**SIGNED_IN, 3: {"error": {"message": "offline"}}}
+    assert bill(codex, tmp_path) == []
+
+
+def test_a_kept_answer_that_cannot_be_deleted(codex, tmp_path, sandbox_codex,
+                                              caplog):
+    account._kept_file().mkdir(parents=True)
+    sandbox_codex.answers = {2: {"result": {"account": None}}}
+    assert bill(codex, tmp_path)
+    assert "its last answer cannot be deleted" in caplog.text
+
+
 def test_an_answer_that_cannot_be_kept(codex, tmp_path, monkeypatch, caplog):
     def full(*args):
         raise OSError("full")
@@ -397,6 +468,10 @@ def test_the_real_runner(tmp_path):
     start = time.monotonic()
     assert set(RUN([*server, "slow"], os.environ, 1.0)) <= {2}
     assert time.monotonic() - start < 15
+    # npm's codex is a launcher: what it started is ended too.
+    start = time.monotonic()
+    RUN(["/bin/sh", "-c", '"$@" & wait', "sh", "sleep", "60"], os.environ, 0.5)
+    assert time.monotonic() - start < 15
     with pytest.raises(ValueError):
         RUN(["/bin/sh", "-c", "echo nonsense; cat"], os.environ, 5.0)
 
@@ -427,8 +502,14 @@ def test_a_start_that_cannot_be_counted(monkeypatch, caplog):
     now = time.time()
     jobs.note(codex, now)
     jobs.starts_file("chatgpt").write_text('{"starts": [1e400, "x"]}')
-    assert jobs.starts("chatgpt", now) == []
-    assert "today's jobs count from now" in caplog.text
+    # How many started is not known, so none may.
+    with pytest.raises(usage_guard.LineError, match="Delete it"):
+        jobs.why(codex, now)
+    assert "cannot be used, so no drive starts: the list" in jobs.line(
+        codex, now)
+    jobs.note(codex, now)
+    assert "this start is not counted: the list" in caplog.text
+    jobs.starts_file("chatgpt").unlink()
     jobs.cap_file().parent.mkdir(parents=True, exist_ok=True)
     jobs.cap_file().write_text('{"jobs": 3}')
     with pytest.raises(usage_guard.LineError):

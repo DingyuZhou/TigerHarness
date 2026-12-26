@@ -75,6 +75,8 @@ def start(team: Path, words: Sequence[str], env: Mapping[str, str],
     """*words* with the guard on, and what a job here goes without; *wrap*
     is the vendor test's."""
     kept, dropped = ready.environment(env)
+    if len(words) == 1:  # the health check's
+        return Command(list(words), kept, dropped)
     return Command([*words[:-1], *guard.flags(team, wrap),
                     "-c", f"developer_instructions={_toml_string(RULES)}",
                     words[-1]], kept, dropped)

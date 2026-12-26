@@ -56,6 +56,8 @@ def test_one_at_a_time(tmp_path, codex, monkeypatch):
         turn.release()
         one_login.take(codex, "the next").release()
     assert one_login.taken(codex) == ""
+    # No name is left for the next one that has it.
+    assert not one_login._files(codex.login())[1].exists()
 
 
 def test_the_turn_ends_with_the_process_that_holds_it(tmp_path, codex):

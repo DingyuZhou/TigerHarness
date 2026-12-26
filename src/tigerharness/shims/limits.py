@@ -80,7 +80,9 @@ def write_cap(value: int) -> Path:
 
 
 def starts(vendor: str, now: float) -> list[float]:
-    """When *vendor*'s jobs of the last 24 hours started."""
+    """When *vendor*'s jobs of the last 24 hours started. Raises
+    :class:`.usage_guard.LineError` for a list that cannot be read: how many
+    did is not known, so none may start."""
     try:
         data = usage_guard._json_object(usage_guard._read_small(
             starts_file(vendor), usage_guard.STATE_FILE_MAX))
@@ -89,9 +91,10 @@ def starts(vendor: str, now: float) -> list[float]:
         return []
     except (OSError, usage_guard.LineError, ValueError, KeyError, TypeError,
             OverflowError) as exc:
-        log.warning("jobs a day: %s cannot be read, so today's jobs count "
-                    "from now: %s", starts_file(vendor), type(exc).__name__)
-        return []
+        raise usage_guard.LineError(
+            f"the list of today's jobs {starts_file(vendor)} cannot be read "
+            f"({type(exc).__name__}). Delete it, and they count from now"
+        ) from None
     return [at for at in found
             if math.isfinite(at) and now - DAY_S < at <= now]
 
@@ -103,7 +106,7 @@ def note(adapter: Adapter, now: float) -> None:
     try:
         usage_guard._write(starts_file(adapter.name), {
             "starts": [*starts(adapter.name, now), now][-2 * MOST:]})
-    except OSError as exc:
+    except (OSError, usage_guard.LineError) as exc:
         log.warning("jobs a day: this start is not counted: %s", exc)
 
 
@@ -128,9 +131,10 @@ def line(adapter: Adapter, now: float) -> str:
     label = "jobs a day:   "
     try:
         cap, from_file = read_cap()
+        made = len(starts(adapter.name, now))
     except usage_guard.LineError as exc:
         return f"{label}cannot be used, so no drive starts: {exc}"
-    return (f"{label}{len(starts(adapter.name, now))} started in the last 24 "
+    return (f"{label}{made} started in the last 24 "
             f"hours; at most {cap} do while the plan's usage cannot be read "
             f"({'set' if from_file else 'the default'}; `tigerharness "
             f"drive-timer jobs N` sets it)")

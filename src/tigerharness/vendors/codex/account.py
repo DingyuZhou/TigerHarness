@@ -12,14 +12,18 @@ out. The job itself writes the same numbers down after each of its turns, in
 its session's file, so the newest of those is read instead.
 
 The last answer is kept (:func:`_kept_file`), for a job's first minute, when
-its own file has none yet, and for a network that is away for a moment.
+its own file has none yet, and for a Codex that cannot be reached for a moment
+(:class:`Unreached`). A clear no, or an answer that is not understood, is never
+overruled by it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -71,17 +75,30 @@ class Account:
     at: float
 
 
+class Unreached(NotRead):
+    """Codex could not be asked, or not reach its servers: what it said a
+    while ago still counts."""
+
+
 # ------------------------------------------------------------ from Codex
 
 
 def _run_codex(argv: list[str], env: Mapping[str, str],
                timeout: float) -> dict[int, dict[str, Any]]:
     """Codex's answers to :data:`_ASK`, by the question's id. The real
-    runner: the suite replaces it (``tests/conftest.py``)."""
+    runner: the suite replaces it (``tests/conftest.py``). In a group of its
+    own, and ended as one: npm's ``codex`` is a launcher whose child would
+    keep the pipe open."""
     child = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, env=dict(env), cwd="/")
-    stop = threading.Timer(timeout, child.kill)
+        stderr=subprocess.DEVNULL, env=dict(env), cwd="/",
+        start_new_session=True)
+
+    def end() -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+
+    stop = threading.Timer(timeout, end)
     stop.start()
     found: dict[int, dict[str, Any]] = {}
     try:
@@ -96,7 +113,7 @@ def _run_codex(argv: list[str], env: Mapping[str, str],
                 break
     finally:
         stop.cancel()
-        child.kill()
+        end()
         child.communicate()
     return found
 
@@ -104,12 +121,12 @@ def _run_codex(argv: list[str], env: Mapping[str, str],
 def _ask() -> Account:
     program = command.program()
     if program is None:
-        raise NotRead("codex is not on PATH")
+        raise Unreached("codex is not on PATH")
     try:
         said = _run_codex([str(program), "app-server", "--disable", "plugins"],
                           ready.environment(os.environ)[0], ASK_TIMEOUT_S)
-    except (OSError, ValueError) as exc:
-        raise NotRead(f"codex could not be asked ({type(exc).__name__})"
+    except OSError as exc:
+        raise Unreached(f"codex could not be asked ({type(exc).__name__})"
                       ) from None
     account = _answer(said, 2)["account"]
     if not account:
@@ -117,14 +134,19 @@ def _ask() -> Account:
     now = time.time()
     if account["type"] != "chatgpt":
         return Account(False, None, (), now)
-    return _told(_answer(said, 3)["rateLimits"], now,
+    # The login is ChatGPT's; the limits come from the network.
+    try:
+        told = _answer(said, 3)
+    except NotRead as exc:
+        raise Unreached(str(exc)) from None
+    return _told(told["rateLimits"], now,
                  ("usedPercent", "windowDurationMins", "resetsAt",
                   "hasCredits"))
 
 
 def _answer(said: dict[int, dict[str, Any]], question: int) -> dict[str, Any]:
     if question not in said:
-        raise NotRead(f"codex did not answer within {ASK_TIMEOUT_S:g} s")
+        raise Unreached(f"codex did not answer within {ASK_TIMEOUT_S:g} s")
     if "result" not in said[question]:
         why = said[question].get("error")
         why = why.get("message") if isinstance(why, dict) else why
@@ -219,6 +241,13 @@ def _keep(account: Account) -> None:
         log.warning("codex: cannot keep what it said of the account: %s", exc)
 
 
+def _forget() -> None:
+    try:
+        _kept_file().unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("codex: its last answer cannot be deleted: %s", exc)
+
+
 def _kept() -> Account | None:
     try:
         said = usage_guard._json_object(usage_guard._read_small(
@@ -239,7 +268,7 @@ def _kept() -> Account | None:
 
 def read(for_s: float) -> Account:
     """The account, asked now, or while a job runs on the login, or when
-    Codex does not answer, the newest answer there is of the last *for_s*
+    Codex cannot be reached, the newest answer there is of the last *for_s*
     seconds. Raises :class:`NotRead`."""
     try:
         turn = one_login.take(vendors.adapter("chatgpt"), "a look at the plan")
@@ -252,10 +281,15 @@ def read(for_s: float) -> Account:
         with turn:
             try:
                 account = _ask()
-            except NotRead as exc:
+            except Unreached as exc:
                 why = str(exc)
+            except NotRead:
+                _forget()
+                raise
             except Exception as exc:  # any surprise in the answer
-                why = f"codex's answer is not understood ({type(exc).__name__})"
+                _forget()
+                raise NotRead(f"codex's answer is not understood "
+                              f"({type(exc).__name__})") from None
             else:
                 _keep(account)
                 return account

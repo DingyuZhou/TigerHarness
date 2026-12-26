@@ -19,11 +19,13 @@ same login.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +36,9 @@ log = logging.getLogger("tigerharness.one_login")
 
 #: How often a waiting job looks again.
 POLL_S = 0.5
+#: Whether the code that runs now uses the turn its own process holds
+#: (:func:`lent`). Another thread does not see it.
+_LENT: ContextVar[bool] = ContextVar("lent", default=False)
 
 
 class Taken(Exception):
@@ -50,12 +55,17 @@ class Taken(Exception):
 class Turn:
     """The turn this process holds, until :meth:`release`, the end of the
     ``with`` block or its own end. *fd* is None for a vendor that needs
-    none."""
+    none. *info* says who holds it, and goes first: a name left behind
+    would be taken for the next one's."""
 
     fd: int | None = None
+    info: Path | None = None
 
     def release(self) -> None:
         if self.fd is not None:
+            if self.info is not None:
+                with contextlib.suppress(OSError):
+                    self.info.unlink()
             os.close(self.fd)
             self.fd = None
 
@@ -82,7 +92,8 @@ def _ours(pid: int) -> bool:
     """Whether the process *pid* is this one, or started it."""
     from .journal.owner import _ancestors
 
-    return pid == os.getpid() or any(each.pid == pid for each in _ancestors(os.getpid(), None))
+    return pid == os.getpid() or any(
+        each.pid == pid for each in _ancestors(os.getpid(), None))
 
 
 def _holder(info: Path) -> Taken:
@@ -108,6 +119,7 @@ def _try(login: Path, what: str) -> Turn:
         if not drive_slots._try_lock(turn.fd):
             raise _holder(info)
         if what:
+            turn.info = info
             try:
                 usage_guard._write(info, {"what": what, "pid": os.getpid(),
                                           "since": time.time()})
@@ -119,6 +131,17 @@ def _try(login: Path, what: str) -> Turn:
     return turn
 
 
+@contextlib.contextmanager
+def lent() -> Iterator[None]:
+    """Within it, :func:`take` hands out the turn this process holds: for a
+    drive that asks who pays before it starts its program."""
+    was = _LENT.set(True)
+    try:
+        yield
+    finally:
+        _LENT.reset(was)
+
+
 def take(adapter: Adapter, what: str, wait_s: float = 0.0,
          say: Callable[[str], None] | None = None) -> Turn:
     """The turn on *adapter*'s login for *what* ("a drive of Tigers"),
@@ -126,7 +149,7 @@ def take(adapter: Adapter, what: str, wait_s: float = 0.0,
     Raises :class:`Taken` when it was not free in that time, or at once
     when the job that asks runs inside the one that holds it; OSError when
     the lock cannot be used."""
-    if adapter.login is None:
+    if adapter.login is None or _LENT.get():
         return Turn()
     login = adapter.login()
     until = time.monotonic() + wait_s
