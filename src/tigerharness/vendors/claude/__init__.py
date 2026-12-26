@@ -14,7 +14,7 @@ from tigerharness.vendors.answers import (
 
 
 def _find() -> Found | None:
-    from tigerharness import billing
+    from . import billing
 
     return found(billing._claude_path())
 
@@ -24,7 +24,7 @@ ADAPTER = Adapter(
     title="Claude Code",
     plan="Claude",
     find=_find,
-    billing=later("tigerharness.billing", "billing_check"),
+    billing=later(f"{__name__}.billing", "billing_check"),
     command=Drive(called="claude -p",
                   words=later(f"{__name__}.command", "words"),
                   start=later(f"{__name__}.command", "start"),

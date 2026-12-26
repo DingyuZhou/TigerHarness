@@ -20,8 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from tigerharness.tool_check import _config
-from tigerharness.web_check import _plain
+from .tool_check import _config
+from .web_check import _plain
 
 log = logging.getLogger("tigerharness.vendors.claude.cost")
 

@@ -456,7 +456,7 @@ def _replace_in(folder: int, name: str, text: str) -> None:
 
 def vendor_of(paths: "JournalPaths") -> str:
     """The vendor whose plan the drives of the team of *paths* use."""
-    return vendors.driving(paths.root.parent)
+    return vendors.of_drives(paths.root.parent).name
 
 
 def _plan(vendor: str) -> str:

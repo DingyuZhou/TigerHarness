@@ -63,6 +63,7 @@ src/tigerharness/
     vendors/
         __init__.py     the names people write, the list of adapters, today's public functions
         answers.py      what an adapter answers
+        billing.py      the shape of a login check's answer; the checks are the adapters'
         claude/         everything that is Claude Code's
         codex/          everything that is Codex's
     shims/              one file per missing feature it fills in for
@@ -95,7 +96,7 @@ until they have moved (the end of step B).
 | `ready` | what the files and the command show that stops a job from starting now (the guard is not in force) | yes |
 | `look` | the tools the job is offered, by starting it for a moment: an unknown one is turned off or stops it | where needed |
 | `new_tool` | whether a name is that of a tool nobody has reviewed; goes with `look` | where needed |
-| `billing` | which login pays; "cannot tell" means no | yes |
+| `billing` | which login pays; "cannot tell" means no. (`ask` may bring a check of its own for one question) | yes |
 | `ended` | done, failed, stopped, or out of plan, and the closing words | yes |
 | `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
 | `guard` | the vendor's hook call in the guard's words, one call for each thing it would do (a patch of three files is three), and the answer back | yes |
@@ -176,7 +177,9 @@ commands and open worker sessions name files by their old path.
 - **An old import path** (`tigerharness.billing`, say) leaves a small module
   that hands out the same module object, for as long, however the file is loaded
   (some hooks load the file beside them by its path). `_moved.text` writes such
-  a file for any of these ways in. Only `agent_sdk`,
+  a file for any of these ways in. A guard file that is only ever imported
+  (`billing.py`) leaves a few lines that do without `_moved.py`, which is
+  not guarded. Only `agent_sdk`,
   `vendors` and `python -m tigerharness.slack_bridge.notify` are public API; the
   others keep working as a courtesy.
 - `init --refresh` brings a team's files to the new paths.

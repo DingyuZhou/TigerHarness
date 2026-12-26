@@ -25,16 +25,14 @@ The call is only worth making on the vendor's subscription, so it
 refuses, before starting anything, when the vendor's CLI would bill the
 API instead. For Codex: ``OPENAI_API_KEY`` or ``CODEX_API_KEY`` set, or
 an API-key login saved in ``$CODEX_HOME/auth.json`` (``~/.codex`` by
-default). For Claude: any of the sources
-:func:`tigerharness.billing.billing_check` finds, ``claude auth status``
-included. The refusal names where the key is and never prints its value.
+default). For Claude: any of the sources ``vendors/claude/billing.py``
+finds, ``claude auth status`` included. The refusal names where the key
+is and never prints its value.
 
 Exit codes: 0 an answer was printed; 1 the CLI failed, timed out, or
 returned no answer; 2 a usage error (a claude prompt that starts with
 ``/`` too); 3 the billing refusal.
 """
-
-# vendor words left: 18 (ADR 0019)
 
 from __future__ import annotations
 
@@ -42,7 +40,6 @@ import argparse
 import asyncio
 import json
 import logging
-import os
 import sys
 import time
 from collections.abc import Callable
@@ -57,7 +54,7 @@ from tigerharness.agent_sdk import (
     RunResult,
     get_backend,
 )
-from tigerharness import billing, shims
+from tigerharness import shims
 from tigerharness.vendors import (
     VENDOR_BACKENDS, VENDOR_CLIS, VENDORS, adapter, normalize_vendor,
 )
@@ -77,13 +74,6 @@ DEFAULT_TIMEOUT_S = 900
 READ_ONLY_MODE = "plan"
 WRITE_MODE = "acceptEdits"
 
-#: With one of these set, ``codex exec`` signs in with an API key and
-#: bills the OpenAI API, not the ChatGPT subscription.
-CODEX_API_KEY_ENV_VARS = ("OPENAI_API_KEY", "CODEX_API_KEY")
-#: Moves Codex's own state (``auth.json``) out of ``~/.codex``.
-CODEX_HOME_ENV = "CODEX_HOME"
-#: The field ``codex login --with-api-key`` saves the key in.
-CODEX_AUTH_KEY_FIELD = "OPENAI_API_KEY"
 #: Builds the backend for a backend name and a working directory. The
 #: default is the agent_sdk registry; tests pass a fake so no real CLI runs.
 BackendFactory = Callable[[str, str], AgentBackend]
@@ -93,42 +83,14 @@ def _default_factory(backend: str, cwd: str) -> AgentBackend:
     return get_backend(backend, cwd=cwd)
 
 
-def codex_auth_json() -> Path:
-    """Where Codex keeps its login: ``$CODEX_HOME/auth.json``, else
-    ``~/.codex/auth.json`` (the home is :mod:`tigerharness.billing`'s, so
-    the suite's sandboxed home applies here too)."""
-    home = os.environ.get(CODEX_HOME_ENV)
-    root = Path(home).expanduser() if home else billing._default_home() / ".codex"
-    return root / "auth.json"
-
-
-def codex_auth_sources(path: Path) -> list[str]:
-    """An API-key login saved in Codex's ``auth.json``: a set
-    ``OPENAI_API_KEY`` field, or an auth mode naming an API key. Presence
-    only, never the key. A file that exists but cannot be read or parsed
-    is reported too: it cannot rule a key out."""
-    data, why = billing._read_json(path)
-    if why:
-        return [f"{why}; the Codex login cannot be checked"]
-    if not isinstance(data, dict):
-        return []
-    found = []
-    if data.get(CODEX_AUTH_KEY_FIELD):
-        found.append(f"{path}: {CODEX_AUTH_KEY_FIELD} (an API-key login)")
-    mode = data.get("auth_mode")
-    if isinstance(mode, str) and "api" in mode.lower().replace("_", ""):
-        found.append(f"{path}: auth_mode {mode!r}")
-    return found
-
-
 def billing_sources(vendor: str, cwd: Path) -> list[str]:
     """Why a *vendor* session started in *cwd* would bill the API, as
     places and variable names; empty when it would use the subscription.
     Values are never included."""
-    if vendor == "claude":
-        return billing.billing_check(team_dir=cwd).items()
-    return [f"environment: {name}" for name in CODEX_API_KEY_ENV_VARS
-            if os.environ.get(name)] + codex_auth_sources(codex_auth_json())
+    asked = adapter(vendor)
+    question = shims.answer(asked, "ask")
+    check = question.billing if question else None
+    return (check or asked.billing)(cwd).items()
 
 
 def mode(write: bool) -> str:

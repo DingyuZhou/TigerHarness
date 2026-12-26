@@ -49,13 +49,21 @@ WORD = _pattern(vendors.VENDORS)
 LAYOUT = re.compile(r"(?<!\w)\.claude(?=[/\"' ]|$)|CLAUDE\.md", re.I)
 LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
 
-#: Counts kept here, not in the file: the first three are copied into
-#: teams, which know a shipped version by its hash, and the fourth is a
-#: guard file, which no branch touches without need. ``stop_check.py``'s two
+#: Counts kept here, not in the file: they are copied into teams,
+#: which know a shipped version by its hash. ``stop_check.py``'s two
 #: stay: the variable Claude Code gives its hooks, and the plan's name in the
 #: message. Splitting a file that must run alone costs more than they do.
-KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2,
-             "billing.py": 28}
+KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2}
+#: A guard file that moved, and is only ever imported: its small file is
+#: this text, not ``_moved.py``'s, which is not a guarded file.
+IMPORTED_ONLY = {"billing.py": '''\
+"""Moved to ``vendors/claude/billing.py`` (ADR 0019, section 6)."""
+import sys
+
+from tigerharness.vendors.claude import billing
+
+sys.modules[__name__] = billing
+'''}
 #: All the words there were when these lines were written. A sum past this
 #: means that somebody raised one; below it, whoever reviews a branch
 #: watches for a line that goes up.
@@ -97,6 +105,8 @@ def words(source: str) -> int:
 
 def is_small_file(path: Path, source: str) -> bool:
     """Whether *path* is exactly what a moved module leaves behind."""
+    if IMPORTED_ONLY.get(path.relative_to(SRC).as_posix()) == source:
+        return True
     new = re.search(r'stand_in\(globals\(\), "([^"]+)"\)\n\Z', source)
     old = path.relative_to(SRC).as_posix()
     return new is not None and source == _moved.text(old, new[1])
@@ -234,7 +244,7 @@ def test_a_count_that_was_not_lowered_fails():
     line = "# vendor words left: 2 (ADR 0019)\n"
     assert "lower its count" in count_problems({"a.py": line + "claude"})[0]
     assert "one place" in count_problems({"a.py": line * 2})[0]
-    assert "one place" in count_problems({"billing.py": line})[0]
+    assert "one place" in count_problems({"stop_check.py": line})[0]
 
 
 def test_a_new_vendors_name_counts_as_a_whole_word():
@@ -291,3 +301,10 @@ def test_a_small_file_is_known_by_its_whole_text(tmp_path):
     assert is_small_file(SRC / "old.py", text)
     assert not is_small_file(SRC / "old.py", "import claude\n" + text)
     assert not is_small_file(SRC / "journal" / "old.py", text)
+
+
+def test_the_billing_checks_small_file_is_known_by_its_whole_text():
+    text = IMPORTED_ONLY["billing.py"]
+    assert is_small_file(SRC / "billing.py", text)
+    assert not is_small_file(SRC / "billing.py", text + "x = 1\n")
+    assert not is_small_file(SRC / "other.py", text)

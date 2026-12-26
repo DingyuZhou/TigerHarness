@@ -168,22 +168,22 @@ def adapter(name: str) -> Adapter:
     return found
 
 
-def driving(team_root: Path) -> str:
-    """The vendor whose tool runs the unattended work of the team at
-    *team_root*: its default vendor, once that one's adapter can run a team
+def of_drives(team_dir: Path | None) -> Adapter:
+    """The adapter of the vendor whose tool runs *team_dir*'s unattended
+    work: its default vendor's, once that adapter can run a team
     (:meth:`.answers.Adapter.missing`); until then the built-in one, whose
-    tool runs every team's. A roster that cannot be used counts as
-    unset."""
+    tool runs every team's (ADR 0019, step D). A roster that cannot be used
+    counts as unset."""
     able = {name for name in VENDORS if not adapter(name).missing()}
     if able == {DEFAULT_VENDOR}:
-        return DEFAULT_VENDOR
+        return adapter(DEFAULT_VENDOR)
     try:
-        name = team_default_policy(team_root).vendor
+        name = team_default_policy(team_dir).vendor
     except (ValueError, OSError, RecursionError) as exc:
         log.warning("vendors: cannot tell the vendor of %s, so it counts as "
-                    "%s: %s", team_root, DEFAULT_VENDOR, exc)
-        return DEFAULT_VENDOR
-    return name if name in able else DEFAULT_VENDOR
+                    "%s: %s", team_dir, DEFAULT_VENDOR, exc)
+        name = DEFAULT_VENDOR
+    return adapter(name if name in able else DEFAULT_VENDOR)
 
 
 def backend_for_vendor(vendor: str) -> str:
@@ -192,16 +192,6 @@ def backend_for_vendor(vendor: str) -> str:
     if canon is None:
         canon = DEFAULT_VENDOR
     return VENDOR_BACKENDS[canon]
-
-
-def of_drives(team_dir: Path | None) -> Adapter:
-    """The adapter of the vendor that works *team_dir*'s drives: the
-    default vendor's, for every team. A team's ``default_vendor`` names who
-    is asked for a second opinion, and does not move its drives until
-    another adapter has every required answer (ADR 0019, step D): a drive
-    of a team that names one today runs on the default vendor, and goes on
-    doing so."""
-    return adapter(DEFAULT_VENDOR)
 
 
 def vendor_for_backend(backend: str) -> str | None:

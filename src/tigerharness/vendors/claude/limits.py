@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from tigerharness import billing
 from tigerharness.usage_guard import Limit, usage_file
 from tigerharness.vendors.answers import NotRead
+from tigerharness.vendors.claude import billing
 
 #: How long ``claude`` may take to answer.
 ASK_TIMEOUT_S = 20.0

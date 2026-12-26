@@ -81,12 +81,12 @@ from pathlib import Path
 
 from tigerharness import drive_slots, usage_guard, vendors
 from tigerharness._logging import ALSO_PRINTED
-from tigerharness.billing import BillingCheck
 from tigerharness.journal import board, deps
 from tigerharness.journal.models import _utcnow_iso
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.scaffold import _write_atomic
 from tigerharness.journal.sweep import SweepResult, age_seconds, age_text, sweep
+from tigerharness.vendors.billing import BillingCheck
 
 log = logging.getLogger("tigerharness.journal.due")
 

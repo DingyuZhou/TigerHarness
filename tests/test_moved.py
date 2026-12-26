@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_core_names_no_vendor import SRC, is_small_file
+from tests.test_core_names_no_vendor import (
+    IMPORTED_ONLY, SRC, is_small_file,
+)
 from tigerharness import _moved
 
 NEW = '''\
@@ -146,7 +148,8 @@ def test_the_new_file_is_gone_here(package, capsys):
 # ------------------------------------------------- the ones there are
 
 SMALL = [p for p in sorted(SRC.rglob("*.py"))
-         if is_small_file(p, p.read_text(encoding="utf-8"))]
+         if is_small_file(p, p.read_text(encoding="utf-8"))
+         and p.relative_to(SRC).as_posix() not in IMPORTED_ONLY]
 
 
 @pytest.mark.parametrize("path", SMALL, ids=lambda p: p.name)
@@ -169,6 +172,25 @@ def test_each_small_file_blocks_when_its_way_there_is_broken(
         exec(code, {"__name__": "__main__", "__file__": str(path)})
     assert ended.value.code == 2
     assert capsys.readouterr().err == "tigerharness: OSError: gone\n"
+
+
+@pytest.mark.parametrize("code", [
+    "from tigerharness import billing as old",
+    "import tigerharness.billing as old",
+    "import tigerharness.vendors.claude.billing\n"
+    "from tigerharness import billing as old",
+])
+def test_the_billing_check_by_its_old_path_is_the_new_one(code):
+    """In a process of its own: here the suite has imported both already."""
+    done = subprocess.run([sys.executable, "-c", code + textwrap.dedent("""
+        import sys
+        from tigerharness.vendors.claude import billing as new
+        assert old is new is sys.modules["tigerharness.billing"]
+        assert old.__name__ == "tigerharness.vendors.claude.billing"
+        from tigerharness.billing import BillingCheck, billing_check
+        assert billing_check is new.billing_check
+        """)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
 
 # ------------------------------------------------- vendors.py, now a folder

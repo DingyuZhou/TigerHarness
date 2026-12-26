@@ -768,9 +768,13 @@ def sandbox_claude_home(
     refusal. Returned, for tests that write settings
     there; an explicit ``home=`` still wins."""
     from tigerharness import billing
+    from tigerharness.vendors.codex import billing as codex_billing
 
     home = sandbox_folder("claude-home")
     monkeypatch.setattr(billing, "_default_home", lambda: home)
+    # Codex's check looks where Claude's does, a test's own stand-in too.
+    monkeypatch.setattr(codex_billing, "_default_home",
+                        lambda: billing._default_home())
     return home
 
 

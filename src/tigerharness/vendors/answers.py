@@ -408,13 +408,17 @@ class Ask:
     The rest is for ``tigerharness ask --help``: *runs* the command it
     starts, *names* what a person types for it, and, either may be empty,
     *about* and *reach*, half a sentence each on what a session is offered
-    or not: *about* stands in the description, *reach* beside *names*."""
+    or not: *about* stands in the description, *reach* beside *names*.
+
+    *billing(folder)* says who pays for one question, where that is another
+    check than the adapter's ``billing`` (None: the same one)."""
 
     config: Callable[..., AgentConfig]
     runs: str
     names: str
     about: str = ""
     reach: str = ""
+    billing: Callable[[Path], Bill] | None = None
 
 
 @dataclass(frozen=True)

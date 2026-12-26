@@ -332,8 +332,8 @@ def test_no_other_vendor_runs_a_team_yet(tmp_path, monkeypatch):
     monkeypatch.setattr(vendors, "VENDORS", {
         name: vendors.VENDORS[name] for name in ("claude", "chatgpt")})
     monkeypatch.setattr(vendors, "read_personas_yaml", None)
-    assert vendors.driving(_on(tmp_path, "default_vendor: chatgpt\n")) == (
-        "claude")
+    assert vendors.of_drives(
+        _on(tmp_path, "default_vendor: chatgpt\n")).name == "claude"
 
 
 @pytest.mark.parametrize("text, name", [
@@ -343,12 +343,12 @@ def test_no_other_vendor_runs_a_team_yet(tmp_path, monkeypatch):
 ])
 def test_the_vendor_that_runs_a_team(tmp_path, made_up_vendor, text, name):
     made_up_vendor()
-    assert vendors.driving(_on(tmp_path, text)) == name
+    assert vendors.of_drives(_on(tmp_path, text)).name == name
 
 
 def test_a_roster_that_cannot_be_used_counts_as_unset(
         tmp_path, made_up_vendor, caplog):
     made_up_vendor()
-    assert vendors.driving(_on(tmp_path, "default_vendor: chatgtp\n")) == (
-        "claude")
+    assert vendors.of_drives(
+        _on(tmp_path, "default_vendor: chatgtp\n")).name == "claude"
     assert "cannot tell the vendor of" in caplog.text
