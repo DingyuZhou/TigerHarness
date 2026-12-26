@@ -656,6 +656,8 @@ def test_the_drive_guard_is_the_installed_one_and_it_denies(
     assert web["matcher"] == "*"
     assert set(entry) == {"matcher", "hooks"} and gc._left_out(entry["matcher"]) == []
     [hook] = entry["hooks"]
+    # A guard that crashes stops the call.
+    assert hook.pop("onFailure") == "block"
     assert hook["type"] == "command" and set(hook) == {"type", "command"}
     assert shlex.split(hook["command"]) == [
         str(odd / "python"), "-I", str(Path(hard_limits.__file__).resolve())]

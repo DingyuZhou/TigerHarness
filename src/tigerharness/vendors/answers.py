@@ -487,8 +487,10 @@ class Adapter:
     #: which turns such a tool off: the team hears of it until it is
     #: reviewed. The name may come from a file a drive can write.
     new_tool: Callable[[str], bool] | None = None
-    #: ``(team, session id)``: did the guard run in this session?
-    guard_seen: Callable[[Path, str], bool] | None = None
+    #: ``(team, env)``: did the guard run in the session whose shell has the
+    #: environment *env*? Asked at the claim of a session that runs by
+    #: itself; ``vendors/guard.py`` leaves and finds the mark.
+    guard_seen: Callable[[Path, Mapping[str, str]], bool] | None = None
 
     # Optional: without one the core takes the feature's shim, or goes
     # without.

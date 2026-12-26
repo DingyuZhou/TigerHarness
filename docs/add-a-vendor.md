@@ -175,7 +175,15 @@ The rules:
 - **An "ask" is a no** where your tool has no way to ask the person.
 - **Any error is a no, and so is a slow answer.** Many tools run the call when
   the hook crashes or takes too long, so the hook catches everything itself,
-  and gives up before the tool gives up on it (`judged` in the example).
+  and gives up before the tool gives up on it. That program is written:
+  `judged` in `src/tigerharness/vendors/guard.py`, which the example uses.
+- **A crash it cannot catch** (killed, or Python that does not start): a
+  setting of your tool that makes a broken hook stop the call, or a shell line
+  around the program that says no when it fails (`line` in
+  `vendors/codex/guard.py`).
+- **The folder a command runs in** may be another than the one your tool tells
+  the hook. Try it. If so, put `cd -` on a line before the command you give the
+  guard: it then knows that it does not know, and asks a push for its folder.
 - **Tools that reach outside** (a web search on the vendor's servers, apps
   connected to an account, input typed into a running shell) often do not
   reach the hook at all. Turn them off on the command line.

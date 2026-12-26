@@ -99,17 +99,35 @@ What it found on 2026-12-26:
 |---|---|---|
 | Runs a job, reads the rules and the persona, runs commands, edits files | works | works |
 | The journal sees that its job runs, and when it is over | works | works, with Codex's own sandbox off |
-| The guard is asked before every command and edit, its sub-agent's too, and its "no" holds | works | asked every time; a forbidden command is stopped, **a forbidden file edit runs** (the guard does not know Codex's edit tool yet) |
+| The guard is asked before every command and edit, its sub-agent's too, and its "no" holds | works | works |
 | A second hook that says yes | runs, and the guard's "no" holds | one planted in the team's folder is not loaded |
-| The guard crashes | **the call runs** | **the call runs** |
+| The guard crashes | the call stops | the call stops |
 | Sub-agents, skills | works | works |
 | Limits, live view, cost | works | not in its adapter yet |
 
-So neither passes today. Codex runs no team yet. Claude's drives go on as
-before: the guard was built to let a call run when it breaks, so that a bug in
-it does not block a whole session. Claude Code can stop such a call instead
-(`"onFailure": "block"` on the hook; tried on 2.1.346, it does), which is a
-change to the guard's wiring still to be made.
+So Claude passes. Codex does not yet: its guard holds, but its adapter has no
+unattended jobs of its own (`command`, `ended`, `setup`), so it runs no team.
+
+**The guard in a Codex session** (`src/tigerharness/vendors/codex/guard.py`):
+
+- The hook comes on the command line and is trusted there by its hash. The
+  user's own Codex settings are not loaded, so no other hook, plugin or MCP
+  server runs, not even one the user trusted.
+- What the hook cannot judge does not run: a patch it cannot take apart, a
+  tool nobody has reviewed (an MCP server's too), an error, a slow answer.
+- Where the guard would ask you, a Codex session gets a no, with words that
+  say you can do it yourself in a terminal.
+- Codex does not tell the hook in which folder a command runs. So a push has
+  to name its repository: `git -C /path/to/repo push`, or `cd /path/to/repo &&
+  git push`.
+- Typing into a command that still runs never reaches a hook, so commands get
+  no terminal, and their input is closed. Waiting for a long command works.
+- A claim of a session that runs by itself is refused when the guard did not
+  see that session.
+- What stays open: Codex runs the call when it stops the hook itself, after 30
+  seconds (the hook gives up after 10, with a no), or when somebody kills the
+  hook's shell too. And, as everywhere, the guard is a
+  [seat belt, not a wall](security.md).
 
 ## Adding a vendor
 

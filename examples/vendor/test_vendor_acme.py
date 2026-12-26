@@ -111,7 +111,7 @@ def test_an_ask_is_a_no(tmp_path):
 @pytest.mark.parametrize("text", [
     b"", b"\xff", b"[]", b"{}", b'{"root": "/", "tool": "shell", "args": {}}'])
 def test_a_call_it_cannot_read_is_a_no(text):
-    assert "could not judge" in refused(guard.judged(lambda: text))
+    assert "does not run" in refused(guard.judged(lambda: text))
 
 
 @pytest.mark.parametrize("odd", [None, "", " ", 7, ["git", "status"]])
@@ -119,22 +119,16 @@ def test_an_odd_command_or_path_is_a_no(tmp_path, odd):
     for said in (ask(tmp_path, "shell", cmd=odd),
                  ask(tmp_path, "edit", path=odd, text="x"),
                  ask(tmp_path, "read", path=odd)):
-        assert "ValueError" in refused(said)
+        assert "is no text" in refused(said)
 
 
 def test_a_call_that_does_nothing_is_a_no(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "calls", lambda raw: [])
-    assert "ValueError" in refused(ask(tmp_path, "shell", cmd="ls"))
+    assert "does nothing" in refused(ask(tmp_path, "shell", cmd="ls"))
 
 
 def test_a_tool_nobody_reviewed_is_a_no(tmp_path):
-    assert "ValueError" in refused(ask(tmp_path, "teleport"))
-
-
-def test_a_slow_guard_is_a_no(tmp_path, monkeypatch):
-    monkeypatch.setattr(guard.hard_limits, "decide",
-                        lambda *a, **k: signal.raise_signal(signal.SIGALRM))
-    assert "TooSlow" in refused(ask(tmp_path, "shell", cmd="ls"))
+    assert "`teleport`" in refused(ask(tmp_path, "teleport"))
 
 
 def test_a_sub_agents_call_says_so():
@@ -147,6 +141,7 @@ def test_a_sub_agents_call_says_so():
 def test_the_hook_as_acme_starts_it(tmp_path):
     done = subprocess.run(
         guard.command(), shell=True, capture_output=True, text=True,
+        env={"HOME": str(tmp_path)},
         input=json.dumps({"session": "a1", "root": str(tmp_path),
                           "folder": str(tmp_path), "tool": "shell",
                           "args": {"cmd": "git push --force"}}))

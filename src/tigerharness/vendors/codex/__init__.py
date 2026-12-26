@@ -1,7 +1,7 @@
 """Codex's adapter (ADR 0019): the second one. Today it says where Codex is,
 which login pays, and which process is its session (a person may have Codex
-work a task); ``tigerharness ask`` uses it too. The rest comes with the steps
-that let it run a team."""
+work a task), and holds its calls to the guard; ``tigerharness ask`` uses it
+too. The rest comes with the steps that let it run a team."""
 # no logger: what it calls logs, and raises to its caller.
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tigerharness.vendors import answers
 from tigerharness.vendors.answers import (
-    Adapter, Ask, Bill, Found, Sessions, found, later,
+    Adapter, Ask, Bill, Found, Guard, Sessions, found, later,
 )
 
 
@@ -37,6 +37,10 @@ ADAPTER = Adapter(
     billing=_billing,
     session=Sessions(of=later(f"{__name__}.session", "session"),
                      id=later(f"{__name__}.session", "session_id")),
+    ready=later(f"{__name__}.ready", "ready"),
+    guard=Guard(calls=later(f"{__name__}.guard", "calls"),
+                answer=later(f"{__name__}.guard", "answer")),
+    guard_seen=later(f"{__name__}.guard", "guard_seen"),
     trial=answers.Trial(
         uses="two short jobs of under a minute, some 250,000 tokens in all, "
              "most of them cached",

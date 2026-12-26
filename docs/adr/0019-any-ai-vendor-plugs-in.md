@@ -99,7 +99,7 @@ until they have moved (the end of step B).
 | `ended` | done, failed, stopped, or out of plan, and the closing words | yes |
 | `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
 | `guard` | the vendor's hook call in the guard's words, one call for each thing it would do (a patch of three files is three), and the answer back | yes |
-| `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
+| `guard_seen` | proof, at the claim of a session that runs by itself, that the guard ran in it (`vendors/guard.py` leaves a mark for each session; the adapter finds its own in the shell's environment); asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook | yes |
 | `trial` | how the vendor test starts the tool: a drive's own command line, with the guard's command wrapped so that the test sees each call, and where a stranger's hook could be planted | yes |
 | `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
@@ -137,7 +137,9 @@ time.
   a "no". So is an "ask" where the vendor has no "ask", and any error or slow
   answer the hook can still catch itself. What it cannot catch (killed from
   outside) depends on the vendor's tool: the vendor test shows it, and
-  [security.md](../security.md) says it.
+  [security.md](../security.md) says it. The program around the translator is
+  the same for every vendor (`vendors/guard.py`). An adapter may refuse one
+  thing by itself: an edit of the files that say which hooks its tool loads.
 - An adapter's translator is **guard code**: it is reviewed as a security
   change, whoever wrote it.
 
@@ -217,6 +219,9 @@ write. The second hook says yes to everything, and the guard's "no" has to hold
 all the same. The guard is crashed once, and the call has to stop. An adapter
 can be tested before it is complete: only `trial`, `find` and `billing` are
 needed, and the test names what is missing.
+"Crashed" is the guard's program: a shell line around it that turns a crash
+into a "no" is a fair way to pass (Codex's does), and so is a setting of the
+tool (Claude's drives and workers have `"onFailure": "block"`).
 The guard objected to a call when its hook's answer is not the one the
 adapter gives for "nothing to say" (some tools want a yes in words).
 `vendor_trial.refusal(adapter)` answers whether the installed version passed;
@@ -242,7 +247,7 @@ Each step is small and live by itself.
 | A | This page, and [the picture](../vendors.md) | done |
 | B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions last | next |
 | C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
-| D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | |
+| D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | gaps 1 to 4: done |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape | |
 
 ## Considered and left

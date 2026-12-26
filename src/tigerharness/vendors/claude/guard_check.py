@@ -130,6 +130,7 @@ from tigerharness.init import (
 )
 # `key` and `describe` are the core's; the worker asks for them here.
 from tigerharness.vendors.answers import Problem, describe, told_key as key
+from tigerharness.vendors.guard import LOADER_ENV, SHELL_ENV
 
 log = logging.getLogger("tigerharness.vendors.claude.guard_check")
 
@@ -229,33 +230,6 @@ def _resume_letters(words: list[str]) -> set[str]:
 #: What those flags set: ``drive-timer run`` starts ``claude`` without
 #: them.
 HOOKS_OFF_ENV = frozenset({"CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"})
-#: glibc's ``UNSECURE_ENVVARS`` (``sysdeps/generic/unsecvars.h``): what its
-#: loader drops for a setuid program, read with ``strings`` from glibc
-#: 2.44's ``ld-linux-aarch64.so.1`` (attack-A round 3). ``LD_PRELOAD``,
-#: ``LD_AUDIT`` and ``LD_LIBRARY_PATH`` load code into every process a hook
-#: starts, before the hook runs (``LD_PRELOAD`` measured, attack-A round 2,
-#: lp1 and lp2).
-LOADER_ENV = frozenset({
-    "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "HOSTALIASES", "LD_AUDIT",
-    "LD_BIND_NOT", "LD_BIND_NOW", "LD_DEBUG", "LD_DEBUG_OUTPUT",
-    "LD_DYNAMIC_WEAK", "LD_LIBRARY_PATH", "LD_ORIGIN_PATH", "LD_PRELOAD",
-    "LD_PROFILE", "LD_PROFILE_OUTPUT", "LD_SHOW_AUXV", "LD_VERBOSE",
-    "LD_WARN", "LOCALDOMAIN", "LOCPATH", "MALLOC_ARENA_MAX",
-    "MALLOC_ARENA_TEST", "MALLOC_MMAP_MAX_", "MALLOC_MMAP_THRESHOLD_",
-    "MALLOC_PERTURB_", "MALLOC_TOP_PAD_", "MALLOC_TRACE",
-    "MALLOC_TRIM_THRESHOLD_", "NIS_PATH", "NLSPATH", "RESOLV_HOST_CONF",
-    "RES_OPTIONS", "TMPDIR", "TZDIR",
-})
-#: What the shell a hook command runs in (``/bin/sh -c``; bash here) reads
-#: from its environment before it runs the command. ``SHELLOPTS=xtrace``
-#: with a ``PS4`` holding ``$(...)`` runs code ahead of the guard, and
-#: ``SHELLOPTS=noexec`` runs nothing and exits 0, an allow (attack-A round
-#: 3, so1 and so2). ``BASH_ENV`` names a file bash (not ``sh``) runs first,
-#: and ``BASH_XTRACEFD`` sends the trace ahead of the guard's answer.
-#: ``""`` turns each off: measured under ``/bin/sh`` and ``bash`` (drive 2,
-#: ``r4_shell``).
-SHELL_ENV = frozenset({"SHELLOPTS", "BASHOPTS", "PS4", "BASH_ENV", "ENV",
-                       "BASH_XTRACEFD"})
 #: What can run something before a hook, or change how its process starts:
 #: a command Claude Code runs every hook through
 #: (``CLAUDE_CODE_SHELL_PREFIX``, attack-A round 2, sp1 and sp2), what the
@@ -444,7 +418,10 @@ def drive_settings(team_dir: Path | None = None) -> str:
     set-environment``) and nobody would see. Both paths are absolute and
     quoted for the shell Claude Code runs a hook command in. No ``||
     true``: a hook file that is gone makes ``python`` exit 2, which blocks
-    the tool call.
+    the tool call. ``onFailure`` "block" does the same for a guard that
+    crashes or is killed (measured on 2.1.346; without it the call ran). A
+    guard that is broken for every call then stops the whole drive at its
+    first one, its claim: no task is taken, and nothing runs unguarded.
 
     It also keeps the drive away from the account beyond this session:
     :data:`DRIVE_DENY` denied, the claude.ai connectors not loaded
@@ -487,7 +464,8 @@ def drive_settings(team_dir: Path | None = None) -> str:
         "hooks": {"PreToolUse": [
             {"matcher": "|".join(GUARDED_TOOLS + MORE_SHELL_TOOLS
                                  + READ_TOOLS),
-             "hooks": [{"type": "command", "command": command}]},
+             "hooks": [{"type": "command", "command": command,
+                        "onFailure": "block"}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",
                         "command": agent_check_command(

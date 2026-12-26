@@ -13,20 +13,15 @@ Acme starts it as a program before every tool call::
 from __future__ import annotations
 
 import json
-import os
 import shlex
-import signal
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from tigerharness import hard_limits
-from tigerharness.vendors.answers import HookAnswer
-
-#: The hook gives up, with a no, before the tool gives up on the hook: many
-#: tools run the call when a hook takes too long.
-TIMEOUT_S = 10
+from tigerharness.vendors import guard as hook
+from tigerharness.vendors.answers import Guard, HookAnswer
+from tigerharness.vendors.guard import CannotRead, name as shown, text
 
 #: Acme's tools that change nothing, so the guard has no rule for them.
 HARMLESS = {"skill"}
@@ -47,32 +42,25 @@ def calls(raw: dict[str, Any]) -> list[dict[str, Any]]:
 
     Everything the tool can do must come out as one of these, or be known as
     harmless. Never let an unknown tool through: raise, and it is a no. Nor
-    an odd value: the guard has no objection to an edit of no file."""
+    an odd value (``text`` refuses one): the guard has no objection to an edit
+    of no file. (A tool that sends a command as a list: ``shlex.join`` it.)"""
     tool, args = raw["tool"], raw["args"]
     if tool == "shell":
-        name, given = "Bash", {"command": _text(args["cmd"])}
+        name, given = "Bash", {"command": text(args["cmd"], "the command")}
     elif tool == "edit":
-        name, given = "Write", {"file_path": _text(args["path"]),
+        name, given = "Write", {"file_path": text(args["path"], "the path"),
                                 "content": args["text"]}
     elif tool == "read":
-        name, given = "Read", {"file_path": _text(args["path"])}
+        name, given = "Read", {"file_path": text(args["path"], "the path")}
     elif tool in HARMLESS:
         name, given = tool, args
     else:
-        raise ValueError(f"a tool that nobody has reviewed: {tool!r}")
-    found = {"session_id": raw["session"], "cwd": _text(raw["folder"]),
+        raise CannotRead(f"nobody has reviewed the tool {shown(tool)} yet")
+    found = {"session_id": raw["session"], "cwd": text(raw["folder"], "the folder"),
              "tool_name": name, "tool_input": given}
     if raw.get("helper"):
         found["agent_id"] = raw["helper"]
     return [found]
-
-
-def _text(value: object) -> str:
-    """*value*, which must be words. (A tool that sends a command as a list:
-    ``shlex.join`` it first.)"""
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("a command or a path that is no text")
-    return value
 
 
 def answer(said: HookAnswer) -> HookAnswer:
@@ -83,43 +71,18 @@ def answer(said: HookAnswer) -> HookAnswer:
     if not said.out.strip():
         return HookAnswer()
     verdict = json.loads(said.out)["hookSpecificOutput"]
-    return no(verdict["permissionDecisionReason"])
-
-
-def no(why: str) -> HookAnswer:
-    return HookAnswer(out=json.dumps({"allow": False, "why": why}))
-
-
-class TooSlow(BaseException):
-    """Not an Exception: no ``except Exception`` on the way may take it."""
-
-
-def _alarm(signum: int, frame: object) -> None:
-    raise TooSlow
+    return HookAnswer(out=json.dumps(
+        {"allow": False, "why": verdict["permissionDecisionReason"]}))
 
 
 def judged(read: Callable[[], bytes]) -> HookAnswer:
-    """The answer to the hook call that *read* reads. Whatever goes wrong, in
-    the reading too, is a no."""
-    signal.signal(signal.SIGALRM, _alarm)
-    signal.alarm(TIMEOUT_S)
-    try:
-        raw = json.loads(read())
-        team = Path(_text(raw["root"]))
-        found = calls(raw)
-        if not found:
-            raise ValueError("a call that does nothing")
-        for call in found:
-            verdict = hard_limits.decide(
-                call, team_root=team, home=Path.home(), env=os.environ)
-            if verdict is not None:  # a no, or an ask: one is enough
-                return answer(HookAnswer(out=json.dumps(verdict)))
-        return answer(HookAnswer())
-    except BaseException as exc:
-        return no(f"the guard could not judge this call "
-                  f"({type(exc).__name__}), so it does not run")
-    finally:
-        signal.alarm(0)
+    """The answer to the hook call that *read* reads. The program that every
+    vendor shares does the rest: it asks the guard, and whatever goes wrong,
+    in the reading too, is a no. It gives up after ten seconds, so give the
+    tool's own time limit for a hook more than that: many tools run the call
+    when a hook takes too long."""
+    return hook.judged(Guard(calls=calls, answer=answer), read,
+                       lambda raw: Path(text(raw["root"], "the team")))
 
 
 if __name__ == "__main__":  # pragma: no cover (a test runs it as a program)
