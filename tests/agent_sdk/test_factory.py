@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -149,7 +150,5 @@ def test_an_adapter_without_a_backend_says_so(monkeypatch: Any) -> None:
 @pytest.mark.parametrize("old, new", [
     ("claude_p", "claude.claude_p"), ("codex_exec", "codex.codex_exec")])
 def test_a_backends_old_path_is_the_new_module(old: str, new: str) -> None:
-    code = ("from importlib import import_module as load\n"
-            f"old = load('tigerharness.agent_sdk.backends.{old}')\n"
-            f"assert old is load('tigerharness.vendors.{new}')")
-    assert f"tigerharness.vendors.{new}" in loaded_after(code)
+    assert (import_module(f"tigerharness.agent_sdk.backends.{old}")
+            is import_module(f"tigerharness.vendors.{new}"))

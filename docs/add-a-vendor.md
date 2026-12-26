@@ -68,8 +68,8 @@ Then the one line, at the end of `VENDORS` in
 The first word is what people write in a team's roster. (Is it an ordinary
 word, like `cursor`? Call the vendor and the folder `cursor_cli`, and make
 `cursor` an alias: a test looks for your vendor's name in the core.) Then come your folder;
-the name of the backend that `tigerharness ask` would start (nothing reads it
-until you write `ask`); and the program. `aliases=("acme-cli",)` adds other
+the name of the backend that `tigerharness ask` would start (it answers
+once you write `backend`, which `ask` needs); and the program. `aliases=("acme-cli",)` adds other
 spellings.
 
 See the example work before you change it. Acme is a script, so this costs

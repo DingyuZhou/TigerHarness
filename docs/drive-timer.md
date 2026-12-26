@@ -56,7 +56,7 @@ Options for `install` and `show`:
 | `--model M` | the CLI's own | The drive's model. `none` clears it. |
 | `--max-budget-usd N` | none | A dollar cap per drive. `none` clears it. |
 | `--max-turns N` | none | A turn cap per drive. `none` clears it. |
-| `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. |
+| `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. (`--claude` is for a team that runs on Claude: the flag has the name of the vendor's program.) |
 | `--force` | off | Repoint a same-named unit that drives another folder, and overwrite units edited by hand (flags added to `ExecStart` included). |
 
 A reinstall keeps everything the installed units carry that you do not name:

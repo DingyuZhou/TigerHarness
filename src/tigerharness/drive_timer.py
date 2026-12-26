@@ -2588,11 +2588,14 @@ def main(argv: list[str] | None = None) -> int:
                                 "is open (default); off: start none")
         if name not in ("install", "show"):
             continue
-        p.add_argument(*(f"--{cli}" for cli in vendors.VENDOR_CLIS.values()),
-                       dest="program", default=None, type=Path,
-                       help="the program the drives run (default: the "
-                            "installed unit's, else the one found in "
-                            "~/.local/bin or on PATH)")
+        for cli in vendors.VENDOR_CLIS.values():
+            p.add_argument(f"--{cli}", dest="program", default=None,
+                           metavar="PATH",
+                           type=lambda path, cli=cli: (cli, Path(path)),
+                           help=f"the {cli} the drives run, for a team that "
+                                f"runs on it (default: the installed unit's, "
+                                f"else the one found in ~/.local/bin or on "
+                                f"PATH)")
         p.add_argument("--tigerharness", default=None, type=Path,
                        help="the tigerharness the unit runs (default: the "
                             "installed unit's, else the team's .venv, its "
@@ -2664,6 +2667,13 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        if args.program:
+            said, args.program = args.program
+            if said != _cli(team_dir):
+                print(f"error: this team's drives run {_cli(team_dir)}, not "
+                      f"{said}: pass --{_cli(team_dir)} PATH", file=sys.stderr)
+                return 2
+
     if args.cmd == "show":
         return _show_cmd(args, team_dir, settings)
 

@@ -2575,10 +2575,13 @@ def test_cli_help_lists_drive_timer(capsys: pytest.CaptureFixture[str]) -> None:
     assert "drive-timer (dt)" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("flag", ["--claude", "--codex"])
-def test_a_drives_program_is_named_by_any_vendors_flag(
-        tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str) -> None:
-    """A team on another vendor is told to pass its own program's name."""
-    assert dt.main(["show", "--team-dir", str(_team(tmp_path)), flag,
-                    "/c/tool", "--tigerharness", "/t"]) == 0
+def test_only_the_flag_of_the_teams_own_program_is_taken(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another vendor's program with this one's options could not work."""
+    show = ["show", "--team-dir", str(_team(tmp_path)), "--tigerharness", "/t"]
+    assert dt.main([*show, "--codex", "/c/tool"]) == 2
+    assert "run claude, not codex: pass --claude" in capsys.readouterr().err
+    monkeypatch.setattr(dt, "_cli", lambda team: "codex")
+    assert dt.main([*show, "--codex", "/c/tool"]) == 0
     assert "/c/tool" in capsys.readouterr().out

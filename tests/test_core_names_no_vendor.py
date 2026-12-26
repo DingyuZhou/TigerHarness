@@ -91,6 +91,8 @@ def words(source: str, but: Sequence[str] = ()) -> int:
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str) and id(node) not in docs:
                 said.append(node.value)
+            elif isinstance(node.value, bytes):
+                said.append(node.value.decode("latin-1"))
         elif isinstance(node, ast.Name):
             said.append(node.id)
         elif isinstance(node, ast.Attribute):
@@ -101,7 +103,7 @@ def words(source: str, but: Sequence[str] = ()) -> int:
         elif isinstance(node, (ast.arg, ast.keyword)):
             said.append(node.arg or "")
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            said += [a.name for a in node.names]
+            said += [n for a in node.names for n in (a.name, a.asname or "")]
             said.append(getattr(node, "module", None) or "")
     found = 0
     for text in said:
@@ -184,6 +186,14 @@ def adapter_of(module: str) -> str | None:
             and len(parts) > 2 and parts[2] in ADAPTERS else None)
 
 
+def small_files() -> set[str]:
+    """The modules at old paths: each hands out an adapter's."""
+    return {".".join(("tigerharness", *path.relative_to(SRC)
+                      .with_suffix("").parts))
+            for path in SRC.rglob("*.py")
+            if is_small_file(path, path.read_text(encoding="utf-8"))}
+
+
 def import_problems(files: dict[str, str]) -> list[str]:
     return [f"{name} imports {module}"
             for name, source in files.items()
@@ -222,6 +232,13 @@ def test_no_core_file_imports_an_adapter():
     assert import_problems(core()) == []
 
 
+def test_no_core_file_takes_the_way_through_an_old_path():
+    old = small_files()
+    assert "tigerharness.worker" in old
+    assert [f"{name} imports {module}" for name, source in core().items()
+            for module in sorted(imports(name, source) & old)] == []
+
+
 def test_no_adapter_imports_another():
     files = {p.relative_to(SRC).as_posix(): p.read_text(encoding="utf-8")
              for folder in ADAPTERS
@@ -242,6 +259,9 @@ def test_no_adapter_imports_another():
     ("a.ChatGPT", 1),
     ('load(".vendors.claude")', 1),
     ('f"{a} Claude {b}"', 1),
+    ("import x as codex", 1),
+    ("from x import y as claude", 1),
+    ('x = b"claude"', 1),
     ("# claude", 0),
     ('"""Claude."""\ndef f():\n    """Codex."""', 0),
     ('p = ".claude/agents"\nq = "in .claude/agent-memory-local/x"', 0),
