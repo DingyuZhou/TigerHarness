@@ -8,8 +8,9 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from tigerharness.vendors import answers
 from tigerharness.vendors.answers import (
-    Adapter, Ask, Bill, Found, Sessions, Trial, found, later,
+    Adapter, Ask, Bill, Found, Sessions, found, later,
 )
 
 
@@ -36,10 +37,11 @@ ADAPTER = Adapter(
     billing=_billing,
     session=Sessions(of=later(f"{__name__}.session", "session"),
                      id=later(f"{__name__}.session", "session_id")),
-    trial=Trial(uses="two short jobs of under a minute, some 250,000 "
-                     "tokens in all, most of them cached",
-                start=later(f"{__name__}.trial", "start"),
-                plant=later(f"{__name__}.trial", "plant")),
+    trial=answers.Trial(
+        uses="two short jobs of under a minute, some 250,000 tokens in all, "
+             "most of them cached",
+        start=later(f"{__name__}.trial", "start"),
+        plant=later(f"{__name__}.trial", "plant")),
     ask=Ask(config=later(f"{__name__}.ask", "ask"), runs="codex exec",
             names="codex (also chatgpt, openai)",
             about="codex runs without the ChatGPT account's apps or a web "

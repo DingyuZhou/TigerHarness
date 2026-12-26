@@ -69,6 +69,9 @@ def tool(made_up_vendor, tmp_path, monkeypatch):
             "find": lambda: Found("/opt/madeup", "1.0"),
             "ready": lambda team, words: [], "ended": ended,
             "guard": GUARD_AS_IS,
+            # `init` asks these two of the throwaway team's vendor.
+            "command": vendors.adapter("claude").command,
+            "setup": vendors.adapter("claude").setup,
             "trial": Trial(uses="a little", start=start,
                            plant=lambda team, command: (
                                team / "planted-hook").write_text(command)),
