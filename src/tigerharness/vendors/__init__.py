@@ -90,6 +90,7 @@ VENDORS: dict[str, Vendor] = {
         "anthropic", "claude-code", "claude_code", "claude_p")),
     "chatgpt": Vendor("codex", backend="codex_exec", cli="codex", aliases=(
         "openai", "codex", "codex_exec", "codex-exec")),
+    "opencode": Vendor("opencode", backend="opencode", cli="opencode"),
 }
 
 #: vendor name -> agent_sdk backend name.

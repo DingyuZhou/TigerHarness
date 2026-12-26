@@ -94,11 +94,10 @@ _FILES = ("*** Add File: ", "*** Update File: ", "*** Delete File: ",
           "*** Move to: ")
 _OTHERS = (_BEGIN, _END, "*** End of File")
 
-#: The folder that says which hooks and settings Codex loads, wherever it
-#: is, and in the team the guard's own files.
-_CODEX = ".codex"
-_GUARD_FILES = (".claude/hooks", ".claude/settings.json",
-                ".claude/settings.local.json")
+#: What says which hooks a session loads: Codex's folder, wherever it is, and
+#: in the team the files of the guard for Claude Code.
+_SETTINGS = (".codex", ".claude/hooks", ".claude/settings.json",
+             ".claude/settings.local.json")
 
 
 # ------------------------------------------------------ the translator
@@ -177,27 +176,6 @@ def _readings(path: str, cwd: str) -> list[str]:
     return list(dict.fromkeys((whole, os.path.normpath(whole))))
 
 
-def kept(found: list[dict[str, Any]], team: Path) -> list[dict[str, Any]]:
-    """*found*, unless an edit in it changes what switches the guard in this
-    team's sessions: the files Codex reads its hooks and settings from, or
-    the team's own guard (with links followed, and in any case)."""
-    here = Path(os.path.realpath(team))
-    own = [hard_limits._folded(here / each) for each in _GUARD_FILES]
-    for call in found:
-        if call["tool_name"] != "Write":
-            continue
-        path, cwd = call["tool_input"]["file_path"], Path(call["cwd"])
-        for place in hard_limits._judged_paths(path, cwd):
-            place = place and hard_limits._folded(place)
-            if place and (_CODEX in place.parts or any(
-                    hard_limits._inside(place, each) for each in own)):
-                raise CannotRead(
-                    "it changes a file that says which hooks and settings a "
-                    "session of this team starts with: leave that to the "
-                    "person who runs the team")
-    return found
-
-
 # ------------------------------------------------------------ the answer
 
 
@@ -219,7 +197,8 @@ GUARD = Guard(calls=calls, answer=answer)
 
 def _guard(team: Path) -> Guard:
     """The hook's own: with the files of *team* that stay as they are."""
-    return replace(GUARD, calls=lambda raw: kept(calls(raw), team))
+    return replace(GUARD, calls=lambda raw: hook.kept(
+        calls(raw), team, *_SETTINGS))
 
 
 def guard_seen(team: Path, env: Mapping[str, str]) -> bool:
