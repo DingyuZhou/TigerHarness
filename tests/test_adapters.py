@@ -11,12 +11,14 @@ from pathlib import Path
 import pytest
 
 from tigerharness import (
-    ask, billing, drive_timer, guard_check, layout, shims, tool_check,
+    billing, drive_timer, guard_check, layout, shims, tool_check,
     usage_guard, vendors,
 )
+from tests.conftest import usage_answer
 from tigerharness.journal import cost as journal_cost
 from tigerharness.journal import owner
 from tigerharness.vendors import answers
+from tigerharness.vendors.claude import ask as claude_ask
 from tigerharness.vendors.answers import (
     DONE, FAILED, GUARD_AS_IS, OPTIONAL, REQUIRED, STOPPED, WHERE_NEEDED,
     Adapter, AskRefused, Ended, Event, Found, HookAnswer, Job, Session,
@@ -248,13 +250,14 @@ def test_setup_writes_the_tools_own_files(claude, tmp_path):
 
 
 def test_ask(claude):
-    cfg = claude.ask("Is this right?", model="opus")
+    cfg = claude.ask.config("Is this right?", model="opus")
     assert (cfg.name, cfg.model) == ("ask", "opus")
-    assert cfg.extra == ask.locked_extra(False)
+    assert cfg.extra == claude_ask.locked_extra(False)
     assert cfg.extra["disallowed_tools"] == ["Edit", "Write", "NotebookEdit"]
-    assert claude.ask("x", write=True).extra == ask.locked_extra(True)
+    assert claude.ask.config("x", write=True).extra == (
+        claude_ask.locked_extra(True))
     with pytest.raises(AskRefused, match="starts with '/'"):
-        claude.ask("/heapdump")
+        claude.ask.config("/heapdump")
 
 
 def test_a_helpers_session(claude, monkeypatch):
@@ -287,12 +290,12 @@ def test_what_a_helpers_clone_holds(claude, tmp_path):
     assert helper.worktree({"worktree": {"baseRef": "head"}}) == ""
 
 
-def test_limits_cost_and_the_stop_hook(claude, monkeypatch):
+def test_limits_cost_and_the_stop_hook(claude, monkeypatch, sandbox_usage):
     from tigerharness import stop_check
 
-    limit = usage_guard.Limit("weekly", 12.0)
-    monkeypatch.setattr(usage_guard, "_ask", lambda: (limit,))
-    assert claude.limits() == (limit,)
+    sandbox_usage.out = usage_answer(12, 34, resets_at=None)
+    assert claude.limits() == (usage_guard.Limit("5-hour", 12),
+                               usage_guard.Limit("weekly", 34))
     monkeypatch.setattr(journal_cost, "_count", lambda c, end: {**c, "to": end})
     assert claude.cost("abc", 1.0, 2.0) == {
         "session": "abc", "from": 1.0, "to": 2.0}

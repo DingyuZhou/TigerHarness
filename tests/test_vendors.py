@@ -313,3 +313,38 @@ class TestRosterModelSettings:
         assert roster_model_settings(None) == (False, [])
         assert roster_model_settings({}) == (False, [])
         assert roster_model_settings({"personas": {}}) == (False, [])
+
+
+# ------------------------------------------- whose tool runs a team's drives
+
+
+def _on(root, text):
+    (root / "configs").mkdir()
+    (root / "configs" / "personas.yaml").write_text(text)
+    return root
+
+
+def test_no_other_vendor_runs_a_team_yet(tmp_path, monkeypatch):
+    """Codex's adapter cannot run a team: Claude drives one that names it,
+    as before, and the roster is not even read."""
+    monkeypatch.setattr(vendors, "read_personas_yaml", None)
+    assert vendors.driving(_on(tmp_path, "default_vendor: chatgpt\n")) == (
+        "claude")
+
+
+@pytest.mark.parametrize("text, name", [
+    ("default_vendor: made-up\n", "made-up"),
+    ("default_vendor: claude\n", "claude"), ("personas: []\n", "claude"),
+    ("default_vendor: chatgpt\n", "claude"),
+])
+def test_the_vendor_that_runs_a_team(tmp_path, made_up_vendor, text, name):
+    made_up_vendor()
+    assert vendors.driving(_on(tmp_path, text)) == name
+
+
+def test_a_roster_that_cannot_be_used_counts_as_unset(
+        tmp_path, made_up_vendor, caplog):
+    made_up_vendor()
+    assert vendors.driving(_on(tmp_path, "default_vendor: chatgtp\n")) == (
+        "claude")
+    assert "cannot tell the vendor of" in caplog.text

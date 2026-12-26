@@ -8,7 +8,7 @@ step by step.
 from __future__ import annotations
 
 from tigerharness.vendors.answers import (
-    GUARD_AS_IS, Adapter, Drive, Found, Helper, found, later, part,
+    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, found, later, part,
 )
 
 
@@ -35,7 +35,10 @@ ADAPTER = Adapter(
     look=later("tigerharness.tool_check", "check"),
     # guard_seen: not needed. Claude Code skips no hook in silence, and the
     # checks before a drive read what could switch the hooks off.
-    ask=later(f"{__name__}.ask", "ask"),
+    ask=Ask(config=later(f"{__name__}.ask", "ask"), runs="claude -p",
+            names="claude (also anthropic)",
+            reach="claude only reads and searches files in --cwd (and edits "
+                  "them with --write): no shell, web or account tools"),
     helper=Helper(
         command=later(f"{__name__}.helper", "command"),
         session_env=("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"),

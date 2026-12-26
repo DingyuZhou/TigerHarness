@@ -28,6 +28,7 @@ from tigerharness.agent_sdk.backends._base import BaseStreamHandle
 from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
 from tigerharness.agent_sdk.backends.codex_exec import CodexExecBackend
 from tigerharness.cli import main as cli_main
+from tigerharness.vendors.claude import ask as claude_ask
 
 
 class _Handle(BaseStreamHandle):
@@ -264,7 +265,7 @@ class TestReadOnlyByDefault:
         assert cfg.extra == {"permission_mode": "plan",
                              "disallowed_tools": ["Edit", "Write",
                                                   "NotebookEdit"],
-                             "cli_args": {**ask.CLAUDE_ISOLATION_ARGS,
+                             "cli_args": {**claude_ask.ISOLATION_ARGS,
                                           "tools": "Read,Grep,Glob"}}
         argv = ClaudePBackend(cli=sys.executable)._build_argv(cfg, None)
         i = argv.index("--disallowedTools")
@@ -274,7 +275,7 @@ class TestReadOnlyByDefault:
         assert _ask(["claude", "--write", "prompt.md"], factory) == 0
         cfg, _ = backend.calls[0]
         assert cfg.extra == {"permission_mode": ask.WRITE_MODE,
-                             "cli_args": {**ask.CLAUDE_ISOLATION_ARGS,
+                             "cli_args": {**claude_ask.ISOLATION_ARGS,
                                           "tools": "Read,Grep,Glob,Edit,Write"}}
 
     @pytest.mark.parametrize("write", [[], ["--write"]])
@@ -291,7 +292,7 @@ class TestReadOnlyByDefault:
         assert argv[i + 1] == "user"
         assert "--strict-mcp-config" in argv
         assert "--restricted" in argv
-        assert ask.CLAUDE_ISOLATION_ARGS == {"setting-sources": "user",
+        assert claude_ask.ISOLATION_ARGS == {"setting-sources": "user",
                                              "strict-mcp-config": None,
                                              "restricted": None,
                                              "disable-slash-commands": None}
@@ -599,3 +600,41 @@ class TestFailures:
         assert out == ""
         assert "did not finish within 0.05s" in err
         assert b.handle is not None and b.handle.cancelled
+
+
+class TestEachVendorSaysItsOwn:
+    def test_the_help_keeps_its_words(self):
+        parser = ask.build_parser()
+        assert parser.description == (
+            "Send one prompt to a vendor's CLI (codex exec or claude -p) and "
+            "print its answer: the answer on stdout, cost and tokens on "
+            "stderr. Read-only unless --write; codex runs without the "
+            "ChatGPT account's apps or a web tool. Exit 0 answered, 1 the CLI "
+            "failed or timed out, 2 usage error, 3 refused because the CLI "
+            "would bill the API instead of the subscription.")
+        [vendor] = [a for a in parser._actions if a.dest == "vendor"]
+        assert vendor.help == (
+            "codex (also chatgpt, openai) or claude (also anthropic); "
+            "claude only reads and searches files in --cwd (and edits "
+            "them with --write): no shell, web or account tools")
+
+    def test_no_vendor_named(self, work, factory, capsys):
+        assert _ask(["default", "prompt.md"], factory) == 2
+        assert capsys.readouterr().err == (
+            "ask: name a vendor: codex or claude\n")
+
+    def test_a_vendor_that_cannot_be_asked(self, work, factory, capsys,
+                                           made_up_vendor):
+        made_up_vendor()
+        assert _ask(["made-up", "prompt.md"], factory) == 2
+        assert "madeup takes no questions here" in capsys.readouterr().err
+        assert factory.seen == []
+        assert "made" not in ask.build_parser().format_help()
+
+    def test_a_refused_prompt_comes_before_the_billing_check(
+            self, work, factory, monkeypatch, capsys):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        assert _ask(["claude", "-"], factory, stdin="/x") == 2
+        assert capsys.readouterr().err == (
+            "ask: the prompt starts with '/', which claude may take for a "
+            "command (and runs none here); start it with the question\n")

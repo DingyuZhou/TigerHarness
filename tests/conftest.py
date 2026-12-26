@@ -952,7 +952,7 @@ def claude_shim(folder: "Path") -> str:
 
 def usage_answer(five_hour: object = 10, weekly: object = 20, *,
                  resets_at: object = "2099-01-01T00:00:00+00:00") -> str:
-    """What Claude Code prints for ``usage_guard.ASK_REQUEST``, with both
+    """What Claude Code prints for ``vendors.claude.limits.ASK_REQUEST``, with both
     limits used so far (in percent)."""
     import json
 
@@ -968,7 +968,7 @@ def usage_answer(five_hour: object = 10, weekly: object = 20, *,
 
 
 class FakeUsage:
-    """The sandboxed ``claude`` of ``usage_guard``: it answers *out*, or
+    """The sandboxed ``claude`` of ``vendors.claude.limits``: it answers *out*, or
     raises *error*, and keeps what each call was given."""
 
     def __init__(self) -> None:
@@ -991,11 +991,40 @@ def sandbox_usage(monkeypatch: pytest.MonkeyPatch) -> FakeUsage:
     the plan is hardly used; a test that needs another answer sets it on
     what this returns. Its files live under ``sandbox_drive_slots``'s
     home."""
-    from tigerharness import usage_guard
+    from tigerharness.vendors.claude import limits
 
     fake = FakeUsage()
-    monkeypatch.setattr(usage_guard, "_run_claude", fake)
+    monkeypatch.setattr(limits, "_run_claude", fake)
     return fake
+
+
+@pytest.fixture
+def made_up_vendor(monkeypatch: pytest.MonkeyPatch) -> "Callable[..., Any]":
+    """Lists a vendor ``made-up``, whose program is ``madeup``, that can
+    run a team; called with an adapter's optional answers. Returns its
+    adapter."""
+    import sys
+    from types import ModuleType
+
+    from tigerharness import billing, vendors
+    from tigerharness.vendors import answers
+
+    def make(**given: object) -> "answers.Adapter":
+        required = {name: object() for name in answers.REQUIRED}
+        required["billing"] = lambda *a, **k: billing.BillingCheck()
+        made = answers.Adapter(name="made-up", title="Made Up",
+                               **{**required, **given})
+        module = ModuleType("tigerharness.vendors.madeup")
+        module.ADAPTER = made
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        line = vendors.Vendor("madeup", backend="made_up", cli="madeup")
+        monkeypatch.setitem(vendors.VENDORS, "made-up", line)
+        monkeypatch.setitem(vendors.VENDOR_BACKENDS, "made-up", "made_up")
+        monkeypatch.setitem(vendors.VENDOR_CLIS, "made-up", "madeup")
+        monkeypatch.setitem(vendors._VENDOR_ALIASES, "made-up", "made-up")
+        return made
+
+    return make
 
 
 @pytest.fixture(autouse=True)

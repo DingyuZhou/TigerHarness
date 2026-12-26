@@ -7,9 +7,8 @@ from pathlib import Path
 
 from .. import vendors
 from ..vendors.answers import Helper
+from .usage import VENDOR
 
-#: No setting names another vendor for a helper.
-VENDOR = vendors.DEFAULT_VENDOR
 TOOL = vendors.adapter(VENDOR)
 HELPER: Helper = TOOL.helper  # type: ignore[assignment]
 #: The tool's name for a person, its plan's, its program's, and its backend.

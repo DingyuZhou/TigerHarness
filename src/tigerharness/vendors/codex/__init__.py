@@ -7,7 +7,9 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from tigerharness.vendors.answers import Adapter, Bill, Found, found
+from tigerharness.vendors.answers import (
+    Adapter, Ask, Bill, Found, found, later,
+)
 
 
 def _find() -> Found | None:
@@ -25,4 +27,14 @@ def _billing(folder: Path, *, auth: bool = True) -> Bill:
         unchecked=() if auth.exists() else (f"{auth} (no login there)",))
 
 
-ADAPTER = Adapter(name="chatgpt", title="Codex", find=_find, billing=_billing)
+ADAPTER = Adapter(
+    name="chatgpt",
+    title="Codex",
+    plan="ChatGPT",
+    find=_find,
+    billing=_billing,
+    ask=Ask(config=later(f"{__name__}.ask", "ask"), runs="codex exec",
+            names="codex (also chatgpt, openai)",
+            about="codex runs without the ChatGPT account's apps or a web "
+                  "tool"),
+)

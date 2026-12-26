@@ -30,7 +30,6 @@ reasons a reading failed are shown only by ``helper usage``, to the
 person at the computer.
 """
 
-# vendor words left: 14 (ADR 0019)
 from __future__ import annotations
 
 import logging
@@ -42,12 +41,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, TextIO
 
-from .. import billing, usage_guard
+from .. import usage_guard, vendors
 from .._logging import ALSO_PRINTED
 from . import github
 from .github import Config, usage_lines, write_config
 
 log = logging.getLogger("tigerharness.helpers.usage")
+
+#: The vendor whose tool a helper runs in: no setting names another.
+VENDOR = vendors.DEFAULT_VENDOR
 
 #: The exit code of ``take`` and ``check`` while the helper is held.
 PAUSED = 4
@@ -171,8 +173,8 @@ UNREAD = ("this helper's plan usage cannot be read: no reading of it was "
 #: What puts the reading back: the first part for whoever is at the
 #: computer (``helper usage`` says it), all of it for the Operator.
 REMEDY = ("the loop must be started with `tigerharness helper start` (in "
-          "place of `claude`) in the clone, and a helper set up before that "
-          "needs `tigerharness helper setup` run again there first "
+          f"place of `{vendors.VENDOR_CLIS[VENDOR]}`) in the clone, and a "
+          "helper set up before that needs `tigerharness helper setup` run again there first "
           "(docs/add-a-computer.md)")
 FIX = ("`tigerharness helper usage`, in a terminal in the clone, says "
        f"why; {REMEDY}")
@@ -260,19 +262,21 @@ _spawn: Callable[..., object] = subprocess.Popen
 _execv: Callable[[str, list[str]], object] = os.execv
 
 
-def start(claude_args: list[str], out: TextIO, *, program: str,
+def start(args: list[str], out: TextIO, *, program: str,
           spawn: Callable[..., object] | None = None,
           execv: Callable[[str, list[str]], object] | None = None,
           env: dict[str, str] | None = None) -> int:
-    """Start the reader, then become Claude Code with *claude_args*, in
+    """Start the reader, then become Claude Code with *args*, in
     this terminal. Returns only when it could not (exit 1)."""
     spawn = spawn or _spawn
     execv = execv or _execv
-    claude = billing._claude_path()
-    if claude is None:
-        print("tigerharness helper: claude is not on PATH: install Claude "
-              "Code for this login (docs/add-a-computer.md). Nothing was "
-              "started.", file=out)
+    adapter = vendors.adapter(VENDOR)
+    try:
+        argv = adapter.helper.command(args)  # type: ignore[union-attr]
+    except FileNotFoundError as exc:
+        print(f"tigerharness helper: {exc}: install {adapter.title} for this "
+              f"login (docs/add-a-computer.md). Nothing was started.",
+              file=out)
         return 1
     env = dict(os.environ if env is None else env)
     try:
@@ -292,15 +296,15 @@ def start(claude_args: list[str], out: TextIO, *, program: str,
               f"start ({exc.strerror or exc}): without it the helper takes "
               f"no work order. Nothing was started.", file=out)
         return 1
-    log.info("helper start: the reader runs; starting %s", claude)
+    log.info("helper start: the reader runs; starting %s", argv[0])
     out.flush()
     sys.stderr.flush()
     try:
-        execv(claude, [claude, *claude_args])
+        execv(argv[0], argv)
     except OSError as exc:
-        log.warning("helper start: %s could not start: %s", claude, exc,
+        log.warning("helper start: %s could not start: %s", argv[0], exc,
                     extra=ALSO_PRINTED)
-        print(f"tigerharness helper: {claude} could not start "
+        print(f"tigerharness helper: {argv[0]} could not start "
               f"({exc.strerror or exc}).", file=out)
     return 1
 
@@ -312,7 +316,7 @@ def describe(cfg: Config) -> str:
     line = dict(cfg.usage_lines)
     return (f"Helper {cfg.helper} takes no new work order at or past "
             f"{line['5-hour']}% of its 5-hour limit or {line['weekly']}% of "
-            f"its weekly limit (its own Claude plan).")
+            f"its weekly limit (its own {vendors.adapter(VENDOR).plan} plan).")
 
 
 def _ago(seconds: float) -> str:
