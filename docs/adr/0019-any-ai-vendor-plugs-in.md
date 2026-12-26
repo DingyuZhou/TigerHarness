@@ -102,7 +102,7 @@ until they have moved (the end of step B).
 | `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
 | `guard` | the vendor's hook call in the guard's words, one call for each thing it would do (a patch of three files is three), and the answer back | yes |
 | `guard_seen` | proof, at the claim of a session that runs by itself, that the guard ran in it (`vendors/guard.py` leaves a mark for each session; the adapter finds its own in the shell's environment); asked only of a vendor that can skip a hook in silence | where needed |
-| `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook | yes |
+| `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook. Two parts only where the tool needs them (added with Codex's): `persona_files`, its own file for each persona, and `trust`, the user's yes to the hook in the tool's own settings, for the sessions a person opens | yes |
 | `trial` | how the vendor test starts the tool: a drive's own command line, with the guard's command wrapped so that the test sees each call, and where a stranger's hook could be planted | yes |
 | `backend` | its `agent_sdk` backend, which `agent_sdk` gets through the list of adapters (added at the end of step B) | for `ask` |
 | `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
@@ -268,7 +268,7 @@ Each step is small and live by itself.
 | A | This page, and [the picture](../vendors.md) | done |
 | B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions, and what was left | done |
 | C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
-| D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | gaps 1 to 6: done |
+| D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | all but the week: done |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape | |
 
 ## Considered and left

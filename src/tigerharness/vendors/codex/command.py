@@ -27,7 +27,9 @@ RULES = (
     "release it as `needs_input` with a question that names the page and "
     "what you need from it. For a second pair of eyes use a sub-agent, and "
     "wait for it before you end; `tigerharness ask codex` would wait for "
-    "your own login, so it is refused. After each step, `tigerharness "
+    "your own login, so it is refused. A sub-agent that is to work as a "
+    "teammate is told, in its task, to read that teammate's persona file, "
+    "`.claude/agents/<Name>.md`, first. After each step, `tigerharness "
     "journal step-done`, or claiming your task again, tells you whether you "
     "were asked to stop.")
 

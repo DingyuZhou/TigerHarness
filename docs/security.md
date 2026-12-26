@@ -106,8 +106,9 @@ plants in a settings file
 ([what no guard in the session survives](drive-timer.md#the-guard-check)).
 The guard's module docstring (`src/tigerharness/hard_limits.py`) lists
 exactly what it reads and what it does not.
-A Codex session that you open yourself runs without the guard: TigerHarness
-does not set it up there yet. A Codex drive has the guard, and
+On a team set to `chatgpt`, a Codex chat that you open in the team's folder has
+the guard once you trust the folder and the hook ([how](codex-team.md#the-files-codex-reads));
+in a team on Claude it has none. A Codex drive has the guard always, and
 Codex's own sandbox is off in it (the journal could not see the job from
 inside): you trust it as you trust a Claude drive, with the guard as the only
 stop in the session. What the guard does not see there is in

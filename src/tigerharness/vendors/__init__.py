@@ -177,19 +177,16 @@ def having(answer: str) -> list[Any]:
 def of_drives(team_dir: Path | None) -> Adapter:
     """The adapter of the vendor whose tool runs *team_dir*'s unattended
     work: its default vendor's, once that adapter can run a team
-    (:meth:`.answers.Adapter.missing`); until then the built-in one, whose
-    tool runs every team's (ADR 0019, step D). A roster that cannot be used
-    counts as unset."""
-    able = {name for name in VENDORS if not adapter(name).missing()}
-    if able == {DEFAULT_VENDOR}:
-        return adapter(DEFAULT_VENDOR)
+    (:meth:`.answers.Adapter.missing`); until then the built-in one. A
+    roster that cannot be used counts as unset."""
     try:
         name = team_default_policy(team_dir).vendor
     except (ValueError, OSError, RecursionError) as exc:
         log.warning("vendors: cannot tell the vendor of %s, so it counts as "
                     "%s: %s", team_dir, DEFAULT_VENDOR, exc)
         name = DEFAULT_VENDOR
-    return adapter(name if name in able else DEFAULT_VENDOR)
+    found = adapter(name)
+    return adapter(DEFAULT_VENDOR) if found.missing() else found
 
 
 def backend_for_vendor(vendor: str) -> str:

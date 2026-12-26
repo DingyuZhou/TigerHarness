@@ -1,6 +1,4 @@
-"""Codex's adapter (ADR 0019): the second one. It has all that a drive needs.
-What ``init`` writes for a Codex team (``setup``) comes with the next step;
-until then Claude runs every team's drives (``vendors.of_drives``)."""
+"""Codex's adapter (ADR 0019): the second one that runs a team."""
 # no logger: what it calls logs, and raises to its caller.
 from __future__ import annotations
 
@@ -45,6 +43,10 @@ ADAPTER = Adapter(
     guard=answers.Guard(calls=later(f"{__name__}.guard", "calls"),
                         answer=later(f"{__name__}.guard", "answer")),
     guard_seen=later(f"{__name__}.guard", "guard_seen"),
+    setup=answers.Setup(
+        **{name: later(f"{__name__}.setup", name) for name in (
+            "create", "refresh", "memory", "loads", "hears_stop",
+            "agent_note", "leftovers", "trust", "persona_files")}),
     trial=answers.Trial(
         uses="two short jobs of under a minute, some 250,000 tokens in all, "
              "most of them cached",

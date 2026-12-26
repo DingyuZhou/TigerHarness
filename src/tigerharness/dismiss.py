@@ -602,6 +602,14 @@ def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
     return hits
 
 
+def _vendor_files(team_dir: Path, persona: str) -> list[Path]:
+    """What the vendor's adapter wrote for *persona* alone."""
+    from .init import team_setup
+
+    files = team_setup(team_dir).persona_files
+    return [] if files is None else files(team_dir, persona)
+
+
 def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
     """A reminder when a setting of the vendor's tool loads *persona*'s
     notebook, which the dismissal removes: the main session
@@ -936,6 +944,8 @@ def build_persona_plan(
         (persona_dir, "persona prompt directory"),
         (team_dir / "memories" / persona,
          "persona memory store from before 0.7 (memories/<Name>/)"),
+        *((path, "persona file for the vendor's own tool")
+          for path in _vendor_files(team_dir, persona)),
     )
     removals: list[FileRemoval] = []
     for path, description in candidates:

@@ -195,6 +195,7 @@ def build(root: Path, vendor: str) -> Stand:
         code = init.main([
             "--yes", "--persona", PERSONA, "--team-dir", str(stand.team),
             "--no-slack", "--no-remote-control", "--no-drive-timer",
+            "--no-trust",  # a folder that is gone in two minutes
             "--project", str(stand.project), "--vendor", vendor,
             "--goal", "Try what an AI tool can do.", "--traits", "careful"])
     if code:
