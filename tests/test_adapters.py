@@ -122,10 +122,11 @@ def test_an_answer_nobody_knows_is_a_mistake():
 
 def test_what_a_vendor_lacks_to_run_a_team(claude):
     assert claude.missing() == ()
-    lacks = ("command", "ready", "ended", "session", "guard", "setup")
+    lacks = ("command", "ready", "ended", "session", "guard", "setup",
+             "trial")
     assert _made_up().missing() == lacks
     assert vendors.adapter("codex").missing() == tuple(
-        name for name in lacks if name != "session")
+        name for name in lacks if name not in ("session", "trial"))
     assert all(getattr(claude, name) is not None for name in OPTIONAL)
 
 

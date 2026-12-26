@@ -418,6 +418,27 @@ class Ask:
     reach: str = ""
 
 
+@dataclass(frozen=True)
+class Trial:
+    """The answer ``trial``: how ``tigerharness vendor test`` starts this
+    vendor's tool in its throwaway team.
+
+    *start(team, prompt, wrap, env)* is a drive's own command line, the
+    guard on it as a drive has it, with one change: the shell command that
+    runs the guard, ``c``, is ``wrap(c)``, which writes down each call and
+    then runs ``c``. The command is started in *team*; *env* is what the
+    test wants set, and what would tie the tool to the session it is called
+    from is the adapter's to take out. *plant(team, command)* adds a hook
+    that runs *command* before every tool call, where a misled session
+    could write one: in the team's folder. *uses* says what a test takes of
+    the plan, for the question before it starts."""
+
+    uses: str
+    start: Callable[[Path, str, Callable[[str], str], Mapping[str, str]],
+                    Command]
+    plant: Callable[[Path, str], None]
+
+
 class NotRead(Exception):
     """The answer ``limits`` could not be had; why, for a person."""
 
@@ -455,6 +476,7 @@ class Adapter:
     session: Sessions | None = None
     guard: Guard | None = None
     setup: Setup | None = None
+    trial: Trial | None = None
 
     # Where needed.
     #: ``(argv, env, setup=, deadline=, total=, deny=, reviewed=)``: start the job's command
@@ -503,7 +525,7 @@ class Adapter:
 #: The answers without which a vendor runs no unattended work. No shim may
 #: stand in for one.
 REQUIRED = ("find", "command", "ready", "billing", "ended", "session",
-            "guard", "setup")
+            "guard", "setup", "trial")
 #: Asked only of a vendor that needs it: no shim either.
 WHERE_NEEDED = ("look", "new_tool", "guard_seen")
 #: What a team can go without, or take a shim for.

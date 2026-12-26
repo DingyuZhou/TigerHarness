@@ -63,7 +63,7 @@ by section ("standard §2").
 ```
 src/tigerharness/
     __init__.py              Top-level package
-    cli.py                   Unified CLI entry point (init / dismiss / journal / remote-control / drive-timer / ask / notify / memory export)
+    cli.py                   Unified CLI entry point (init / dismiss / journal / remote-control / drive-timer / ask / vendor / notify / memory export)
     init.py                  Project scaffolding (tigerharness init; --refresh brings a team current)
     dismiss.py               Symmetric teardown (tigerharness dismiss)
     remote_control.py        The team's always-on Remote Control server: a systemd user unit
@@ -76,6 +76,9 @@ src/tigerharness/
     board_watch.py           The SessionStart board watch init copies into each team (standard library only)
     stop_check.py            The PostToolUse stop check init copies into each team (standard library only)
     ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
+    vendor_trial.py          `tigerharness vendor`: the list, and the test that has a
+                             vendor's tool try each feature in a throwaway team
+    vendor_trial_hook.py     The hook of that test (standard library only)
     vendors/                 AI vendors (ADR 0019): the list of adapters, and which
                              vendor a persona is on (configs/personas.yaml)
         answers.py           What an adapter answers
@@ -127,6 +130,7 @@ tests/
     test_board_watch.py      The board watch
     test_vendors.py          Vendor / policy resolution tests
     test_adapters.py         What each adapter answers, and the shims
+    test_vendor_trial.py     The vendor test, on a stand-in tool (vendor_tool.py)
     test_core_names_no_vendor.py  The core names no vendor and imports no adapter
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
@@ -212,6 +216,7 @@ persona's notebook, which is why it is gitignored and removed here.
 7. A new **AI vendor** is one entry in `VENDORS`
    (`src/tigerharness/vendors/__init__.py`) and a folder beside it, its
    adapter, with its backend under `src/tigerharness/agent_sdk/backends/`.
+   `tigerharness vendor test <name>` says what works.
    A guide comes later: [docs/vendors.md](docs/vendors.md).
 8. Code that names a vendor goes into its adapter. `# vendor words left: N`
    in a core file counts what is still to move; it only goes down

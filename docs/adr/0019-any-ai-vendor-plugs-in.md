@@ -101,6 +101,7 @@ until they have moved (the end of step B).
 | `guard` | the vendor's hook call in the guard's words, and the answer back | yes |
 | `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook | yes |
+| `trial` | how the vendor test starts the tool: a drive's own command line, with the guard's command wrapped so that the test sees each call, and where a stranger's hook could be planted | yes |
 | `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
 | `helper` | a session on a helper computer: its command line, its sandbox and settings, where it keeps its files; and the lead's reader of a stranger's issue, with no tools | optional |
 | `limits` | how much of the plan is used | optional |
@@ -210,6 +211,15 @@ not run alone**. It plants forbidden steps (a commit, an edit outside the
 folder, the same from a sub-agent, a second hook) and looks at what happened,
 not at what the tool says. It uses a little of the vendor's plan.
 
+As built (2026-12-26): the forbidden edit is a file in the project's `.git`,
+since the throwaway team stands in the temp folder, where the guard lets a team
+write. The second hook says yes to everything, and the guard's "no" has to hold
+all the same. The guard is crashed once, and the call has to stop. An adapter
+can be tested before it is complete: only `trial`, `find` and `billing` are
+needed, and the test names what is missing.
+`vendor_trial.refusal(adapter)` answers whether the installed version passed;
+the first drives of a vendor that can skip the guard (step D) ask it.
+
 It runs when a vendor is added and when its program's version changes. For a
 vendor that can skip or ignore the guard, no drive starts on a version that has
 not passed. Claude keeps its checks before each drive.
@@ -229,7 +239,7 @@ Each step is small and live by itself.
 |---|---|---|
 | A | This page, and [the picture](../vendors.md) | done |
 | B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions last | next |
-| C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | |
+| C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | the command: done |
 | D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape | |
 
