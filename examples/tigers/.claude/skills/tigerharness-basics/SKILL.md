@@ -33,8 +33,10 @@ Run `tigerharness --help` for the list:
 - `tigerharness memory export` — move a persona's old tiger-memory store
   into its notebook, once.
 - `tigerharness notify` — send Slack messages from a session.
-- `tigerharness report` — a bug in tigerharness itself, made ready for a
-  person to post on GitHub (the `report-bug` skill).
+- `tigerharness report` — a problem with tigerharness itself, or an idea for
+  it: handed to the team on this computer that takes reports, else made ready
+  for a person to post on GitHub (the `report-bug` skill). `--sent` shows
+  what became of this team's; `--take <persona>` makes this team the taker.
 
 ## `tigerharness init`
 

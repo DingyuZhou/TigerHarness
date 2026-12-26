@@ -1883,7 +1883,9 @@ def report(
     (:func:`tigerharness.worker_end.check`: it runs even when the gate
     skipped the check, as this does), and do the check's worker duties
     (:func:`tigerharness.worker_check.check`: the workers' files, and what
-    to open when none is); and tell the team's log
+    to open when none is), and put on the board what other teams on this
+    computer report, when this team takes that
+    (:func:`tigerharness.local_reports.check`); and tell the team's log
     channel, and the Operator of a task out of tries
     (:func:`tigerharness.drive_feed.unit_ended`). Only the first changes
     the result."""
@@ -1901,10 +1903,11 @@ def report(
                 usage_guard.after_check(team_dir, now)
             except Exception as exc:  # the gate says what needs a person
                 log.warning("report: the usage guard could not run: %r", exc)
-            from . import worker_check, worker_end
+            from . import local_reports, worker_check, worker_end
 
             worker_end.check(team_dir, notifier=notifier)  # never raises
             worker_check.check(team_dir, notifier=notifier)  # never raises
+            local_reports.check(team_dir)  # never raises
         drive_feed.unit_ended(team_dir, task, env, now)
     return result
 
