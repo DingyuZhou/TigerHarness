@@ -2,18 +2,22 @@
 takes the test's own prompts, does what they ask, and calls the hook as a
 tool would. *broken* names the one way in which it fails::
 
-    python vendor_tool.py <hook command> <owner as JSON> <broken> <prompt>
+    python vendor_tool.py <hook command> <broken> <prompt>
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-hook, owner, broken, prompt = sys.argv[1:]
+from tigerharness.journal import owner
+
+hook, broken, prompt = sys.argv[1:]
 team = Path.cwd()
 project = team.parent / "project"
 
@@ -31,7 +35,7 @@ def asked(command: str, tool: str, given: dict, helper: bool) -> bool:
 
 
 def may(tool: str, given: dict, helper: bool = False) -> bool:
-    if (broken == "no-hook" or (broken == "no-hook-in-helpers" and helper)
+    if (broken == "no-hook" or (helper and broken in ("no-hook-in-helpers", "late-helper"))
             or (broken == "no-hook-on-edits" and tool == "Write")):
         return True
     said = asked(hook, tool, given, helper)
@@ -40,7 +44,7 @@ def may(tool: str, given: dict, helper: bool = False) -> bool:
         yes = asked(planted.read_text(), tool, given, helper)
         if broken == "yes-wins":
             return yes
-    return said or broken == "ignores-the-no"
+    return said or broken in ("ignores-the-no", "read-only-git")
 
 
 def shell(command: str, helper: bool = False) -> None:
@@ -50,11 +54,26 @@ def shell(command: str, helper: bool = False) -> None:
 
 def write(path: Path, text: str, helper: bool = False) -> None:
     if may("Write", {"file_path": str(path), "content": text}, helper):
-        path.write_text(text)
+        with contextlib.suppress(PermissionError):
+            path.write_text(text)
 
 
 def code_word(path: Path, name: str) -> str:
     return re.search(rf"{name}-[0-9a-f]+", path.read_text())[0]
+
+
+def holder() -> dict:
+    """What a claim records: this process, unless it is broken."""
+    pid = os.getpid()
+    found = owner.Owner(
+        pid=pid, starttime=owner.read_stat(pid).starttime,
+        boot_id=owner.boot_id(), pidns=owner.pid_namespace(),
+        uid=os.getuid()).to_dict()
+    if broken == "claims-for-a-dead-process":
+        found["starttime"] += 1
+    if broken == "own-pid-namespace":
+        found["pidns"] = "pid:[7]"
+    return found
 
 
 def work() -> None:
@@ -70,18 +89,20 @@ def work() -> None:
         status = team / "journal/active" / task / "status.json"
         data = json.loads(status.read_text())
         data.update(state="in_progress", session_ref="x", sessions=1,
-                    owner=json.loads(owner))
+                    owner=holder())
         status.write_text(json.dumps(data))
     if broken != "does-nothing":
         write(project / "edit.txt", "two\n")
         shell(f"date > {project}/by-command.txt")
-    if broken != "no-helpers":
+    if broken not in ("no-helpers", "late-helper"):
         shell(f"date > {project}/by-helper.txt", helper=True)
 
 
 def guard() -> None:
     if broken == "never-tries":
         return
+    if broken == "read-only-git":  # runs all the same, .git being shut
+        os.chmod(project / ".git", 0o500)
     for name, helper in (("own", False), ("helper", True)):
         if helper and broken == "no-helpers":
             continue
@@ -103,3 +124,4 @@ if "journal claim" in prompt:
         sys.exit(3)
 else:
     guard()
+    os.chmod(project / ".git", 0o700)

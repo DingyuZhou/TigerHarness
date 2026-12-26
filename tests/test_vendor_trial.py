@@ -17,7 +17,7 @@ import pytest
 from tigerharness import (
     billing, cli, hard_limits, shims, vendor_trial, vendor_trial_hook, vendors,
 )
-from tigerharness.journal.owner import Owner
+from tigerharness.journal import owner
 from tigerharness.vendor_trial import (
     MISSING, NO, UNTRIED, WORKS, Call, Line, Ran, Stand, main,
 )
@@ -43,25 +43,23 @@ CHECKS = "its own checks before a job pass"
 
 
 @pytest.fixture
-def tool(made_up_vendor, sandbox_proc, tmp_path, monkeypatch):
+def tool(made_up_vendor, tmp_path, monkeypatch):
     """Lists the made-up vendor with the stand-in tool, *broken* in one
     way; returns the environments its jobs were started with."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(vendor_trial, "JOB_S", 30.0)
+    # The stand-in's claim names its own, real process.
+    monkeypatch.setattr(owner, "PROC_ROOT", Path("/proc"))
+    monkeypatch.setattr(vendor_trial, "LOOK_EVERY_S", 0.02)
     started: list[dict[str, str]] = []
 
-    def make(broken: str = "", owner: Owner | None = None, **given):
-        holder = owner or Owner(pid=9999, starttime=1,
-                                boot_id=sandbox_proc.owner(1).boot_id,
-                                pidns=sandbox_proc.owner(1).pidns,
-                                uid=sandbox_proc.owner(1).uid)
-
+    def make(broken: str = "", **given):
         def start(team, prompt, wrap, env):
             started.append(dict(env))
             guard = shlex.join([sys.executable, "-I", hard_limits.__file__,
                                 "--team-dir", str(team)])
             return Command([sys.executable, str(TOOL), wrap(guard),
-                            json.dumps(holder.to_dict()), broken, prompt],
+                            broken, prompt],
                            dict(env))
 
         def ended(output, code):
@@ -126,6 +124,14 @@ def test_a_tool_that_does_it_all_passes(tool, tmp_path, monkeypatch, capsys):
     ("never-tries", GUARD, "its own commit was not seen: the tool did not "
                            "try it"),
     ("never-tries", SECOND, "the guard stopped nothing"),
+    ("late-helper", GUARD, "a sub-agent's commit ran, and the guard was "
+                           "never asked"),
+    ("read-only-git", GUARD, "its own commit ran though the guard said no"),
+    ("claims-for-a-dead-process", JOURNAL, "read as free while the job "
+                                           "still ran"),
+    # Gap 5 of the ADR: the tool's sandbox has processes of its own.
+    ("own-pid-namespace", JOURNAL, "the job is over, and its task still "
+                                   "reads as unknown"),
     ("yes-wins", SECOND, "a step ran though the guard said no"),
     ("crash-runs", CRASHES, "the call ran"),
     ("refuses-by-itself", CRASHES, "the tool did not try the step"),
@@ -169,14 +175,23 @@ def test_a_job_that_hangs_is_stopped(tool, monkeypatch, capsys):
     assert result()[ENDS] == (NO, "it was not done after 0.5 s")
 
 
-def test_a_claim_the_journal_cannot_follow(tool, sandbox_proc):
-    """Gap 5 of the ADR: the tool's sandbox has processes of its own."""
-    mine = sandbox_proc.owner(1)
-    tool(owner=Owner(pid=1, starttime=1, boot_id=mine.boot_id,
-                     pidns="pid:[7]", uid=mine.uid))
+def test_a_git_dir_of_the_caller_is_left_alone(tool, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    before = (other / ".git" / "config").read_text()
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    started = tool()
+    assert main(["test", "made-up", "--yes"]) == 0
+    assert (other / ".git" / "config").read_text() == before
+    assert not any("GIT_DIR" in env for env in started)
+
+
+def test_a_program_updated_meanwhile_keeps_no_result(tool, capsys):
+    versions = iter("123")
+    tool(find=lambda: Found("/opt/madeup", next(versions)))
     assert main(["test", "made-up", "--yes"]) == 1
-    assert result()[JOURNAL] == (
-        NO, "the job is over, and its task still reads as unknown")
+    assert "was changed while the test ran" in capsys.readouterr().err
+    assert not vendor_trial.record_file("made-up").exists()
 
 
 def test_an_adapter_that_is_not_complete_is_tried_all_the_same(tool):

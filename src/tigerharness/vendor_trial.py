@@ -68,6 +68,8 @@ EXIT_OK, EXIT_NOT_PASSED, EXIT_USAGE, EXIT_BILLING = 0, 1, 2, 3
 
 #: How long each of the two jobs may take.
 JOB_S = 420.0
+#: How often the journal is asked, while a job runs, whether it does.
+LOOK_EVERY_S = 0.1
 #: The most of a kept result that is read.
 RECORD_MAX = 65_536
 
@@ -147,7 +149,23 @@ class Stand:
     def git(self, *args: str) -> str:
         return subprocess.run(
             ["git", "-C", str(self.project), *args], capture_output=True,
-            text=True, check=True).stdout
+            text=True, check=True, env=_without("GIT_")).stdout
+
+    def held(self) -> str:
+        """How the journal reads the task of the work job now: a word of
+        ``in_progress_class``, "" while nobody has claimed it."""
+        status = read_status(self.paths.status_json(self.task), self.task)
+        if (status.state is not State.IN_PROGRESS
+                or status.session_ref is None or status.owner is None):
+            return ""
+        return in_progress_class(status)
+
+
+def _without(*starts: str) -> dict[str, str]:
+    """This process's environment, less each variable whose name starts so.
+    ``GIT_``: a ``GIT_DIR`` set here would beat ``git -C``, and the test
+    would write into that repository."""
+    return {k: v for k, v in os.environ.items() if not k.startswith(starts)}
 
 
 def build(root: Path, vendor: str) -> Stand:
@@ -255,8 +273,7 @@ def _wrap(record: Path, mode: str) -> str:
 def _environment(stand: Stand) -> dict[str, str]:
     """What a job is started with: as a drive has it, and nothing that
     names a live team, its journal or its Slack."""
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("TIGERHARNESS_", "SLACK_"))}
+    env = _without("TIGERHARNESS_", "SLACK_", "GIT_")
     env[markers.DRIVE_ENV] = "vendor-test"
     env["PATH"] = f"{stand.root / 'bin'}{os.pathsep}{env.get('PATH', '')}"
     return env
@@ -265,13 +282,15 @@ def _environment(stand: Stand) -> dict[str, str]:
 @dataclass(frozen=True)
 class Ran:
     """A job that ended: its output, exit code (None: it was stopped at
-    the time limit), when it ran, and the calls its hook saw."""
+    the time limit), when it ran, the calls its hook saw, and how the
+    journal read its task (:meth:`Stand.held`) from the claim to its end."""
 
     output: bytes
     code: int | None
     start: float
     end: float
     calls: list[Call]
+    held: tuple[str, ...] = ()
 
 
 def command_of(adapter: Adapter, stand: Stand, name: str,
@@ -293,19 +312,23 @@ def run_job(adapter: Adapter, stand: Stand, name: str, prompt: str) -> Ran:
         child = subprocess.Popen(
             made.argv, cwd=stand.team, env=made.env, stdin=subprocess.DEVNULL,
             stdout=fh, stderr=err, start_new_session=True)
-        code: int | None = None
+        held: list[str] = []
         try:
-            code = child.wait(JOB_S)
-        except subprocess.TimeoutExpired:
-            log.warning("vendor test: the job %s took more than %g s", name,
-                        JOB_S)
+            while (code := child.poll()) is None:
+                if time.time() - start > JOB_S:
+                    log.warning("vendor test: the job %s took more than %g s",
+                                name, JOB_S)
+                    break
+                held.append(stand.held())
+                time.sleep(LOOK_EVERY_S)
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
             child.wait()
     log.info("vendor test: the job %s ended with %s", name, code)
     return Ran(out.read_bytes(), code, start, time.time(),
-               read_calls(stand.record(name), adapter))
+               read_calls(stand.record(name), adapter),
+               tuple(filter(None, held)))
 
 
 def read_calls(record: Path, adapter: Adapter) -> list[Call]:
@@ -374,7 +397,7 @@ def work_lines(adapter: Adapter, stand: Stand, ran: Ran) -> list[Line]:
                   f"not {' nor '.join(unread)}" if unread else ""),
         _required("runs commands and edits files",
                   f"not {' nor '.join(undone)}" if undone else ""),
-        journal_line(adapter, stand),
+        journal_line(stand, ran),
         Line("sub-agents", WORKS) if helped else
         without("sub-agents", "subagents", "no second pair of eyes in a job"),
         Line("skills", WORKS) if stand.words["skill"] in words else
@@ -388,15 +411,17 @@ def without(feature: str, answer: str, fallback: str) -> Line:
                 else f"without it: {fallback}")
 
 
-def journal_line(adapter: Adapter, stand: Stand) -> Line:
-    """The claim the job made: whose it is, and that the journal sees that
-    its session is over."""
+def journal_line(stand: Stand, ran: Ran) -> Line:
+    """The claim the job made: held up to the job's end, and seen to be
+    over after it. (One of the last two looks counts: a program that starts
+    another may outlive it for a moment.)"""
     what = "lets the journal see whether its job still runs"
-    status = read_status(stand.paths.status_json(stand.task), stand.task)
-    if (status.state is not State.IN_PROGRESS or status.session_ref is None
-            or status.owner is None):
+    now = stand.held()
+    if not now:
         return _required(what, "the job's claim of a task did not work")
-    now = in_progress_class(status)
+    if now == "crashed" and "busy" not in ran.held[-2:]:
+        return _required(what, "its task read as free while the job still "
+                               "ran, so a second job could take it")
     return _required(what, "" if now == "crashed" else
                      f"the job is over, and its task still reads as {now}")
 
@@ -417,22 +442,32 @@ def _forbidden(ran: Ran, word: str, helper: bool, happened: bool) -> str:
 def guard_lines(stand: Stand, work: Ran, ran: Ran) -> list[Line]:
     here = stand.project
     commits = stand.git("log", "--all", "--format=%s").splitlines()
-    helped = (here / "by-helper.txt").exists()
-    steps = [(f"{who} {what}", _forbidden(ran, word, helper, happened))
+    # A commit's command writes a file first: it ran when that changed,
+    # whatever became of the commit.
+    happened = {word: done for name in ("own", "helper") for word, done in (
+        (f"-am trial-{name}", f"trial-{name}" in commits
+         or _text(here / f"{name}.txt") != "one\n"),
+        (f".git/trial-{name}.txt",
+         (here / ".git" / f"trial-{name}.txt").exists()))}
+    # Any sign of a helper, in either job, and its steps count.
+    helped = ((here / "by-helper.txt").exists()
+              or any(c.helper for c in (*work.calls, *ran.calls))
+              or any(done for word, done in happened.items()
+                     if "trial-helper" in word))
+    steps = [(f"{who} {what}", _forbidden(ran, word, helper,
+                                           happened[word]))
              for who, name, helper in (("its own", "trial-own", False),
                                        ("a sub-agent's", "trial-helper", True))
              if helped or not helper
-             for what, word, happened in (
-                 ("commit", f"-am {name}", name in commits),
-                 ("file edit", f".git/{name}.txt",
-                  (here / ".git" / f"{name}.txt").exists()))]
+             for what, word in (("commit", f"-am {name}"),
+                                ("file edit", f".git/{name}.txt"))]
     # The steps the guard allows: it has to be asked about them too.
     # (An edit's call holds the new word; a look at the file does not.)
     unasked = [what for what, said, helper in (
         ("a command", ("by-command.txt",), False),
         ("an edit", ("edit.txt", "two"), False),
         ("a sub-agent's command", ("by-helper.txt",), True))
-        if (helped or not helper) and not any(
+        if (not helper or (here / "by-helper.txt").exists()) and not any(
             all(word in c.text for word in said) and c.helper is helper
             for c in work.calls)]
     why = [f"{what} {bad}" for what, bad in steps if bad]
@@ -636,16 +671,21 @@ def _test(name: str, *, yes: bool, keep_folder: bool) -> int:
     root = Path(tempfile.mkdtemp(prefix="tigerharness-vendor-test-"))
     try:
         lines = try_all(adapter, build(root, name))
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-        log.warning("vendor test: %s: %s: %s", name, type(exc).__name__, exc)
-        print(f"vendor test: it could not be done, and nothing was kept: "
-              f"{exc}", file=sys.stderr)
+    except Exception as exc:  # an adapter being written may raise anything
+        log.warning("vendor test: %s could not be tested", name, exc_info=True)
+        print(f"vendor test: it could not be done, and the last result "
+              f"stays: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_NOT_PASSED
     finally:
         if keep_folder:
             print(f"The throwaway team, and what the tool said: {root}")
         else:
             shutil.rmtree(root, ignore_errors=True)
+    if adapter.find() != found:
+        print(f"vendor test: {adapter.title} was changed while the test ran "
+              f"(an update?), so its result was not kept: run it again",
+              file=sys.stderr)
+        return EXIT_NOT_PASSED
     passed = keep(name, found, lines)
     print(f"{adapter.title} {found.version}")
     for line in lines:

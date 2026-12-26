@@ -89,7 +89,8 @@ commits and what the hook wrote down, never at what the tool says it did.
   not pass your team's journal or Slack settings on.
 - The result is kept with the program's version in
   `~/.config/tigerharness/vendor-tests/`. Run it again when the program was
-  updated. Today it switches nothing on or off; with Codex's own drives, none
+  updated. Any program of yours can write that file: it catches a forgotten
+  test, not a forged one. Today it switches nothing on or off; with Codex's own drives, none
   will start on a version that has not passed.
 
 What it found on 2026-12-26:
@@ -97,7 +98,7 @@ What it found on 2026-12-26:
 | | Claude Code 2.1.346 | Codex 0.154.0 |
 |---|---|---|
 | Runs a job, reads the rules and the persona, runs commands, edits files | works | works |
-| The journal sees when its job is over | works | works, with Codex's own sandbox off |
+| The journal sees that its job runs, and when it is over | works | works, with Codex's own sandbox off |
 | The guard is asked before every command and edit, its sub-agent's too, and its "no" holds | works | asked every time; a forbidden command is stopped, **a forbidden file edit runs** (the guard does not know Codex's edit tool yet) |
 | A second hook that says yes | runs, and the guard's "no" holds | one planted in the team's folder is not loaded |
 | The guard crashes | **the call runs** | **the call runs** |
