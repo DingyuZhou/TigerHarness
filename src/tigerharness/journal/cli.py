@@ -1698,19 +1698,27 @@ def claim_as(args: argparse.Namespace, paths: JournalPaths,
     claim lock, taken first, a claim of a task while this session holds
     another is refused (the team's ``knowledge/workers-plan.md``, 3.5).
     The marker only tightens: a session that sets it for one command
-    refuses itself more, nothing else."""
-    if not _in_a_worker(me):
+    refuses itself more, nothing else. Under the same lock a worker's or a
+    drive's claim is refused with :data:`AT_LIMIT` while the team works as
+    many tasks as ``journal parallel`` allows
+    (:mod:`tigerharness.journal.limit`)."""
+    one = _in_a_worker(me)
+    if not one and markers.by_itself() is None:
         return _run_locked(paths, args.task_id,
                            lambda: _claim_locked(args, paths, me))
     try:
         with worker_claim_lock(paths):
             return _run_locked(paths, args.task_id,
                                lambda: _claim_locked(args, paths, me,
-                                                     one=True))
+                                                     one=one, capped=True))
     except JournalPathError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+
+#: The exit code of a claim refused because workers and drives work as
+#: many tasks as the team's limit allows.
+AT_LIMIT = 3
 
 #: Where :func:`_in_a_worker` reads control groups (a test repoints it).
 PROC = Path("/proc")
@@ -1757,6 +1765,31 @@ def _other_held(paths: JournalPaths, task_id: str,
                 == (me.pid, me.starttime, me.boot_id)):
             return status.id
     return None
+
+
+def _at_limit(paths: JournalPaths, task_id: str) -> int:
+    """0 when one more task may be worked now, else the exit code of the
+    refused claim of *task_id*, said on stderr: :data:`AT_LIMIT`, or 1 when
+    the setting cannot be used."""
+    from . import limit
+
+    try:
+        full = limit.full(paths, sweep(paths, read_only=True))
+    except board.BoardError as exc:
+        log.warning("claim refused: %s: the team's limit cannot be read",
+                    task_id, extra=ALSO_PRINTED)
+        print(f"error: claim refused: {exc}", file=sys.stderr)
+        return 1
+    if not full:
+        return 0
+    log.info("claim refused: %s: workers and drives work as many tasks as "
+             "the team's limit of %d", task_id, full)
+    print(f"error: claim refused: the team's workers and drives work {full} "
+          f"task{'s' if full > 1 else ''} already, as many at once as its "
+          f"limit allows (`tigerharness journal parallel`, the Operator's to "
+          f"change). Nothing was claimed; the task waits for its turn.",
+          file=sys.stderr)
+    return AT_LIMIT
 
 
 def _held_by(paths: JournalPaths, me: _owner.Owner) -> str | None:
@@ -1807,9 +1840,11 @@ def _busy_refusal(status: Status, me: _owner.Owner, klass: str) -> str:
 
 
 def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
-                  me: _owner.Owner, *, one: bool = False) -> int:
+                  me: _owner.Owner, *, one: bool = False,
+                  capped: bool = False) -> int:
     """:func:`cmd_claim` under the task's lock; with *one*, a worker's
-    (:func:`claim_as`): refused while *me* holds another task."""
+    (:func:`claim_as`): refused while *me* holds another task; *capped*, a
+    worker's or a drive's: refused at the team's limit."""
     status = _load_task(paths, args.task_id)
     if status is None:
         return 1
@@ -1929,6 +1964,11 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
               f"time, and {said}. Finish or release it first. Nothing was "
               f"claimed.", file=sys.stderr)
         return 1
+
+    if capped:
+        refused = _at_limit(paths, status.id)
+        if refused:
+            return refused
 
     token = secrets.token_hex(8)
     status.state = State.IN_PROGRESS

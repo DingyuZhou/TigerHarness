@@ -20,6 +20,7 @@ import pytest
 from tigerharness import wait_loop, worker
 from tigerharness import worker_session as ws
 from tigerharness import worker_wait as ww
+from tigerharness.journal import board
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
 
@@ -1173,6 +1174,39 @@ def _task(paths: JournalPaths, tid: str, *, state: State = State.PENDING,
 NOW = 1_800_000_000.0
 
 
+class TestIdleSince:
+    """A lease with no task keeps since when the session has had none, so
+    ``worker status`` can say it over many waits."""
+
+    def lease(self, team: Path) -> str:
+        return ww.read_lease(team, f"{SID}.json")["waiting_since"]
+
+    def test_kept_over_waits_and_new_after_a_task(self, team):
+        ww.write_lease(team, session(), SID, 1000.0)
+        ww.write_lease(team, session(), SID, 9000.0)
+        assert self.lease(team) == "1970-01-01T00:16:40+00:00"
+        ww.write_lease(team, session(), SID, 9500.0, task=TASK, taken_at=9500.0)
+        ww.write_lease(team, session(), SID, 9900.0)
+        assert self.lease(team) == "1970-01-01T02:45:00+00:00"
+        ww.write_lease(team, session(starttime=701), SID, 9999.0)  # another
+        assert self.lease(team) == "1970-01-01T02:46:39+00:00"
+
+    @pytest.mark.parametrize("text", ["{", "[]", "{}", "x" * 5000])
+    def test_a_lease_that_says_nothing(self, team, text):
+        ww.write_lease(team, session(), SID, 1000.0)
+        path = team / "journal" / ww.LEASES / f"{SID}.json"
+        path.write_text(text)
+        assert ww.idle_since(ww.read_lease(team, path.name), session()) is None
+        ww.write_lease(team, session(), SID, 9900.0)
+        assert self.lease(team) == "1970-01-01T02:45:00+00:00"
+
+    def test_a_time_that_is_none(self):
+        me = session()
+        assert ww.idle_since({"pid": me.pid, "starttime": me.starttime,
+                              "boot_id": me.boot_id, "waiting_since": 5},
+                             me) is None
+
+
 class TestTheLook:
     def paths(self, team: Path) -> JournalPaths:
         return JournalPaths(team / "journal")
@@ -1194,13 +1228,57 @@ class TestTheLook:
         _task(p, TASK2, state=State.IN_PROGRESS)
         assert ww.due_task(p, NOW) == TASK2
 
-    def test_neither_parallel_nor_slots(self, team, sandbox_proc):
+    def test_the_teams_limit(self, team, sandbox_proc):
+        """Workers and drives together; the Operator's own chat's claim
+        does not count, nor do the computer's drive slots."""
         p = self.paths(team)
-        for pid, tid in ((4242, TASK), (4243, TASK2)):
+        for pid, tid, unit in ((4242, TASK, "claude-worker-team.service"),
+                               (4243, TASK2, "claude-rc-team.service")):
             _task(p, tid, state=State.IN_PROGRESS,
-                  owner=sandbox_proc.other(pid))
+                  owner=sandbox_proc.add(pid, "claude", unit=unit))
         _task(p, TASK3)
-        assert ww.due_task(p, NOW) == TASK3
+        said = []
+        assert ww.due_now(p, NOW, at_limit=lambda: said.append(1)) is None
+        assert said == [1] and ww.due_task(p, NOW) is None
+        board.write_parallel(p, 2)
+        assert ww.due_now(p, NOW, at_limit=lambda: said.append(1)) == TASK3
+        assert said == [1]
+
+    def test_the_limit_holds_for_a_task_to_resume_too(self, team, sandbox_proc):
+        p = self.paths(team)
+        _task(p, TASK, state=State.IN_PROGRESS, owner=sandbox_proc.add(
+            4242, "claude", unit="claude-drive-team@t.service"))
+        _task(p, TASK2, state=State.IN_PROGRESS)
+        assert ww.due_task(p, NOW) is None
+
+    def test_a_limit_that_cannot_be_read_hands_out_nothing(self, team, caplog):
+        p = self.paths(team)
+        _task(p, TASK)
+        board.board_file(p).write_text("{}")
+        with pytest.raises(ww.LookFailed, match="limit cannot be read"):
+            ww.due_now(p, NOW)
+        assert ww.due_task(p, NOW) is None
+
+    def test_the_wait_says_the_limit_once_and_goes_on(
+            self, team, home, sandbox_proc):
+        p = self.paths(team)
+        owner = sandbox_proc.add(4242, "claude",
+                                 unit="claude-worker-team.service")
+        _task(p, TASK, state=State.IN_PROGRESS, owner=owner)
+        _task(p, TASK2)
+        clock = Clock()
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            if len(clock.slept) == 3:
+                sandbox_proc.kill(4242)  # its task shows as crashed: free
+        out = io.StringIO()
+        assert ww.wait(team, session(), tools=GOOD, out=out, home=home,
+                       alive=lambda: True, holds=lambda: None,
+                       held_back=lambda: "", clock=clock, sleep=sleep,
+                       epoch=lambda: NOW) == ww.WAKE
+        assert out.getvalue().splitlines() == [ww.FULL, ww.due_words(TASK)]
+        assert len(clock.slept) == 3
 
     def test_waiting_paused_and_blocked_are_never_due(self, team):
         p = self.paths(team)

@@ -8,9 +8,11 @@ runs. It shares its loop with ``helper wait`` (:mod:`tigerharness.wait_loop`).
 **The look.** Every :data:`~tigerharness.wait_loop.NAP_S` it asks the
 journal whether a task is due for a worker, by ``journal due``'s rules (an
 idle or crashed task first, then a pending one, the important ones first;
-waiting, paused, blocked, parked and at-the-cap tasks never) but neither
-``journal parallel`` nor the computer's drive slots: open workers are the
-cap (3.8). Nothing is due while a task entry cannot be read (the queue is
+waiting, paused, blocked, parked and at-the-cap tasks never) but not the
+computer's drive slots. Workers and drives together work at most as many
+tasks as ``journal parallel`` says (:mod:`tigerharness.journal.limit`): at
+that limit the wait names no task, says so once (:data:`FULL`) and goes on
+waiting. Nothing is due while a task entry cannot be read (the queue is
 not trusted, as for drives), for a day after a claim was refused for
 billing (``journal/.billing-refused``), outside the team's work hours
 (:mod:`tigerharness.work_hours`), or while the Claude plan is used to one of
@@ -92,12 +94,14 @@ was open during a window (plan 3.2) ends with its own words
 belt's.
 
 **The lease**, ``journal/.workers/<session id>.json`` (pid, start time and
-boot id, all from ``/proc``, when it began waiting; no task yet), is for
+boot id, all from ``/proc``, since when it has had no task, over all its
+waits since the last one; no task yet), is for
 the roll call, and counts for nothing alone; a session refused for good
 writes none. It is written the way files
 are written in a folder a drive can write (:func:`tigerharness.worker._write_at`,
 through folders opened without following a link); a lease that cannot be
-written is logged, and the wait goes on. The wait reads no lease.
+written is logged, and the wait goes on. The wait reads no lease but its
+own, for that time.
 """
 from __future__ import annotations
 
@@ -114,7 +118,9 @@ from typing import Callable, Iterable, Iterator, Mapping, TextIO
 
 from . import usage_guard, wait_loop, worker
 from . import worker_session as ws
+from .journal import board
 from .journal import due as _due
+from .journal import limit as _limit
 from .journal import owner as _owner
 from .journal.models import Status
 from .journal.paths import JournalPaths
@@ -143,6 +149,9 @@ WAKE = 2
 FOR_GOOD = 3
 
 STILL = "Still nothing due: start the wait again."
+#: Said once in a wait that finds a task due with the limit reached.
+FULL = ("The team works as many tasks at once as its limit allows (`journal "
+        "parallel`): this wait goes on until one is finished.")
 FOR_GOOD_WORDS = "Refused: do not start the wait again."
 #: The last line for a session open during a window (plan 3.2): reopening
 #: helps, unlike the seat belt's.
@@ -311,9 +320,11 @@ def due_task(paths: JournalPaths, now: float, *,
 
 def due_now(paths: JournalPaths, now: float, *,
             paused: Callable[[JournalPaths, float], str] | None = None,
-            skip: frozenset[str] = frozenset()) -> str | None:
+            skip: frozenset[str] = frozenset(),
+            at_limit: Callable[[], None] = lambda: None) -> str | None:
     """:func:`due_task`, but raising :class:`LookFailed` when the journal
-    cannot be read or the usage lines cannot be judged."""
+    or the team's limit cannot be read or the usage lines cannot be judged.
+    *at_limit* is called when only the limit keeps a task from being due."""
     try:
         result = read_journal(paths)
     except Exception as exc:
@@ -355,6 +366,16 @@ def due_now(paths: JournalPaths, now: float, *,
     if why:
         log.info("worker wait: at the usage line, or outside the work hours; "
                  "nothing is handed out")
+        return None
+    try:
+        full = _limit.full(paths, result)
+    except board.BoardError:
+        raise LookFailed("the team's limit cannot be read (`tigerharness "
+                         "journal parallel` says why)") from None
+    if full:
+        log.info("worker wait: workers and drives work as many tasks as the "
+                 "team's limit of %d; nothing is handed out", full)
+        at_limit()
         return None
     return tasks[0].id
 
@@ -413,12 +434,16 @@ def write_lease(team_dir: Path, session: ws.Session, session_id: str,
                 taken_at: float | None = None) -> bool:
     """Write the session's lease, ``journal/.workers/<session_id>.json``
     (module docstring), with the *task* ``worker take`` gave it and when
-    (*taken_at*, for the stop check's four-hour request). True when it
-    was written; never raises."""
+    (*taken_at*, for the stop check's four-hour request). With no *task*
+    it keeps the time the session's own lease says it has had none, else
+    writes *since*. True when it was written; never raises."""
     if not is_session_id(session_id):
         log.warning("worker wait: no session id of a session id's shape; "
                     "no lease")
         return False
+    if task is None:
+        before = idle_since(read_lease(team_dir, f"{session_id}.json"), session)
+        since = since if before is None else min(before, since)
     body = {"pid": session.pid, "starttime": session.starttime,
             "boot_id": session.boot_id,
             "waiting_since": datetime.fromtimestamp(
@@ -439,6 +464,34 @@ def write_lease(team_dir: Path, session: ws.Session, session_id: str,
                     worker._said(exc))
         return False
     return True
+
+
+#: The most bytes read of a lease.
+LEASE_MAX = 4096
+
+
+def read_lease(team_dir: Path, name: str) -> dict | None:
+    """The lease file *name*, or None when there is none that can be read.
+    A drive can write it: it counts for nothing but a time shown."""
+    try:
+        with worker._opened(team_dir, "journal", LEASES) as folder:
+            body = json.loads(worker._read_at(folder, name, LEASE_MAX))
+    except (OSError, worker._Refused, ValueError, RecursionError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def idle_since(lease: dict | None, session: ws.Session) -> float | None:
+    """Since when *session* has had no task, by its own *lease* (epoch
+    seconds), or None: another session's, one with a task, or no time."""
+    if (lease is None or lease.get("task") is not None
+            or (lease.get("pid"), lease.get("starttime"), lease.get("boot_id"))
+            != (session.pid, session.starttime, session.boot_id)):
+        return None
+    try:
+        return datetime.fromisoformat(lease["waiting_since"]).timestamp()
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 # --------------------------------------------------------- looks that fail
@@ -500,7 +553,16 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
     is the package as this process loaded it."""
     paths = JournalPaths(team_dir / "journal")
     alive = alive or (lambda: ws.alive(session))
-    look = look or (lambda: due_now(paths, epoch(), skip=skip))
+    said_full = False
+
+    def say_full() -> None:
+        nonlocal said_full
+        if not said_full:
+            print(FULL, file=out, flush=True)
+        said_full = True
+
+    look = look or (lambda: due_now(paths, epoch(), skip=skip,
+                                    at_limit=say_full))
     code = code or Code()
     holds = holds or (lambda: holding(paths, session))
     held_back = held_back or (lambda: ws.held_back(team_dir, home=home))

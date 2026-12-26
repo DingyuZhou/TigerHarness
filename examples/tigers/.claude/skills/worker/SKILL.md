@@ -36,7 +36,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    - "Task `<id>` is due: claim it with `tigerharness worker take <id>`.":
      step 3.
    - "Still nothing due: start the wait again.": step 1, and the same one
-     line. Tell nobody.
+     line. Tell nobody. A line above it that the team works as many tasks
+     at once as its limit allows changes nothing: the wait went on by
+     itself until its time was up.
    - "Refused: do not start the wait again.": stop for good. Start no wait
      and take no task in this session again; end this turn, and every
      later one, with exactly one line: the `Stopped: ...` line it printed

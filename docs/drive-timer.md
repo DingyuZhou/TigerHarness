@@ -352,6 +352,12 @@ team set above it runs no more drives than the free slots allow, and
 Parallel drives spend the subscription faster; the limit is what bounds
 that.
 
+**Workers count too.** Workers ([remote-control.md](remote-control.md#the-worker-server))
+and drives together work at most N tasks: `journal claim` checks it for
+both, under one lock, and a worker's wait names no task while N are worked.
+More worker chats than N may be open; those past it wait. A task that a
+session a person started has claimed does not count for a worker.
+
 Only the drives multiply. However many tasks a team works on at once, it
 has one timer, one watcher and one check: a check is short, so a trigger
 that fires while drives run is not lost, and the next drive starts at the
