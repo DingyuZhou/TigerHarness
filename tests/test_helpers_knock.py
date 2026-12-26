@@ -564,6 +564,15 @@ class TestAway:
         assert state(root)["resume"] == [] and \
             state(root)["resume_left"] == {}
 
+    def test_a_board_that_refuses_the_task_is_told_with_the_branch(
+            self, fake, path, root, task, taken):
+        """Whoever resumes it by hand hears of the work (review finding)."""
+        taken("P0")
+        slack = Slack()
+        checks(fake, path, root, 50, board=Board(1), slack=slack)
+        [said] = [s for s in slack.said if "Resuming task" in s]
+        assert f"branch helper/issue-51 of {SAI[1]}'s fork" in said
+
     def test_the_longest_order_still_says_where_the_work_is(
             self, fake, path, root, task, tmp_path):
         """Ryonan's report: 19,800 characters went out, and the next helper
@@ -650,6 +659,7 @@ class TestAway:
         checks(fake, path, root, 140, board=Board(1), slack=slack)
         assert "Sai is offline, but its task could not be resumed" in \
             slack.said[0]
+        assert "branch helper/issue-51 of" in slack.said[0]
 
     def test_work_that_moves_is_no_silence_of_four_hours(self, fake, path,
                                                          root, named):

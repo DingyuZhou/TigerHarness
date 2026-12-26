@@ -397,7 +397,7 @@ def _resume(ck: Check, data: dict[str, Any], task_id: str) -> None:
         code = None
     if code != 0:
         _say(data, f"Resuming task {task_id} failed: run `tigerharness "
-                   f"journal resume {task_id}`.")
+                   f"journal resume {task_id}`." + (left and f" {left}"))
     data["resume"].remove(task_id)
     data.get("resume_left", {}).pop(task_id, None)
     write_state(ck.root, data)

@@ -1558,7 +1558,8 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                 print(f"This order is {over} characters too long for one "
                       f"that any helper may take: if its helper goes "
                       f"offline, the next one's order also says where the "
-                      f"work so far is. Nothing was sent.", file=out)
+                      f"work so far is. Shorten it, or send it to one helper "
+                      f"by name. Nothing was sent.", file=out)
                 return REFUSED
         where = _held(data, task_id)
         if where:
@@ -2567,7 +2568,7 @@ def _moved(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         rec["resume_failed"] = True
         return _ended(ck, data, number, rec, f"was taken back, since helper "
                       f"{helper.name} is offline, but its task could not be "
-                      f"resumed")
+                      f"resumed. {left.rstrip('.')}")
     del data["sent"][str(number)]
     _say(data, f"Helper {helper.name} went offline in the middle of the work "
                f"order in issue #{number}: task {rec['task']} is back on the "
