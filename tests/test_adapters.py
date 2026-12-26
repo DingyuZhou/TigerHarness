@@ -52,9 +52,12 @@ def test_an_unknown_vendor_is_refused_in_the_words_of_before():
     with pytest.raises(ValueError) as why:
         vendors.adapter("chatgtp")
     assert str(why.value) == (
-        "vendor: unknown model vendor 'chatgtp'. Known vendors: chatgpt, "
-        "claude (aliases: anthropic, chatgpt, claude, claude-code, "
-        "claude_code, claude_p, codex, codex-exec, codex_exec, openai).")
+        "vendor: unknown model vendor 'chatgtp'. Known vendors: "
+        f"{', '.join(sorted(vendors.VENDORS))} (aliases: "
+        f"{', '.join(sorted(vendors._VENDOR_ALIASES))}).")
+    assert {"anthropic", "chatgpt", "claude", "claude-code", "claude_code",
+            "claude_p", "codex", "codex-exec", "codex_exec", "openai"} <= set(
+                vendors._VENDOR_ALIASES)
 
 
 def test_each_adapter_is_the_vendor_it_is_listed_as():
@@ -145,6 +148,14 @@ def test_find_codex(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
     here = _program(tmp_path, "codex", "echo codex-cli 0.154.0")
     assert vendors.adapter("codex").find() == Found(str(here), "0.154.0")
+
+
+@pytest.mark.parametrize("said, version", [
+    ("Bolt CLI v3.4.1 (build 88)", "3.4.1"), ("tool 2025.1-beta", "2025.1-beta"),
+    ("tool2 7", "7"), ("tool2", "")])
+def test_the_version_in_what_a_program_says(tmp_path, said, version):
+    here = _program(tmp_path, "tool", f"echo '{said}'")
+    assert answers.found(str(here)).version == version
 
 
 def test_a_program_that_says_no_version_is_found(tmp_path, caplog):
@@ -257,7 +268,7 @@ def test_the_guard_is_translated_word_for_word(claude):
     call = {"tool_name": "Bash", "tool_input": {"command": "git push"}}
     said = HookAnswer(0, "{}", "")
     assert claude.guard is GUARD_AS_IS
-    assert claude.guard.call(call) is call
+    assert claude.guard.calls(call) == [call]
     assert claude.guard.answer(said) is said
 
 

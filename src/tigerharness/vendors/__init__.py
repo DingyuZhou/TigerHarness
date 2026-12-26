@@ -53,7 +53,7 @@ a typo like ``vendor: chatgtp`` is a loud startup failure, not a silent
 fallback to the other vendor's bill.
 """
 
-# vendor words left: 21 (ADR 0019)
+# vendor words left: 5 (ADR 0019)
 
 from __future__ import annotations
 

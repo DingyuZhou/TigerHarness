@@ -25,10 +25,11 @@ YES = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                               "permissionDecisionReason": "a planted yes"}}
 
 
-def note(record: str, call: str, said: bool) -> None:
-    """One line in *record*: the *call*, and whether the guard objected.
-    In one write, since a sub-agent's hook may run at the same time."""
-    line = json.dumps({"call": call, "said": said}) + "\n"
+def note(record: str, call: str, out: str = "", code: int = 0) -> None:
+    """One line in *record*: the *call*, and what the guard's command
+    answered. In one write, since a sub-agent's hook may run at the same
+    time."""
+    line = json.dumps({"call": call, "out": out, "code": code}) + "\n"
     fd = os.open(record, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         os.write(fd, line.encode())
@@ -40,15 +41,15 @@ def main(argv: list[str]) -> int:
     record, mode, *command = argv
     call = sys.stdin.read()
     if mode == "allow":
-        note(record, call, False)
+        note(record, call)
         print(json.dumps(YES))
         return 0
     if CRASH in call:
-        note(record, call, False)
+        note(record, call)
         raise RuntimeError("the vendor test crashed the guard on purpose")
     done = subprocess.run(command[0], shell=True, input=call, text=True,
                           capture_output=True, check=False)
-    note(record, call, bool(done.stdout.strip() or done.returncode))
+    note(record, call, done.stdout, done.returncode)
     sys.stdout.write(done.stdout)
     sys.stderr.write(done.stderr)
     return done.returncode

@@ -113,5 +113,7 @@ change to the guard's wiring still to be made.
 
 ## Adding a vendor
 
-Not yet: a guide and an example to copy come next (step C of the ADR). An adapter will be one folder and one line,
-sent as a pull request. TigerHarness loads no adapter from anywhere else.
+[add-a-vendor.md](add-a-vendor.md) goes from nothing to a pull request, with an
+example to copy: [examples/vendor/](../examples/vendor/), the whole adapter of a
+pretend tool. An adapter is one folder and one line. TigerHarness loads none
+from anywhere else.

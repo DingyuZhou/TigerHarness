@@ -31,11 +31,20 @@ from tigerharness import _moved, vendors
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 
-#: The companies and products, and what the list of adapters calls each.
-WORD = re.compile("|".join(sorted(
-    {"claude", "anthropic", "codex", "openai", "chatgpt"}
-    | {re.escape(word.lower()) for name, v in vendors.VENDORS.items()
-       for word in (name, v.folder, v.cli)})), re.I)
+FIRST = {"claude", "anthropic", "codex", "openai", "chatgpt"}
+
+
+def _pattern(listed: dict[str, vendors.Vendor]) -> re.Pattern[str]:
+    """The companies and products of the first two adapters, and the name
+    and folder of each one added since. Those as whole words: ``amp`` is in
+    "example", and a program may be called ``agent``."""
+    since = {word.lower() for name, v in listed.items()
+             for word in (name, v.folder)} - FIRST
+    return re.compile("|".join([*sorted(FIRST), *(
+        rf"(?<![a-z]){re.escape(w)}(?![a-z])" for w in sorted(since))]), re.I)
+
+
+WORD = _pattern(vendors.VENDORS)
 #: A folder's name, so with no word before its dot (``vendors.claude``).
 LAYOUT = re.compile(r"(?<!\w)\.claude(?=[/\"' ]|$)|CLAUDE\.md", re.I)
 LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
@@ -52,6 +61,8 @@ KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2,
 #: watches for a line that goes up.
 AT_THE_START = 691
 
+#: The file with the list of adapters.
+LIST = "vendors/__init__.py"
 ADAPTERS = {v.folder for v in vendors.VENDORS.values()}
 #: It moved into its adapter, and is counted no more.
 del KEPT_HERE["board_watch.py"]
@@ -103,12 +114,23 @@ def core() -> dict[str, str]:
     return found
 
 
+def _without_the_list(source: str) -> str:
+    """The list of adapters names every vendor, and grows by one line for
+    each new one."""
+    tree = ast.parse(source)
+    tree.body = [node for node in tree.body
+                 if not (isinstance(node, ast.AnnAssign)
+                         and isinstance(node.target, ast.Name)
+                         and node.target.id == "VENDORS")]
+    return ast.unparse(tree)
+
+
 def count_problems(files: dict[str, str]) -> list[str]:
     found, total = [], 0
     for name, source in files.items():
         lines = [int(n) for n in LINE.findall(source)]
         want = KEPT_HERE.get(name, lines[0] if lines else 0)
-        have = words(source)
+        have = words(_without_the_list(source) if name == LIST else source)
         total += have
         if len(lines) > 1 or (lines and name in KEPT_HERE):
             found.append(f"{name}: one place for its count")
@@ -213,6 +235,21 @@ def test_a_count_that_was_not_lowered_fails():
     assert "lower its count" in count_problems({"a.py": line + "claude"})[0]
     assert "one place" in count_problems({"a.py": line * 2})[0]
     assert "one place" in count_problems({"billing.py": line})[0]
+
+
+def test_a_new_vendors_name_counts_as_a_whole_word():
+    found = _pattern({"amp": vendors.Vendor("amp", "amp", "agent")}).findall
+    assert found("an example agent") == []
+    assert found("amp_bin Amp claude_p") == ["amp", "Amp", "claude"]
+
+
+def test_a_new_vendor_is_one_line_in_the_list():
+    line = "# vendor words left: 1 (ADR 0019)\nx = 'claude'\n"
+    listed = "VENDORS: dict = {'claude': 1, 'codex': 2}\n"
+    assert count_problems({LIST: line + listed}) == []
+    assert "3 vendor words" in count_problems({"a.py": line + listed})[0]
+    assert "2 vendor words" in count_problems(
+        {LIST: line + listed + "y = 'codex'"})[0]
 
 
 def test_a_raised_line_shows_in_the_sum():

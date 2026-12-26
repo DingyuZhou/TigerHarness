@@ -377,7 +377,9 @@ class TestTheReferencePageListsEverySetting:
     left out ``SSL_CERT_FILE``, which only ``docs/notify.md`` named."""
 
     def _set_by_others(self) -> list[str]:
-        return [name for names in NOT_A_SETTING.values() for name in names]
+        return [name for names in (*NOT_A_SETTING.values(),
+                                   conftest.ADAPTER_ENV_VARS)
+                for name in names]
 
     def _in_the_table(self, names) -> set[str]:
         """Those of *names* that the page's settings table names."""

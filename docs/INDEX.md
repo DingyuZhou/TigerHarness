@@ -40,6 +40,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Bring an existing team current (`tigerharness init --refresh`): what it changes, and the leftovers it only names | [new-team-setup.md](new-team-setup.md#9-keep-the-team-current-init---refresh) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
 | Test what an AI vendor's tool can do, before it works alone (`tigerharness vendor test codex`) | [vendors.md](vendors.md#the-test) |
+| **Add an AI vendor** that TigerHarness does not know: from its hook and its terms to the pull request, with an example to copy | [add-a-vendor.md](add-a-vendor.md) |
 | See how AI vendors plug in: the core, the adapters, the shims, what a vendor's tool needs, and what works today | [vendors.md](vendors.md), and why: [adr/0019](adr/0019-any-ai-vendor-plugs-in.md) |
 | Report a bug in tigerharness (`tigerharness report`) | [reference.md](reference.md#commands) |
 | Let one team take the reports of the others on the same computer | [reference.md](reference.md#reports-between-teams-on-one-computer) |

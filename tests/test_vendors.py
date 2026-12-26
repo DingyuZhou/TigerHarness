@@ -269,8 +269,10 @@ class TestResolveModelPolicy:
         assert p == ModelPolicy("chatgpt", CODEX_BACKEND, "team")
 
     def test_module_constants_agree(self) -> None:
-        assert vendors.VENDOR_BACKENDS == {"claude": "claude_p", "chatgpt": "codex_exec"}
-        assert vendors.VENDOR_CLIS == {"claude": "claude", "chatgpt": "codex"}
+        for name, backend, cli in (("claude", "claude_p", "claude"),
+                                   ("chatgpt", "codex_exec", "codex")):
+            assert vendors.VENDOR_BACKENDS[name] == backend
+            assert vendors.VENDOR_CLIS[name] == cli
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +329,8 @@ def _on(root, text):
 def test_no_other_vendor_runs_a_team_yet(tmp_path, monkeypatch):
     """Codex's adapter cannot run a team: Claude drives one that names it,
     as before, and the roster is not even read."""
+    monkeypatch.setattr(vendors, "VENDORS", {
+        name: vendors.VENDORS[name] for name in ("claude", "chatgpt")})
     monkeypatch.setattr(vendors, "read_personas_yaml", None)
     assert vendors.driving(_on(tmp_path, "default_vendor: chatgpt\n")) == (
         "claude")

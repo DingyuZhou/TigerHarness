@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
@@ -78,8 +79,9 @@ def found(path: str | None) -> Found | None:
         log.warning("vendors: %s did not say its version: %s", path,
                     type(exc).__name__)
         return Found(path)
-    words = proc.stdout.split()
-    return Found(path, next((w for w in words if w[0].isdigit()), ""))
+    said = re.search(r"(?<![\w.])v?(\d+\.\d[\w.+-]*)|(?<![\w.])(\d\S*)",
+                     proc.stdout)
+    return Found(path, (said[1] or said[2]) if said else "")
 
 
 # ---------------------------------------------------------------- a drive
@@ -263,21 +265,18 @@ class HookAnswer:
 class Guard:
     """The answer ``guard``: a translator, never a judge (section 3).
 
-    *call* turns the vendor's hook call into the guard's words, the tool
-    call as ``hard_limits.py`` reads it; it raises for one it cannot read,
-    and that is a "no". *answer* turns the guard's own answer into the
+    *calls* turns the vendor's hook call into the guard's words: tool calls
+    as ``hard_limits.py`` reads them, one for each thing it would do (a
+    patch of three files is three), and one "no" among their answers stops
+    it. It raises for a call it cannot read, and that is a "no". *answer* turns the guard's own answer into the
     vendor's; an "ask" where the vendor has none is a "no"."""
 
-    call: Callable[[dict[str, Any]], dict[str, Any]]
+    calls: Callable[[dict[str, Any]], Sequence[dict[str, Any]]]
     answer: Callable[[HookAnswer], HookAnswer]
 
 
-def _same(value: Any) -> Any:
-    return value
-
-
 #: For the vendor whose hook calls the guard's words were taken from.
-GUARD_AS_IS = Guard(call=_same, answer=_same)
+GUARD_AS_IS = Guard(calls=lambda call: [call], answer=lambda said: said)
 
 
 @dataclass(frozen=True)
