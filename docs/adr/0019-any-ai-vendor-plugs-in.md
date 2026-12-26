@@ -112,7 +112,9 @@ until they have moved (the end of step B).
 needs `find`, `billing` and `ask`.
 
 The exact shape, each answer's arguments included, is `vendors/answers.py`.
-An optional answer that is left out is `None`: "not there". The core then takes
+Two fields are words, not answers: the plan's name ("the Claude plan"), and what
+`tigerharness ask --help` says of the vendor (in `ask`). An optional answer that
+is left out is `None`: "not there". The core then takes
 the feature's shim from `shims/`. Where there is none (phone sessions, say), the
 team goes without, and that is said once, at install and in the vendor test. The
 list is in [vendors.md](../vendors.md). A required answer has no shim: nothing
