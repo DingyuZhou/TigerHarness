@@ -4,9 +4,9 @@ TigerHarness is being changed so that a team can run on any AI vendor whose
 tool can do the job. This page shows the shape and what a vendor's tool needs.
 Why it is so, and the order of the work: [ADR 0019](adr/0019-any-ai-vendor-plugs-in.md).
 
-**Today:** only Claude runs a team. Codex gives second opinions
-([ask.md](ask.md)), and its unattended jobs work, but `init` cannot set up a
-team for it yet: until then a team set to `chatgpt` still runs on Claude.
+**Today:** a team runs on Claude, or on a ChatGPT plan with Codex and no Claude
+account ([codex-team.md](codex-team.md)). The team's `default_vendor` says which.
+Either one gives the other's team second opinions ([ask.md](ask.md)).
 
 ```
    the core          names no vendor
@@ -52,9 +52,9 @@ feature here.
 
 | The tool has | Without it |
 |---|---|
-| Sub-agents | Shim: a review runs as a second job |
+| Sub-agents | Shim, not built yet, since both vendors have them: a review runs as a second job |
 | Plan limits that can be read | Shim: a cap on jobs a day, in place of the pause at your usage line ([more](drive-timer.md#a-plan-that-cannot-be-read-a-cap-on-jobs)) |
-| Skills | Shim: the prompt names the file to read |
+| Skills | Shim, not built yet, for the same reason: the prompt names the file to read |
 | Safe reading of the web | A task that needs a page parks, and says so |
 | A way to hear "please stop" in the middle of a job | It hears it at its next journal command |
 | A live view of the job | Slack says when a job starts and ends, no more |
@@ -109,8 +109,7 @@ What it found on 2026-12-26:
 | Limits, live view | works | works |
 | Cost | works | not in its adapter yet |
 
-So Claude passes. Codex passes too once its adapter has `setup`, what `init`
-writes for a team; until then the test names that one gap.
+So both pass.
 
 **A Codex drive**
 
@@ -125,6 +124,8 @@ writes for a team; until then the test names that one gap.
   not share one login file. A drive and `tigerharness ask codex` wait up to 5
   minutes for each other, and say for whom. A Codex you open yourself is not
   counted.
+- **Starts no login shell.** The profile files of one would put another `PATH`
+  in place of the job's.
 - **Has no web and no ChatGPT apps.** A task that needs a page parks and says so.
 - **Pauses at your usage line,** on the ChatGPT plan's own 5-hour and weekly
   limits. Reading them asks no model.
@@ -132,8 +133,9 @@ writes for a team; until then the test names that one gap.
 
 **The guard in a Codex session** (`src/tigerharness/vendors/codex/guard.py`):
 
-- The hook comes on the command line and is trusted there by its hash. The
-  user's own Codex settings are not loaded, so no other hook, plugin or MCP
+- In a drive the hook comes on the command line and is trusted there by its
+  hash. (For chats `init` writes it into the team's folder:
+  [codex-team.md](codex-team.md#the-files-codex-reads).) The user's own Codex settings are not loaded, so no other hook, plugin or MCP
   server runs, not even one the user trusted.
 - What the hook cannot judge does not run: a patch it cannot take apart, a
   tool nobody has reviewed (an MCP server's too), an error, a slow answer.
@@ -142,8 +144,9 @@ writes for a team; until then the test names that one gap.
 - Codex does not tell the hook in which folder a command runs. So a push has
   to name its repository: `git -C /path/to/repo push`, or `cd /path/to/repo &&
   git push`.
-- Typing into a command that still runs never reaches a hook, so commands get
-  no terminal, and their input is closed. Waiting for a long command works.
+- Typing into a command that still runs never reaches a hook, so in a drive
+  commands get no terminal, and their input is closed. In a chat, where you
+  watch, they have one. Waiting for a long command works.
 - A claim of a session that runs by itself is refused when the guard did not
   see that session.
 - What stays open: Codex runs the call when it stops the hook itself, after 30

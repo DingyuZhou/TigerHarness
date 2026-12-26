@@ -14,6 +14,8 @@
   computer](add-a-computer.md#a-teams-computer).
 - **First time?** The [README](../README.md) is the short version, written
   so an AI can guide you through it.
+- **On a ChatGPT plan, with no Claude account?** Follow [A team on
+  ChatGPT](codex-team.md); this page is for Claude.
 - **Coming from 0.6 or 0.7?** Use [upgrading.md](upgrading.md).
 
 ## 1. Install
@@ -65,7 +67,8 @@ to install the drive timer (default no). Flags answer up front:
 | `--dir DIR` | where to look for existing teams (default `.`) |
 | `--goal`, `--traits` | the charter's Mission sentence; traits recorded in the agent file for the persona to expand |
 | `--project FOLDER` | the folder the team works on, for `configs/repos.yaml` and the charter (step 3) |
-| `--vendor` | a new team's `default_vendor` (there is no model setting: see the agent file below) |
+| `--vendor` | a new team's `default_vendor`, `claude` or [`chatgpt`](codex-team.md) (there is no model setting: see the agent file below) |
+| `--no-trust` | with `--vendor chatgpt`: leave your own Codex settings alone ([more](codex-team.md#the-files-codex-reads)) |
 | `--no-slack` | skip `configs/.env` |
 | `--remote-control` / `--no-remote-control` | install the Remote Control server, or skip it (step 5) |
 | `--drive-timer` / `--no-drive-timer` | install the drive timer, or skip it (step 6) |

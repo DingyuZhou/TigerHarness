@@ -1,0 +1,185 @@
+# A team on ChatGPT (Codex)
+
+A team needs one AI plan. This page sets one up on a ChatGPT plan, with
+OpenAI's Codex, from nothing to a first finished task. No Claude account and no
+Claude Code is needed. On a Claude plan, follow the [README](../README.md)
+instead.
+
+**What is different on Codex.** A team there has no sessions on your phone, no
+workers (chats that take one task after another), no chat that wakes up when a
+task finishes, and no web pages in unattended work: a task that needs one asks
+you. You see what a job used in tokens at most, not in money. The rest works the
+same: the task list, the timer, the guard, the teammates and their notebooks,
+Slack.
+
+You need a Linux computer with systemd, a paid ChatGPT plan, `git`,
+[`uv`](https://docs.astral.sh/uv/) and the
+[Codex CLI](https://github.com/openai/codex). The page uses the folder
+`~/teams`, the team `tigers`, the teammate `chief` and the project
+`~/code/website` (a folder that is there already): put your own names in their
+place.
+
+## 1. Sign in
+
+```bash
+codex login          # choose "Sign in with ChatGPT"; no browser here? add --device-auth
+codex login status
+```
+
+**Check:** it says that you are logged in using ChatGPT.
+
+**Two things stop unattended work, on purpose,** since it would cost you more
+than the plan: an API key (in Codex's login, or set as `OPENAI_API_KEY` or
+`CODEX_API_KEY`), and credits bought on the ChatGPT account, which Codex goes on
+to spend when the plan is used up. With either, step 4 refuses too, and you can
+work with the team in chats only.
+
+## 2. Install TigerHarness
+
+Teams on Codex came after version 0.8.0, so until the next release take it from
+GitHub:
+
+```bash
+uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
+uv tool update-shell
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+**Check:** `tigerharness init --help | grep no-trust` prints a line.
+
+## 3. Create the team
+
+```bash
+mkdir -p ~/teams && cd ~/teams
+tigerharness init --team tigers --persona chief --vendor chatgpt \
+    --goal "Keep our website fast and up to date" \
+    --project ~/code/website --no-drive-timer --yes
+```
+
+No project yet? Leave `--project` out and set it later, in
+`configs/repos.yaml`.
+
+**Check:** near its top it says `Codex now runs the team's guard in the chats you open in
+this folder`. If it says `Codex was not told to trust the team's guard`, the
+line gives the reason; put it right and run
+`tigerharness init --refresh --team-dir ~/teams/tigers`.
+
+Leave its "Next steps": this page goes on with them. A typo in the goal or the
+project? The team is there already, so change `charter/README.md` or
+`configs/repos.yaml` in it rather than running this again.
+
+Then open `~/teams/tigers/charter/README.md`, which every teammate reads first,
+and fill in what is marked `TODO`: what the team does not own.
+
+## 4. Test Codex once
+
+The guard is what stops risky commands when nobody watches. So no job starts by
+itself until TigerHarness has seen the guard work with your version of Codex:
+
+```bash
+tigerharness vendor test codex
+```
+
+It takes a minute or two and a little of your plan, and asks first.
+
+**Check:** its last line starts with `Passed`. If it says `NOT passed`, no job
+starts by itself. Run it once more; if it fails again,
+[tell us](https://github.com/DingyuZhou/TigerHarness/issues) what it printed.
+`refused` means an API key or credits: see step 1.
+
+After an update of Codex, run it again. Until then the team's unattended work
+waits; `tigerharness drive-timer status` says so, and a Slack message, once you
+set up Slack.
+
+## 5. Turn on the timer, and give it a task
+
+The timer starts a job for each task on the list. The job does not ask you
+before each step: the guard refuses risky git commands and edits outside the
+team's and the project's folders, but it is a seat belt, not a wall
+([security.md](security.md)).
+
+```bash
+cd ~/teams/tigers
+tigerharness drive-timer install
+cat > /tmp/hello.md << 'EOF'
+# Say hello
+
+Read charter/README.md and list the team's folder. Then write
+knowledge/hello.md: five short lines that tell a new teammate which file
+to open for what, starting with the charter.
+EOF
+tigerharness journal new --prd /tmp/hello.md
+```
+
+To let it work while you are logged out, run `sudo loginctl enable-linger $USER`
+once.
+
+**Check:** after a few minutes `tigerharness journal list` shows the task as
+`done` (or `No active tasks`, once it is filed away), and
+`cat knowledge/hello.md` shows the five lines. If not,
+`tigerharness drive-timer status` says what it waits for.
+
+## Every day
+
+- **Hand over work:** `cd ~/teams/tigers && codex`, and say `Queue a task: ...`.
+  The first time, Codex asks whether you trust the folder: say yes, or it
+  loads neither the guard nor the teammates there.
+- **To work a task in a chat yourself,** start it with
+  `codex --sandbox danger-full-access`: inside Codex's own sandbox the task list
+  cannot see who holds a task, so it refuses. Codex may then run commands without
+  asking you, and the guard is what stands in its way.
+- **To hear when a task needs you,** set up Slack
+  ([README, step 8](../README.md#step-8-extra-slack-messages)). Without it, look
+  with `tigerharness journal sweep`.
+- **What the guard changes in your chats** in this folder: where it would ask
+  you, Codex has no way to ask, so the answer is no, and you can do that step in
+  a terminal. Tools of your own MCP servers are refused there too.
+- **How much of the plan it takes:** unattended work waits when 75% of the
+  plan's 5-hour or weekly limit is used, or at your own numbers
+  (`tigerharness journal usage`).
+- **One job at a time:** two Codex jobs must not share one login, so a higher
+  `tigerharness journal parallel` gains nothing. For the same reason
+  `tigerharness ask codex` waits, up to 5 minutes, for a job that runs. A chat you
+  open yourself is not counted.
+- **`--max-turns` and `--max-budget-usd`** of `drive-timer install` do nothing:
+  Codex has no such limits.
+- **After an update of TigerHarness,** and on a new clone of the team's folder:
+  `tigerharness init --refresh --team-dir ~/teams/tigers`.
+
+The README's ["Use it every day"](../README.md#use-it-every-day) holds too, with
+`codex` for `claude` in what you open, but for the phone and the chat that wakes
+up. The timer is called `claude-drive-tigers.timer` on Codex too.
+
+## The files Codex reads
+
+Beside what [every team has](new-team-setup.md#what-init-creates):
+
+| File | What it does |
+|---|---|
+| `.codex/hooks.json` | runs the guard before every step of a chat. It names this computer's folders, so git ignores it |
+| `.codex/agents/<Name>.toml` | lets a chat start a teammate by name. It points to `.claude/agents/<Name>.md`, which is the teammate; edit that one |
+
+Codex runs a hook only after your yes. `init` gives it that yes in your own
+Codex settings (`~/.codex/config.toml`), for this hook alone: a hook that
+somebody changes is not trusted any more. Switch it off in Codex, and it stays
+off. `init --no-trust` leaves your settings alone, at later refreshes too (it
+leaves a file, `.codex/no-trust`; delete that to change your mind); Codex then
+asks you about the hook in a chat.
+
+A file you edit yourself stays as you left it, and `init --refresh` says so. But
+no job starts by itself while `.codex/hooks.json` holds something else.
+
+Codex reads the first 32 KiB of `AGENTS.md` and leaves the rest out without a
+word; `init --refresh` tells you when yours is longer. A line there that is `@`
+and a path is not loaded by Codex, so the file tells its sessions to read it.
+
+**A team that was on Claude:** set `default_vendor: chatgpt` in
+`configs/personas.yaml`, run `tigerharness init --refresh --team-dir
+~/teams/tigers`, then step 4. The refresh also has the timer start Codex, if the
+team has one; a model or a limit you gave it for Claude goes. The files for Claude
+Code stay and do no harm.
+
+**A team that said `chatgpt` before:** up to version 0.8.0 its unattended work
+still ran on Claude. From this version on it is Codex's, so it waits until you
+did the same (the refresh, then step 4). To keep it on Claude, set
+`default_vendor: claude`.

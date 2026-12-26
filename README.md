@@ -14,6 +14,9 @@ the keyboard, and tells you when it is done or needs you.
 **Want it set up? Let an AI do it.** You need a Linux computer and a paid
 Claude plan. (On a Mac, first make a small Linux machine in it, then go on
 here, inside that machine: [A team's computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).)
+**On a ChatGPT plan instead?** Follow [this
+page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md),
+not the steps below.
 No Claude Code yet? Run `curl -fsSL https://claude.ai/install.sh | bash` in a
 terminal (no `curl`? `sudo apt install curl` first). Then open a new terminal,
 type `claude`, sign in, and paste this. (`claude` not found? Sign out of the
@@ -81,7 +84,7 @@ December 2026.
 
 ## Is it for you?
 
-**Yes**, if you have a paid Claude plan, a Linux computer, and more work
+**Yes**, if you have a paid Claude or ChatGPT plan, a Linux computer, and more work
 than you want to sit and watch. **No need**, if you mostly ask one-off
 questions: plain Claude Code does that well.
 

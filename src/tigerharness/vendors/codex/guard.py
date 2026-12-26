@@ -58,15 +58,19 @@ KEY = "/<session-flags>/config.toml:pre_tool_use:0:0"
 
 #: What every guarded session starts without, beside what each call of
 #: `tigerharness ask` does: a terminal for commands, whose input no hook
-#: sees; plugins, which bring hooks, tools and servers; and the offer to
-#: install a skill's MCP server.
-OFF = ("--disable", "unified_exec_tty", "--disable", "plugins",
+#: sees; plugins, which bring hooks, tools and servers; the offer to install
+#: a skill's MCP server; and login shells, whose profile files run before the
+#: command and, on Debian, Ubuntu and NixOS, put another PATH in place of the
+#: job's (``tigerharness`` was not found; 2026-12-26).
+OFF = ("-c", "allow_login_shell=false",
+       "--disable", "unified_exec_tty", "--disable", "plugins",
        "--disable", "remote_plugin",
        "--disable", "skill_mcp_dependency_install", *_TOOLS_OFF_ARGV)
 
 BROKEN = ("Hard limit: the guard did not finish, so this call does not run. "
           "If every call says so, stop, and tell the person who runs this "
-          "team that its guard is broken.")
+          "team that its guard is broken (in a chat, `tigerharness init --refresh` "
+          "writes it again).")
 NOBODY_ASKED = (" Codex cannot ask for that OK here, so the answer is no. A "
                 "person who wants it does it in a terminal of their own.")
 

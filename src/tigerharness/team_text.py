@@ -117,9 +117,9 @@ default_persona: {persona}
 _PERSONAS_YAML_VENDOR_BLOCK = """\
 # Team default model vendor: `claude` (Claude Code) or `chatgpt` (OpenAI
 # Codex). A persona's entry may set its own `vendor:` (see the commented
-# hint on each entry). Claude Code reads every persona's agent file;
-# for a persona on chatgpt, init says how to call Codex for it with
-# `tigerharness ask codex`. The model is not set here: an agent file's
+# hint on each entry). The team's own tool reads every persona's agent
+# file; for a persona on the other vendor, init says how to call that one
+# for it with `tigerharness ask`. The model is not set here: an agent file's
 # `model: inherit` runs the persona on the calling session's model; to
 # pin one, edit that line in .claude/agents/<Name>.md.
 default_vendor: {vendor}
@@ -186,9 +186,13 @@ agent file, `.claude/agents/<Name>.md`, and keeps its own notebook in
 **Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,
 and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open
 the notes the index links when they bear on the work. The default
-persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in
-the machine-local `.claude/settings.local.json`, points Claude Code's
-auto memory at that persona's notebook.
+persona's `MEMORY.md` is already in context in Claude Code
+(`autoMemoryDirectory`, in the machine-local
+`.claude/settings.local.json`, points at it); in any other tool, read it.
+
+**A line of this file that is `@` and a path** stands for that file, which
+is part of these rules. Claude Code has loaded it; in any other tool, read
+it now.
 
 Each persona keeps its own notebook. The auto memory loaded at session
 start belongs to the default persona: when you are someone else, read it
@@ -306,9 +310,13 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,\n"
         "and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open\n"
         "the notes the index links when they bear on the work. The default\n"
-        "persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in\n"
-        "the machine-local `.claude/settings.local.json`, points Claude Code's\n"
-        "auto memory at that persona's notebook.\n"
+        "persona's `MEMORY.md` is already in context in Claude Code\n"
+        "(`autoMemoryDirectory`, in the machine-local\n"
+        "`.claude/settings.local.json`, points at it); in any other tool, read it.\n"
+        "\n"
+        "**A line of this file that is `@` and a path** stands for that file, which\n"
+        "is part of these rules. Claude Code has loaded it; in any other tool, read\n"
+        "it now.\n"
         "\n"
         "Each persona keeps its own notebook. The auto memory loaded at session\n"
         "start belongs to the default persona: when you are someone else, read it\n"
@@ -345,9 +353,13 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,\n"
         "and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open\n"
         "the notes the index links when they bear on the work. The default\n"
-        "persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in\n"
-        "the machine-local `.claude/settings.local.json`, points Claude Code's\n"
-        "auto memory at that persona's notebook.\n"
+        "persona's `MEMORY.md` is already in context in Claude Code\n"
+        "(`autoMemoryDirectory`, in the machine-local\n"
+        "`.claude/settings.local.json`, points at it); in any other tool, read it.\n"
+        "\n"
+        "**A line of this file that is `@` and a path** stands for that file, which\n"
+        "is part of these rules. Claude Code has loaded it; in any other tool, read\n"
+        "it now.\n"
         "\n"
         "Each persona keeps its own notebook. The auto memory loaded at session\n"
         "start belongs to the default persona: when you are someone else, read it\n"
@@ -429,6 +441,21 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "  `drive-journal` skill in one.\n",
         # Not "autodrive" alone: a team's own notes may mention it.
         "autodrive is the Operator-sanctioned exception",
+    ),
+    (
+        "the default persona's notebook and the `@` lines, for any vendor's "
+        "tool",
+        "persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in\n"
+        "the machine-local `.claude/settings.local.json`, points Claude Code's\n"
+        "auto memory at that persona's notebook.\n",
+        "persona's `MEMORY.md` is already in context in Claude Code\n"
+        "(`autoMemoryDirectory`, in the machine-local\n"
+        "`.claude/settings.local.json`, points at it); in any other tool, read it.\n"
+        "\n"
+        "**A line of this file that is `@` and a path** stands for that file, which\n"
+        "is part of these rules. Claude Code has loaded it; in any other tool, read\n"
+        "it now.\n",
+        "already in context: `autoMemoryDirectory`, in",
     ),
 )
 
