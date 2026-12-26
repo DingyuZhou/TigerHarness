@@ -841,6 +841,9 @@ class TestIdle:
         assert len(looks.posted) == 1
 
 
+TASK3 = "20261224-010205-c-task-2a1b2c3d"
+
+
 class TestDueButNotTaken:
     """A wait that runs and takes nothing (2026-12-26: on the code from
     before an update), beside a due task."""
@@ -881,6 +884,19 @@ class TestDueButNotTaken:
         for minute in (0, 20, 40):
             looks.look(minute)
         assert looks.posted == []
+
+    def test_a_task_the_free_worker_skips_beside_a_busy_one(self, looks):
+        looks.holds(TASK2)
+        looks.session(S2)
+        looks.wait(S2, words=("worker", "wait", "--skip", TASK))
+        task(looks.team, TASK)
+        assert looks.look(0).skipped == []
+        looks.look(20)
+        assert looks.posted == []
+        task(looks.team, TASK3)  # behind it: one it should have taken
+        looks.look(30)
+        looks.look(41)
+        assert len(looks.posted) == 1
 
     def test_another_task_has_its_own_time(self, looks):
         looks.wait()

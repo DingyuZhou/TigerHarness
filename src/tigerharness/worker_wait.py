@@ -43,8 +43,8 @@ loads the new code. Nothing is handed out meanwhile.
 **A look that fails** is not "nothing due" either: after :data:`FAILS_MAX`
 in a row the wait ends the same way, and the team's log channel hears it,
 once a day (:func:`_failing`). When a wait of the team ended so within the
-last :data:`WAIT_MINUTES`, a new start did not help: this one goes on
-looking to its time, so a fault that lasts costs no turn every few minutes.
+last :data:`WAIT_MINUTES`, a new start most likely does not help: this one
+goes on looking to its time, so a fault that lasts costs no turn every few minutes.
 The refusals above (a usage line or work hours file that cannot be used
 among them) are answers, not failures.
 

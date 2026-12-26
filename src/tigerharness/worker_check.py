@@ -54,8 +54,9 @@ runs and serves the team's own worker folder:
 - **A task nobody takes.** When the same task is due (``worker wait``'s
   rules) at two looks at least :data:`DUE_S` apart while an open worker has
   no task, whatever the cause, one post in the log channel and one line in
-  the log say so, once a task (:func:`_say_due`): a wait can run and take
-  nothing (2026-12-26: it ran the code from before an update).
+  the log say so, once while it lasts (:func:`_say_due`), but for a task
+  every waiting worker was told to skip. A wait can run and take nothing
+  (2026-12-26: it ran the code from before an update).
 - **The log.** A file put back, files in ``.worker`` that ``prepare`` did not
   write, a session refused for good, a worker held back, a session gone
   while it held a task: each one line in the check's log, in words someone
@@ -139,6 +140,8 @@ class Look:
     task is handed out now (fixed words), or "". *skipped*: the task ids
     (of a task id's shape) that every waiting session leaves out (``worker
     wait --skip``: its claim was refused twice while it stayed due).
+    *left_out*: the same, but of the waiting sessions alone, whatever
+    others work on.
     *idle*: those that waited for work before and now have neither a task
     nor a wait."""
 
@@ -152,6 +155,7 @@ class Look:
     tools: str = ""
     held_back: str = ""
     skipped: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
     idle: list[Seen] = field(default_factory=list)
 
 
@@ -363,8 +367,10 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
         elif (seen.pid, seen.starttime) in was_active:
             out.open.append(seen)
     waits = [waiting[s.pid] for s in out.active if s.pid in waiting]
-    if waits and len(waits) == len(out.open):
-        out.skipped = sorted(set.intersection(*waits))
+    if waits:
+        out.left_out = sorted(set.intersection(*waits))
+        if len(waits) == len(out.open):
+            out.skipped = out.left_out
     return out
 
 
@@ -653,8 +659,8 @@ def _say_idle(team_dir: Path, found: Look, record: Record, boot: str,
 
 def _say_due(team_dir: Path, found: Look, record: Record, boot: str,
              now: float, channel: worker.Notifier | None) -> None:
-    """Say, once a task, that one stays due while an open worker has none
-    (module docstring), and keep in *record* since when."""
+    """Say, once while it lasts, that a task stays due while an open worker
+    has none (module docstring), and keep in *record* since when."""
     from . import worker_wait as ww
 
     before = record.due if record.boot_id == boot else None
@@ -663,7 +669,7 @@ def _say_due(team_dir: Path, found: Look, record: Record, boot: str,
     if not free:
         return
     task = ww.due_task(JournalPaths(team_dir / "journal"), now,
-                       skip=frozenset(found.skipped))
+                       skip=frozenset(found.left_out))
     if task is None:
         return
     since, said = (before[1:] if before and before[0] == task
