@@ -31,7 +31,7 @@ Install into the **teams root**, the folder your team folders will sit in:
 
 ```bash
 mkdir -p <teams-root> && cd <teams-root>
-uv init --bare
+uv init --bare --no-workspace
 uv add 'tigerharness[all]>=0.8'
 ```
 

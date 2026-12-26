@@ -96,9 +96,15 @@ place, here and below. `pipx install` takes the same names.
 
 ```bash
 mkdir -p ~/teams && cd ~/teams
-uv init --bare --python '>=3.11'
+uv init --bare --no-workspace --python '>=3.11'
 uv add 'tigerharness[all]>=0.8'
 ```
+
+`--no-workspace` matters when a folder above has a `pyproject.toml`: without it,
+`uv init` writes this folder into that file.
+
+With an install per folder, don't add the one-command install too: jobs find that
+one first on their `PATH`, so every team's would call its version by name.
 
 **Into a virtual environment you already use:** `pip install
 'tigerharness[all]>=0.8'`.
