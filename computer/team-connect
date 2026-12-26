@@ -192,6 +192,7 @@ On claude.ai/code, or in the Claude app under Code:
      words, such as:  Queue a task: find out how this project is tested.
   2. Pick $team-worker, start a chat there and send:  work
      It takes the tasks, one after another. Each chat there is one more worker.
+     A worker does not ask before each action: it can do what you can do here.
 
 Slack messages from the team are extra: docs/add-a-computer.md says how.
 DONE
