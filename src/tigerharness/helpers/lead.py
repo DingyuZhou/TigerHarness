@@ -2785,7 +2785,8 @@ def _parser() -> argparse.ArgumentParser:
                                       "whether it is there")
     p.add_argument("name", nargs="?", default=None)
     p.add_argument("--ask", action="store_true",
-                   help="ask now, and wait for the answer: up to 3 minutes")
+                   help="ask now; run status again some minutes later "
+                        "(it says how many) to read the answer")
     p = sub.add_parser("hours", help="show or set when a helper looks for "
                                      "work, as its helper schedule says")
     p.add_argument("name")
@@ -2939,7 +2940,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
             from .knock import status
             return status(Check(cfg, gh, Path(cfg.journal), lambda text: None,
                                 journal, clock()), args.name, args.ask, out,
-                          clock, sleep)
+                          clock)
         if args.cmd == "sort":
             from .sort import sort
             return sort(gh, cfg, args.issue,

@@ -4,12 +4,14 @@ A helper writes its line in the roll call once a day, so that line alone
 cannot tell a helper that waits from one whose computer went to sleep. The
 lead asks only when it needs to know: a :data:`.github.PING_HEAD` line with
 the helper's name and the next number, in the roll call's own text. A
-helper that waits or works sees it within a minute or two, and answers in
-its own comment there, with that number. Nothing else becomes public.
+helper that waits or works sees it within about five minutes
+(:data:`.helper.QUICK_S`), and answers in its own comment there, with that
+number. Nothing else becomes public.
 
 A knock not answered yet stays, and is the one a helper answers when its
-computer wakes; no new one is made meanwhile. The commands that ask hold
-the record's lock while they wait, so a check that comes then leaves its
+computer wakes; no new one is made meanwhile. ``helpers status --ask``
+asks and ends: a later ``status`` reads the answer. ``helpers send`` waits
+for it, holding the record's lock, so a check that comes then leaves its
 work for the next.
 """
 from __future__ import annotations
@@ -20,7 +22,7 @@ from typing import Any, Callable, TextIO
 
 from .choose import ROLL_BODY, read_roll
 from .github import OFF_LINE, PING_HEAD, Unknown, numbered, numbered_mark
-from .helper import REFUSED, _post
+from .helper import QUICK_S, REFUSED, _post
 from .lead import (
     Check, Known, _locked, _seconds, _signed_in, _stamp, read_state,
     write_state,
@@ -29,16 +31,19 @@ from .usage import _ago
 
 log = logging.getLogger("tigerharness.helpers.knock")
 
-#: How long a helper has to answer: it looks each minute.
-ANSWER_S = 180.0
-#: How often the lead looks for the answer while a command waits for it.
-POLL_S = 15.0
+#: How long a helper has to answer: until its next look, and two minutes
+#: for that look and for the answer to show.
+ANSWER_S = QUICK_S + 120.0
+#: How often the lead looks for the answer while ``helpers send`` waits.
+POLL_S = 30.0
 #: A helper heard of within this time is there: longer than the ten
 #: minutes between two checks, so an answer still counts at the next.
 FRESH_S = 1800.0
 #: While a helper works an order, the check asks it once it was last heard
-#: of this long ago: with a check each ten minutes, every twenty.
-ORDER_S = 900.0
+#: of this long ago: with a check each ten minutes, every twenty. So it is
+#: longer than ten minutes, and shorter than twenty less :data:`ANSWER_S`:
+#: else an answer that came late puts the next question off to thirty.
+ORDER_S = 720.0
 #: How many minutes the helper of a taken order may leave the lead's
 #: question unanswered before the job goes to another, by the order's
 #: priority, and at most its waiting time. A named order has no priority
@@ -185,27 +190,26 @@ def heard(ck: Check, h: Known) -> float:
             if "moved" in entry and "at" in entry else 0.0)
 
 
-def _wait(ck: Check, data: dict[str, Any], names: list[str], out: TextIO,
-          sleep: Callable[[float], None]) -> dict[str, dict]:
-    """The roll call once each of *names*, asked already, has answered, or
-    :data:`ANSWER_S` later. One look that fails is no answer, and the
-    next goes on; when the last failed, :class:`Unknown`."""
-    print(f"Asked {', '.join(names)}. An answer takes up to "
+def _wait(ck: Check, data: dict[str, Any], name: str, out: TextIO,
+          sleep: Callable[[float], None]) -> dict[str, Any]:
+    """Helper *name*'s line in the roll call once it, asked already, has
+    answered, or :data:`ANSWER_S` later. One look that fails is no answer,
+    and the next goes on; when the last failed, :class:`Unknown`."""
+    print(f"Asked {name} whether it is there. Waiting for its answer, up to "
           f"{ANSWER_S / 60:g} minutes ...", file=out, flush=True)
     looks = int(ANSWER_S // POLL_S)
     for left in reversed(range(looks)):
         sleep(POLL_S)
         ck.now += POLL_S
         try:
-            roll = _look(ck, data)
+            entry = _look(ck, data).get(name, {})
         except Unknown:
             if left:
                 continue
             raise
-        if not any(_asked(ck, data, name, roll.get(name, {}))
-                   for name in names):
+        if _asked(ck, data, name, entry) is None:
             break
-    return roll
+    return entry
 
 
 def silent(ck: Check, data: dict[str, Any], h: Known, out: TextIO,
@@ -228,7 +232,7 @@ def silent(ck: Check, data: dict[str, Any], h: Known, out: TextIO,
         # woken a moment ago.
         if _asked(ck, data, h.name, entry) is None:
             _knock(ck, data, h.name, entry)
-        entry = _wait(ck, data, [h.name], out, sleep).get(h.name, {})
+        entry = _wait(ck, data, h.name, out, sleep)
         if _asked(ck, data, h.name, entry) is None:
             return ""
     except Unknown as exc:
@@ -273,7 +277,9 @@ def _describe(ck: Check, data: dict[str, Any], h: Known,
     if _deaf(entry):
         return said + "On Linux it cannot answer while it works."
     if ck.now - _seconds(asked["at"]) < ANSWER_S:
-        return said + "Asked just now, no answer yet."
+        ago = _ago(max(ck.now - _seconds(asked["at"]), 0))
+        return said + (f"Asked {ago}, no answer yet: one takes up to "
+                       f"{ANSWER_S / 60:g} minutes.")
     return said + (f"No answer in {minutes} minute(s): its computer is asleep "
                    f"or off, or its helper session ended." + (
                        " Its job moves on if it stays so."
@@ -291,11 +297,10 @@ def _working(ck: Check, entry: dict[str, Any]) -> str:
 
 
 def status(ck: Check, name: str | None, ask: bool, out: TextIO,
-           clock: Callable[[], float],
-           sleep: Callable[[float], None]) -> int:
+           clock: Callable[[], float]) -> int:
     """Show each helper, or helper *name*: when it was last seen, on what,
-    and whether it is there; with *ask*, ask first, and wait for the
-    answers."""
+    and whether it is there; with *ask*, ask it now, for a later ``status``
+    to show the answer."""
     helpers = [h for h in ck.cfg.helpers
                if name is None or h is ck.cfg.named(name)]
     if not helpers:
@@ -312,18 +317,20 @@ def status(ck: Check, name: str | None, ask: bool, out: TextIO,
             return REFUSED
         ck.lead_id, ck.lead_login = _signed_in(ck.gh)
         roll = _look(ck, data)
+        asked = []
         if ask:
-            waited = []
             for h in helpers:
                 entry = roll.get(h.name, {})
                 if (entry.get("hears") and entry["line"] != OFF_LINE
                         and h.inside(ck.now) and not _deaf(entry)):
                     if _asked(ck, data, h.name, entry) is None:
                         _knock(ck, data, h.name, entry)
-                    waited.append(h.name)
-            if waited:
-                roll = _wait(ck, data, waited, out, sleep)
+                    asked.append(h.name)
         for h in helpers:
             print(_describe(ck, data, h, roll.get(h.name)), file=out)
+        if asked:
+            print(f"Asked {', '.join(asked)}. One whose computer is on now "
+                  f"answers within {ANSWER_S / 60:g} minutes: `tigerharness "
+                  f"helpers status` shows it then.", file=out)
         write_state(ck.root, data)
     return 0

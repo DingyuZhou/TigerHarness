@@ -95,29 +95,35 @@ class TestStatus:
         here(fake)
         knows_the_roll(root)
         naps = []
-        code, out = run(fake, path, "status", "sai", "--ask", naps=naps,
-                        then=lambda n: n == 4 and here(
-                            fake, minutes=0.9, answer=asked(fake)))
-        assert code == 0 and naps == [knock.POLL_S] * 4
+        code, out = run(fake, path, "status", "sai", "--ask", naps=naps)
+        assert code == 0 and naps == []  # no terminal kept waiting
         assert out.splitlines() == [
-            "Asked Sai. An answer takes up to 3 minutes ...",
-            "Sai: last seen less than a minute ago, waiting. On."]
+            "Sai: last seen 16 hour(s) ago, waiting. Asked less than a "
+            "minute ago, no answer yet: one takes up to 7 minutes.",
+            "Asked Sai. One whose computer is on now answers within 7 "
+            "minutes: `tigerharness helpers status` shows it then."]
+        # A helper from before looks each minute, one of today each five.
+        here(fake, minutes=5.5, answer=asked(fake))
+        code, out = run(fake, path, "status", "Sai", minutes=6)
+        assert out == "Sai: last seen less than a minute ago, waiting. On.\n"
         # The issue is a roll call still, for helpers of every version.
         assert fake.issues[ROLL].body.startswith(ROLL_CALL + "\n")
         # Asked again at once, it is asked anew.
         assert asked(fake) == 1
-        run(fake, path, "status", "Sai", "--ask", minutes=5, then=lambda n:
-            here(fake, minutes=5.1, answer=2))
+        run(fake, path, "status", "Sai", "--ask", minutes=6)
         assert asked(fake) == 2
 
     def test_one_that_does_not_is_asleep_or_off(self, fake, path, root):
         here(fake)
         knows_the_roll(root)
-        code, out = run(fake, path, "status", "Sai", "--ask")
-        assert code == 0 and out.splitlines()[1] == (
-            "Sai: last seen 16 hour(s) ago, waiting. No answer in 3 "
+        run(fake, path, "status", "Sai", "--ask")
+        assert "no answer yet" in run(fake, path, "status", "Sai",
+                                      minutes=6.9)[1]
+        code, out = run(fake, path, "status", "Sai", minutes=7)
+        assert code == 0 and out == (
+            "Sai: last seen 16 hour(s) ago, waiting. No answer in 7 "
             "minute(s): its computer is asleep or off, or its helper session "
-            "ended.")
+            "ended.\n")
         # The knock stays for when it wakes: no new one, and shown since.
         code, out = run(fake, path, "status", minutes=60)
         assert "No answer in 60 minute(s)" in out
@@ -143,26 +149,25 @@ class TestStatus:
         knows_the_roll(root)
         assert words in run(fake, path, "status", "Sai")[1]
         if "minutes" not in kw:
-            naps = []
-            run(fake, path, "status", "Sai", "--ask", naps=naps)
-            assert naps == []
+            before = asked(fake)
+            out = run(fake, path, "status", "Sai", "--ask")[1]
+            assert asked(fake) == before and "Asked" not in out
 
-    def test_outside_its_hours_it_is_not_waited_for(self, fake, path, root):
+    def test_outside_its_hours_it_is_not_asked(self, fake, path, root):
         here(fake)
         fake.issues[ROLL].body += "\n" + numbered_mark(PING_HEAD, "Sai", 1)
         knows_the_roll(root)
         assert lead.main(["--config", str(path), "hours", "Sai", "--zone",
                           "UTC", "--hours", "fri 09:00-10:00"],
                          out=io.StringIO()) == 0
-        naps = []
-        code, out = run(fake, path, "status", "Sai", "--ask", naps=naps)
-        assert "Outside its hours" in out and naps == []
+        code, out = run(fake, path, "status", "Sai", "--ask")
+        assert "Outside its hours" in out and "Asked" not in out
 
     def test_asked_a_moment_ago_by_another_command(self, fake, path, root):
         here(fake)
         fake.issues[ROLL].body += "\n" + numbered_mark(PING_HEAD, "Sai", 4)
         knows_the_roll(root)
-        assert "Asked just now" in run(fake, path, "status", "Sai")[1]
+        assert "Asked less than a minute" in run(fake, path, "status", "Sai")[1]
         assert state(root)["roll"]["knocks"] == {
             "Sai": {"n": 4, "at": stamp(0)}}
 
@@ -220,7 +225,7 @@ class TestSendAsks:
         # have woken just now; and it is sent all the same when asked to.
         naps = []
         assert send(fake, path, task, tmp_path, minutes=600,
-                    naps=naps)[0] == REFUSED and len(naps) == 12
+                    naps=naps)[0] == REFUSED and sum(naps) == knock.ANSWER_S
         assert asked(fake) == 1
         code, out = send(fake, path, task, tmp_path, "--anyway", minutes=30)
         assert code == 0 and out.startswith(f"Sent: issue #{ISSUE}")
@@ -232,8 +237,10 @@ class TestSendAsks:
         code, out = send(fake, path, task, tmp_path, then=lambda n: here(
             fake, minutes=0.2, answer=1))
         assert code == 0 and "Sent: issue" in out
+        assert out.startswith("Asked Sai whether it is there. Waiting for "
+                              "its answer, up to 7 minutes ...\n")
 
-    @pytest.mark.parametrize("fails", [1, 11])
+    @pytest.mark.parametrize("fails", [1, 13])
     def test_a_failed_look_meanwhile_is_no_answer(self, fake, path, root,
                                                   task, tmp_path, fails):
         """The wait goes on, and the Operator hears nothing of the blip
@@ -404,8 +411,9 @@ class TestWorkingStuckOrGone:
     def test_gone(self, fake, path, root):
         moved(fake, -40, 1)
         knows_the_roll(root)
-        out = run(fake, path, "status", "Sai", "--ask")[1]
-        assert "No answer in 3 minute(s)" in out
+        run(fake, path, "status", "Sai", "--ask")
+        out = run(fake, path, "status", "Sai", minutes=7)[1]
+        assert "No answer in 7 minute(s)" in out
         assert "Its job moves on if it stays so." in out
 
 
@@ -441,16 +449,18 @@ def checks(fake, path, root, upto, every=10, start=10, then=None, **kw):
 
 
 class TestAway:
+    @pytest.mark.parametrize("took", [1, 6])
     def test_the_check_asks_every_twenty_minutes(self, fake, path, root,
-                                                 taken):
-        """And a helper that answers keeps its job, however long it takes."""
+                                                 taken, took):
+        """Of a helper that looks each minute or each five; and one that
+        answers keeps its job, however long it takes."""
         taken()
         seen = []
 
         def answers(minutes):
             if (asked(fake) or 0) > len(seen):
                 seen.append(minutes)
-                moved(fake, minutes - 9, 1)
+                moved(fake, minutes - 10 + took, 1)
         assert checks(fake, path, root, 230, then=answers) == []
         assert seen == list(range(30, 231, 20))
 
