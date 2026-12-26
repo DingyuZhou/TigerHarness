@@ -24,6 +24,7 @@ from tigerharness import usage_guard as ug
 from tigerharness.journal import cli, due
 from tigerharness.journal.models import State, read_status
 from tigerharness.journal.paths import JournalPaths
+from tigerharness.vendors.claude import limits
 
 NOW = 1_800_000_000.0
 #: The line, where no test sets another.
@@ -171,7 +172,7 @@ def test_the_real_runner(tmp_path: Path) -> None:
 
 
 #: Kept before the fixtures replace them.
-REAL_RUN = ug._run_claude
+REAL_RUN = limits._run_claude
 REAL_DM = drive_feed._dm_notifier
 
 
@@ -264,7 +265,7 @@ def test_one_limit_is_enough(sandbox_usage) -> None:
     ("soon", None), (None, None), (1796891400, None),
 ])
 def test_reset_times(text: object, at: float | None) -> None:
-    assert ug._epoch(text) == at
+    assert limits._epoch(text) == at
 
 
 @pytest.mark.parametrize("body", [
@@ -1467,3 +1468,99 @@ class TestTheCommand:
         assert dt.main(["usage"]) == 1
         assert "must hold exactly" in capsys.readouterr().err
         assert dt.main(["usage", "85"]) == 0
+
+
+# ------------------------------------------------- a team on another vendor
+
+
+def _tell(paths: JournalPaths, slack: Slack) -> None:
+    ug.tell(paths, "Shohoku", lambda text: bool(slack.post_text(
+        text, timeout=drive_feed.POST_TIMEOUT_S)))
+
+
+def _roster(team: Path, vendor: str) -> None:
+    (team / "configs" / "personas.yaml").write_text(
+        f"default_vendor: {vendor}\npersonas: []\n")
+
+
+def test_claude_at_its_line_does_not_pause_a_team_on_another_vendor(
+        team, paths, plan, slack, made_up_vendor) -> None:
+    made_up_vendor(limits=lambda: (ug.Limit("5-hour", 3, NOW + 60),))
+    _seed(paths, "t1")
+    plan(99)
+    assert ug.why_paused(paths, NOW)  # no roster yet: on the default vendor
+    _roster(team, "made-up")
+    assert ug.why_paused(paths, NOW) == ""
+    ug.after_check(team, NOW)
+    assert not ug._load_pause(paths).paused
+    _tell(paths, slack)
+    assert slack.texts == []
+    # Each reading in a file of its own; the first keeps its name.
+    assert ug.usage_file().name == "plan-usage.json"
+    assert ug.last().limits[0].percent == 99
+    assert ug.usage_file("made-up").name == "plan-usage-made-up.json"
+    assert ug.last(ug.usage_file("made-up")).limits[0].percent == 3
+
+
+def test_it_pauses_at_its_own_plans_line(team, paths, plan, slack,
+                                         made_up_vendor) -> None:
+    used = [96.0]
+    made_up_vendor(plan="Made", limits=lambda: (ug.Limit("weekly", used[0]),))
+    _roster(team, "made-up")
+    _seed(paths, "t1")
+    why = ("the Made plan is at 96% of its weekly limit; drives pause at 75% "
+           "of the weekly limit")
+    assert ug.why_paused(paths, NOW) == why
+    ug.after_check(team, NOW)
+    assert ug.asked_to_stop(paths, NOW) == why
+    # The caller's reading is the default vendor's: this team's is shown.
+    lines = ug.status_lines(ug.read(NOW), NOW, paths)
+    assert lines[0] == ("plan usage:   5-hour not told, weekly 96%, read "
+                        "0 min ago")
+    assert lines[-1] == f"paused:       {why}"
+    _tell(paths, slack)
+    used[0] = 5
+    ug.after_check(team, NOW + 600)
+    _tell(paths, slack)
+    assert [t.split(".")[0] for t in slack.texts] == [
+        f"Shohoku pauses its work: {why}",
+        "Shohoku's work goes on: the Made plan is at 5% of its weekly limit"]
+    assert len(plan.fake.calls) == 1  # only our own read
+
+
+def test_an_answer_not_understood_names_the_vendors_program(
+        made_up_vendor) -> None:
+    def odd():
+        raise KeyError("x")
+
+    made_up_vendor(limits=odd)
+    assert ug.read(NOW, vendor="made-up").error == (
+        "madeup's answer is not understood (KeyError('x'))")
+
+
+def test_a_vendor_that_tells_no_limits_never_pauses_and_says_so_once(
+        team, paths, plan, slack, made_up_vendor) -> None:
+    made_up_vendor()
+    _roster(team, "made-up")
+    _seed(paths, "t1")
+    plan(99)
+    says = "Made Up does not say how far its plan is used"
+    assert ug.why_paused(paths, NOW) == ""
+    assert ug.status_lines(ug.last(), NOW, paths)[0] == (
+        f"plan usage:   cannot be read: {says} (tried 0 min ago)")
+    for later in (0, 600, 1200):
+        ug.after_check(team, NOW + later)
+        _tell(paths, slack)
+    assert slack.texts == [
+        f"Shohoku: how far the Made Up plan is used cannot be read, so "
+        f"drives do not pause when it is nearly used up. The reason: {says}."]
+    assert plan.fake.calls == [] and not ug.usage_file("made-up").exists()
+
+
+def test_a_shim_fills_in_for_missing_limits(team, paths, monkeypatch,
+                                            made_up_vendor) -> None:
+    made_up_vendor()
+    _roster(team, "made-up")
+    monkeypatch.setitem(ug.shims.SHIMS, "limits",
+                        lambda: (ug.Limit("weekly", 80),))
+    assert "80% of its weekly limit" in ug.why_paused(paths, NOW)
