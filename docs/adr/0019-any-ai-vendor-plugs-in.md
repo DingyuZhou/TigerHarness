@@ -98,7 +98,7 @@ until they have moved (the end of step B).
 | `billing` | which login pays; "cannot tell" means no | yes |
 | `ended` | done, failed, stopped, or out of plan, and the closing words | yes |
 | `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
-| `guard` | the vendor's hook call in the guard's words, and the answer back | yes |
+| `guard` | the vendor's hook call in the guard's words, one call for each thing it would do (a patch of three files is three), and the answer back | yes |
 | `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook | yes |
 | `trial` | how the vendor test starts the tool: a drive's own command line, with the guard's command wrapped so that the test sees each call, and where a stranger's hook could be planted | yes |
@@ -217,6 +217,8 @@ write. The second hook says yes to everything, and the guard's "no" has to hold
 all the same. The guard is crashed once, and the call has to stop. An adapter
 can be tested before it is complete: only `trial`, `find` and `billing` are
 needed, and the test names what is missing.
+The guard objected to a call when its hook's answer is not the one the
+adapter gives for "nothing to say" (some tools want a yes in words).
 `vendor_trial.refusal(adapter)` answers whether the installed version passed;
 the first drives of a vendor that can skip the guard (step D) ask it.
 
@@ -239,7 +241,7 @@ Each step is small and live by itself.
 |---|---|---|
 | A | This page, and [the picture](../vendors.md) | done |
 | B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions last | next |
-| C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | the command: done |
+| C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
 | D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape | |
 

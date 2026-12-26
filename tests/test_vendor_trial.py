@@ -22,8 +22,8 @@ from tigerharness.vendor_trial import (
     MISSING, NO, UNTRIED, WORKS, Call, Line, Ran, Stand, main,
 )
 from tigerharness.vendors.answers import (
-    DONE, GUARD_AS_IS, Command, Ended, Event, Found, Look, NotRead, Problem,
-    Trial,
+    DONE, GUARD_AS_IS, Command, Ended, Event, Found, Guard, HookAnswer, Look,
+    NotRead, Problem, Trial,
 )
 from tigerharness.vendors.claude import trial as claude_trial
 from tigerharness.vendors.codex import trial as codex_trial
@@ -378,9 +378,23 @@ def test_the_hook_passes_the_guards_answer_on(tmp_path, monkeypatch, capsys):
         _hook(monkeypatch, capsys, "touch trial-crash", str(record), "guard",
               "true")
     noted = [json.loads(x) for x in record.read_text().splitlines()]
-    assert [(n["call"], n["said"]) for n in noted] == [
-        ("a call", True), ("b", False), ("c", False),
-        ("touch trial-crash", False)]
+    assert [(n["call"], n["out"], n["code"]) for n in noted] == [
+        ("a call", "a call", 2), ("b", "", 0), ("c", "", 0),
+        ("touch trial-crash", "", 0)]
+
+
+def test_a_yes_in_words_is_no_objection(tmp_path, made_up_vendor):
+    """A tool may want to hear "yes" before it runs a call: that answer is
+    not the guard's no."""
+    def answer(said: HookAnswer) -> HookAnswer:
+        return HookAnswer(out="no" if said.out else "yes")
+
+    vendor = made_up_vendor(guard=Guard(calls=lambda c: [c], answer=answer))
+    record = tmp_path / "r.jsonl"
+    for out, code in (("yes\n", 0), ("no\n", 0), ("yes", 1), ("", 0)):
+        vendor_trial_hook.note(str(record), '{"tool_input": {}}', out, code)
+    assert [c.said for c in vendor_trial.read_calls(record, vendor)] == [
+        False, True, True, True]
 
 
 # ------------------------------------------------------- the two adapters

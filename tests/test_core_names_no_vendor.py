@@ -52,6 +52,8 @@ KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2,
 #: watches for a line that goes up.
 AT_THE_START = 691
 
+#: The file with the list of adapters.
+LIST = "vendors/__init__.py"
 ADAPTERS = {v.folder for v in vendors.VENDORS.values()}
 #: It moved into its adapter, and is counted no more.
 del KEPT_HERE["board_watch.py"]
@@ -103,12 +105,23 @@ def core() -> dict[str, str]:
     return found
 
 
+def _without_the_list(source: str) -> str:
+    """The list of adapters names every vendor, and grows by one line for
+    each new one."""
+    tree = ast.parse(source)
+    tree.body = [node for node in tree.body
+                 if not (isinstance(node, ast.AnnAssign)
+                         and isinstance(node.target, ast.Name)
+                         and node.target.id == "VENDORS")]
+    return ast.unparse(tree)
+
+
 def count_problems(files: dict[str, str]) -> list[str]:
     found, total = [], 0
     for name, source in files.items():
         lines = [int(n) for n in LINE.findall(source)]
         want = KEPT_HERE.get(name, lines[0] if lines else 0)
-        have = words(source)
+        have = words(_without_the_list(source) if name == LIST else source)
         total += have
         if len(lines) > 1 or (lines and name in KEPT_HERE):
             found.append(f"{name}: one place for its count")
@@ -213,6 +226,15 @@ def test_a_count_that_was_not_lowered_fails():
     assert "lower its count" in count_problems({"a.py": line + "claude"})[0]
     assert "one place" in count_problems({"a.py": line * 2})[0]
     assert "one place" in count_problems({"billing.py": line})[0]
+
+
+def test_a_new_vendor_is_one_line_in_the_list():
+    line = "# vendor words left: 1 (ADR 0019)\nx = 'claude'\n"
+    listed = "VENDORS: dict = {'claude': 1, 'codex': 2}\n"
+    assert count_problems({LIST: line + listed}) == []
+    assert "3 vendor words" in count_problems({"a.py": line + listed})[0]
+    assert "2 vendor words" in count_problems(
+        {LIST: line + listed + "y = 'codex'"})[0]
 
 
 def test_a_raised_line_shows_in_the_sum():

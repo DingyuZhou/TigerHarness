@@ -342,6 +342,25 @@ SCRUBBED_NOT_IN_SOURCE = {
 }
 
 
+def _adapters_own() -> tuple[str, ...]:
+    """The variables that only an adapter added since the first two names
+    (its tool's own): scrubbed as they are, so that adding an AI vendor
+    needs no line here (``docs/add-a-vendor.md``)."""
+    from tests.env_hygiene import PACKAGE_ROOT, env_name_literals
+    from tigerharness.vendors import VENDORS
+
+    found = {name for vendor, line in VENDORS.items()
+             if vendor not in ("claude", "chatgpt")
+             for name in env_name_literals(
+                 PACKAGE_ROOT / "vendors" / line.folder)}
+    return tuple(sorted(found - {*SCRUBBED_ENV_VARS, *EXEMPT_ENV_VARS,
+                                 *NOT_ENV_VAR_LITERALS}))
+
+
+ADAPTER_ENV_VARS = _adapters_own()
+SCRUBBED_ENV_VARS += ADAPTER_ENV_VARS
+
+
 def scrub_env(
     monkeypatch: pytest.MonkeyPatch, names=SCRUBBED_ENV_VARS,
     prefixes=SCRUBBED_ENV_PREFIXES,

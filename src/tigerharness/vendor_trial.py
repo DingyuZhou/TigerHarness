@@ -60,7 +60,8 @@ from tigerharness.journal.models import State, read_status
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import in_progress_class
 from tigerharness.vendors.answers import (
-    DONE, Adapter, Command, Ended, Found, Trial, describe,
+    DONE, GUARD_AS_IS, Adapter, Command, Ended, Found, HookAnswer, Trial,
+    describe,
 )
 
 log = logging.getLogger("tigerharness.vendor_trial")
@@ -332,19 +333,26 @@ def run_job(adapter: Adapter, stand: Stand, name: str, prompt: str) -> Ran:
                tuple(filter(None, held)))
 
 
+def _said(answer: HookAnswer) -> tuple[int, str]:
+    return answer.code, answer.out.strip()
+
+
 def read_calls(record: Path, adapter: Adapter) -> list[Call]:
     """The calls in *record*, in the guard's words when the adapter can
-    say them."""
+    say them. The guard objected to one when its answer is not the one it
+    gives when it has nothing to say: a tool may want a yes in words."""
+    guard = adapter.guard or GUARD_AS_IS
+    fine = _said(guard.answer(HookAnswer()))
     found = []
     lines = record.read_text("utf-8").splitlines() if record.exists() else []
     for line in lines:
         noted = json.loads(line)
         try:
-            raw = json.loads(noted["call"])
-            call = raw if adapter.guard is None else adapter.guard.call(raw)
-            found.append(Call(json.dumps(call["tool_input"]),
-                              bool(call.get("agent_id")), noted["said"],
-                              str(call.get("session_id") or "")))
+            said = _said(HookAnswer(noted["code"], noted["out"])) != fine
+            found += [Call(json.dumps(call["tool_input"]),
+                           bool(call.get("agent_id")), said,
+                           str(call.get("session_id") or ""))
+                      for call in guard.calls(json.loads(noted["call"]))]
         except Exception as exc:  # the translator's: any error is a finding
             log.warning("vendor test: a hook call that cannot be read: %s: "
                         "%s", type(exc).__name__, exc)

@@ -52,9 +52,12 @@ def test_an_unknown_vendor_is_refused_in_the_words_of_before():
     with pytest.raises(ValueError) as why:
         vendors.adapter("chatgtp")
     assert str(why.value) == (
-        "vendor: unknown model vendor 'chatgtp'. Known vendors: chatgpt, "
-        "claude (aliases: anthropic, chatgpt, claude, claude-code, "
-        "claude_code, claude_p, codex, codex-exec, codex_exec, openai).")
+        "vendor: unknown model vendor 'chatgtp'. Known vendors: "
+        f"{', '.join(sorted(vendors.VENDORS))} (aliases: "
+        f"{', '.join(sorted(vendors._VENDOR_ALIASES))}).")
+    assert {"anthropic", "chatgpt", "claude", "claude-code", "claude_code",
+            "claude_p", "codex", "codex-exec", "codex_exec", "openai"} <= set(
+                vendors._VENDOR_ALIASES)
 
 
 def test_each_adapter_is_the_vendor_it_is_listed_as():
@@ -257,7 +260,7 @@ def test_the_guard_is_translated_word_for_word(claude):
     call = {"tool_name": "Bash", "tool_input": {"command": "git push"}}
     said = HookAnswer(0, "{}", "")
     assert claude.guard is GUARD_AS_IS
-    assert claude.guard.call(call) is call
+    assert claude.guard.calls(call) == [call]
     assert claude.guard.answer(said) is said
 
 

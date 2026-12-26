@@ -263,21 +263,18 @@ class HookAnswer:
 class Guard:
     """The answer ``guard``: a translator, never a judge (section 3).
 
-    *call* turns the vendor's hook call into the guard's words, the tool
-    call as ``hard_limits.py`` reads it; it raises for one it cannot read,
-    and that is a "no". *answer* turns the guard's own answer into the
+    *calls* turns the vendor's hook call into the guard's words: tool calls
+    as ``hard_limits.py`` reads them, one for each thing it would do (a
+    patch of three files is three), and one "no" among their answers stops
+    it. It raises for a call it cannot read, and that is a "no". *answer* turns the guard's own answer into the
     vendor's; an "ask" where the vendor has none is a "no"."""
 
-    call: Callable[[dict[str, Any]], dict[str, Any]]
+    calls: Callable[[dict[str, Any]], Sequence[dict[str, Any]]]
     answer: Callable[[HookAnswer], HookAnswer]
 
 
-def _same(value: Any) -> Any:
-    return value
-
-
 #: For the vendor whose hook calls the guard's words were taken from.
-GUARD_AS_IS = Guard(call=_same, answer=_same)
+GUARD_AS_IS = Guard(calls=lambda call: [call], answer=lambda said: said)
 
 
 @dataclass(frozen=True)

@@ -603,7 +603,9 @@ class TestFailures:
 
 
 class TestEachVendorSaysItsOwn:
-    def test_the_help_keeps_its_words(self):
+    def test_the_help_keeps_its_words(self, monkeypatch):
+        # (A vendor added since says its own here too.)
+        monkeypatch.setattr(ask, "VENDORS", ("claude", "chatgpt"))
         parser = ask.build_parser()
         assert parser.description == (
             "Send one prompt to a vendor's CLI (codex exec or claude -p) and "
@@ -620,8 +622,9 @@ class TestEachVendorSaysItsOwn:
 
     def test_no_vendor_named(self, work, factory, capsys):
         assert _ask(["default", "prompt.md"], factory) == 2
-        assert capsys.readouterr().err == (
-            "ask: name a vendor: codex or claude\n")
+        said = capsys.readouterr().err
+        assert said.startswith("ask: name a vendor: ")
+        assert {"codex", "claude"} <= set(said.split())
 
     def test_a_vendor_that_cannot_be_asked(self, work, factory, capsys,
                                            made_up_vendor):

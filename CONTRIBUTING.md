@@ -131,6 +131,7 @@ tests/
     test_vendors.py          Vendor / policy resolution tests
     test_adapters.py         What each adapter answers, and the shims
     test_vendor_trial.py     The vendor test, on a stand-in tool (vendor_tool.py)
+    test_example_vendor.py   The example of a new vendor, added as its page says
     test_core_names_no_vendor.py  The core names no vendor and imports no adapter
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
@@ -139,10 +140,14 @@ tests/
 examples/
     tigers/                  Sample team written by `tigerharness init`
                              (regenerate after scaffold or skill changes; see "Examples" below)
+    vendor/                  A pretend AI tool and its adapter, to copy
+                             (docs/add-a-vendor.md; tests/test_example_vendor.py runs it)
     env.example              Standalone team configs/.env template (the notify bot token + user id)
 docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
+    vendors.md               AI vendors: the core, the adapters, the shims, the vendor test
+    add-a-vendor.md          A new AI vendor, from the example to the pull request
     new-team-setup.md        A new team, step by step, with a check per step
     agent_sdk.md             Agent SDK reference (backends, per-persona vendors)
     ask.md                   `tigerharness ask`: a second vendor's opinion
@@ -215,9 +220,8 @@ persona's notebook, which is why it is gitignored and removed here.
 6. Run `uv run pytest -n auto --cov=tigerharness --cov-report=term-missing` and verify coverage.
 7. A new **AI vendor** is one entry in `VENDORS`
    (`src/tigerharness/vendors/__init__.py`) and a folder beside it, its
-   adapter, with its backend under `src/tigerharness/agent_sdk/backends/`.
-   `tigerharness vendor test <name>` says what works.
-   A guide comes later: [docs/vendors.md](docs/vendors.md).
+   adapter. [docs/add-a-vendor.md](docs/add-a-vendor.md) goes through it, from
+   an example to copy to the pull request.
 8. Code that names a vendor goes into its adapter. `# vendor words left: N`
    in a core file counts what is still to move; it only goes down
    (`tests/test_core_names_no_vendor.py`).

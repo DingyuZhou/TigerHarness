@@ -2843,7 +2843,9 @@ class TestTeamVendorBlock:
 
     def test_vendor_choices_put_the_default_first(self):
         from tigerharness.init import _vendor_choices
-        assert _vendor_choices() == ["claude", "chatgpt"]
+        choices = _vendor_choices()
+        assert choices[0] == "claude" and "chatgpt" in choices[1:]
+        assert choices[1:] == sorted(choices[1:])
 
     def test_main_flags_write_the_block_and_warn_when_cli_missing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
@@ -2873,14 +2875,15 @@ class TestTeamVendorBlock:
     def test_interactive_vendor_choice_asks_no_model(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ):
-        """Picking option 2 selects chatgpt, and no model question
+        """Picking chatgpt's number selects it, and no model question
         follows: a persona's model is its agent file's `model:` line."""
+        from tigerharness.init import _vendor_choices
         calls: list[str] = []
 
         def _input(prompt: str) -> str:
             calls.append(prompt)
             if prompt.startswith("Selection"):
-                return "2"
+                return str(_vendor_choices().index("chatgpt") + 1)
             raise EOFError
         monkeypatch.setattr(builtins, "input", _input)
         rc = main([
