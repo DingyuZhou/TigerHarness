@@ -41,7 +41,6 @@ lost may have been made: ``take`` looks again, and says when it cannot
 tell.
 """
 
-# vendor words left: 44 (ADR 0019)
 from __future__ import annotations
 
 import argparse
@@ -64,7 +63,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import base, github, hours, project, sandbox, usage
+from . import base, github, hours, project, reach, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -75,6 +74,7 @@ from .github import (
     load_config, mark, names_helper, numbered, numbered_mark, same_name,
     too_long_at, usage_lines, write_config,
 )
+from .tool import HELPER, PLAN, PROGRAM, TITLE
 
 log = logging.getLogger("tigerharness.helpers.helper")
 
@@ -112,10 +112,10 @@ BUSY = 5
 HOOK = 6
 #: The longest reason ``return`` posts.
 WHY_MAX = 300
-PID_ENV = "CLAUDE_PID"
-#: The session itself: one Claude Code process (a Remote Control server,
-#: VS Code) can hold several sessions, so a pid alone does not name one.
-SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+#: What names the session a command runs in: its process, and the session
+#: itself, since one process may hold several (a Remote Control server,
+#: VS Code).
+PID_ENV, SESSION_ENV = HELPER.session_env
 NOT_AN_ERROR = "This is not an error."
 
 
@@ -517,7 +517,7 @@ def unknown_line(cmd: str, exc: Unknown) -> str:
     if cmd == "take" and isinstance(exc, base.NotReached):
         return (f"tigerharness helper: git could not reach GitHub ({exc}), "
                 f"though GitHub's API answered this same command. In "
-                f"Claude Code's sandbox git goes out through the sandbox's "
+                f"{TITLE}'s sandbox git goes out through the sandbox's "
                 f"proxy, which may be in the way. Try again in a few "
                 f"minutes; if it says this again, tell the Operator in a "
                 f"line: docs/add-a-computer.md, \"When something goes "
@@ -686,7 +686,7 @@ def make_locks(folder: Path) -> None:
     :func:`setup_lock`, so a link, a pipe or a file nobody may open there
     is refused. One a wait holds is there already."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in sandbox.LOCKS:
+    for name in reach.LOCKS:
         held = setup_lock(folder / name)
         if held is not None:
             held.close()
@@ -1538,8 +1538,6 @@ WATCH_S = 300.0
 WATCH_IDLE_S = 24 * 3600.0
 #: The most files and folders of a worktree one look reads the times of.
 WALK_MAX = 200_000
-#: Where Claude Code keeps its files, unless this says otherwise.
-CLAUDE_DIR_ENV = "CLAUDE_CONFIG_DIR"
 #: How long a start waits for a watcher that was asked to end, and is
 #: ending, to let go of its lock; and how often it looks.
 START_WAIT_S = 2.0
@@ -1552,14 +1550,6 @@ def watch_file(working: Path, number: int, kind: str) -> Path:
     """A file of the watcher of issue *number*: its ``lock``, the ``stop``
     that asks it to end, its ``log``."""
     return working / f"watch-{number}.{kind}"
-
-
-def claude_dir(env: dict[str, str]) -> Path:
-    """Claude Code's folder: the one its setting names, else the one in
-    this login's home, as its password entry names it (setup opens that
-    one to the sandbox)."""
-    raw = env.get(CLAUDE_DIR_ENV, "").strip()
-    return Path(raw).expanduser() if raw else github.real_home() / ".claude"
 
 
 def start_watch(ctx: Context, number: int,
@@ -1660,20 +1650,6 @@ def _newest(top: Path, limit: int = WALK_MAX,
     return newest
 
 
-def session_record(claude: Path, session: str) -> list[Path]:
-    """Claude Code's record of the session *session*: its transcript, and
-    the folder its sub-agents' are in, in each project's folder."""
-    if not session:
-        return []
-    try:
-        projects = sorted((claude / "projects").iterdir())
-    except OSError:
-        return []
-    return [p for project in projects
-            for p in (project / f"{session}.jsonl", project / session)
-            if p.exists()]
-
-
 #: The longest of git's small files a worktree's look reads.
 GIT_FILE_MAX = 4096
 
@@ -1721,7 +1697,7 @@ def worktrees_on(checkout: Path, name: str) -> list[Path]:
     return found
 
 
-def moved_at(working: Path, number: int, claude: Path,
+def moved_at(working: Path, number: int, tool_dir: Path,
              now: float = float("inf")) -> tuple[float, bool]:
     """When the work on the order in issue *number* last moved, up to
     *now*: the newest change in a worktree on its branch, or in the record
@@ -1741,7 +1717,7 @@ def moved_at(working: Path, number: int, claude: Path,
     if isinstance(checkout, str) and type(take) is int:
         for tree in worktrees_on(Path(checkout), branch(number, take)):
             newest = max(newest, _newest(tree, now=now))
-    record = session_record(claude, session)
+    record = HELPER.record(tool_dir, session)
     for path in [] if lease.get("paused") is True else record:
         newest = max(newest, _newest(path, now=now))
     return newest, bool(record)
@@ -1850,7 +1826,7 @@ def _watch_log(path: Path) -> logging.Handler:
 WATCH_LOGGERS = ("tigerharness.helpers.helper", "tigerharness.helpers.github")
 
 
-def watch(ctx: Context, number: int, claude: Path,
+def watch(ctx: Context, number: int, tool_dir: Path,
           secrets: tuple[str, ...], *,
           clock: Callable[[], float] = time.time,
           sleep: Callable[[float], None] = time.sleep,
@@ -1880,7 +1856,7 @@ def watch(ctx: Context, number: int, claude: Path,
         known: set[int] = set()
         last, said = clock(), False
         while not stop.exists():
-            moved, found = moved_at(ctx.working, number, claude, clock())
+            moved, found = moved_at(ctx.working, number, tool_dir, clock())
             if not found and not said:
                 said = True
                 log.info("helper watch: issue #%d: the session's record "
@@ -2754,14 +2730,14 @@ def _clone_problem(repo: str, root: Path, clone: Path,
 def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
           logins: list[str], words: list[str], out: TextIO,
           ask: Callable[[str], str], notebook: str | None = None,
-          claude: Path | None = None, *, base: str | None = None,
+          tool_dir: Path | None = None, *, base: str | None = None,
           replace_helper: bool = False, root: Path | None = None,
           run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
           forget_old: bool = False, move_anyway: bool = False,
           clone: Path | None = None, env: dict[str, str] | None = None,
           mac: bool = False, lines: dict[str, int] | None = None) -> int:
     """Look up *logins*, show them, and write the trust file, and into the
-    clone's local settings Claude Code's sandbox (:mod:`.sandbox`) and the
+    clone's local settings the tool's sandbox (its adapter's) and the
     helper's notebook as its memory, once the person at this computer
     confirms. The clone is *clone*, else the one this command runs in
     (:func:`clone_root`); *env* and *mac* tell the sandbox's settings
@@ -2794,7 +2770,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     one the trust file names for this project, else
     :func:`.notebook.default_folder`. The folder is made and the clone's
     local settings name it as Claude Code's memory. The notes in Claude
-    Code's own place for this clone (under *claude*) are copied in only
+    Code's own place for this clone (under *tool_dir*) are copied in only
     the first time: a project's first notebook, made by setup, in a clone
     that named none. Else setup names them, since a note deleted from
     the notebook since would come back."""
@@ -2916,31 +2892,31 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         if not (isinstance(base, str) and is_branch(base)):
             raise Unknown(f"GET /repos/{repo}: no default branch in the "
                           f"answer")
-    claude = claude or claude_dir({})
+    tool_dir = tool_dir or HELPER.folder({})
     kept_book = (before.notebook if before and before.repo.lower()
                  == repo.lower() else "")  # another project gets its own
-    settings = sandbox.settings_path(clone)
+    settings = nb.settings_path(clone)
     # One that cannot be read, or holds settings of a wrong shape, stops
     # here.
-    named = sandbox.read(settings).get(nb.SETTING)
+    named = HELPER.read(settings).get(nb.SETTING)
     # The password entry's, not $HOME: `sudo -u` may keep another's.
     home, top = github.real_home(), root or project.config_root()
-    gh_dir = sandbox.gh_folder(dict(os.environ) if env is None else env,
-                               sandbox.read(settings), clone, home)
+    gh_dir = HELPER.gh_folder(dict(os.environ) if env is None else env,
+                              HELPER.read(settings), clone, home)
     installs = [Path(sys.prefix), PACKAGE, Path(sys.base_prefix)]
-    programs = sandbox.program_folders(
+    programs = reach.program_folders(
         home, shutil.which, Path(sys.base_prefix), Path(sys.prefix), PACKAGE,
-        top=sandbox.homes(mac))
+        top=reach.homes(mac))
     # The sandbox may write the notebook: never where programs, or what
     # starts or runs them, are kept. Nor anywhere in TigerHarness's own
     # folder, which holds every project's trust file (ADR 0018).
     folder = nb.chosen_folder(
         notebook or kept_book or str(nb.default_folder(repo)),
-        clone, (root if in_clone else path.parent), claude,
+        clone, (root if in_clone else path.parent), tool_dir,
         (gh_dir, usage.reading_folder(home), *installs, *programs,
          *(home / ".local" / "share" / name
-           for name in ("uv", "applications", "claude")),
-         *(home / k.split("/**")[0] for k in sandbox.HOME_KEPT)))
+           for name in ("uv", "applications")),
+         *HELPER.kept(home)))
     new = not os.path.lexists(folder)
     old_words = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old_words, *(w.strip() for w in words
@@ -2955,10 +2931,10 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
           file=out)
     print(f"It takes no new work order at or past "
           f"{dict(limits)['5-hour']}% of its 5-hour limit or "
-          f"{dict(limits)['weekly']}% of its weekly limit (its own Claude "
+          f"{dict(limits)['weekly']}% of its weekly limit (its own {PLAN} "
           f"plan).", file=out)
     print(f"Its pull requests go to {base}.", file=out)
-    print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
+    print(f"Its notebook: {folder}, which {settings} names as {TITLE}'s "
           f"memory for this clone.", file=out)
     if moves:
         print(f"Its files move from {root} into {path.parent} (ADR 0018), "
@@ -2973,35 +2949,23 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               f"{program_path()}; its exclude file keeps "
               f"{', '.join(project.EXCLUDED)} out of git, and its "
               f"pre-push hook scans every push.", file=out)
-    walls = sandbox.block(
-        clone, path, home, gh_dir, mac, programs, claude, folder,
+    walls = HELPER.sandbox(
+        clone, path, home, gh_dir, mac, programs, tool_dir, folder,
         project.closed_places(top, path.parent), project.word_places(top),
         installs=installs)
-    for other in sandbox.open_homes(home, sandbox.homes(mac),
-                                    tuple(programs)):
+    for other in reach.open_homes(home, reach.homes(mac),
+                                  tuple(programs)):
         print(f"Note: {other} is another login's home folder, open to this "
               f"login: a session here could read what it keeps. Close it, "
               f"as that login: chmod 700 {shlex.quote(str(other))}",
               file=out)
-    for name in sandbox.odd_files_in(claude):
-        print(f"Note: {claude / name} is not kept from a session's edits, "
-              f"as its name has more than letters, digits, ., _ and -: "
-              f"rename it, and run setup again.", file=out)
-    for problem in sandbox.problems(user=claude / "settings.json"):
-        print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
-              f"clone.", file=out)
-    lacking = sandbox.missing_tools(sys.platform.startswith("linux"),
-                                    shutil.which)
-    if lacking:
-        print(f"Note: Claude Code's sandbox needs {' and '.join(lacking)} "
-              f"here, which this computer lacks: install bubblewrap and "
-              f"socat, or Claude Code will not start in this clone.",
-              file=out)
+    for note in HELPER.warnings(tool_dir):
+        print(f"Note: {note}", file=out)
     try:
         own = ask("Is this computer login the helper's alone: no person's "
                   "own work, passwords, GitHub sign-in or company files on "
                   "it? [y/N] ")
-        answer = ask(f"Write this to {path}, and Claude Code's sandbox and "
+        answer = ask(f"Write this to {path}, and {TITLE}'s sandbox and "
                      f"memory to {settings}? [y/N] ")
     except EOFError:
         own = answer = ""  # no terminal to ask in
@@ -3054,7 +3018,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                       f"finishes it.", file=out)
                 return REFUSED
         return _write_setup(cfg, path, before, other, folder, new, kept_book,
-                            named, claude, clone, settings, walls, repo,
+                            named, tool_dir, clone, settings, walls, repo,
                             in_clone, moves, out, run)
 
 
@@ -3128,7 +3092,7 @@ def _replacing(before: Config, gh: GitHub, out: TextIO,
 
 def _write_setup(cfg: Config, path: Path, before: Config | None,
                  other: bool, folder: Path, new: bool, kept_book: str,
-                 named: Any, claude: Path, clone: Path, settings: Path,
+                 named: Any, tool_dir: Path, clone: Path, settings: Path,
                  walls: dict[str, Any], repo: str, in_clone: bool,
                  moves: bool, out: TextIO,
                  run: Callable[..., subprocess.CompletedProcess]) -> int:
@@ -3137,22 +3101,22 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     # First what a session may have put a link or a pipe at: refused
     # there, setup leaves the notebook and the settings as they were.
     added = (project.exclude(clone, run) if in_clone else project.add_lines(
-        clone / ".git" / "info" / "exclude", sandbox.IGNORED))
+        clone / ".git" / "info" / "exclude", project.IGNORED))
     make_locks(path.parent)
-    # Read again: Claude Code may have written it while the person read.
-    data = sandbox.merged(sandbox.read(settings), walls)
+    # Read again: the tool may have written it while the person read.
+    data = HELPER.merged(HELPER.read(settings), walls)
     was = data.get(nb.SETTING)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    place = nb.claude_place(claude, clone)
-    # Only the first time: after that, the notes in Claude Code's own
+    place = HELPER.notes(tool_dir, clone)
+    # Only the first time: after that, the notes in the tool's own
     # place are older than the notebook, and one deleted since would come
     # back, also into a notebook chosen anew.
     first = new and not kept_book and named is None
     copied = nb.copy_notes(place, folder) if first else []
     left = [] if first or not nb.setting_problem(str(folder), clone) \
         else nb.note_files(place)
-    sandbox.write(clone, path, {**data, nb.SETTING: str(folder)})
-    print(f"Written: {settings}: Claude Code's sandbox and memory, for each "
+    HELPER.write(clone, path, {**data, nb.SETTING: str(folder)})
+    print(f"Written: {settings}: {TITLE}'s sandbox and memory, for each "
           f"session started in this clone from now on" + (
               f" (it named {was}: the notes there stay there; move what you "
               f"want by hand)" if was not in (None, str(folder))
@@ -3185,18 +3149,18 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     if moves:
         (path.parent / project.MOVING).unlink(missing_ok=True)
     if copied:
-        print(f"From Claude Code's own place for this clone, {place}: "
-              f"{len(copied)} note file(s) copied into the notebook. Claude "
-              f"Code no longer reads that folder; delete it when you like.",
+        print(f"From {TITLE}'s own place for this clone, {place}: "
+              f"{len(copied)} note file(s) copied into the notebook. "
+              f"{TITLE} no longer reads that folder; delete it when you like.",
               file=out)
     if left:
-        print(f"Claude Code's own place for this clone, {place}, holds "
+        print(f"{TITLE}'s own place for this clone, {place}, holds "
               f"{len(left)} note file(s) ({', '.join(p.name for p in left)}). "
               f"None is copied: they are older than the helper's notebook, "
               f"and a note deleted from it since would come back. Add what "
               f"you want by hand.", file=out)
     if was != str(folder):
-        print("Restart each Claude Code session open in this clone, so that "
+        print(f"Restart each {TITLE} session open in this clone, so that "
               "it keeps its notes in the notebook (`tigerharness helper start "
               "--continue` takes up its conversation again).", file=out)
     if cfg.login != "own":
@@ -3256,7 +3220,7 @@ def planted_commondir(path: Path) -> str:
 #: What ``wait`` says on a login setup was not told is the helper's own.
 NO_WALL = ("setup was not told that this computer login is the helper's "
            "alone, and a helper waits for work unattended only on such a "
-           "login (ADR 0015, rule 9): Claude Code's sandbox, which setup "
+           f"login (ADR 0015, rule 9): {TITLE}'s sandbox, which setup "
            "also turns on, is a second layer, not a wall. Give the helper "
            "a login of its own, and run `tigerharness helper setup` there, "
            "in a terminal in its clone. Nothing was done")
@@ -3413,8 +3377,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--follow", type=int, metavar="PID", default=None,
                    help="keep the plan usage read, while process PID runs "
                         "(`start` runs this)")
-    sub.add_parser("start", help="start Claude Code here, with the plan "
-                                 "usage read beside it: give claude's own "
+    sub.add_parser("start", help=f"start {TITLE} here, with the plan "
+                                 f"usage read beside it: give {PROGRAM}'s own "
                                  "options after it, such as "
                                  "--permission-mode auto")
     p = sub.add_parser("notebook", help="save the notebook before an "
@@ -3462,7 +3426,7 @@ def _line_flags(p: argparse.ArgumentParser) -> None:
     for flag, name in (("--five-hour", "5-hour"), ("--weekly", "weekly")):
         p.add_argument(flag, metavar="PERCENT", default=None,
                        help=f"the line of the {name} limit, in percent of "
-                            f"this helper's own Claude plan (default "
+                            f"this helper's own {PLAN} plan (default "
                             f"{github.USAGE_LINES[name]})")
 
 
@@ -3506,7 +3470,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
     argv = sys.argv[1:] if argv is None else argv
     out = sys.stdout if out is None else out
     if argv[:1] == ["start"]:
-        # The rest is claude's, options too, which argparse would refuse:
+        # The rest is the tool's, options too, which argparse would refuse:
         # it reads the command's name alone.
         _parser().parse_args(argv[:1])
         return usage.start(argv[1:], out, program=program_path(),
@@ -3562,7 +3526,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             gh = GitHub(token(), api) if api else GitHub(token())
             return setup(gh, given, args.repo, args.name, args.trust,
                          args.private_word, out, ask, args.notebook,
-                         claude_dir(env), base=args.base,
+                         HELPER.folder(env), base=args.base,
                          replace_helper=args.replace,
                          forget_old=args.forget_old,
                          move_anyway=args.move_anyway,
@@ -3727,7 +3691,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                         mine=(session_pid(env), session_id(env)),
                         session=session_id(env))
         if args.cmd == "watch":
-            return watch(ctx, args.issue, claude_dir(env), (gh.token,),
+            return watch(ctx, args.issue, HELPER.folder(env), (gh.token,),
                          log_to=watch_file(ctx.working, args.issue, "log"))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),

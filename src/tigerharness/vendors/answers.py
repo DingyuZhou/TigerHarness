@@ -233,12 +233,61 @@ GUARD_AS_IS = Guard(call=_same, answer=_same)
 
 @dataclass(frozen=True)
 class Helper:
-    """The answer ``helper``: a session on a helper computer. *command* is
-    its command line with the helper's own options; *sandbox* the settings
-    that keep it in its clone."""
+    """The answer ``helper``: a session on a helper computer, which works
+    orders in its clone behind the tool's own sandbox."""
 
+    #: Its command line, with the helper's own options. Raises
+    #: FileNotFoundError, in words for a person, when it is not here.
     command: Callable[[Sequence[str]], list[str]]
+    #: The variables that tell a command the session's process and its id.
+    session_env: tuple[str, str]
+    #: ``(env)``: the tool's own folder on this login.
+    folder: Callable[[Mapping[str, str]], Path]
+    #: ``(that folder, session id)``: the files and folders the tool writes
+    #: while the session works.
+    record: Callable[[Path, str], list[Path]]
+    #: ``(that folder, clone)``: where the tool keeps the clone's notes when
+    #: no setting names the notebook.
+    notes: Callable[[Path, Path], Path]
+
+    #: The clone's own settings file, by its path there: it names folders of
+    #: this computer, so git never tracks it.
+    settings: str
+    #: The key in it that names the notebook.
+    memory: str
+    #: What the tool leaves in a clone, as lines of git's exclude file.
+    ignored: tuple[str, ...]
+    #: ``(path)``: the settings file, empty when there is none; it and
+    #: *write* go through no link a session planted.
+    read: Callable[[Path], dict[str, Any]]
+    #: ``(clone, trust file, home, gh's folder, mac, programs, the tool's
+    #: folder, notebook, closed, scanned, installs=)``: the settings that
+    #: keep a session in its clone. Safety code.
     sandbox: Callable[..., dict[str, Any]]
+    #: ``(settings file's data, the sandbox's)``: the two in one.
+    merged: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+    #: ``(clone, trust file, data)``: write them, and make the folders the
+    #: sandbox opens.
+    write: Callable[[Path, Path, dict[str, Any]], Path]
+    #: ``(env, settings, clone, home)``: the GitHub CLI's folder a session
+    #: signs in through.
+    gh_folder: Callable[..., Path]
+    #: ``(settings)``: the setting they lack to start an order's worktree
+    #: from the clone's own HEAD, "" when none.
+    worktree: Callable[[dict[str, Any]], str]
+    #: ``(path)``: may the sandbox keep a command from writing this path of
+    #: a worktree? When in doubt, yes.
+    keeps: Callable[[str], bool]
+    #: ``(home)``: what no notebook may be in: the tool, and what the
+    #: sandbox keeps from a session.
+    kept: Callable[[Path], list[Path]]
+    #: ``(the tool's folder)``: what weakens the sandbox on this computer,
+    #: in sentences.
+    warnings: Callable[[Path], list[str]]
+
+    #: ``(rules, model)``: one answer with no tools at all, the lead's
+    #: reader of a stranger's issue.
+    sorter: Callable[[str, str | None], AgentConfig]
 
 
 class AskRefused(ValueError):
@@ -256,6 +305,8 @@ class Adapter:
 
     name: str
     title: str
+    #: The plan's name, as in "the Claude plan"; "": the *title*.
+    plan: str = ""
 
     # Needed for anything, a second opinion too.
     #: The program and its version, or None when it is not here.
@@ -323,4 +374,4 @@ REQUIRED = ("find", "command", "ready", "billing", "ended", "session",
 WHERE_NEEDED = ("look", "guard_seen")
 #: What a team can go without, or take a shim for.
 OPTIONAL = tuple(f.name for f in fields(Adapter) if f.name not in
-                 ("name", "title", *REQUIRED, *WHERE_NEEDED))
+                 ("name", "title", "plan", *REQUIRED, *WHERE_NEEDED))

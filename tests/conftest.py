@@ -104,7 +104,7 @@ TLS_ENV_VARS = (
 #: (``TIGER_MEMORY_CONFIG`` went with ``tiger_memory``: ADR 0014, phase 6.)
 #:
 #: ``GH_CONFIG_DIR`` is the GitHub CLI folder ``helper setup`` lets the
-#: helper's sandbox read (``helpers/sandbox.py:gh_folder``): ambient, a
+#: helper's sandbox read (``vendors/claude/sandbox.py:gh_folder``): ambient, a
 #: test of the settings it writes would name this computer's folder.
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
@@ -275,7 +275,7 @@ EXEMPT_ENV_VARS = {
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
     # helper setup writes it into a helper clone's Claude Code settings
-    # (helpers/sandbox.py:block), for the session's commands; never read.
+    # (vendors/claude/sandbox.py:block), for the session's commands; never read.
     "UV_CACHE_DIR":
         "written into a clone's Claude Code settings by setup, never read",
     # The push scan (helpers/helper.py _git, asking_env) sets these for the
@@ -828,10 +828,10 @@ def sandbox_worker_signals(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: setup reads no real login's home folder; a test that
-    wants some patches ``sandbox.open_homes`` itself."""
-    from tigerharness.helpers import sandbox
+    wants some patches ``reach.open_homes`` itself."""
+    from tigerharness.helpers import reach
 
-    monkeypatch.setattr(sandbox, "open_homes",
+    monkeypatch.setattr(reach, "open_homes",
                         lambda own, top, programs=(): [])
 
 

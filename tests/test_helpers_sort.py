@@ -171,7 +171,7 @@ class TestClaudeSorter:
         def factory(name, cwd):
             made.append((name, cwd, list(Path(cwd).iterdir())))
             return backend
-        run = sort.claude_sorter(tmp_path, "haiku", factory=factory)
+        run = sort.model_sorter(tmp_path, "haiku", factory=factory)
         assert run(RULES, "the prompt") == GOOD
         assert subscription == [tmp_path]
         (name, cwd, inside), = made
@@ -192,7 +192,7 @@ class TestClaudeSorter:
         monkeypatch.setattr(billing, "billing_check", lambda team_dir: Found(
             "environment: ANTHROPIC_API_KEY"))
         made = []
-        run = sort.claude_sorter(tmp_path, factory=lambda *a, **k:
+        run = sort.model_sorter(tmp_path, factory=lambda *a, **k:
                                  made.append(a))
         with pytest.raises(sort.SortError, match="bill the API.*API_KEY"):
             run(RULES, "p")
@@ -207,7 +207,7 @@ class TestClaudeSorter:
     ])
     def test_no_answer_is_an_error(self, tmp_path, subscription, backend,
                                    said):
-        run = sort.claude_sorter(tmp_path, timeout=0.1,
+        run = sort.model_sorter(tmp_path, timeout=0.1,
                                  factory=lambda name, cwd: backend)
         with pytest.raises(sort.SortError, match=said):
             run(RULES, "p")

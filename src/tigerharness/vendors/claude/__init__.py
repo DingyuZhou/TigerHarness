@@ -21,6 +21,7 @@ def _find() -> Found | None:
 ADAPTER = Adapter(
     name="claude",
     title="Claude Code",
+    plan="Claude",
     find=_find,
     billing=later("tigerharness.billing", "billing_check"),
     command=Drive(words=later(f"{__name__}.command", "words"),
@@ -35,8 +36,27 @@ ADAPTER = Adapter(
     # guard_seen: not needed. Claude Code skips no hook in silence, and the
     # checks before a drive read what could switch the hooks off.
     ask=later(f"{__name__}.ask", "ask"),
-    helper=Helper(command=later(f"{__name__}.helper", "command"),
-                  sandbox=later("tigerharness.helpers.sandbox", "block")),
+    helper=Helper(
+        command=later(f"{__name__}.helper", "command"),
+        session_env=("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"),
+        folder=later(f"{__name__}.helper", "folder"),
+        record=later(f"{__name__}.helper", "record"),
+        notes=later(f"{__name__}.helper", "notes"),
+        settings=".claude/settings.local.json",
+        memory="autoMemoryDirectory",
+        # The settings file, and the worktrees made for sub-agents.
+        ignored=("/.claude/settings.local.json", "/.claude/worktrees/"),
+        read=later(f"{__name__}.sandbox", "read"),
+        sandbox=later(f"{__name__}.sandbox", "block"),
+        merged=later(f"{__name__}.sandbox", "merged"),
+        write=later(f"{__name__}.sandbox", "write"),
+        gh_folder=later(f"{__name__}.sandbox", "gh_folder"),
+        worktree=later(f"{__name__}.helper", "worktree"),
+        keeps=later(f"{__name__}.helper", "keeps"),
+        kept=later(f"{__name__}.helper", "kept"),
+        warnings=later(f"{__name__}.helper", "warnings"),
+        sorter=later(f"{__name__}.helper", "sorter"),
+    ),
     limits=later(f"{__name__}.limits", "limits"),
     events=later(f"{__name__}.events", "events"),
     cost=later(f"{__name__}.cost", "cost"),

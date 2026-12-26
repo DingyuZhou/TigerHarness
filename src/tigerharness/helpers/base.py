@@ -3,15 +3,15 @@ the worktree Claude Code made for it (the helper-loop skill, step 4).
 
 Claude Code makes an order's sub-agent a worktree of the clone
 (``isolation: "worktree"``) from the clone's own HEAD, as setup's
-``worktree.baseRef`` says (:data:`.sandbox.WORKTREE`). By default it would
+``worktree.baseRef`` says (its adapter's ``WORKTREE``). By default it would
 start it from the fork's default branch, ``main``, which lacks the files
 ``develop`` keeps in ``.claude``: the switch to the order's branch then had
 to write them, the sandbox refused, and the first real order came back
 undone (2026-12-24).
 
 In that worktree the sandbox keeps a command from writing some paths
-(:func:`kept`): a switch that would write one fails half done, or, on
-Linux, stops at the stand-ins the sandbox puts there. So ``take`` chooses
+(the adapter's ``keeps``): a switch that would write one fails half done,
+or, on Linux, stops at the stand-ins the sandbox puts there. So ``take`` chooses
 the commit to start from before it posts its mark, and the brief names it
 (:func:`choose`):
 
@@ -30,8 +30,6 @@ the commit to start from before it posts its mark, and the brief names it
   kept path the base moved it to.
 """
 
-# vendor words left: 3 (ADR 0019)
-
 from __future__ import annotations
 
 import logging
@@ -43,27 +41,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import sandbox
 from .github import SetupError, Unknown
+from .tool import HELPER, TITLE, settings_path
 
 Run = Callable[..., subprocess.CompletedProcess]
 
 log = logging.getLogger(__name__)
-
-#: Folders whose files the sandbox may keep a command from writing, at
-#: any depth: on a Mac its rules match a name anywhere under the working
-#: folder; on Linux it finds them three levels down (2.1.346 measured
-#: ``.claude``'s settings, skills, agents, commands and hooks kept, and
-#: placeholders for ``launch.json``, ``loop.md``, ``routines`` and the
-#: like). The whole of ``.claude``, since what it keeps there changes with
-#: Claude Code's version. More than it keeps is safe: the order then
-#: starts from the older base.
-KEPT_FOLDERS = (".claude", ".git", ".vscode", ".idea")
-#: Files it may keep, at any depth: the sandbox runtime's own list, and
-#: what a Claude Code session loads.
-KEPT_FILES = (".mcp.json", ".gitconfig", ".gitmodules", ".bashrc",
-              ".bash_profile", ".zshrc", ".zprofile", ".profile",
-              ".ripgreprc", "claude.md", "claude.local.md", "agents.md")
 
 #: A commit id as git prints it (SHA-1 or SHA-256).
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -71,15 +54,6 @@ _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _SHOWN = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 #: The most kept paths a message names.
 SHOWN_MAX = 3
-
-
-def kept(path: str) -> bool:
-    """Whether the sandbox may keep a command in a worktree from writing
-    *path* (a path in the tree, ``/`` between its parts): case ignored,
-    as a Mac's disk ignores it."""
-    parts = path.lower().split("/")
-    return (any(part in KEPT_FOLDERS for part in parts)
-            or parts[-1] in KEPT_FILES)
 
 
 @dataclass(frozen=True)
@@ -189,16 +163,15 @@ def changed(run: Run, clone: Path, one: str, other: str) -> list[str]:
 
 
 def setting_problem(clone: Path) -> str:
-    """Why the clone's settings do not make Claude Code start a worktree
+    """Why the clone's settings do not make the tool start a worktree
     from the clone's HEAD ("" when they do): a setup from before."""
-    data = sandbox.read(sandbox.settings_path(clone))
-    wanted = sandbox.WORKTREE["baseRef"]
-    found = data.get("worktree")
-    if isinstance(found, dict) and found.get("baseRef") == wanted:
+    path = settings_path(clone)
+    lacks = HELPER.worktree(HELPER.read(path))
+    if not lacks:
         return ""
-    return (f"{sandbox.settings_path(clone)} does not make Claude Code start "
+    return (f"{path} does not make {TITLE} start "
             f"an order's worktree from this clone's own commit "
-            f"(`worktree.baseRef` \"{wanted}\"): it would start it from the "
+            f"({lacks}): it would start it from the "
             f"fork's default branch, and the order would come back undone. "
             f"Nothing was taken. Tell the Operator in a line: run "
             f"`tigerharness helper setup` again in this clone, in a terminal, "
@@ -347,10 +320,11 @@ def choose(clone: Path, repo: str, base: str, fork: str = "",
     if _meet(run, clone, here, newest) != here:
         raise SetupError(
             f"this clone is on {here[:12]}, which is not a commit of the "
-            f"project's {base}: Claude Code starts an order's worktree from "
+            f"project's {base}: {TITLE} starts an order's worktree from "
             f"it. Nothing was taken. Tell the Operator in a line: "
             f"{UPDATE_LINE}")
-    held = tuple(p for p in changed(run, clone, here, newest) if kept(p))
+    held = tuple(p for p in changed(run, clone, here, newest)
+                 if HELPER.keeps(p))
     start = Start(here if held else newest, newest, held)
     if not branch:
         return start
@@ -368,7 +342,7 @@ def choose(clone: Path, repo: str, base: str, fork: str = "",
         raise SetupError(
             f"the branch {branch} shares no history with {start.commit[:12]}"
             f": it cannot be continued here. Nothing was continued")
-    blocked = [p for p in changed(run, clone, met, tip) if kept(p)]
+    blocked = [p for p in changed(run, clone, met, tip) if HELPER.keeps(p)]
     if blocked:
         names = Start(start.commit, newest, tuple(blocked)).shown()
         raise SetupError(
