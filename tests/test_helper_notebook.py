@@ -19,7 +19,8 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness.helpers import github, helper, notebook, sandbox
+from tigerharness.helpers import github, helper, notebook, reach
+from tigerharness.helpers.tool import HELPER as TOOL
 from tigerharness.helpers.github import SetupError, load_config, write_config
 from tests.fake_github import OPERATOR
 from tests.test_helper import (  # noqa: F401 (fixtures)
@@ -173,7 +174,7 @@ class TestSetup:
         where programs are kept too, outside the home folder as well
         (Kogure's review of ADR 0017, round 3). The home is the tests'
         own, so it is read here, not when the tests are collected."""
-        monkeypatch.setattr(sandbox, "program_folders",
+        monkeypatch.setattr(reach, "program_folders",
                             lambda *a, **k: [])
         where = where()
         code, out = run(fake, trust, *args(
@@ -192,7 +193,7 @@ class TestSetup:
     def test_notes_in_claude_codes_own_place_are_copied(
             self, fake, trust, tmp_path, sandbox_notebook):
         claude = tmp_path / "claude"
-        place = notebook.claude_place(claude, sandbox_notebook)
+        place = TOOL.notes(claude, sandbox_notebook)
         place.mkdir(parents=True)
         (place / "MEMORY.md").write_text("- [A](a.md) — a\n")
         (place / "a.md").write_text("note a\n")
@@ -214,7 +215,7 @@ class TestSetup:
         """Claude Code's own place is older then: a note deleted from the
         notebook since stays deleted."""
         claude, book = tmp_path / "claude", tmp_path / "book"
-        place = notebook.claude_place(claude, sandbox_notebook)
+        place = TOOL.notes(claude, sandbox_notebook)
         place.mkdir(parents=True)
         (place / "a.md").write_text("note a\n")
         env = {"CLAUDE_CONFIG_DIR": str(claude)}
@@ -235,7 +236,7 @@ class TestSetup:
         """After that, a note deleted from the notebook since would come
         back: setup names the old notes instead."""
         claude, book = tmp_path / "claude", tmp_path / "book"
-        place = notebook.claude_place(claude, sandbox_notebook)
+        place = TOOL.notes(claude, sandbox_notebook)
         place.mkdir(parents=True)
         (place / "a.md").write_text("note a\n")
         env = {"CLAUDE_CONFIG_DIR": str(claude)}
@@ -460,7 +461,7 @@ class TestPieces:
             / "tiger_harness")
 
     def test_claude_codes_own_place_is_named_after_the_path(self):
-        assert notebook.claude_place(
+        assert TOOL.notes(
             Path("/c"), Path("/Users/kim/Tiger.Harness")) == Path(
                 "/c/projects/-Users-kim-Tiger-Harness/memory")
 

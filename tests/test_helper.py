@@ -32,7 +32,7 @@ import pytest
 
 from tigerharness import billing, usage_guard
 from tigerharness.helpers import (
-    github, helper, hours, notebook, project, sandbox, usage)
+    github, helper, hours, notebook, project, reach, sandbox, usage)
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub,
@@ -40,6 +40,7 @@ from tigerharness.helpers.github import (
     is_login, is_name, is_repo, leaks, load_config, mark, numbered,
     numbered_mark, write_config,
 )
+from tigerharness.helpers.tool import HELPER as TOOL
 from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 
 #: Built at run time, so that this file holds no token a scan would find.
@@ -119,7 +120,7 @@ def cfg() -> Config:
 
 #: The real ones: conftest.py sets the tests' own.
 REAL_HOME = github.real_home
-REAL_OPEN_HOMES = sandbox.open_homes
+REAL_OPEN_HOMES = reach.open_homes
 REAL_CONFIG_ROOT = project.config_root
 
 
@@ -3978,8 +3979,8 @@ class TestWorkMoved:
         assert helper.moved_at(working, 4, claude) == (0.0, False)
 
     def test_no_session_and_no_projects_is_no_record(self, tmp_path):
-        assert helper.session_record(tmp_path, "") == []
-        assert helper.session_record(tmp_path, "s-1") == []
+        assert TOOL.record(tmp_path, "") == []
+        assert TOOL.record(tmp_path, "s-1") == []
 
     def test_newest_reads_folders_files_and_stops_at_its_limit(
             self, tmp_path):
@@ -4311,9 +4312,9 @@ class TestWatchCommand:
                        .handlers)
 
     def test_claude_dir_follows_its_setting(self, tmp_path):
-        assert helper.claude_dir({"CLAUDE_CONFIG_DIR": str(tmp_path)}) == \
+        assert TOOL.folder({"CLAUDE_CONFIG_DIR": str(tmp_path)}) == \
             tmp_path
-        assert helper.claude_dir({}) == github.real_home() / ".claude"
+        assert TOOL.folder({}) == github.real_home() / ".claude"
 
 
 class TestWhereAPushGoes:
@@ -5030,7 +5031,7 @@ class TestSandbox:
         # The home is the password entry's, not $HOME.
         assert walls == self.expected(
             clone, path, github.real_home(), Path("/gh-helper"),
-            sandbox.program_folders(github.real_home(), shutil.which,
+            reach.program_folders(github.real_home(), shutil.which,
                                     Path(sys.base_prefix), *self.INSTALLS,
                                     top=Path("/home")),
             book=Path(load_config(path).notebook))["sandbox"]
@@ -5194,27 +5195,27 @@ class TestSandbox:
         where = {"uv": str(home / "bin" / "uv"),
                  "gh": str(home / "bin" / "gh")}  # git: none on the PATH
         usr = Path("/usr")
-        assert sandbox.program_folders(home, where.get, usr) == [
+        assert reach.program_folders(home, where.get, usr) == [
             home / "bin", real]
-        assert sandbox.program_folders(
+        assert reach.program_folders(
             home, {"git": "/usr/bin/git"}.get, usr) == []
         # The Python setup runs on, when it is under home: pyenv's, say.
         mine = home / ".pyenv" / "versions" / "3.14.0"
-        assert sandbox.program_folders(home, {}.get, mine) == [mine]
+        assert reach.program_folders(home, {}.get, mine) == [mine]
         # And under the other homes, all closed: Linuxbrew's, say.
         brew = tmp_path / "homes" / "linuxbrew" / ".linuxbrew" / "bin"
         found = {"gh": str(brew / "gh")}.get
-        assert sandbox.program_folders(home, found, usr) == []
-        assert sandbox.program_folders(home, found, usr,
+        assert reach.program_folders(home, found, usr) == []
+        assert reach.program_folders(home, found, usr,
                                        top=tmp_path / "homes") == [brew]
         # The install setup runs from, once: the hook runs it.
         tool = home / ".local" / "share" / "uv" / "tools" / "tigerharness"
-        assert sandbox.program_folders(home, {}.get, usr, tool, tool) == [
+        assert reach.program_folders(home, {}.get, usr, tool, tool) == [
             tool]
 
     def test_the_homes_are_where_logins_keep_them(self):
-        assert sandbox.homes(True) == Path("/Users")
-        assert sandbox.homes(False) == Path("/home")
+        assert reach.homes(True) == Path("/Users")
+        assert reach.homes(False) == Path("/home")
 
     def test_other_logins_open_homes_are_named(self, tmp_path):
         top = tmp_path / "homes"
@@ -5245,8 +5246,8 @@ class TestSandbox:
         def homes(own, top, programs):
             seen.append((own, programs))
             return [top / "ann b"]
-        monkeypatch.setattr(sandbox, "open_homes", homes)
-        monkeypatch.setattr(sandbox, "program_folders",
+        monkeypatch.setattr(reach, "open_homes", homes)
+        monkeypatch.setattr(reach, "program_folders",
                             lambda *a, **k: [brew])
         code, out = run(fake, cfg_path, "setup", "--repo", "owner/project",
                         "--name", "Sai", "--trust", OPERATOR[1])

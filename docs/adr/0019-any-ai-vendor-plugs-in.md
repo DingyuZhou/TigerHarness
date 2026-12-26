@@ -102,7 +102,7 @@ until they have moved (the end of step B).
 | `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook | yes |
 | `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
-| `helper` | the command line and sandbox of a session on a helper computer | optional |
+| `helper` | a session on a helper computer: its command line, its sandbox and settings, where it keeps its files; and the lead's reader of a stranger's issue, with no tools | optional |
 | `limits` | how much of the plan is used | optional |
 | `events` | what a running job is doing | optional |
 | `cost` | a session's tokens, and their price | optional |
