@@ -13,7 +13,7 @@ VENDOR = vendors.DEFAULT_VENDOR
 TOOL = vendors.adapter(VENDOR)
 HELPER: Helper = TOOL.helper  # type: ignore[assignment]
 #: The tool's name for a person, its plan's, its program's, and its backend.
-TITLE, PLAN = TOOL.title, TOOL.plan
+TITLE, PLAN = TOOL.title, TOOL.plan or TOOL.title
 PROGRAM, BACKEND = vendors.VENDORS[VENDOR].cli, vendors.VENDORS[VENDOR].backend
 
 

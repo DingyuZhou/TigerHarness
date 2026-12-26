@@ -257,8 +257,10 @@ class Helper:
     memory: str
     #: What the tool leaves in a clone, as lines of git's exclude file.
     ignored: tuple[str, ...]
-    #: ``(path)``: the settings file, empty when there is none; it and
-    #: *write* go through no link a session planted.
+    #: ``(path)``: the settings file, empty when there is none. A session
+    #: may have planted it: ``github.SetupError``, in words for a person,
+    #: for a link, a pipe, a second name, one too long, or another shape.
+    #: *write* goes through no link either.
     read: Callable[[Path], dict[str, Any]]
     #: ``(clone, trust file, home, gh's folder, mac, programs, the tool's
     #: folder, notebook, closed, scanned, installs=)``: the settings that
