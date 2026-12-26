@@ -82,7 +82,7 @@ import sys
 from pathlib import Path
 from typing import Callable, TextIO
 
-log = logging.getLogger("tigerharness.worker_hook")
+log = logging.getLogger("tigerharness.vendors.claude.worker_hook")
 
 #: The longest team root printed.
 ROOT_MAX = 1024

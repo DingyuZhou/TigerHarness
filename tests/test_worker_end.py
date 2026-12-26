@@ -1415,7 +1415,7 @@ class TestTheHardStopsLock:
                                            "unreadable", "gone"])
     def test_a_claim_that_changed_meanwhile_ends_nobody(
             self, holding, monkeypatch, caplog, meanwhile):
-        caplog.set_level(logging.INFO, logger="tigerharness.worker_end")
+        caplog.set_level(logging.INFO, logger="tigerharness.vendors.claude.worker_end")
         real = we._hard_stops
         path = holding.team / "journal" / "active" / TASK2 / "status.json"
 
@@ -1729,7 +1729,7 @@ class TestAttack2:
             self, holding, monkeypatch, caplog):
         from tigerharness.journal.lock import task_lock
         from tigerharness.journal.paths import JournalPaths
-        caplog.set_level(logging.INFO, logger="tigerharness.worker_end")
+        caplog.set_level(logging.INFO, logger="tigerharness.vendors.claude.worker_end")
         monkeypatch.setattr(we, "CHECK_LOCK_WAIT_S", 0.05)
         took(holding, 4242, 300, TASK2, 1.0)
         real = we._hard_stops

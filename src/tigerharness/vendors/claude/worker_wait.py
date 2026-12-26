@@ -129,7 +129,7 @@ from . import worker
 from . import worker_session as ws
 from .tool_check import denies
 
-log = logging.getLogger("tigerharness.worker_wait")
+log = logging.getLogger("tigerharness.vendors.claude.worker_wait")
 
 #: How long one wait waits, in minutes: the skill's Bash timeout is 100.
 WAIT_MINUTES = 90

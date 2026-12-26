@@ -67,7 +67,7 @@ from typing import Any, Callable
 from tigerharness import markers
 from tigerharness import systemd as sd
 
-log = logging.getLogger("tigerharness.remote_control")
+log = logging.getLogger("tigerharness.vendors.claude.remote_control")
 
 UNIT_PREFIX = "claude-rc-"
 #: Set in the unit, so it reaches every session the server spawns.

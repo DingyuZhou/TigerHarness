@@ -29,7 +29,7 @@ from . import worker_session as ws
 from . import worker_take as wt
 from . import worker_wait as ww
 
-log = logging.getLogger("tigerharness.worker_status")
+log = logging.getLogger("tigerharness.vendors.claude.worker_status")
 
 #: The most leases read: past it a worker's idle time may be left out.
 LEASES_MAX = 500

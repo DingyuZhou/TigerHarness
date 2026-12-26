@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
-log = logging.getLogger("tigerharness.worker_stop")
+log = logging.getLogger("tigerharness.vendors.claude.worker_stop")
 
 WORDS = """\
 The worker's stop check: this session holds no task and no `tigerharness \

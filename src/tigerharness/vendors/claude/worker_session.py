@@ -56,7 +56,7 @@ from tigerharness.journal import owner as _owner
 from . import worker
 from .tool_check import _plain
 
-log = logging.getLogger("tigerharness.worker_session")
+log = logging.getLogger("tigerharness.vendors.claude.worker_session")
 
 #: The folder of session records in the worker's state folder.
 SESSIONS = "sessions"

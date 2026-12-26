@@ -85,7 +85,7 @@ from . import worker_end as we
 from . import worker_session as ws
 from . import worker_wait as ww
 
-log = logging.getLogger("tigerharness.worker_take")
+log = logging.getLogger("tigerharness.vendors.claude.worker_take")
 
 #: Exit codes: taken or done (the last line says what next); refused (its
 #: line says what next); refused for good.

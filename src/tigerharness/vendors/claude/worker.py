@@ -133,7 +133,7 @@ from tigerharness._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .guard_check import DRIVE_DENY
 
-log = logging.getLogger("tigerharness.worker")
+log = logging.getLogger("tigerharness.vendors.claude.worker")
 
 UNIT_PREFIX = "claude-worker-"
 #: Set in the unit and in the settings' ``env``: every worker session has it

@@ -108,7 +108,7 @@ from tigerharness.journal.paths import JournalPaths
 from . import worker
 from . import worker_session as ws
 
-log = logging.getLogger("tigerharness.worker_end")
+log = logging.getLogger("tigerharness.vendors.claude.worker_end")
 
 #: The hard stop: four and a half hours after the check first saw a
 #: session hold its task (the stop check asks at four, by the lease).

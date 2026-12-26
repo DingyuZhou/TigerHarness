@@ -94,7 +94,7 @@ from . import worker
 from . import worker_end as we
 from . import worker_session as ws
 
-log = logging.getLogger("tigerharness.worker_check")
+log = logging.getLogger("tigerharness.vendors.claude.worker_check")
 
 #: The record of the last look, in the worker's state folder.
 LOOK = "look.json"

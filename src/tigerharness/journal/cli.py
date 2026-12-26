@@ -30,7 +30,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.lock import (
@@ -76,7 +76,10 @@ from tigerharness import (
 )
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
-from tigerharness.vendors.answers import Adapter, Workers
+from tigerharness.vendors.answers import Adapter
+
+if TYPE_CHECKING:  # pragma: no cover
+    from tigerharness.vendors.answers import Workers
 
 log = logging.getLogger("tigerharness.journal.cli")
 
