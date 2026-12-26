@@ -45,6 +45,13 @@ uv tool update-shell
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+**Do other teams on this computer have an install of their own** (`uv run
+tigerharness`)? Then give this one its own too, in place of the above: [one
+install per teams folder](reference.md#install-options), with `uv add
+'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`, and put `uv
+run` before each `tigerharness` below. The command above would take the place
+of theirs wherever a session calls `tigerharness` by name.
+
 **Check:** `tigerharness init --help | grep no-trust` prints a line.
 
 ## 3. Create the team
