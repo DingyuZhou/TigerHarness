@@ -474,7 +474,7 @@ PAUSED_LINE = "paused"
 OFF_LINE = "off"
 #: In a helper's roll-call comment: it answers the lead's knock, a
 #: :data:`PING_HEAD` line with its name in the roll call's own text, with
-#: an :data:`ANSWER_HEAD` line there, within a minute or two. A helper
+#: an :data:`ANSWER_HEAD` line there (:data:`.knock.ANSWER_S`). A helper
 #: without this line is too old to answer: its silence says nothing.
 HEARS_HEAD = "<!-- tigerharness:hears v1 helper="
 #: The lead's question in an order's issue, whether its helper is still
