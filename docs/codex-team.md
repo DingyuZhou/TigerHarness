@@ -70,7 +70,10 @@ No project yet? Leave `--project` out and set it later, in
 **Check:** near its top it says `Codex now runs the team's guard in the chats you open in
 this folder`. If it says `Codex was not told to trust the team's guard`, the
 line gives the reason; put it right and run
-`tigerharness init --refresh --team-dir ~/teams/tigers`.
+`tigerharness init --refresh --team-dir ~/teams/tigers`. `Codex does not list it`
+mostly means that hooks are switched off in your Codex: `codex features list`
+shows it, and `codex features enable hooks` switches them on, your other hooks
+too. A `.codex/config.toml` in the team's folder can switch them off as well.
 
 Leave its "Next steps": this page goes on with them. A typo in the goal or the
 project? The team is there already, so change `charter/README.md` or

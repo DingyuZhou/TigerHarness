@@ -401,10 +401,6 @@ def _no_codex(codex, monkeypatch):
     monkeypatch.setattr(command, "program", lambda: None)
 
 
-def _does_not_list(codex, monkeypatch):
-    codex.lists = False
-
-
 def _does_not_take_it(codex, monkeypatch):
     codex.takes = False
 
@@ -419,7 +415,7 @@ def _says_something_else(codex, monkeypatch):
 
 
 @pytest.mark.parametrize("spoil, why", [
-    (_no_codex, "Codex is not on PATH"), (_does_not_list, "does not list it"),
+    (_no_codex, "Codex is not on PATH"),
     (_does_not_take_it, "did not take it"), (_is_silent, "gave no answer"),
     (_says_something_else, "KeyError"),
 ])
@@ -430,6 +426,18 @@ def test_trust_that_did_not_work_says_what_is_left(
     out = capsys.readouterr().out
     assert why in out
     assert "a chat you open here runs without the guard, unless you say yes" in out
+
+
+def test_a_codex_with_its_hooks_off(tmp_path, codex, capsys):
+    """It lists no hook and asks about none: a yes in a chat is no way out."""
+    codex.lists = False
+    _init(tmp_path)
+    out = capsys.readouterr().out
+    assert "Codex was not told to trust the team's guard" in out
+    assert "`codex features list`" in out
+    assert "`codex features enable hooks`" in out
+    assert "say yes" not in out
+    assert [c[1] for c in codex.calls] == ["hooks/list"]
 
 
 # ------------------------------------------------------------- the rest
