@@ -698,7 +698,7 @@ class TestAbortStopsForGood:
         drive.on_stop = lambda: seen.append(_status(paths))
         _held(paths, drive.owner, next_action="step 2")
         assert _run(paths, "abort", "t1", "--now") == 0
-        said = drive_feed._ending(seen[0], {
+        said = drive_feed._ending(Path("/t"), seen[0], {
             "SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
             "EXIT_STATUS": "143"}, 60)
         assert "paused" not in said and "resume" not in said
