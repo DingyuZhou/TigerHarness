@@ -134,17 +134,18 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Mapping
 
-from . import _version, markers, shims, vendors
+from . import _version, markers, one_login, shims, vendors
 from ._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .journal.models import Status
 from .journal.sweep import SweepResult
 from .vendors.answers import (
-    CannotStart, Drive, Job, Problem, about_tools, describe, told_key,
+    CannotStart, Drive, Job, Problem, about_tools, describe,
+    guard_is_fine, told_key,
 )
 
 if TYPE_CHECKING:
-    from .vendors.answers import Look
+    from .vendors.answers import Adapter, Look
 
 log = logging.getLogger("tigerharness.drive_timer")
 
@@ -221,6 +222,9 @@ JOB_WAIT_S = 10.0
 #: ``drive-timer run``'s exit when every drive slot is in use (EX_TEMPFAIL).
 #: The unit lists it in ``SuccessExitStatus=``, so it is a quiet skip.
 NO_SLOT_EXIT = 75
+#: How long a drive waits for another job on its login: long enough for one
+#: question (``tigerharness ask``), not for a drive.
+LOGIN_WAIT_S = 300.0
 #: ``drive-timer run``'s exit when the limit file or the slot folder
 #: cannot be used: the unit fails, and the report says why.
 SLOT_ERROR_EXIT = 254
@@ -1535,7 +1539,8 @@ def _gate_failure(team_dir: Path, unit: str,
     in this order: an unreadable journal (``gate:journal``), a task entry
     that cannot be read or is invalid (``gate:malformed``), a session that
     would not run on the subscription, or a drive's claim refused for that
-    within the day (``gate:billing``), pending work
+    within the day (``gate:billing``; ``gate:guard`` when the guard was not
+    seen in its session), pending work
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
     wait that never ends (``gate:stuck``), a drive limit file or drive slots
     that cannot be used (``gate:slots``), a usage line that cannot be used,
@@ -1547,7 +1552,7 @@ def _gate_failure(team_dir: Path, unit: str,
     own key, so one failure cannot hide another for a day, and the note
     names every reason found.
     """
-    from .journal.due import check
+    from .journal.due import NO_GUARD, check
     from .journal.paths import JournalPaths
 
     journal = team_dir / "journal"
@@ -1566,6 +1571,8 @@ def _gate_failure(team_dir: Path, unit: str,
     why = ("`journal due` refuses to start drives: "
            + " ".join(p.rstrip(".") + "." for p in problems))
     for key, found in (("gate:malformed", due.malformed),
+                       ("gate:guard", not billing and due.refused
+                        and due.refused.why == NO_GUARD),
                        ("gate:billing", billing or due.refused),
                        ("gate:stale", due.stale),
                        ("gate:stuck", due.stuck),
@@ -1637,7 +1644,7 @@ def _guard_failure(team_dir: Path) -> tuple[str, str]:
             f"now finds nothing wrong in the team's guard files, in the "
             f"drive's command in its unit file, or in the tools that "
             f"command is offered. The log shows what was wrong.")
-    if about_tools(found):
+    if about_tools(found) or guard_is_fine(found):
         # The program updates itself: nobody here need have changed a thing.
         return told_key(found), (
             f"{team_dir.name}: no drive starts, because {describe(found)}")
@@ -1662,7 +1669,7 @@ def _tools_problems(team_dir: Path, words: list[str]) -> list[Problem]:
     look = shims.answer(vendors.of_drives(team_dir), "look")
     if look is None or _offers_no_tools(words):
         return []
-    started = _command(team_dir).start(words, os.environ)
+    started = _command(team_dir).start(team_dir, words, os.environ)
     setup = _child_setup(os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()),
                          _load_prctl())
     try:
@@ -1897,6 +1904,8 @@ def _report_failure(
             said = "no drive: `journal due` says why, above"
         elif exit_status == str(NO_SLOT_EXIT):
             said = "no drive: another drive took the last drive slot"
+            if vendors.of_drives(team_dir).login is not None:
+                said += ", or another job has the login"
         else:
             title, ending = drive_feed.drive_end(team_dir, task, env, now)
             said = (f"drive ended: {ending[0].lower()}{ending[1:]}" if title
@@ -2185,6 +2194,16 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None,
                   f"slot(s) free on this computer ({pool.describe()}); the "
                   f"rest wait for a later check")
             picks = picks[:pool.free]
+        adapter = vendors.of_drives(team_dir)
+        if adapter.login is not None:
+            holder = one_login.taken(adapter)
+            if holder or len(picks) > 1:
+                print(f"drive-timer dispatch: {adapter.title} works one job "
+                      f"at a time on one login"
+                      + (f", and {holder} has it" if holder else "")
+                      + "; the rest wait for a later check")
+            picks = [] if holder else picks[:1]
+            idle = "none started"
     started, failed = [], []
     for task in picks:
         unit = drive_unit_name(team_dir, task.id)
@@ -2302,6 +2321,9 @@ def run_drive(
     (:func:`tigerharness.vendors.of_drives`). The team's hard-limits guard
     not in force, or a flag in *argv* that would keep it off (``ready``,
     before any slot is taken): :data:`GUARD_EXIT`, and no session.
+    Another job on a login that takes one at a time
+    (:mod:`tigerharness.one_login`): it waits :data:`LOGIN_WAIT_S`, then
+    :data:`NO_SLOT_EXIT`.
     Otherwise the program gets the guard on its own command line, and
     starts without the variables that turn every hook off or can run
     something before the guard (``command``). With a slot taken, a look
@@ -2331,8 +2353,6 @@ def run_drive(
     (:mod:`tigerharness.drive_feed`) posts from a thread of its own while
     the session runs, and its output reaches the log when it ends.
     """
-    from . import drive_feed, drive_slots
-
     env = os.environ if env is None else env
     team_dir = team_dir.resolve()
     unit = env.get(INSIDE_ENV) or service_name(team_dir)
@@ -2348,7 +2368,38 @@ def run_drive(
         return GUARD_EXIT
     look = (None if _offers_no_tools(argv) else
             probe or shims.answer(adapter, "look"))
-    started = _command(team_dir).start(argv, os.environ)
+    # Before the slot: a drive that waits here holds nobody else's up.
+    try:
+        turn = one_login.take(
+            adapter, f"a drive of {team_dir.name} ({unit})", LOGIN_WAIT_S,
+            lambda said: print(f"drive-timer run: {said}", file=sys.stderr))
+    except one_login.Taken as who:
+        print(f"drive-timer run: no drive started: {adapter.title} works one "
+              f"job at a time on one login, and {who} still has it, so a "
+              f"later check starts this one", file=sys.stderr)
+        return NO_SLOT_EXIT
+    except OSError as exc:
+        print(f"drive-timer run: no drive started: the lock of "
+              f"{adapter.title}'s login cannot be used: {exc}",
+              file=sys.stderr)
+        return SLOT_ERROR_EXIT
+    with turn:
+        return _run_in_turn(team_dir, adapter, unit, argv, look, env, popen,
+                            kill)
+
+
+def _run_in_turn(
+    team_dir: Path, adapter: "Adapter", unit: str, argv: list[str],
+    look: Callable[..., "Look"] | None, env: Mapping[str, str],
+    popen: Callable[..., "subprocess.Popen[bytes]"],
+    kill: Callable[[int, int], None],
+) -> int:
+    """The rest of :func:`run_drive`, with the turn on the vendor's login
+    taken (:mod:`tigerharness.one_login`)."""
+    from . import drive_feed, drive_slots
+    from .shims import limits as jobs
+
+    started = _command(team_dir).start(team_dir, argv, os.environ)
     argv, child_env = started.argv, started.env
     for name, why in started.dropped.items():
         print(f"drive-timer run: {name} is set here; {argv[0]} starts "
@@ -2387,6 +2438,8 @@ def run_drive(
             drive_feed.tools_turned_off(team_dir, verdict.off, time.time())
     _version.note_in_log()  # a drive starts here
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
+    if not _offers_no_tools(argv):
+        jobs.note(adapter, time.time())
     with lease:
         # SIGCHLD ignored by whoever started this process would have the
         # kernel reap the child unseen: no wake-up, and its exit code lost.
@@ -2550,6 +2603,33 @@ def _usage_cmd(value: str | None) -> int:
     return 0
 
 
+def _jobs_cmd(value: int | None) -> int:
+    """``drive-timer jobs [N]``."""
+    from . import usage_guard
+    from .shims import limits as jobs
+
+    if value is not None:
+        refused = usage_guard.refuse_in_drive("the cap on jobs a day")
+        if refused:
+            print(f"error: {refused}", file=sys.stderr)
+            return 1
+        try:
+            path = jobs.write_cap(value)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"error: cannot write the cap: {exc}", file=sys.stderr)
+            return 1
+        print(f"cap written to {path}, for every team on this computer.")
+    for name in vendors.VENDORS:
+        adapter = vendors.adapter(name)
+        said = jobs.line(adapter, time.time())
+        if said:
+            print(f"{adapter.title}: {said}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tigerharness drive-timer",
@@ -2644,11 +2724,25 @@ def main(argv: list[str] | None = None) -> int:
             "does not set it."))
     use.add_argument("value", nargs="?", default=None, metavar="N",
                      help="the new line, in percent")
+    day = sub.add_parser(
+        "jobs",
+        help="show or set how many drives may start in 24 hours while a "
+             "plan's usage cannot be read",
+        description=(
+            "The cap on jobs a day: for a vendor whose tool does not say "
+            "how far its plan is used, at most this many drives start in 24 "
+            "hours on this computer, whatever team starts them. Running "
+            "drives are never stopped for it. With no N, show it; with N, "
+            "set it (0 starts none). A drive does not set it."))
+    day.add_argument("value", nargs="?", type=int, default=None,
+                     metavar="N", help="the new cap")
     args = parser.parse_args(argv)
     if args.cmd == "limit":
         return _limit_cmd(args.value)
     if args.cmd == "usage":
         return _usage_cmd(args.value)
+    if args.cmd == "jobs":
+        return _jobs_cmd(args.value)
     team_dir = args.team_dir.resolve()
     if args.cmd == "run":
         command = args.command[1:] if args.command[:1] == ["--"] else args.command

@@ -1,9 +1,11 @@
-"""Would a Codex session bill the API? Two places are read: the environment,
-and the login Codex saved (``auth.json``). No program is started.
+"""Would a Codex session bill anything but the ChatGPT plan? Read first: the
+environment, and the login Codex saved (``auth.json``).
 
 :func:`billing_check` is for unattended work, :func:`asked` for one question a
-person or a session asks (``tigerharness ask``). They differ in one thing: a
-missing login file is "cannot tell" for the first, and nothing for the second.
+person or a session asks (``tigerharness ask``). The first asks more: a missing
+login file is "cannot tell", and Codex itself has to say that the ChatGPT login
+pays and that the account has bought no credits, which Codex would spend once
+the plan is used up (:mod:`.account`; no model call).
 """
 # no logger: the answer names what it found, and its callers log it.
 from __future__ import annotations
@@ -66,8 +68,14 @@ def asked(folder: Path) -> BillingCheck:
 
 def billing_check(folder: Path, *, auth: bool = True) -> BillingCheck:
     """No login file is "cannot tell": Codex can keep its login elsewhere.
-    *auth* changes nothing: this reads files only."""
-    login = codex_auth_json()
-    return BillingCheck(
-        sources=_sources(),
-        unchecked=() if login.exists() else (f"{login} (no login there)",))
+    *auth* false: only the files are read, and Codex is not asked."""
+    login, sources = codex_auth_json(), _sources()
+    if not login.exists():
+        return BillingCheck(sources=sources,
+                            unchecked=(f"{login} (no login there)",))
+    if sources or not auth:
+        return BillingCheck(sources=sources)
+    from . import account
+
+    other, unchecked = account.trouble()
+    return BillingCheck(login=other, unchecked=unchecked)

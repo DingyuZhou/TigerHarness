@@ -118,8 +118,8 @@ class Drive:
 
     *words(job)* is the program and its options, without the guard: a unit
     file holds them, and one written by an older version still starts.
-    *start(words, env)* is what runs: those words with the guard on, and
-    *env* without what could switch it off.
+    *start(team, words, env)* is what runs in *team*: those words with the
+    guard on, and *env* without what could switch it off.
 
     *read(words)* reads the options of an installed unit back, so that a
     reinstall keeps them: the values of :class:`Job` found, by the field's
@@ -132,7 +132,7 @@ class Drive:
 
     called: str
     words: Callable[[Job], list[str]]
-    start: Callable[[Sequence[str], Mapping[str, str]], Command]
+    start: Callable[[Path, Sequence[str], Mapping[str, str]], Command]
     read: Callable[[Sequence[str]], tuple[dict[str, str], list[str]]]
     program: Callable[[], Path | None]
     guard_lacks: Callable[[Path, str], list[str]]
@@ -157,9 +157,22 @@ def about_tools(found: Sequence[Problem]) -> bool:
     return all(p.key.startswith("tools-") for p in found)
 
 
+#: The ends of a key that is not about the guard being off now: this
+#: version of the tool was not tried yet, or something else might pay.
+NOT_THE_GUARD = ("-untested", "-billing")
+
+
+def guard_is_fine(found: Sequence[Problem]) -> bool:
+    return all(p.key.endswith(NOT_THE_GUARD) for p in found)
+
+
 def describe(found: Sequence[Problem]) -> str:
     """*found* in one sentence, for a log line or the Operator's note."""
     fixes = dict.fromkeys(p.fix for p in found)
+    if guard_is_fine(found):
+        return (f"it may not run by itself: "
+                f"{'; '.join(p.what for p in found)}. What to do: "
+                f"{'; '.join(fixes)}.")
     lead = ("a drive's tools are not as reviewed" if about_tools(found) else
             "the hard-limits guard is not in force")
     return (f"{lead}: {'; '.join(p.what for p in found)}. To put it back: "
@@ -467,11 +480,15 @@ class Adapter:
     #: reports and never refuses).
     billing: Callable[..., Bill]
 
+    #: The file its login is in, when two jobs must not use one at once
+    #: (``one_login.py``); None when they may.
+    login: Callable[[], Path] | None = None
+
     # Required to run a team.
     command: Drive | None = None
     #: ``(team, words)``: what the files and the command's words show that
     #: stops a job from starting now; no *words*, the files alone. Cheap:
-    #: it starts nothing.
+    #: it starts no session.
     ready: Callable[[Path, Sequence[str]], list[Problem]] | None = None
     #: ``(output, exit code)``, the code negative for a signal. Asked with
     #: no output too, for how alone.
@@ -504,6 +521,9 @@ class Adapter:
     #: ``usage_guard.NAMES``. Raises :class:`NotRead`, or anything for an
     #: answer it does not understand: either is a failed reading.
     limits: Callable[[], tuple[Limit, ...]] | None = None
+    #: Whether the cap on jobs a day (``shims/limits.py``) holds while
+    #: *limits* cannot be read. A vendor without *limits* always has it.
+    capped: bool = False
     #: What a job's output so far says it did. The drive feed posts the
     #: closing summary, the event ``end``.
     events: Callable[[bytes], list[Event]] | None = None
@@ -535,4 +555,4 @@ REQUIRED = ("find", "command", "ready", "billing", "ended", "session",
 WHERE_NEEDED = ("look", "new_tool", "guard_seen")
 #: What a team can go without, or take a shim for.
 OPTIONAL = tuple(f.name for f in fields(Adapter) if f.name not in
-                 ("name", "title", "plan", *REQUIRED, *WHERE_NEEDED))
+                 ("name", "title", "plan", "login", "capped", *REQUIRED, *WHERE_NEEDED))

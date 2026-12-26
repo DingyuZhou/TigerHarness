@@ -780,6 +780,46 @@ def sandbox_claude_home(
     return home
 
 
+class CodexAccount:
+    """What the stand-in for ``codex app-server`` says: a ChatGPT login with
+    a plan used to 12 and 34 percent and no credits. A test changes it."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+        self.fails: BaseException | None = None
+        self.answers = {
+            2: {"id": 2, "result": {"account": {
+                "type": "chatgpt", "planType": "plus"}}},
+            3: {"id": 3, "result": {"rateLimits": {
+                "primary": {"usedPercent": 12, "windowDurationMins": 300,
+                            "resetsAt": None},
+                "secondary": {"usedPercent": 34, "windowDurationMins": 10080,
+                              "resetsAt": None},
+                "credits": {"hasCredits": False, "unlimited": False,
+                            "balance": None}}}}}
+
+    @property
+    def limits(self) -> dict:
+        return self.answers[3]["result"]["rateLimits"]
+
+    def run(self, argv, env, timeout):
+        self.asked += 1
+        if self.fails is not None:
+            raise self.fails
+        return self.answers
+
+
+@pytest.fixture(autouse=True)
+def sandbox_codex(monkeypatch: pytest.MonkeyPatch) -> CodexAccount:
+    """Autouse: no test asks the real ``codex`` who pays. Returns the
+    stand-in."""
+    from tigerharness.vendors.codex import account
+
+    said = CodexAccount()
+    monkeypatch.setattr(account, "_run_codex", said.run)
+    return said
+
+
 @pytest.fixture(autouse=True)
 def sandbox_helper_home(
     monkeypatch: pytest.MonkeyPatch, sandbox_folder: "Callable[[str], Path]",

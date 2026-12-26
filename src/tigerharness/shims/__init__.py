@@ -4,7 +4,8 @@
 A shim belongs to the feature, not to a vendor: it is written once, in a
 file of its own in this folder, and every adapter without the feature gets
 it. It takes and returns what the adapter's answer would
-(:class:`tigerharness.vendors.answers.Adapter`).
+(:class:`tigerharness.vendors.answers.Adapter`), but for the one that says
+otherwise in its own file (:data:`OWN_SHAPE`).
 
 :func:`answer` is the one place the core gets an answer from.
 """
@@ -15,10 +16,17 @@ from typing import Any
 
 from tigerharness.vendors.answers import OPTIONAL, REQUIRED, Adapter
 
-#: The shims there are, by feature: ``"limits": later(__name__ + ".limits",
-#: "limits")``. None yet: the first comes with the first vendor that needs
-#: it. A feature with no shim is one the team goes without.
+#: The shims there are, by feature: ``"events": later(__name__ + ".events",
+#: "events")``. A feature with no shim is one the team goes without.
 SHIMS: dict[str, Callable[..., Any]] = {}
+#: The features whose shim the core asks by its own name, since it does not
+#: answer in the adapter's shape: ``shims/<feature>.py``.
+OWN_SHAPE = ("limits",)
+
+
+def there(feature: str) -> bool:
+    """Whether a shim fills in for *feature*."""
+    return feature in SHIMS or feature in OWN_SHAPE
 
 
 class NotAnswered(Exception):

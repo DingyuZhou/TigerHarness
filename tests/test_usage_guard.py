@@ -1553,14 +1553,61 @@ def test_a_vendor_that_tells_no_limits_never_pauses_and_says_so_once(
         _tell(paths, slack)
     assert slack.texts == [
         f"Shohoku: how far the Made Up plan is used cannot be read, so "
-        f"drives do not pause when it is nearly used up. The reason: {says}."]
+        f"drives do not pause when it is nearly used up; at most so many "
+        f"start in a day instead (`tigerharness drive-timer jobs`). The "
+        f"reason: {says}."]
     assert plan.fake.calls == [] and not ug.usage_file("made-up").exists()
 
 
-def test_a_shim_fills_in_for_missing_limits(team, paths, monkeypatch,
-                                            made_up_vendor) -> None:
-    made_up_vendor()
+def test_a_cap_on_jobs_fills_in_for_missing_limits(team, paths, slack,
+                                                   made_up_vendor) -> None:
+    from tigerharness.shims import limits as jobs
+
+    vendor = made_up_vendor()
     _roster(team, "made-up")
-    monkeypatch.setitem(ug.shims.SHIMS, "limits",
-                        lambda: (ug.Limit("weekly", 80),))
-    assert "80% of its weekly limit" in ug.why_paused(paths, NOW)
+    _seed(paths, "t1")
+    jobs.write_cap(2)
+    for ago in (90_000, 3600, 60):  # one is a day old
+        assert ug.why_paused(paths, NOW - ago) == ""
+        jobs.note(vendor, NOW - ago)
+    why = ug.why_paused(paths, NOW)
+    assert why.startswith(
+        "how far the Made Up plan is used cannot be read, so at most 2 jobs "
+        "start in 24 hours on this computer, and 2 did (the next can start ")
+    assert ug.why_paused(paths, NOW + 86_400 - 3599) == ""
+    # It holds new ones back, and stops none that runs.
+    ug.after_check(team, NOW)
+    assert ug.asked_to_stop(paths, NOW) == ""
+    assert "jobs a day:   2 started in the last 24 hours; at most 2 do" in (
+        "\n".join(ug.status_lines(ug.last(), NOW, paths)))
+    # A cap that cannot be used starts nothing, and says so.
+    jobs.cap_file().write_text('{"jobs_a_day": "many"}')
+    with pytest.raises(ug.LineError, match="drive-timer jobs N"):
+        ug.why_paused(paths, NOW)
+    assert "so no drive starts" in jobs.line(vendor, NOW)
+
+
+def test_a_capped_vendor_whose_reading_fails_is_held_by_the_cap(
+        team, paths, made_up_vendor) -> None:
+    from tigerharness.shims import limits as jobs
+
+    told = [(ug.Limit("weekly", 10),)]
+
+    def limits():
+        if not told:
+            raise ug.NotRead("no network")
+        return told[0]
+
+    vendor = made_up_vendor(limits=limits, capped=True)
+    _roster(team, "made-up")
+    jobs.write_cap(0)
+    assert ug.why_paused(paths, NOW) == ""  # it can be read
+    told.clear()
+    assert ug.why_paused(paths, NOW + 600) == ""  # the last still counts
+    why = ug.why_paused(paths, NOW + 2 * ug.TRUST_S)
+    assert "at most 0 jobs start in 24 hours" in why and "next" not in why
+    # A vendor that did not ask for the cap goes on, as it always did.
+    free = made_up_vendor(limits=limits)
+    assert ug.why_paused(paths, NOW + 4 * ug.TRUST_S) == ""
+    jobs.note(free, NOW)
+    assert jobs.starts(vendor.name, NOW) == [] and jobs.line(free, NOW) == ""

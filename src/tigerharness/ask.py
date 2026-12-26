@@ -23,14 +23,16 @@ adapter: ``vendors/<name>/ask.py``.
 
 The call is only worth making on the vendor's subscription, so it
 refuses, before starting anything, when the vendor's CLI would bill the
-API instead. For Codex: ``OPENAI_API_KEY`` or ``CODEX_API_KEY`` set, or
+API instead. A vendor that works one job at a time on one login (Codex)
+makes the call wait for another one, :data:`LOGIN_WAIT_S` at most.
+For Codex: ``OPENAI_API_KEY`` or ``CODEX_API_KEY`` set, or
 an API-key login saved in ``$CODEX_HOME/auth.json`` (``~/.codex`` by
 default). For Claude: any of the sources ``vendors/claude/billing.py``
 finds, ``claude auth status`` included. The refusal names where the key
 is and never prints its value.
 
-Exit codes: 0 an answer was printed; 1 the CLI failed, timed out, or
-returned no answer; 2 a usage error (a claude prompt that starts with
+Exit codes: 0 an answer was printed; 1 the CLI failed, timed out,
+returned no answer, or another job kept its login; 2 a usage error (a claude prompt that starts with
 ``/`` too); 3 the billing refusal.
 """
 
@@ -54,7 +56,7 @@ from tigerharness.agent_sdk import (
     RunResult,
     get_backend,
 )
-from tigerharness import shims
+from tigerharness import one_login, shims
 from tigerharness.vendors import (
     VENDOR_BACKENDS, VENDOR_CLIS, VENDORS, adapter, normalize_vendor,
 )
@@ -68,6 +70,9 @@ EXIT_USAGE = 2
 EXIT_BILLING = 3
 
 DEFAULT_TIMEOUT_S = 900
+#: How long a question waits for another job on the same login, for a vendor
+#: that works one at a time (:mod:`tigerharness.one_login`).
+LOGIN_WAIT_S = 300.0
 
 #: The permission modes (Claude Code's vocabulary, which ``codex_exec``
 #: maps onto its sandbox) for a read-only and a writing call.
@@ -248,8 +253,32 @@ def main(
         )
         return EXIT_BILLING
 
-    factory = backend_factory or _default_factory
     label = "may edit files" if args.write else "read-only"
+    try:
+        turn = one_login.take(
+            adapter(vendor), f"a question of a session in {cwd.name}",
+            LOGIN_WAIT_S, lambda said: print(f"ask: {said}", file=sys.stderr))
+    except one_login.Taken as who:
+        print(f"ask: not asked: {cli} works one job at a time on one login, "
+              f"and " + (f"this session is that job ({who}): use a sub-agent, "
+                         f"or another vendor" if who.inside else
+                         f"{who} still has it: try again later"),
+              file=sys.stderr)
+        return EXIT_FAILED
+    except OSError as exc:
+        print(f"ask: the lock of {cli}'s login cannot be used: {exc}",
+              file=sys.stderr)
+        return EXIT_FAILED
+    with turn:
+        return _asked(args, vendor, cwd, cfg, prompt, label,
+                      backend_factory or _default_factory)
+
+
+def _asked(args: argparse.Namespace, vendor: str, cwd: Path,
+           cfg: AgentConfig, prompt: str, label: str,
+           factory: BackendFactory) -> int:
+    """Ask, and print the answer: the exit code."""
+    cli = VENDOR_CLIS[vendor]
     log.info("ask: %s in %s (%s, timeout %ss)", cli, cwd, label, args.timeout)
     started = time.monotonic()
     try:

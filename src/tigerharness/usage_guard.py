@@ -58,9 +58,10 @@ reader, ``journal usage``), while it holds that work at one of them, only
 for :data:`AT_LINE_S`, so that a limit reset early (before its time)
 shows within a minute or two. The answer's shape is not a published
 interface: any surprise in it is a failed reading. A vendor that does not
-say how far its plan is used, and has no shim for it, pauses nothing
-(:func:`_untold`): ``drive-timer status`` says so, and the team is told
-once.
+say how far its plan is used pauses no running drive (:func:`_untold`):
+``drive-timer status`` says so, and the team is told once. What holds back
+new ones is then a cap on the jobs of a day (:mod:`tigerharness.shims.limits`),
+which also counts for a vendor that asks for it while its reading fails.
 
 **A failed reading never stops work.** The last good one still counts for
 :data:`TRUST_S`, since usage only goes up until its limit resets, so a
@@ -485,9 +486,10 @@ class Limit:
             return f"{self.name} has reset since"
         return f"{self.name} {self.percent:g}%{self.resets()}"
 
-    def resets(self) -> str:
-        """When it resets, for a sentence; "" when not told, or for a time
-        this computer's calendar does not hold (:func:`last` keeps none)."""
+    def resets(self, what: str = "resets") -> str:
+        """When it resets (or *what* happens), for a sentence; "" when not
+        told, or for a time this computer's calendar does not hold
+        (:func:`last` keeps none)."""
         if self.resets_at is None:
             return ""
         try:
@@ -496,7 +498,7 @@ class Limit:
                                time.localtime(self.resets_at + 30))
         except (OverflowError, OSError, ValueError):
             return ""
-        return f" (resets {at})"
+        return f" ({what} {at})"
 
 
 @dataclass(frozen=True)
@@ -607,11 +609,11 @@ def _printable(text: str, limit: int) -> str:
 
 def _untold(vendor: str, now: float) -> Reading | None:
     """The reading of a plan whose vendor does not say how far it is used
-    and has no shim for that (ADR 0019): never a pause, and at once worth
-    telling the team (:meth:`Reading.unreadable`). None for any other
-    vendor. Never kept in a file."""
+    (ADR 0019): never a pause, and at once worth telling the team
+    (:meth:`Reading.unreadable`). None for any other vendor. Never kept in a
+    file."""
     adapter = vendors.adapter(vendor)
-    if shims.answer(adapter, "limits") is not None:
+    if adapter.limits is not None:
         return None
     return Reading(tried_at=now, failures=UNREAD_TRIES, error=(
         f"{adapter.title} does not say how far its plan is used"))
@@ -689,8 +691,16 @@ def why_paused(paths: "JournalPaths", now: float | None = None) -> str:
     # cost. The timer's checks are ten minutes apart, and `journal usage`
     # asks sooner, for the team's next check too.
     vendor = vendor_of(paths)
-    over = read(now, vendor=vendor).over(lines, now)
-    return _why(over, lines, vendor) if over else ""
+    reading = read(now, vendor=vendor)
+    over = reading.over(lines, now)
+    if over:
+        return _why(over, lines, vendor)
+    from .shims import limits as jobs
+
+    # Nothing says how far the plan is used: a cap on jobs, for a vendor
+    # that has one. It holds new ones back, and stops none that runs.
+    return "" if reading.current(now) else jobs.why(vendors.adapter(vendor),
+                                                    now)
 
 
 @dataclass(frozen=True)
@@ -903,9 +913,16 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
     pause = _load_pause(paths)
     if pause.paused and pause.hours:
         return
-    plan = _plan(vendor_of(paths))
+    from .shims import limits as jobs
+
+    vendor = vendor_of(paths)
+    plan = _plan(vendor)
     cannot = (f"how far the {plan} is used cannot be read, so drives do "
-              f"not pause when it is nearly used up. The reason: {pause.unread}")
+              f"not pause when it is nearly used up"
+              + ("; at most so many start in a day instead (`tigerharness "
+                 "drive-timer jobs`)" if jobs.holds(vendors.adapter(vendor))
+                 else "")
+              + f". The reason: {pause.unread}")
     if pause.paused:
         if pause.told is not None and pause.ends <= pause.told + SAME_S:
             return
@@ -993,6 +1010,9 @@ def status_lines(reading: Reading, now: float | None = None,
     except LineError as exc:
         label = "usage line:  " if paths is None else "usage lines: "
         return lines + [f"{label} cannot be used, so no drive starts: {exc}"]
+    from .shims import limits as jobs
+
+    lines += filter(None, [jobs.line(vendors.adapter(vendor), now)])
     over = reading.over(limits, now)
     if over:
         lines.append(f"paused:       {_why(over, limits, vendor)}")

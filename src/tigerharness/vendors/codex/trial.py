@@ -3,24 +3,19 @@
 from __future__ import annotations
 
 import json
-import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from tigerharness.vendors.answers import Command
+from tigerharness.vendors.answers import Command, Job
 
-from . import guard, ready
+from . import command
 
 
 def start(team: Path, prompt: str, wrap: Callable[[str], str],
           env: Mapping[str, str]) -> Command:
-    """Codex's own sandbox is off, as a drive needs it: a claim made inside
-    it cannot be followed."""
-    kept, dropped = ready.environment(env)
-    return Command([shutil.which("codex") or "codex", "exec", "--json",
-                    "--skip-git-repo-check",
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    *guard.flags(team, wrap), prompt], kept, dropped)
+    return command.start(team, command.words(Job(
+        program=str(command.program() or "codex"), prompt=prompt,
+        name="tigerharness vendor test")), env, wrap)
 
 
 def plant(team: Path, command: str) -> None:

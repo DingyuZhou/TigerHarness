@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from tigerharness.billing import BillingCheck
+from tigerharness.vendors.billing import BillingCheck
 
 #: Set, Acme bills this key and not the plan.
 KEY_ENV = "ACME_API_KEY"

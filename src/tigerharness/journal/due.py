@@ -78,6 +78,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from tigerharness import drive_slots, usage_guard, vendors
 from tigerharness._logging import ALSO_PRINTED
@@ -106,32 +107,48 @@ REFUSAL_MARKER = ".billing-refused"
 REFUSAL_TTL_S = 24 * 3600
 
 
-def record_refusal(paths: JournalPaths, billing: BillingCheck,
-                   unit: str) -> None:
+#: Why a claim was refused, when the marker does not say otherwise, and the
+#: other reason: a session the guard was not seen in.
+NOT_THE_PLAN = "the session would not run on the subscription"
+NO_GUARD = "nothing showed that the hard-limits guard looks at its calls"
+
+
+def record_refusal(paths: JournalPaths, found: BillingCheck,
+                   unit: str, why: str = NOT_THE_PLAN) -> None:
     """Leave the marker :func:`check` reads: when the claim was refused,
-    inside which unit, and the names of what was found (never a value:
-    :meth:`BillingCheck.items` holds places and names only). Best effort:
+    inside which unit, *why* (one of the two above), and the names of what
+    was *found* (never a value: :meth:`BillingCheck.items` holds places and
+    names only). Best effort:
     a marker that cannot be written must not hide the refusal itself, and
     a journal that does not exist is not created for it."""
     marker = paths.root / REFUSAL_MARKER
     if not paths.root.is_dir():
-        log.warning("due: no journal at %s; billing refusal not recorded",
+        log.warning("due: no journal at %s; the refusal is not recorded",
                     paths.root)
         return
     body = json.dumps({"refused_at": _utcnow_iso(), "unit": unit,
-                       "reasons": billing.items()}, indent=2) + "\n"
+                       "reasons": found.items(),
+                       **({"guard": True} if why == NO_GUARD else {})},
+                      indent=2) + "\n"
     try:
         _write_atomic(marker, body)
     except OSError as exc:
         log.warning("due: could not write %s: %s", marker, exc)
         return
     # The claim that records it prints the refusal, marker named.
-    log.warning("due: billing refusal recorded in %s", marker,
+    log.warning("due: %s refusal recorded in %s",
+                "guard" if why == NO_GUARD else "billing", marker,
                 extra=ALSO_PRINTED)
 
 
-def read_refusal(paths: JournalPaths, now: float) -> tuple[str, list[str]] | None:
-    """``(age, reasons)`` of a marker younger than :data:`REFUSAL_TTL_S`,
+class Refusal(NamedTuple):
+    age: str
+    reasons: list[str]
+    why: str = NOT_THE_PLAN
+
+
+def read_refusal(paths: JournalPaths, now: float) -> Refusal | None:
+    """The age, reasons and why of a marker younger than :data:`REFUSAL_TTL_S`,
     or None. Its age is the file's own mtime, so a marker whose content
     cannot be read still counts (its reasons then say so)."""
     marker = paths.root / REFUSAL_MARKER
@@ -141,13 +158,15 @@ def read_refusal(paths: JournalPaths, now: float) -> tuple[str, list[str]] | Non
         return None
     if age >= REFUSAL_TTL_S:
         return None
+    why = NOT_THE_PLAN
     try:
-        reasons = json.loads(marker.read_text(encoding="utf-8"))["reasons"]
-        reasons = [str(r) for r in reasons]
-    except (OSError, ValueError, KeyError, TypeError):
+        said = json.loads(marker.read_text(encoding="utf-8"))
+        reasons = [str(r) for r in said["reasons"]]
+        why = NO_GUARD if said.get("guard") is True else why
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         reasons = [f"{marker} cannot be read"]
     minutes = max(int(age // 60), 0)
-    return f"{minutes // 60}h{minutes % 60:02d}m", reasons
+    return Refusal(f"{minutes // 60}h{minutes % 60:02d}m", reasons, why)
 
 
 @dataclass
@@ -169,9 +188,9 @@ class DueCheck:
     stuck: list[tuple[str, str]] = field(default_factory=list)
     summary: str = ""
     billing: BillingCheck = field(default_factory=BillingCheck)
-    #: (age, reasons) of a recent claim refused for billing inside the
-    #: timer (:func:`read_refusal`); checked only when there is work.
-    refused: tuple[str, list[str]] | None = None
+    #: A recent claim refused inside the timer, for billing or the guard
+    #: (:func:`read_refusal`); checked only when there is work.
+    refused: Refusal | None = None
     #: Why the journal could not be read; None when it could.
     error: str | None = None
     #: The drive slots, looked at only when a drive would otherwise start
@@ -223,11 +242,11 @@ class DueCheck:
             out.append("work is waiting, but no drive starts. "
                        + self.billing.describe())
         if self.refused:
-            age, reasons = self.refused
+            age, reasons, why = self.refused
             out.append(
                 f"work is waiting, but a drive inside the timer refused its "
-                f"claim {age} ago because the session would not run on the "
-                f"subscription ({'; '.join(reasons)}). Fix that, then delete "
+                f"claim {age} ago because {why} "
+                f"({'; '.join(reasons)}). Fix that, then delete "
                 f"journal/{REFUSAL_MARKER}; it is ignored a day after the "
                 f"refusal")
         if self.slot_error:

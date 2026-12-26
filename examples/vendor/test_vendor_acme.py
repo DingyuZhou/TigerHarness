@@ -161,8 +161,8 @@ def test_the_command_and_the_way_back():
         {}, ["--fast"])
 
 
-def test_a_job_starts_with_the_guard_on():
-    made = acme.command.start(["/bin/acme", "run", "Work."],
+def test_a_job_starts_with_the_guard_on(tmp_path):
+    made = acme.command.start(tmp_path, ["/bin/acme", "run", "Work."],
                               {"HOME": "/h", "BASH_ENV": "/x"})
     assert made.argv == ["/bin/acme", "run", "--hook", guard.command(),
                          "Work."]
