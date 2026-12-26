@@ -14,8 +14,9 @@ def _find() -> Found | None:
     return found(shutil.which("codex"))
 
 
-def _billing(folder: Path) -> Bill:
-    """No login file is "cannot tell": Codex can keep its login elsewhere."""
+def _billing(folder: Path, *, auth: bool = True) -> Bill:
+    """No login file is "cannot tell": Codex can keep its login elsewhere.
+    *auth* changes nothing: this reads files only."""
     from tigerharness import ask, billing
 
     auth = ask.codex_auth_json()

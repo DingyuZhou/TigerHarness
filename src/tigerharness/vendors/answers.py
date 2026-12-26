@@ -260,7 +260,9 @@ class Adapter:
     # Needed for anything, a second opinion too.
     #: The program and its version, or None when it is not here.
     find: Callable[[], Found | None]
-    #: ``(folder)``: which login pays for a session started there.
+    #: ``(folder, auth=True)``: which login pays for a session started
+    #: there. ``auth=False`` starts no program to ask it (for a caller that
+    #: reports and never refuses).
     billing: Callable[..., Bill]
 
     # Required to run a team.
@@ -279,7 +281,7 @@ class Adapter:
     setup: Callable[[Path], list[Path]] | None = None
 
     # Where needed.
-    #: ``(argv, env, setup=, deadline=, total=)``: start the job's command
+    #: ``(argv, env, setup=, deadline=, total=, deny=, reviewed=)``: start the job's command
     #: for a look at the tools it is offered, and stop it. For a tool that
     #: gains tools by itself. Raises :class:`CannotStart`.
     look: Callable[..., Look] | None = None

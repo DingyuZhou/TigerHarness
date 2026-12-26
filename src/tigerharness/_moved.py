@@ -19,7 +19,7 @@ It works for each way in:
 
 The last two go by the files' places alone and import nothing of
 tigerharness: under ``-I`` that could be another copy of it, or none. A
-hook whose new file is gone exits 2, as ``python`` does for a missing
+hook whose new file is gone, or whose way to it is broken, exits 2, as ``python`` does for a missing
 file: Claude Code blocks the call then, where any other failure lets it
 through.
 
@@ -44,12 +44,13 @@ try:
         pathlib.Path(__file__).parents[{up}] / "_moved.py")
     _moved = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(_moved)
+    _stand_in = _moved.stand_in
 except Exception as exc:
     if __name__ != "__main__":
         raise
     print(f"tigerharness: {{type(exc).__name__}}: {{exc}}", file=sys.stderr)
     sys.exit(2)
-_moved.stand_in(globals(), "{new}")
+_stand_in(globals(), "{new}")
 '''
 
 

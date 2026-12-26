@@ -166,7 +166,7 @@ def test_codex_billing(tmp_path, monkeypatch):
     # No file: Codex may keep its login elsewhere, so this cannot tell.
     assert bill(tmp_path).items() == [f"{login} (no login there)"]
     login.write_text(json.dumps({"auth_mode": "chatgpt"}))
-    assert not bill(tmp_path)
+    assert not bill(tmp_path) and not bill(tmp_path, auth=False)
     monkeypatch.setenv("CODEX_API_KEY", "secret")
     assert bill(tmp_path).items() == ["environment: CODEX_API_KEY"]
     assert "secret" not in bill(tmp_path).describe()

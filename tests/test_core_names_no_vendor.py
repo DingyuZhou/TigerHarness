@@ -31,8 +31,13 @@ from tigerharness import _moved, vendors
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 
-WORD = re.compile(r"claude|anthropic|codex|openai|chatgpt", re.I)
-LAYOUT = re.compile(r"\.claude(?=[/\"' ]|$)|CLAUDE\.md", re.I)
+#: The companies and products, and what the list of adapters calls each.
+WORD = re.compile("|".join(sorted(
+    {"claude", "anthropic", "codex", "openai", "chatgpt"}
+    | {re.escape(word.lower()) for name, v in vendors.VENDORS.items()
+       for word in (name, v.folder, v.cli)})), re.I)
+#: A folder's name, so with no word before its dot (``vendors.claude``).
+LAYOUT = re.compile(r"(?<!\w)\.claude(?=[/\"' ]|$)|CLAUDE\.md", re.I)
 LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
 
 #: Counts kept here, not in the file: the first three are copied into
@@ -40,9 +45,10 @@ LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
 #: guard file, which no branch touches without need.
 KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2,
              "billing.py": 28}
-#: All the words there were when the counting began. A sum past this means
-#: that somebody raised a file's line.
-AT_THE_START = 703
+#: All the words there were when these lines were written. A sum past this
+#: means that somebody raised one; below it, whoever reviews a branch
+#: watches for a line that goes up.
+AT_THE_START = 691
 
 ADAPTERS = {v.folder for v in vendors.VENDORS.values()}
 
@@ -118,7 +124,7 @@ def count_problems(files: dict[str, str]) -> list[str]:
 def imports(name: str, source: str) -> set[str]:
     """Every module *source*, the package's file *name*, imports or may
     import (``from a import b`` counts as ``a`` and ``a.b``), and every
-    string that is an adapter's module name."""
+    module of ``vendors`` that a string names."""
     package = ["tigerharness", *name.split("/")[:-1]]
     found = set()
     for node in ast.walk(ast.parse(source)):
@@ -130,8 +136,8 @@ def imports(name: str, source: str) -> set[str]:
             module = ".".join([*base, *filter(None, [node.module])])
             found |= {module, *(f"{module}.{a.name}" for a in node.names)}
         elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
-              and node.value.startswith("tigerharness.vendors.")):
-            found.add(node.value)
+              and (said := re.search(r"\bvendors\.(\w+)", node.value))):
+            found.add(f"tigerharness.{said[0]}")
     return found
 
 
@@ -179,6 +185,7 @@ def test_no_adapter_imports_another():
     ("f(anthropic=1)", 1),
     ("from x.claude_p import y", 1),
     ("a.ChatGPT", 1),
+    ('load(".vendors.claude")', 1),
     ('f"{a} Claude {b}"', 1),
     ("# claude", 0),
     ('"""Claude."""\ndef f():\n    """Codex."""', 0),
@@ -218,6 +225,7 @@ def test_a_raised_line_shows_in_the_sum():
     ("a.py", "def f():\n    from .vendors import codex"),
     ("journal/a.py", "from ..vendors import claude"),
     ("journal/a.py", 'load("tigerharness.vendors.claude.cost")'),
+    ("a.py", 'import_module(".vendors.claude", "tigerharness")'),
     ("vendors/a.py", "from . import claude"),
     ("shims/a.py", "from ..vendors.claude import limits"),
     ("vendors/codex/a.py", "from ..claude import limits"),

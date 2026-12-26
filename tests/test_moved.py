@@ -124,6 +124,14 @@ def test_a_hook_whose_new_file_is_gone_blocks(package, gone):
     assert Path(gone).name in done.stderr and "Traceback" not in done.stderr
 
 
+def test_a_hook_whose_way_there_is_broken_blocks(package):
+    """An empty ``_moved.py``, say: git is writing it at this moment."""
+    (package / "_moved.py").write_text("")
+    done = subprocess.run([sys.executable, "-I", str(package / "check.py")],
+                          capture_output=True, text=True)
+    assert done.returncode == 2 and "stand_in" in done.stderr
+
+
 def test_the_new_file_is_gone_here(package, capsys):
     (package / "vendors" / "made_up" / "check.py").unlink()
     with pytest.raises(FileNotFoundError):

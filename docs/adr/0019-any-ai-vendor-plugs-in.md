@@ -180,7 +180,8 @@ commands and open worker sessions name files by their old path.
   `anthropic`, `codex`, `openai`, `chatgpt`) outside the adapters fails.
   Comments and docstrings do not count, nor do the team layout's paths. What is
   left is counted file by file, on a line in the file itself (so that parallel
-  branches do not meet in one list), and a count may only go down. A script that
+  branches do not meet in one list), and a count may only go down (the test
+  holds the sum; a raised line is the reviewer's to refuse). A script that
   `init` copies into teams, and a guard file, has its count in the test: a new
   line there would make a new version of it. In the end these
   remain: the list of adapters, the default vendor, the small files of section
