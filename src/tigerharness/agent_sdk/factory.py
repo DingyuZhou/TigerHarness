@@ -24,6 +24,8 @@ You can register your own backends:
     backend = get_backend("mine")
 """
 
+# vendor words left: 13 (ADR 0019)
+
 from __future__ import annotations
 
 import logging

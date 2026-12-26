@@ -5,7 +5,9 @@ tool can do the job. This page shows the shape and what a vendor's tool needs.
 Why it is so, and the order of the work: [ADR 0019](adr/0019-any-ai-vendor-plugs-in.md).
 
 **Today:** only Claude runs a team. Codex can be asked for a second opinion
-([ask.md](ask.md)). The folders in the picture are where the code is moving to.
+([ask.md](ask.md)). The folders in the picture are there, with both adapters;
+most of Claude's code still stands in the core, and moves into its adapter step
+by step.
 
 ```
    the core          names no vendor

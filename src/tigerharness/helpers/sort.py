@@ -24,6 +24,8 @@ the issue itself: a request worth taking goes to the Operator, who
 writes the task. Only issues opened after the first check that sorts
 are sorted: older ones are the Operator's, as before.
 """
+
+# vendor words left: 6 (ADR 0019)
 from __future__ import annotations
 
 import asyncio

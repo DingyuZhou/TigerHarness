@@ -63,6 +63,8 @@ each look, and names the task again once it can be read.
 Every read of the journal is quiet (:func:`tigerharness.worker_wait.quiet`):
 the sweep's warnings may quote a task's files.
 """
+
+# vendor words left: 1 (ADR 0019)
 from __future__ import annotations
 
 import json

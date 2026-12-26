@@ -103,6 +103,8 @@ team's ``AGENTS.md`` and team lessons) are read the same way, and only as
 regular files with one name, at most :data:`SOURCE_MAX` bytes: a FIFO
 would hang the start, a link would copy any file into every worker.
 """
+
+# vendor words left: 94 (ADR 0019)
 from __future__ import annotations
 
 import argparse
@@ -123,7 +125,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from . import markers
+from . import layout, markers
 from . import remote_control as rc
 from ._logging import ALSO_PRINTED
 from .guard_check import DRIVE_DENY
@@ -173,7 +175,7 @@ NOTE_WAIT_S = 20.0
 BOOTSTRAP = "AGENTS.md"
 IMPORTS = ("knowledge/team-lessons.md",)
 #: The link to the team's notebooks, and where it points, from the team root.
-NOTEBOOKS = ".claude/agent-memory"
+NOTEBOOKS = layout.NOTEBOOKS
 #: The files ``prepare`` writes into the worker folder, beside the link;
 #: nothing else may be there.
 WRITTEN = (".gitignore", "CLAUDE.md", ".claude/agents/web-reader.md",

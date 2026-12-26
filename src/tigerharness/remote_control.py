@@ -49,6 +49,8 @@ server at once (measured, systemd 262).
 Linux only. The server needs the normal claude.ai login on this machine
 (API keys and ``CLAUDE_CODE_OAUTH_TOKEN`` cannot start Remote Control).
 """
+
+# vendor words left: 58 (ADR 0019)
 from __future__ import annotations
 
 import argparse

@@ -17,6 +17,8 @@ them (a rewrite would drop the keys tigerharness 0.6.2 needs to finish
 one), and ``abort`` closes them.
 """
 
+# vendor words left: 11 (ADR 0019)
+
 from __future__ import annotations
 
 import logging

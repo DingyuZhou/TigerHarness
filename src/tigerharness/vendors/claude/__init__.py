@@ -1,0 +1,49 @@
+"""Claude Code's adapter (ADR 0019): the first one, with every answer.
+
+Most of its code still stands in the core. Each answer has its place here
+already, a line below or a file beside this one, and its code moves there
+step by step.
+"""
+# no logger: what it calls logs, and raises to its caller.
+from __future__ import annotations
+
+from tigerharness.vendors.answers import (
+    GUARD_AS_IS, Adapter, Drive, Found, Helper, found, later, part,
+)
+
+
+def _find() -> Found | None:
+    from tigerharness import billing
+
+    return found(billing._claude_path())
+
+
+ADAPTER = Adapter(
+    name="claude",
+    title="Claude Code",
+    find=_find,
+    billing=later("tigerharness.billing", "billing_check"),
+    command=Drive(words=later(f"{__name__}.command", "words"),
+                  start=later(f"{__name__}.command", "start")),
+    ready=later(f"{__name__}.command", "ready"),
+    ended=later(f"{__name__}.events", "ended"),
+    session=later(f"{__name__}.session", "session"),
+    # The guard's words are Claude Code's own: nothing to translate.
+    guard=GUARD_AS_IS,
+    setup=later("tigerharness.init", "_scaffold_claude_dir"),
+    look=later("tigerharness.tool_check", "check"),
+    # guard_seen: not needed. Claude Code skips no hook in silence, and the
+    # checks before a drive read what could switch the hooks off.
+    ask=later(f"{__name__}.ask", "ask"),
+    helper=Helper(command=later(f"{__name__}.helper", "command"),
+                  sandbox=later("tigerharness.helpers.sandbox", "block")),
+    limits=later(f"{__name__}.limits", "limits"),
+    events=later(f"{__name__}.events", "events"),
+    cost=later(f"{__name__}.cost", "cost"),
+    stop_hook=later("tigerharness.stop_check", "answer"),
+    web=part("tigerharness.web_check"),
+    subagents=part("tigerharness.agent_check"),
+    phone=part("tigerharness.remote_control"),
+    workers=part("tigerharness.worker"),
+    board_watch=part("tigerharness.board_watch"),
+)

@@ -103,6 +103,8 @@ a session gives its hooks, and sessions that are not drives. Codex runs
 no hooks at all.
 """
 
+# vendor words left: 8 (ADR 0019)
+
 from __future__ import annotations
 
 import hashlib
@@ -113,10 +115,10 @@ import re
 import shlex
 import stat
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 from . import billing, markers, shipped
+from .vendors.answers import Problem
 from .init import (
     BOARD_WATCH_HOOK,
     GUARDED_TOOLS,
@@ -384,19 +386,6 @@ def _reinstall(team_dir: Path) -> str:
     return (f"take it out of the drive's ExecStart; `tigerharness "
             f"drive-timer install --force --team-dir {team_dir}` writes the "
             f"command again")
-
-
-@dataclass(frozen=True)
-class Problem:
-    """One reason the guard is not in force: *key* names its kind (the
-    Operator's note is sent once a day per set of kinds), *what* says it
-    and *fix* how to put it back. *detail* says how an entry differs from
-    the shipped one (``entry-changed`` only)."""
-
-    key: str
-    what: str
-    fix: str
-    detail: str = ""
 
 
 def check(team_dir: Path) -> list[Problem]:

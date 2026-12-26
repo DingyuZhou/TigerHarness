@@ -110,6 +110,8 @@ halfway. ``install`` is safe there: it never stops or starts the service.
 
 Linux only. The session needs the normal claude.ai login on this machine.
 """
+
+# vendor words left: 66 (ADR 0019)
 from __future__ import annotations
 
 import argparse
@@ -135,6 +137,7 @@ from ._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .journal.models import Status
 from .journal.sweep import SweepResult
+from .vendors.answers import Job
 
 if TYPE_CHECKING:
     from . import tool_check
@@ -701,6 +704,20 @@ SyslogIdentifier={name.removesuffix(".service")}
 _TASK_MARK = "TIGERHARNESSTASKID"
 
 
+def drive_words(job: Job) -> list[str]:
+    """A drive's ``claude`` command as its unit file has it: without the
+    guard, which :func:`run_drive` puts on."""
+    words = [job.program, "-p", job.prompt,
+             "--permission-mode", "bypassPermissions",
+             "--output-format", "json", "--name", job.name]
+    for flag, value in (("--model", job.model),
+                        ("--max-budget-usd", job.max_budget_usd),
+                        ("--max-turns", job.max_turns)):
+        if value:
+            words += [flag, value]
+    return words
+
+
 def render_drive(
     *, team_dir: Path, claude_bin: Path, tigerharness_bin: Path,
     path_env: str, settings: DriveSettings,
@@ -709,14 +726,11 @@ def render_drive(
     Raises ValueError as :func:`render_service`."""
     slug = rc.unit_slug(team_dir)
     stem = template_name(team_dir).removesuffix("@.service")
-    extra = ""
-    if settings.model:
-        extra += f" --model {_arg(settings.model)}"
-    if settings.max_budget_usd:
-        extra += f" --max-budget-usd {settings.max_budget_usd}"
-    if settings.max_turns:
-        extra += f" --max-turns {settings.max_turns}"
-    prompt = _arg(PROMPT.replace("{task}", _TASK_MARK)).replace(_TASK_MARK, "%i")
+    words = " ".join(map(_arg, drive_words(Job(
+        program=str(claude_bin), prompt=PROMPT.replace("{task}", _TASK_MARK),
+        name=f"drive-{slug}-{_TASK_MARK}", model=settings.model or "",
+        max_budget_usd=settings.max_budget_usd or "",
+        max_turns=str(settings.max_turns or ""))))).replace(_TASK_MARK, "%i")
     return _stamped(f"""\
 [Unit]
 Description=Journal drive for team {rc._spec(team_dir.name)}, task %i (one claude -p session)
@@ -744,7 +758,7 @@ RuntimeMaxSec=4h
 # `drive-timer run` holds a drive slot (a machine-wide limit shared by every
 # team) for as long as claude runs, and exits as claude did. When another
 # drive took the last slot first, it exits {NO_SLOT_EXIT}: a quiet skip.
-ExecStart={_sh(RUN_SCRIPT, RUN_NAME, tigerharness_bin, team_dir)} {_arg(str(claude_bin))} -p {prompt} --permission-mode bypassPermissions --output-format json --name drive-{slug}-%i{extra}
+ExecStart={_sh(RUN_SCRIPT, RUN_NAME, tigerharness_bin, team_dir)} {words}
 SuccessExitStatus={NO_SLOT_EXIT}
 ExecStopPost=-{_sh(REPORT_SCRIPT, REPORT_NAME, tigerharness_bin, team_dir)}
 # Logs: journalctl --user -u {stem}@<task-id>

@@ -8,6 +8,8 @@ doesn't pause to ask for tool approval. Only run it in directories where
 you're comfortable letting the agent read files and run shell commands.
 """
 
+# vendor words left: 1 (ADR 0019)
+
 from __future__ import annotations
 
 import asyncio

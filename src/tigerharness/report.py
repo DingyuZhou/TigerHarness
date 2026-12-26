@@ -17,6 +17,8 @@ name or a customer's is for the person to see, which is why the text is shown.
 team here hands its report over directly, with no link and no person
 (:mod:`tigerharness.local_reports`). ``--github`` makes the link all the same.
 """
+
+# vendor words left: 2 (ADR 0019)
 from __future__ import annotations
 
 import argparse

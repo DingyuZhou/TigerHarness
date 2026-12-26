@@ -29,6 +29,8 @@ Non-interactive use::
     tigerharness init --persona chief --team tigers --yes
     tigerharness init --persona scout --team tigers --no-slack
 """
+
+# vendor words left: 68 (ADR 0019)
 from __future__ import annotations
 
 import logging
@@ -47,7 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
-from . import shipped
+from . import layout, shipped
 from ._create_once import create_once
 from .vendors import (
     DEFAULT_VENDOR,
@@ -914,7 +916,7 @@ def list_personas_in_team(team_dir: Path) -> list[str]:
     folders an older team still has."""
     from .journal.scaffold import persona_file
 
-    names = {p.stem for p in _listing(team_dir / ".claude" / "agents", "*.md")}
+    names = {p.stem for p in _listing(layout.agents(team_dir), "*.md")}
     names.update(p.name for p in _listing(team_dir / "personas", "*"))
     return sorted(n for n in names if persona_file(team_dir, n) is not None)
 
@@ -1709,7 +1711,7 @@ def hard_limits_registered(team_dir: Path) -> bool:
 #: ``.agents/skills/`` and follows a symlink there (verified against Codex
 #: CLI 0.154). One folder, two doors -- never a second copy.
 AGENTS_SKILLS_LINK = Path(".agents") / "skills"
-AGENTS_SKILLS_LINK_TARGET = Path("..") / ".claude" / "skills"
+AGENTS_SKILLS_LINK_TARGET = Path("..") / layout.SKILLS
 
 
 def ensure_agents_skills_link(team_dir: Path) -> Path | None:
@@ -1726,7 +1728,7 @@ def ensure_agents_skills_link(team_dir: Path) -> Path | None:
     link = team_dir / AGENTS_SKILLS_LINK
     if link.is_symlink():
         return None
-    if not (team_dir / ".claude" / "skills").is_dir():
+    if not layout.skills(team_dir).is_dir():
         return None  # nothing to link to yet (no bundled skills installed)
     if link.exists():
         log.warning(
@@ -1780,7 +1782,7 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
         if not skill_src.is_file():
             continue
         content = skill_src.read_text(encoding="utf-8")
-        dest = team_dir / ".claude" / "skills" / skill_dir.name / "SKILL.md"
+        dest = layout.skills(team_dir) / skill_dir.name / "SKILL.md"
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content, encoding="utf-8")
@@ -1801,7 +1803,7 @@ def _retire_skills(team_dir: Path, result: SkillSync) -> None:
     """Delete the team's unedited copies of retired skills (see
     ``_RETIRED_SKILLS``); record edited ones in ``result.retired_kept``."""
     for name in sorted(_RETIRED_SKILLS):
-        dest = team_dir / ".claude" / "skills" / name / "SKILL.md"
+        dest = layout.skills(team_dir) / name / "SKILL.md"
         if not dest.is_file():
             continue
         versions = shipped.known(shipped.skill(name))
@@ -2237,7 +2239,7 @@ AUTO_MEMORY_KEY = "autoMemoryDirectory"
 
 def agent_file_path(team_dir: Path, persona: str) -> Path:
     """Where *persona*'s agent file lives in the team."""
-    return team_dir / ".claude" / "agents" / f"{persona}.md"
+    return layout.agent_file(team_dir, persona)
 
 
 def _persona_name_error(name: str) -> str:
@@ -2492,7 +2494,7 @@ def sync_auto_memory_directory(team_dir: Path) -> AutoMemorySync:
     default = team_default_persona(team_dir)
     if default is None or not _AGENT_NAME_RE.fullmatch(default):
         return AutoMemorySync(path, "no-default")
-    target = team_dir.resolve() / ".claude" / "agent-memory" / default
+    target = layout.notebooks(team_dir.resolve()) / default
     result = AutoMemorySync(path, "unreadable", target)
     if path.is_symlink():
         result.detail = "it is a symlink"
@@ -2639,7 +2641,7 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
     existing = {
         path: tuple(k.casefold() for k in (path.stem, _agent_front_name(path))
                     if k)
-        for path in _listing(team_dir / ".claude" / "agents", "*.md")
+        for path in _listing(layout.agents(team_dir), "*.md")
     }
     owners = {name.casefold() for name, _ in roster}
     matched: set[Path] = set()

@@ -71,6 +71,8 @@ looks at times only (``lstat``, and ``/proc`` for when this session
 started). Standard library only, and the
 web check is loaded from beside this file, as ``-I`` runs it.
 """
+
+# vendor words left: 1 (ADR 0019)
 from __future__ import annotations
 
 import importlib.util

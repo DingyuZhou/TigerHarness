@@ -38,6 +38,8 @@ order it looks at: a check that runs out of time goes on at the next one,
 with the orders it looked at least recently. Standard library only, and
 no import of the drive timer: it is tested on a Mac too.
 """
+
+# vendor words left: 3 (ADR 0019)
 from __future__ import annotations
 
 import argparse

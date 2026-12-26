@@ -55,7 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import markers
+from . import layout, markers
 from .init import discover_teams, list_personas_in_team
 from .journal.scaffold import persona_file
 
@@ -619,8 +619,8 @@ def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
     except (OSError, ValueError):
         return ""
     value = data.get(AUTO_MEMORY_KEY) if isinstance(data, dict) else None
-    notebooks = (team_dir / ".claude" / "agent-memory" / persona,
-                 team_dir / ".claude" / "agent-memory-local" / persona)
+    notebooks = (layout.notebooks(team_dir) / persona,
+                 layout.local_notebooks(team_dir) / persona)
     if not (isinstance(value, str)
             and any(_same_folder(value, n) for n in notebooks)):
         return ""
@@ -938,11 +938,11 @@ def build_persona_plan(
     # it at another persona's files inside the team, so the whole plan is
     # refused instead.
     candidates = (
-        (team_dir / ".claude" / "agents" / f"{persona}.md",
+        (layout.agent_file(team_dir, persona),
          "persona agent file"),
-        (team_dir / ".claude" / "agent-memory" / persona,
+        (layout.notebooks(team_dir) / persona,
          "persona notebook (agent memory, committed with the team)"),
-        (team_dir / ".claude" / "agent-memory-local" / persona,
+        (layout.local_notebooks(team_dir) / persona,
          "persona notebook kept on this machine only (memory: local)"),
         (persona_dir, "persona prompt directory"),
         (team_dir / "memories" / persona,

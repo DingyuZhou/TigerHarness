@@ -40,6 +40,8 @@ call, ``watch``, ``pr`` and ``comment`` post, and a post whose answer was
 lost may have been made: ``take`` looks again, and says when it cannot
 tell.
 """
+
+# vendor words left: 44 (ADR 0019)
 from __future__ import annotations
 
 import argparse

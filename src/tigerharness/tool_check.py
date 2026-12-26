@@ -114,6 +114,8 @@ itself (a ``claude`` of its own, without any of this). It reads what the
 drive would be offered; the drive box is what keeps a drive in.
 """
 
+# vendor words left: 15 (ADR 0019)
+
 from __future__ import annotations
 
 import json
@@ -127,11 +129,11 @@ import stat
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Callable, Mapping
 
-from .guard_check import DRIVE_DENY, DRIVE_TOOLS, Problem
+from .guard_check import DRIVE_DENY, DRIVE_TOOLS
+from .vendors.answers import CannotStart, Look, Problem
 
 log = logging.getLogger("tigerharness.tool_check")
 
@@ -200,25 +202,8 @@ Setup = Callable[[], None]
 Rules = tuple["tuple[str, ...] | None", "Mapping[str, str] | None"]
 
 
-@dataclass(frozen=True)
-class Verdict:
-    """What :func:`check` decided. No *problems*: start *argv*, the
-    drive's command with the tools in *off* denied (none: as it was
-    given). Otherwise the drive does not start."""
-
-    argv: list[str]
-    problems: list[Problem] = field(default_factory=list)
-    off: tuple[str, ...] = ()
-
-
-class CannotStart(Exception):
-    """The drive's program cannot be started at all (*cause*): the drive
-    is refused as its own start would be (127 or 126), not as a guard
-    problem."""
-
-    def __init__(self, cause: OSError | subprocess.SubprocessError):
-        super().__init__(str(cause))
-        self.cause = cause
+#: What :func:`check` decided.
+Verdict = Look
 
 
 def offers_no_tools(argv: list[str]) -> bool:

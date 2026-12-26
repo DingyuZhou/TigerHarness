@@ -36,6 +36,8 @@ run a program later outside it, and on a Mac it leaves the login's
 keychain in reach. The wall is a computer login of the helper's own.
 """
 
+# vendor words left: 20 (ADR 0019)
+
 from __future__ import annotations
 
 import contextlib
