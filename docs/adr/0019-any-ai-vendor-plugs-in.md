@@ -264,36 +264,35 @@ used up, so an account that has some does not drive.
 
 ### 10. One teammate on another vendor
 
-Added 2026-12-26 (the Operator: "a dedicated team member being another AI
-vendor is useful. So we don't need to set up multiple teams"). `vendor:` on one
-persona in `configs/personas.yaml` means that this teammate's work always runs
-on that vendor's tool: Claude builds, a Codex teammate tests, on one board.
+Added 2026-12-26 (the Operator: "a dedicated team member being another AI vendor
+is useful. So we don't need to set up multiple teams"). `vendor:` on one persona
+in `configs/personas.yaml` means that this teammate's work always runs on that
+vendor's tool: Claude builds, a Codex teammate tests, on one board.
 
 [ADR 0012](0012-drive-lanes.md) had this once, with a daemon that started one
 session per lane, a lane view, `--any-lane`, a handoff between workflow steps
 and memory sweeps by lane. ADR 0014 took it out with the daemon, the workflows
 and the sweeps: Claude was to drive, and others to be called. What comes back is
-one question,
-`vendors.of_persona(team, persona)`, asked where work is given out. There are no
-lanes, no new unit, no new setting and no new field in a task. The model stays
-out of it: two teammates on one vendor are the same to the board.
+one question, `vendors.of_persona(team, persona)`, asked where work is given
+out. There are no lanes, no new unit, no new setting and no new field in a task.
+The model stays out of it: two teammates on one vendor are the same to the
+board.
 
 1. **Who runs a task: its persona's vendor.** `journal claim` refuses a session
    of another vendor before it writes anything, a chat's too, in fixed words
    (exit 1). There is no flag around it. The way to change who works it is the
    roster, for all of that teammate's tasks. A roster that puts nobody on
    another vendor refuses nobody, and neither does a claim with no agent session
-   above it (a person in a terminal). `sweep`, `list` and
-   `worker wait` offer a session only what it may claim, and show the rest with
-   its vendor.
+   above it (a person in a terminal). `sweep`, `list` and `worker wait` offer a
+   session only what it may claim, and show the rest with its vendor.
    - A vendor that is misspelled, or that cannot run a team yet, does not count
      as unset for one persona: that teammate's tasks wait and the board says
      why. The same for everybody when the roster cannot be read and holds the
      word `vendor:` outside a comment (`default_vendor:` is another word).
      Without it all is as before (`of_drives`).
 2. **Each vendor's tasks are a queue of their own; the board's limit is one.**
-   "Finish before you start" holds within a vendor, so an unfinished task of
-   one never holds back the other's. `journal parallel` counts both together.
+   "Finish before you start" holds within a vendor, so an unfinished task of one
+   never holds back the other's. `journal parallel` counts both together.
    - Workers take the tasks of their own vendor. "Only while no worker is open"
      holds for the vendor of the workers that are open, `--drives off` for the
      team's own; for another teammate the timer starts drives beside them.
@@ -310,8 +309,9 @@ out of it: two teammates on one vendor are the same to the board.
      adapter's `command`, instead of the unit's words. It does so only for a
      vendor that the unit names (`--also chatgpt`), which `install` and the
      refresh write from the roster: until then the task waits, and the board
-     says to refresh. The unit's model and limits are the team's vendor's. The teammate's model is the `model:` of its
-     agent file, when it is one of that vendor's; else the tool's default.
+     says to refresh. The unit's model and limits are the team's vendor's. The
+     teammate's model is the `model:` of its agent file, when it is one of that
+     vendor's; else the tool's default.
    - What reads how a drive went (the report, the Slack feed, the tools that
      were turned off) asks the vendor of that drive's task.
 3. **Limits and who pays, by vendor.** Every check of the plan, the login, the
@@ -333,12 +333,12 @@ out of it: two teammates on one vendor are the same to the board.
      `progress.md`, and the claim prints where the teammate's note is. The
      caller files it with `step-done --persona <Name>`. Each return is one of
      the task's tries, so two teammates cannot send work back and forth for
-     ever; at the last try `--after` is refused, with what to do instead. A
-     stop that was asked for wins, and `resume` puts a task that still waits
-     back to waiting. This works for any two teammates, on one vendor too.
-   - **a question**, for something that only needs reading, answered in
-     minutes: `tigerharness ask <vendor>`, with the teammate's persona file in
-     the prompt. When their login is in use, the question becomes a job.
+     ever; at the last try `--after` is refused, with what to do instead. A stop
+     that was asked for wins, and `resume` puts a task that still waits back to
+     waiting. This works for any two teammates, on one vendor too.
+   - **a question**, for something that only needs reading, answered in minutes:
+     `tigerharness ask <vendor>`, with the teammate's persona file in the
+     prompt. When their login is in use, the question becomes a job.
 
    A job that is blocked or parked keeps its caller waiting, and the Operator
    hears of the job as of any other. A Claude session is not offered the
@@ -346,19 +346,19 @@ out of it: two teammates on one vendor are the same to the board.
    `permissions.deny` in `.claude/settings.json` (measured on 2.1.346: the name
    is gone from the list, with bypassPermissions too). A worker does not load
    that file, so its agent check reads the same lines and refuses with the way
-   that works. Codex gets no sub-agent file for a teammate who is not on Codex, and the
-   rules of its drives say the same as the skills.
-   Telling an unnamed helper "you are <Name>" is a rule in the skills, not a
-   wall. A chat that is asked for this teammate says which tool they work in,
-   and offers the job or the question.
+   that works. Codex gets no sub-agent file for a teammate who is not on Codex,
+   and the rules of its drives say the same as the skills. Telling an unnamed
+   helper "you are <Name>" is a rule in the skills, not a wall. A chat that is
+   asked for this teammate says which tool they work in, and offers the job or
+   the question.
 5. **Setup.** `init --refresh` calls the `setup` of every vendor in the roster:
    both hooks, the agent files, the trust, the other program's folder on the
    units' PATH. It then says what is left to a person: the vendor test for a
    version that has none, the timer when the team has none (workers cannot take
    these tasks). So the Operator changes one line and refreshes, and the same to
    go back: the denied name and the unedited sub-agent files go, tasks that wait
-   are worked by the team's vendor. Between the edit and the refresh
-   that teammate's tasks wait.
+   are worked by the team's vendor. Between a move to another vendor and the
+   refresh, that teammate's tasks wait.
 6. **When the other vendor cannot work**, its tasks wait, and nobody else takes
    them. `journal list`, `sweep` and `due` say why, by task. What only a person
    can put right (signed out, bought credits, an untested version, no program)
@@ -371,14 +371,14 @@ out of it: two teammates on one vendor are the same to the board.
 7. **A team with one vendor sees no change**: the same output, files, units and
    settings, byte for byte, held by a test for each step below.
 
-What an agent misled by text could do with it: the roster is a file that a
-drive can write, and one line there would send work to another plan of the
-user's. So the timer's unit names the vendors it may start, and an edit alone
-spends nothing. A drive that also ran the refresh could change that: as
-everywhere, a seat belt, not a wall. It can choose only among the adapters here,
-and each starts with its guard, its billing check and its test. A teammate's
-note is a text to judge like any colleague's: the caller checks a finding before
-it changes code.
+What an agent misled by text could do with it: the roster is a file that a drive
+can write, and one line there would send work to another plan of the user's. So
+the timer's unit names the vendors it may start, and an edit alone spends
+nothing. A drive that also ran the refresh could change that: as everywhere, a
+seat belt, not a wall. It can choose only among the adapters here, and each
+starts with its guard, its billing check and its test. A teammate's note is a
+text to judge like any colleague's: the caller checks a finding before it
+changes code.
 
 ## The order
 
