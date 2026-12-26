@@ -42,11 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from tigerharness import hard_limits
-from tigerharness.agent_sdk.backends.codex_exec import (
-    _TOOLS_OFF_ARGV, _toml_string,
-)
 from tigerharness.vendors import guard as hook
 from tigerharness.vendors.answers import Guard, HookAnswer
+from tigerharness.vendors.codex.codex_exec import _TOOLS_OFF_ARGV, _toml_string
 from tigerharness.vendors.guard import CannotRead, name, text
 
 #: Codex's time limit for the hook, and the hook's own two: the judgment's

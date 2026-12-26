@@ -1,10 +1,8 @@
-"""One-shot Q&A through the claude_p backend.
+"""One-shot Q&A through the default backend (``claude_p``).
 
 Run:
     python -m tigerharness.agent_sdk.examples.basic
 """
-
-# vendor words left: 1 (ADR 0019)
 
 from __future__ import annotations
 
@@ -14,7 +12,7 @@ from tigerharness.agent_sdk import AgentConfig, get_backend
 
 
 async def main() -> None:
-    backend = get_backend("claude_p")
+    backend = get_backend()
     cfg = AgentConfig(
         name="qa",
         instructions="You are a concise assistant. Reply in one sentence.",

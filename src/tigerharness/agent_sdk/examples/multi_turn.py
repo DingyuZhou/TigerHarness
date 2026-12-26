@@ -4,8 +4,6 @@ Run:
     python -m tigerharness.agent_sdk.examples.multi_turn
 """
 
-# vendor words left: 1 (ADR 0019)
-
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +12,7 @@ from tigerharness.agent_sdk import AgentConfig, get_backend
 
 
 async def main() -> None:
-    backend = get_backend("claude_p")
+    backend = get_backend()
     cfg = AgentConfig(name="chat", instructions="Be brief and friendly.")
 
     session = await backend.open_session()

@@ -346,7 +346,7 @@ class TestRender:
         assert lines > mx.MEMORY_MAX_LINES
         assert book.warnings == [
             f"Chief: MEMORY.md is {lines} lines, "
-            f"{len(book.memory_md.encode())} bytes; Claude Code loads only "
+            f"{len(book.memory_md.encode())} bytes; a session loads only "
             f"the first 200 lines or 25 KB. Trim it before relying on it"]
         big = [_entry(id=f"b{i}", kind="operator_explicit", text="x" * 2000)
                for i in range(13)]

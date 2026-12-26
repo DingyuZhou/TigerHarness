@@ -25,8 +25,8 @@ often behind the program:
 | Its own sandbox. If commands run in one with processes of its own, the journal cannot see who holds a task: that sandbox has to be off for a job | `trial`, `command` |
 
 No hook that can say no? Then it cannot run a team. It can still give second
-opinions: such an adapter needs only `find`, `billing` and `ask`, and a backend
-in `src/tigerharness/agent_sdk/backends/` that `ask` starts.
+opinions: such an adapter needs only `find`, `billing`, `ask`, and `backend`,
+the class that `ask` starts the tool through (as `vendors/codex/codex_exec.py`).
 
 ## 2. May it?
 
@@ -68,8 +68,8 @@ Then the one line, at the end of `VENDORS` in
 The first word is what people write in a team's roster. (Is it an ordinary
 word, like `cursor`? Call the vendor and the folder `cursor_cli`, and make
 `cursor` an alias: a test looks for your vendor's name in the core.) Then come your folder;
-the name of the backend that `tigerharness ask` would start (nothing reads it
-until you write `ask`); and the program. `aliases=("acme-cli",)` adds other
+the name of the backend that `tigerharness ask` would start (it answers
+once you write `backend`, which `ask` needs); and the program. `aliases=("acme-cli",)` adds other
 spellings.
 
 See the example work before you change it. Acme is a script, so this costs

@@ -68,6 +68,7 @@ src/tigerharness/
         codex/          everything that is Codex's
     shims/              one file per missing feature it fills in for
     layout.py           where the team's files are
+    team_text.py        what the files of every new team say
     _moved.py           the small file a moved module leaves behind
     ...                 the core
 ```
@@ -103,6 +104,7 @@ until they have moved (the end of step B).
 | `guard_seen` | proof, at the claim of a session that runs by itself, that the guard ran in it (`vendors/guard.py` leaves a mark for each session; the adapter finds its own in the shell's environment); asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook | yes |
 | `trial` | how the vendor test starts the tool: a drive's own command line, with the guard's command wrapped so that the test sees each call, and where a stranger's hook could be planted | yes |
+| `backend` | its `agent_sdk` backend, which `agent_sdk` gets through the list of adapters (added at the end of step B) | for `ask` |
 | `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
 | `helper` | a session on a helper computer: its command line, its sandbox and settings, where it keeps its files; and the lead's reader of a stranger's issue, with no tools | optional |
 | `limits` | how much of the plan is used | optional |
@@ -113,7 +115,7 @@ until they have moved (the end of step B).
 | `web`, `subagents`, `board_watch` | the other extras | optional |
 
 "Required" is for a vendor that runs a team. One that only gives second opinions
-needs `find`, `billing` and `ask`.
+needs `find`, `billing`, `backend` and `ask`.
 
 The exact shape, each answer's arguments included, is `vendors/answers.py`.
 Two fields are words, not answers: the plan's name ("the Claude plan"), and what
@@ -130,8 +132,8 @@ the extra (`vendors.having`): a team that changed its vendor may still have the
 old one's server, and `dismiss`, the limit on tasks worked at once and
 `remove` have to find it.
 
-An adapter wraps the vendor's `agent_sdk` backend; it does not write it a second
-time.
+The vendor's `agent_sdk` backend is a file of its adapter. Its name and
+`register_backend` stay `agent_sdk`'s.
 
 ### 3. The guard
 
@@ -197,19 +199,23 @@ commands and open worker sessions name files by their old path.
 
 - **A test for the words.** Core code that names a vendor (`claude`,
   `anthropic`, `codex`, `openai`, `chatgpt`) outside the adapters fails.
-  Comments and docstrings do not count, nor do the team layout's paths. What is
-  left is counted file by file, on a line in the file itself (so that parallel
-  branches do not meet in one list), and a count may only go down (the test
-  holds the sum; a raised line is the reviewer's to refuse). A script that
-  `init` copies into teams, and a guard file, has its count in the test: a new
-  line there would make a new version of it. In the end these
-  remain: the list of adapters, the default vendor, the small files of section
-  6, the names of installed units (`claude-schedule-...`: a unit keeps its name),
-  `stop_check.py` (its two words are the variable Claude Code gives its hooks and
-  the plan's name; it is copied into teams as one file that imports nothing, so
-  the rules and Claude's message stay together, and another vendor's hook gets a
-  file of its own with its adapter), and `hard_limits.py`, whose rules are also about starting `claude` or
-  `codex` past the guard, whoever does it.
+  Comments and docstrings do not count, nor do the team layout's paths, as
+  `layout.py` has them (`.claude/settings.json` is Claude's own, and counts).
+  These may name one, and the test lists them, each with its reason:
+  - the list of adapters, the default vendor, and two public names from before
+    the list (`CLAUDE_BACKEND`, `CODEX_BACKEND`);
+  - the small files of section 6;
+  - the names of installed units (`claude-drive-...`, `claude-schedule-...`): a
+    unit keeps its name, on any vendor;
+  - `team_text.py`, the words of the files every team gets (`AGENTS.md`, the
+    roster's comments, `.gitignore`): they tell each vendor's session what a
+    thing is called in its tool. It holds text only, and the test sees to that;
+  - `stop_check.py`: the variable Claude Code gives its hooks, and the plan's
+    name. It is copied into teams as one file that imports nothing, so the
+    rules and Claude's message stay together, and another vendor's hook gets a
+    file of its own with its adapter;
+  - `hard_limits.py`, whose rules are also about starting `claude` or `codex`
+    past the guard, whoever does it.
 - **A test for the imports:** no core module imports an adapter.
 - **Tests that nothing changed:** Claude's units, hook commands, settings and
   command line are the same, byte for byte, before and after a move, except for
@@ -255,7 +261,7 @@ Each step is small and live by itself.
 | Step | What | State |
 |---|---|---|
 | A | This page, and [the picture](../vendors.md) | done |
-| B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions last | next |
+| B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions, and what was left | done |
 | C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
 | D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | gaps 1 to 4: done |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape | |

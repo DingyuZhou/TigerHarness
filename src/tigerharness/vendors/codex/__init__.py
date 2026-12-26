@@ -34,6 +34,7 @@ ADAPTER = Adapter(
              "most of them cached",
         start=later(f"{__name__}.trial", "start"),
         plant=later(f"{__name__}.trial", "plant")),
+    backend=later(f"{__name__}.codex_exec", "CodexExecBackend"),
     ask=Ask(config=later(f"{__name__}.ask", "ask"), runs="codex exec",
             names="codex (also chatgpt, openai)",
             about="codex runs without the ChatGPT account's apps or a web "

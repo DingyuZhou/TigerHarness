@@ -25,8 +25,8 @@ from tigerharness.agent_sdk import (
     RunResult,
 )
 from tigerharness.agent_sdk.backends._base import BaseStreamHandle
-from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
-from tigerharness.agent_sdk.backends.codex_exec import CodexExecBackend
+from tigerharness.vendors.claude.claude_p import ClaudePBackend
+from tigerharness.vendors.codex.codex_exec import CodexExecBackend
 from tigerharness.cli import main as cli_main
 from tigerharness.vendors.claude import ask as claude_ask
 from tigerharness.vendors.codex import billing as codex_billing

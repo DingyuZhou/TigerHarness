@@ -2573,3 +2573,15 @@ def test_cli_remove_status_report(tmp_path: Path, capsys: pytest.CaptureFixture[
 def test_cli_help_lists_drive_timer(capsys: pytest.CaptureFixture[str]) -> None:
     cli_main(["--help"])
     assert "drive-timer (dt)" in capsys.readouterr().out
+
+
+def test_only_the_flag_of_the_teams_own_program_is_taken(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another vendor's program with this one's options could not work."""
+    show = ["show", "--team-dir", str(_team(tmp_path)), "--tigerharness", "/t"]
+    assert dt.main([*show, "--codex", "/c/tool"]) == 2
+    assert "run claude, not codex: pass --claude" in capsys.readouterr().err
+    monkeypatch.setattr(dt, "_cli", lambda team: "codex")
+    assert dt.main([*show, "--codex", "/c/tool"]) == 0
+    assert "/c/tool" in capsys.readouterr().out

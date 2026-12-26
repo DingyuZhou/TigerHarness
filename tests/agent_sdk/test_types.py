@@ -291,7 +291,7 @@ class TestProtocolShapes:
 
     def test_session_protocol_runtime_check(self) -> None:
         # Anything with `id` property and async `close` satisfies Session.
-        from tigerharness.agent_sdk.backends.claude_p import _ClaudePSession  # type: ignore[attr-defined]
+        from tigerharness.vendors.claude.claude_p import _ClaudePSession  # type: ignore[attr-defined]
         sess = _ClaudePSession()
         assert isinstance(sess, Session)
 

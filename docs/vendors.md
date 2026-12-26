@@ -26,6 +26,8 @@ by step.
      (yours)/  later                                job does the review
 ```
 
+- The **core** names no vendor, and a test keeps it so
+  ([the few exceptions](adr/0019-any-ai-vendor-plugs-in.md#7-how-it-is-kept)).
 - An **adapter** connects one vendor's tool to TigerHarness.
 - A **shim** fills in for an optional feature that a tool lacks. It is written
   once, for every vendor without the feature.

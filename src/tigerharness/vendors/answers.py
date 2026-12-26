@@ -26,7 +26,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from tigerharness.agent_sdk import AgentConfig
+    from tigerharness.agent_sdk import AgentBackend, AgentConfig
     from tigerharness.journal.owner import ProcStat
     from tigerharness.usage_guard import Limit
 
@@ -49,8 +49,8 @@ def later(module: str, name: str) -> Callable[..., Any]:
 
 
 def part(module: str) -> Callable[[], ModuleType]:
-    """The whole *module*, imported when asked for: how an extra is handed
-    out until it has moved into its adapter."""
+    """The whole *module*, imported when asked for: how an extra whose
+    names the core uses as they are is handed out."""
     return lambda: importlib.import_module(module)
 
 
@@ -552,6 +552,10 @@ class Adapter:
 
     # Optional: without one the core takes the feature's shim, or goes
     # without.
+    #: ``(cli=, env=, cwd=)``, or what else its class takes: the vendor's
+    #: ``agent_sdk`` backend, which the list of adapters names (``ask`` and
+    #: a caller of ``agent_sdk.get_backend`` start the tool through it).
+    backend: Callable[..., AgentBackend] | None = None
     ask: Ask | None = None
     helper: Helper | None = None
     #: How far the plan is used, its limits named as in
