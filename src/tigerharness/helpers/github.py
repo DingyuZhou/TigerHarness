@@ -112,6 +112,23 @@ def bounded(fn: Callable[[], T], seconds: float) -> T:
     return box["value"]
 
 
+def _tag(req: urllib.request.Request) -> str:
+    """The ETag of the answer to *req*, which may ask "only if changed":
+    a 304 gives back the one it sent."""
+    try:
+        with urllib.request.urlopen(req, timeout=READ_S) as resp:
+            return resp.headers.get("ETag") or ""
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            return req.get_header("If-none-match") or ""
+        log.info("helper: %s %s: GitHub answered %s", req.get_method(),
+                 urllib.parse.urlsplit(req.full_url).path, exc.code)
+        raise Unknown(f"GitHub answered {exc.code}") from None
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        log.info("helper: no answer from GitHub: %r", exc)
+        raise Unknown(f"no answer from GitHub ({type(exc).__name__})") from None
+
+
 def _fetch(req: urllib.request.Request) -> bytes:
     try:
         with urllib.request.urlopen(req, timeout=READ_S) as resp:
@@ -181,6 +198,29 @@ class GitHub:
     def call(self, method: str, path: str, query: dict[str, Any] | None = None,
              body: dict[str, Any] | None = None) -> Any:
         """The answer to one call, read as JSON."""
+        req = self._request(method, path, query, body)
+        raw = bounded(lambda: _fetch(req), self._limit())
+        try:
+            return json.loads(raw)
+        except (ValueError, RecursionError):
+            raise Unknown(f"{method} {path}: the answer is not JSON") from None
+
+    def tag(self, path: str, query: dict[str, Any], before: str) -> str:
+        """The ETag GitHub gives *path* now: *before* again when nothing
+        changed since the answer that had it (a 304, which costs nothing
+        of the hourly limit), "" when it gives none."""
+        req = self._request("GET", path, query)
+        if before:
+            req.add_header("If-None-Match", before)
+        return bounded(lambda: _tag(req), self._limit())
+
+    def _limit(self) -> float:
+        return min(CALL_S, self.call_s or CALL_S)
+
+    def _request(self, method: str, path: str,
+                 query: dict[str, Any] | None = None,
+                 body: dict[str, Any] | None = None
+                 ) -> urllib.request.Request:
         url = self.api + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -194,14 +234,8 @@ class GitHub:
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=headers,
-                                     method=method)
-        limit = min(CALL_S, self.call_s or CALL_S)
-        raw = bounded(lambda: _fetch(req), limit)
-        try:
-            return json.loads(raw)
-        except (ValueError, RecursionError):
-            raise Unknown(f"{method} {path}: the answer is not JSON") from None
+        return urllib.request.Request(url, data=data, headers=headers,
+                                      method=method)
 
     def pages(self, path: str, query: dict[str, Any] | None = None,
               between: Callable[[], None] | None = None) -> list[Any]:
@@ -436,6 +470,13 @@ HERE_V1_HEAD = "<!-- tigerharness:here v1 helper="
 #: usage lines (:meth:`.usage.Hold.roll_line`): the lead picks no such
 #: helper for an order for any helper (ADR 0016, rule 4).
 PAUSED_LINE = "paused"
+#: The whole line of a helper that ended on purpose: it takes no order.
+OFF_LINE = "off"
+#: In a helper's roll-call comment: it answers the lead's knock, a
+#: :data:`PING_HEAD` line with its name in the roll call's own text, with
+#: an :data:`ANSWER_HEAD` line there, within a minute or two. A helper
+#: without this line is too old to answer: its silence says nothing.
+HEARS_HEAD = "<!-- tigerharness:hears v1 helper="
 #: The lead's question in an order's issue, whether its helper is still
 #: there, and the helper's answer (ADR 0016): one comment each, edited
 #: with the next number, ``<head><helper> n=<k> -->``.

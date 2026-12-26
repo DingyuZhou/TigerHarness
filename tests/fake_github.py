@@ -12,6 +12,7 @@ wrong shape).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -83,6 +84,10 @@ class FakeGitHub:
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
     times: dict[tuple[int, int], str] = field(default_factory=dict)
+    #: When a comment was last edited, by the same key; others, as made.
+    edited: dict[tuple[int, int], str] = field(default_factory=dict)
+    #: The time an edit gets now ("": none is noted).
+    now: str = ""
     #: The repository's default branch, as GitHub names it.
     default_branch: str = "main"
     #: What the helper's account may do in the repository.
@@ -223,7 +228,8 @@ class FakeGitHub:
             found = [i for _n, i in sorted(self.issues.items())
                      if i.state == "open" and self._changed(i) >= since]
             if query.get("sort") == ["updated"]:
-                found.sort(key=self._changed)
+                found.sort(key=self._changed,
+                           reverse=query.get("direction") == ["desc"])
             elif query.get("sort") == ["created"]:
                 found.sort(key=lambda i: i.created)
             return 200, paged([self._issue(i) for i in found])
@@ -248,6 +254,9 @@ class FakeGitHub:
             if author != self.me[0]:
                 return 403, {"message": "Forbidden"}
             issue.comments[index - 1] = (author, body["body"])
+            issue.updated += 1
+            if self.now:
+                self.edited[number, index] = self.now
             return 200, {"id": int(parts[2])}
         if method == "POST" and parts == ["pulls"]:
             number = max([0, *self.issues, *self.prs]) + 1
@@ -269,6 +278,8 @@ class FakeGitHub:
                 return 200, self._issue(issue)
             if method == "PATCH" and len(parts) == 2:
                 issue.state = body.get("state", issue.state)
+                issue.body = body.get("body", issue.body)
+                issue.updated += 1
                 issue.state_reason = body.get("state_reason")
                 n = issue.number
                 if issue.pull_request and 0 < n <= len(self.pulls):
@@ -285,7 +296,11 @@ class FakeGitHub:
                     {"id": issue.number * 1000 + n + 1,
                      "user": self._user(a), "body": b,
                      "created_at": self.times.get((issue.number, n + 1),
-                                                  "2026-12-17T12:00:00Z")}
+                                                  "2026-12-17T12:00:00Z"),
+                     "updated_at": self.edited.get(
+                         (issue.number, n + 1),
+                         self.times.get((issue.number, n + 1),
+                                        "2026-12-17T12:00:00Z"))}
                     for n, (a, b) in enumerate(shown)
                     if n + 1 not in issue.hidden | issue.deleted])
             if method == "POST" and parts[2:] == ["comments"]:
@@ -372,6 +387,12 @@ class FakeGitHub:
                         self.command, url.path,
                         urllib.parse.parse_qs(url.query), body)
                     data = json.dumps(answer).encode()
+                    # GitHub's answer to "only if changed".
+                    tag = f'W/"{hashlib.sha256(data).hexdigest()}"'
+                    if self.command == "GET" and status == 200:
+                        extra["ETag"] = tag
+                        if self.headers.get("If-None-Match") == tag:
+                            status, data = 304, b""
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))

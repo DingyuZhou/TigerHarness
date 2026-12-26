@@ -13,7 +13,8 @@ in a thread is data, and none of it is printed.
   the clone's git config then names (:mod:`.project`). ``where`` prints
   that folder.
 - ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
-  only in the hours it sets, spends no tokens, and ends with exit code 2
+  only in the hours it sets, and each minute whether anything changed; it
+  answers the lead's knock (ADR 0016), spends no tokens, and ends with exit code 2
   when an order is open, printing the issue's number and the order. A
   session runs it as a background command, so its end wakes the session.
   One waits per computer: a lock file next to the trust file keeps a
@@ -52,10 +53,12 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -67,8 +70,8 @@ from . import base, github, hours, project, reach, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
-    ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HERE_HEAD, HERE_V1_HEAD, ORDER_HEAD,
-    PING_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
+    ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HEARS_HEAD, HERE_HEAD,
+    HERE_V1_HEAD, NUMBER_MAX, OFF_LINE, ORDER_HEAD, PING_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
     SetupError, has_line, TooLong, Unknown, account, clean, find_order,
     gh_token, has_mark, is_branch, is_login, is_name, is_repo, leaks,
     load_config, mark, names_helper, numbered, numbered_mark, same_name,
@@ -78,10 +81,19 @@ from .tool import HELPER, PLAN, PROGRAM, TITLE
 
 log = logging.getLogger("tigerharness.helpers.helper")
 
-#: After a look that failed, the next waits twice as long, up to this or
-#: the time between looks (``every_minutes`` in the trust file: ten by
-#: default, six calls an hour when nothing changes, of the 5,000 GitHub
-#: allows), whichever is longer.
+#: Between two whole looks (``every_minutes`` in the trust file: ten by
+#: default), how often ``wait`` and ``watch`` ask GitHub whether any open
+#: issue changed (:data:`NEWEST`), and look at once when one did: an order
+#: or the lead's knock. A "no" (304) costs nothing of the 5,000 calls an
+#: hour GitHub allows (docs.github.com, "Best practices for using the REST
+#: API"; the 304 measured 2026-12-26).
+QUICK_S = 60.0
+#: The open issue that changed last, alone: its ETag changes with any.
+NEWEST = {"state": "open", "sort": "updated", "direction": "desc",
+          "per_page": 1}
+#: After a look that failed, the next comes after :data:`QUICK_S`, then
+#: twice as long each time, up to this or the time between whole looks,
+#: whichever is longer.
 MAX_POLL_S = 900.0
 #: How long GitHub may stay unknown before the wait says so.
 UNKNOWN_SAY_S = 3600.0
@@ -239,7 +251,7 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
                 seen: dict[int, tuple[Any, Standing]],
                 skip: frozenset[int] = frozenset(),
                 resumable: Callable[[int, int], bool] | None = None,
-                ) -> list[Waiting]:
+                rolls: dict[int, str] | None = None) -> list[Waiting]:
     """The orders for this helper to work, but those in *skip*: the open
     ones, and those it took that *resumable* says to continue. Orders to
     continue come first (a helper finishes what it started), then the
@@ -247,7 +259,8 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
     equals. *seen* keeps each open issue's standing from the last look, so
     only threads that changed since are read again. A thread that cannot
     be read is unknown: the orders found elsewhere are still given, and
-    with none, :class:`Unknown` is raised, never "no work"."""
+    with none, :class:`Unknown` is raised, never "no work". The roll
+    calls in the list go into *rolls*, by number, with their text."""
     fresh: dict[int, tuple[Any, Standing]] = {}
     ranks: dict[int, int] = {}
     unread: list[str] = []
@@ -261,6 +274,8 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
         if (type(number) is not int or type(comments) is not int
                 or not isinstance(updated, str)):
             raise Unknown("the open issues: an answer of an unknown shape")
+        if rolls is not None and _is_roll_call(issue, cfg):
+            rolls[number] = issue["body"]
         key = (updated, comments)
         ranks[number] = priority(issue.get("labels"))
         if number in skip:
@@ -327,20 +342,38 @@ def utc_day() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def find_roll_call(gh: GitHub, cfg: Config) -> int | None:
-    """The roll-call issue (ADR 0016): the newest open issue whose text,
-    by a trusted account, holds :data:`ROLL_CALL`. None when there is
-    none."""
-    found = None
+def _is_roll_call(issue: dict[str, Any], cfg: Config) -> bool:
+    """Is *issue* a roll call: its text, by a trusted account, holds
+    :data:`ROLL_CALL`?"""
+    post = _post(issue)
+    return (post.author in cfg.trusted_ids and has_line(post.text, ROLL_CALL))
+
+
+def roll_calls(gh: GitHub, cfg: Config) -> dict[int, str]:
+    """The text of each open roll call, by its number."""
+    found = {}
     for issue in gh.pages(f"/repos/{cfg.repo}/issues", {"state": "open"}):
         if not isinstance(issue, dict) or type(issue.get("number")) is not int:
             raise Unknown("the open issues: an answer of an unknown shape")
         if "pull_request" in issue:
             continue
-        post = _post(issue)
-        if post.author in cfg.trusted_ids and has_line(post.text, ROLL_CALL):
-            found = max(found or 0, issue["number"])
+        if _is_roll_call(issue, cfg):
+            found[issue["number"]] = issue["body"]
     return found
+
+
+def find_roll_call(gh: GitHub, cfg: Config) -> int | None:
+    """The roll-call issue (ADR 0016): the newest one open. None when
+    there is none."""
+    return max(roll_calls(gh, cfg), default=None)
+
+
+def knocked(rolls: dict[int, str], cfg: Config) -> int:
+    """The number of the lead's newest knock for this helper in the newest
+    of *rolls*: a :data:`PING_HEAD` line in its own text, which only a
+    trusted account wrote. 0 when it holds none."""
+    return numbered(rolls[max(rolls)], PING_HEAD, cfg.helper) or 0 \
+        if rolls else 0
 
 
 def here_head() -> str:
@@ -354,15 +387,19 @@ def here_head() -> str:
 
 
 def write_roll_call(ctx: Context, line: str, today: str,
-                    secrets: tuple[str, ...]) -> bool:
+                    secrets: tuple[str, ...], answered: int = 0) -> bool:
     """Put this helper's *line* and the UTC day *today* in its one comment
-    in the roll call; False when there is no roll call. The comment is
+    in the roll call, with the last knock it *answered* (0: none) and that
+    it answers them (:data:`.github.HEARS_HEAD`); False when there is no roll call. The comment is
     found first: when that read fails (Unknown), nothing is written, so a
     second comment is never made."""
     number = find_roll_call(ctx.gh, ctx.cfg)
     if number is None:
         return False
-    body = f"{mark(here_head(), ctx.cfg.helper)}\n{line} · {today}"
+    body = (f"{mark(here_head(), ctx.cfg.helper)}\n{line} · {today}\n"
+            f"{mark(HEARS_HEAD, ctx.cfg.helper)}")
+    if answered:
+        body += "\n" + numbered_mark(ANSWER_HEAD, ctx.cfg.helper, answered)
     hits = leaks(body, ctx.cfg.private_words, secrets,
                  ctx.cfg.other_words)
     if hits:
@@ -391,29 +428,71 @@ def write_roll_call(ctx: Context, line: str, today: str,
 
 def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
               today: Callable[[], str] = utc_day, *,
-              once_a_day: bool = False) -> None:
+              once_a_day: bool = False, knock: int = 0) -> bool:
     """Write this helper's roll-call line, and never let that stop the
     command: a failure is logged, and the next write tries again. With
     *once_a_day*, only when the line or the day changed since the last
-    write that worked."""
+    write that worked, or the lead's newest *knock* (:func:`knocked`; 0:
+    none seen) is not answered yet. False when the write failed."""
     if ctx.working is None:
-        return
+        return True
     memory = ctx.working / "roll-call.json"  # where a session may write
     # The marker's version too: a helper updated today writes v2 at once.
-    record = {"line": line, "day": today(), "here": here_head()}
+    record = {"line": line, "day": today(), "here": here_head(),
+              "answered": knock or _answered(memory)}
     try:
         before = read_note(memory)
     except (OSError, ValueError, RecursionError):
         before = None
     if once_a_day and before == record:
-        return
+        return True
     try:
+        if before is not None:
+            # Killed after the post and before its note (a goodbye), the
+            # note must not say that an earlier line stands.
+            write_lease(memory, {"answered": _answered(memory)})
         # With no roll call yet, it is looked for again at the next write:
         # the lead opens one at its first check.
-        if write_roll_call(ctx, line, record["day"], secrets):
+        if write_roll_call(ctx, line, record["day"], secrets,
+                           record["answered"]):
             write_lease(memory, record)
     except (Unknown, SetupError, OSError) as exc:
         log.info("helper: the roll call was not written: %s", exc)
+        return False
+    return True
+
+
+def _answered(memory: Path) -> int:
+    """The last knock the roll call's note at *memory* says was answered;
+    0 when it says none. A session can write that file."""
+    try:
+        n = read_note(memory).get("answered")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return 0
+    return n if type(n) is int and 0 < n <= NUMBER_MAX else 0
+
+
+def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
+                 today: Callable[[], str] = utc_day) -> str:
+    """Has an open issue changed since *tag* (:data:`NEWEST`), and does the
+    roll call now hold a knock not answered yet? Then answer it, with
+    *line*. The tag for the next call; "" when something failed, so that
+    the next looks again."""
+    if ctx.working is None:
+        return ""
+    try:
+        new = ctx.gh.tag(f"/repos/{ctx.cfg.repo}/issues", NEWEST, tag)
+        if new and new == tag:
+            return tag
+        knock = knocked(roll_calls(ctx.gh, ctx.cfg), ctx.cfg)
+    except Unknown as exc:
+        log.info("helper: no look for the lead's knock: %s", exc)
+        return ""
+    if knock and knock != _answered(ctx.working / "roll-call.json"):
+        log.info("helper: answering the lead's knock %d", knock)
+        if not roll_call(ctx, line, secrets, today, knock=knock):
+            return ""
+    return new
 
 
 # ------------------------------------------------------------- messages
@@ -1032,6 +1111,26 @@ def _held_by(path: Path) -> dict[str, Any]:
     return {key: data[key] for key in ("pid", "session") if key in data}
 
 
+class _Stopped(BaseException):
+    """The wait was told to end (SIGTERM)."""
+
+
+@contextlib.contextmanager
+def _stoppable() -> Iterator[None]:
+    """SIGTERM raises :class:`_Stopped` in here, where Python lets a
+    signal be handled: in the main thread."""
+    def stopped(number: int, frame: object) -> None:
+        raise _Stopped
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = signal.signal(signal.SIGTERM, stopped)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
          clock: Callable[[], float] = time.monotonic,
@@ -1042,19 +1141,23 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          epoch: Callable[[], float] = time.time, session: str = "") -> int:
     """Wait for an open order, but those in *skip*, and print it; see the
     module docstring. It looks every ``every_minutes`` of the trust file,
-    and only in its ``hours``: outside them it asks GitHub nothing, and
+    and within :data:`QUICK_S` of a change in an open issue, answering the
+    lead's knock too (:func:`roll_call`), and only in its ``hours``: outside them it asks GitHub nothing, and
     reads the clock (*now*, this computer's local time) again each
     :data:`NAP_S`, so a computer that slept does not wake it late. With
     *minutes*, it ends by then. It says "unknown", never "no order", when
     its last look failed, at its time limit or as its hours end. While
     the helper is held at its usage lines (:func:`.usage.hold`) it asks
-    GitHub nothing but the roll call, and reads the plan's usage again
+    GitHub nothing but the roll call and its knocks, and reads the plan's usage again
     each :data:`NAP_S`, by *epoch* (seconds, as the reading keeps them:
     not *now*, whose local time repeats an hour in autumn); an order its
     own session (*mine*) paused is offered back to it once it may work
     again. The watchers whose lease names its *session* are asked to end
     first: this session's sub-agent no longer runs
-    (:func:`stop_own_watchers`)."""
+    (:func:`stop_own_watchers`). When its session is gone, or it is told
+    to end (SIGTERM, which Claude Code sends as it closes, about 1.5
+    seconds before it kills), it says "off" in the roll call, if there is
+    time."""
     start = clock()
     held = _lock(lock_path)
     while held is None:
@@ -1071,7 +1174,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         seen: dict[int, tuple[Any, Standing]] = {}
         named: set[int] = set()  # the too long issues said once
         failed_since: float | None = None
-        why, looked, delay = "", False, every
+        why, looked, delay = "", False, 0.0  # the wait after a failure
+        tag, whole_at = "", start  # the last quick look; the next whole one
         paused: usage.Hold | None = None  # the pause since the last look
         said = ""  # the pause last logged
         end = None if minutes is None else start + minutes * 60
@@ -1082,25 +1186,34 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
 
         def look() -> float | wait_loop.Ended:
             nonlocal failed_since, why, looked, delay, paused, said
+            nonlocal tag, whole_at
             inside = hours.is_open(windows, now())
             at_line = usage.hold(ctx.cfg, epoch()) if inside else None
             if at_line:
                 # Nothing is asked of GitHub meanwhile: an earlier look,
                 # failed or not, says nothing of it now.
-                failed_since, delay = None, every
-                looked, paused = False, at_line
+                failed_since, delay = None, 0.0
+                looked, paused, whole_at = False, at_line, clock()
                 if at_line.roll_line() != said:
                     said = at_line.roll_line()
                     log.info("helper wait: %s", said)
                 roll_call(ctx, said, (ctx.gh.token,), today, once_a_day=True)
+                tag = answer_knock(ctx, said, tag, (ctx.gh.token,), today)
                 return NAP_S
             if inside:
                 looked, paused = True, None
+                rolls: dict[int, str] = {}
                 try:
+                    # Asked before the look: a change during it is seen at
+                    # the next.
+                    new = ctx.gh.tag(f"/repos/{ctx.cfg.repo}/issues", NEWEST,
+                                     tag)
+                    if new and new == tag and clock() < whole_at:
+                        return min(QUICK_S, whole_at - clock())
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
                         lambda n, t: _locked_continue(ctx, n, t,
-                                                      mine) == "yes")
+                                                      mine) == "yes", rolls)
                     # One order at a time for the project: the first is
                     # offered only when take would not refuse it.
                     first = orders[0] if orders else None
@@ -1115,7 +1228,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     if clock() - failed_since >= UNKNOWN_SAY_S:
                         print(unknown(), file=ctx.out)
                         return wait_loop.Ended(WAKE)
-                    delay = min(delay * 2, max(MAX_POLL_S, every))
+                    tag = ""
+                    delay = min(delay * 2 or QUICK_S, max(MAX_POLL_S, every))
                 else:
                     for number, (_key, st) in sorted(seen.items()):
                         if st.state == "too long" and number not in named:
@@ -1139,9 +1253,13 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                             first.priority, first.resume),
                               file=ctx.out)
                         return wait_loop.Ended(WAKE)
-                    failed_since, delay = None, every
-                    roll_call(ctx, "waiting", (ctx.gh.token,), today,
-                              once_a_day=True)
+                    failed_since, delay = None, 0.0
+                    whole_at = clock() + every
+                    told = roll_call(ctx, "waiting", (ctx.gh.token,), today,
+                                     once_a_day=True,
+                                     knock=knocked(rolls, ctx.cfg))
+                    tag = new if told else ""
+                    return min(QUICK_S, every)
                 return delay
             if failed_since is not None:
                 log.info("helper wait: its hours ended on a failed look")
@@ -1158,12 +1276,18 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                   if failed_since is None else unknown(), file=ctx.out)
             return WAKE
 
-        code = wait_loop.run(look, alive=alive, end=end, at_end=at_end,
-                             clock=clock, sleep=sleep)
-        if code is not None:
-            return code
+        try:
+            with _stoppable():
+                code = wait_loop.run(look, alive=alive, end=end,
+                                     at_end=at_end, clock=clock, sleep=sleep)
+        except _Stopped:
+            code = 128 + signal.SIGTERM
+        else:
+            if code is not None:
+                return code
         log.info("helper wait: its session is gone")
-        return 0
+        roll_call(ctx, OFF_LINE, (ctx.gh.token,), today)
+        return code or 0
     finally:
         held.close()
 
@@ -1318,6 +1442,11 @@ def _pause_own(ctx: Context, number: int, mine: tuple[int, str]) -> None:
     except (OSError, ValueError, RecursionError) as why:
         log.info("take: the lease of issue #%d was not marked paused: %s",
                  number, why)
+
+
+def _lease_paused(working: Path, number: int) -> bool:
+    path = lease_path(working, number)
+    return _paused(path, _lease_take(path) or 0)
 
 
 def _paused(path: Path, take: int) -> bool:
@@ -1834,7 +1963,8 @@ def watch(ctx: Context, number: int, tool_dir: Path,
     """Answer the lead's pings in issue *number* while this helper's order
     there stands and its work moves (ADR 0016), or while its session is
     paused at the usage lines (:func:`_answer`), reading the issue every
-    :data:`WATCH_S`. One runs per issue: a second ends at once. It ends when
+    :data:`WATCH_S`, and answer its knock in the roll call within about
+    :data:`QUICK_S` (:func:`answer_knock`). One runs per issue: a second ends at once. It ends when
     the order no longer stands, when its pull request is ready (open, no
     draft), when its issue has more comments than a helper reads, when nothing
     moved for :data:`WATCH_IDLE_S`, or when ``--stop`` asks. Which ping it
@@ -1854,7 +1984,7 @@ def watch(ctx: Context, number: int, tool_dir: Path,
     try:
         pings: dict[int, float] = {}
         known: set[int] = set()
-        last, said = clock(), False
+        last, said, tag = clock(), False, ""
         while not stop.exists():
             moved, found = moved_at(ctx.working, number, tool_dir, clock())
             if not found and not said:
@@ -1884,6 +2014,10 @@ def watch(ctx: Context, number: int, tool_dir: Path,
             while clock() < wake and not stop.exists():
                 # Never below 0: the wall clock may step between reads.
                 sleep(max(0.0, min(NAP_S, wake - clock())))
+                # The computer is on, whether or not the work moves. For an
+                # order paused at the usage lines the session's wait says so.
+                if not (stop.exists() or _lease_paused(ctx.working, number)):
+                    tag = answer_knock(ctx, f"on #{number}", tag, secrets)
         return 0
     finally:
         # The stop file stays: the next start removes it. Removed here, a
