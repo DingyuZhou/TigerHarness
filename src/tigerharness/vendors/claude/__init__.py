@@ -8,7 +8,8 @@ step by step.
 from __future__ import annotations
 
 from tigerharness.vendors.answers import (
-    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, found, later, part,
+    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Sessions, found, later,
+    part,
 )
 
 
@@ -24,15 +25,21 @@ ADAPTER = Adapter(
     plan="Claude",
     find=_find,
     billing=later("tigerharness.billing", "billing_check"),
-    command=Drive(words=later(f"{__name__}.command", "words"),
-                  start=later(f"{__name__}.command", "start")),
+    command=Drive(called="claude -p",
+                  words=later(f"{__name__}.command", "words"),
+                  start=later(f"{__name__}.command", "start"),
+                  read=later(f"{__name__}.command", "read"),
+                  program=later("tigerharness.remote_control", "find_claude"),
+                  guard_lacks=later(f"{__name__}.command", "guard_lacks")),
     ready=later(f"{__name__}.command", "ready"),
     ended=later(f"{__name__}.events", "ended"),
-    session=later(f"{__name__}.session", "session"),
+    session=Sessions(of=later(f"{__name__}.session", "session"),
+                     id=later(f"{__name__}.session", "session_id")),
     # The guard's words are Claude Code's own: nothing to translate.
     guard=GUARD_AS_IS,
     setup=later("tigerharness.init", "_scaffold_claude_dir"),
-    look=later("tigerharness.tool_check", "check"),
+    look=later(f"{__name__}.tool_check", "check"),
+    new_tool=later(f"{__name__}.tool_check", "is_new"),
     # guard_seen: not needed. Claude Code skips no hook in silence, and the
     # checks before a drive read what could switch the hooks off.
     ask=Ask(config=later(f"{__name__}.ask", "ask"), runs="claude -p",
@@ -45,8 +52,8 @@ ADAPTER = Adapter(
     events=later(f"{__name__}.events", "events"),
     cost=later(f"{__name__}.cost", "cost"),
     stop_hook=later("tigerharness.stop_check", "answer"),
-    web=part("tigerharness.web_check"),
-    subagents=part("tigerharness.agent_check"),
+    web=part(f"{__name__}.web_check"),
+    subagents=part(f"{__name__}.agent_check"),
     phone=part("tigerharness.remote_control"),
     workers=part("tigerharness.worker"),
     board_watch=part("tigerharness.board_watch"),

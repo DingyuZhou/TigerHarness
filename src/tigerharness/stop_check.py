@@ -63,8 +63,9 @@ reads (:class:`_Held`: a lease, a link to a regular file, one too big).
 
 The task is found by the session id its claim recorded
 (``owner.session_id``), so it reaches the drive timer's drives and a
-session a person opened alike. Codex runs no hooks: there ``journal
-step-done`` and ``journal claim`` say the same.
+session a person opened alike. No hook of ours runs in a Codex session
+yet, nor in another tool's (Codex has hooks; ``init`` writes it none):
+there ``journal step-done`` and ``journal claim`` say the same.
 
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/stop-check.py`` and registers the hook in

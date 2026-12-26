@@ -101,10 +101,12 @@ class Job:
 @dataclass(frozen=True)
 class Command:
     """What is started: the command line, with the guard on it, and the
-    whole environment."""
+    whole environment. *dropped* are the variables that were set and are
+    left out of it, each with why, for the log."""
 
     argv: list[str]
     env: dict[str, str]
+    dropped: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -115,10 +117,23 @@ class Drive:
     *words(job)* is the program and its options, without the guard: a unit
     file holds them, and one written by an older version still starts.
     *start(words, env)* is what runs: those words with the guard on, and
-    *env* without what could switch it off."""
+    *env* without what could switch it off.
 
+    *read(words)* reads the options of an installed unit back, so that a
+    reinstall keeps them: the values of :class:`Job` found, by the field's
+    name, and the words that *words* never writes (somebody's edit).
+    *program()* is the program a new unit starts, None when it is not
+    here. *guard_lacks(team, path)* names the programs that the team's own
+    guard hooks start and *path*, a unit's PATH, does not find: a hook
+    that cannot start may let every call through. *called* is what a
+    person calls such a job."""
+
+    called: str
     words: Callable[[Job], list[str]]
     start: Callable[[Sequence[str], Mapping[str, str]], Command]
+    read: Callable[[Sequence[str]], tuple[dict[str, str], list[str]]]
+    program: Callable[[], Path | None]
+    guard_lacks: Callable[[Path, str], list[str]]
 
 
 @dataclass(frozen=True)
@@ -132,6 +147,26 @@ class Problem:
     what: str
     fix: str
     detail: str = ""
+
+
+def about_tools(found: Sequence[Problem]) -> bool:
+    """Whether only a look at the tools (the answer ``look``, whose keys
+    start with ``tools-``) found *found*: the guard's files may be fine."""
+    return all(p.key.startswith("tools-") for p in found)
+
+
+def describe(found: Sequence[Problem]) -> str:
+    """*found* in one sentence, for a log line or the Operator's note."""
+    fixes = dict.fromkeys(p.fix for p in found)
+    lead = ("a drive's tools are not as reviewed" if about_tools(found) else
+            "the hard-limits guard is not in force")
+    return (f"{lead}: {'; '.join(p.what for p in found)}. To put it back: "
+            f"{'; '.join(fixes)}.")
+
+
+def told_key(found: Sequence[Problem]) -> str:
+    """The told-once key of *found*: the same problems, the same key."""
+    return "guard:" + "+".join(sorted({p.key for p in found}))
 
 
 @dataclass(frozen=True)
@@ -199,6 +234,20 @@ class Session:
 
     id: str | None = None
     trouble: str = ""
+
+
+@dataclass(frozen=True)
+class Sessions:
+    """The answer ``session``, in two halves.
+
+    *of(process, env, proc_root)* is this vendor's session in that process,
+    or None. The journal asks every adapter, the nearest process first, so
+    it answers for its own program alone. *id(env)* is the id of the
+    session whose shell has the environment *env*, for a caller that needs
+    no process; None when it names none."""
+
+    of: Callable[[ProcStat, Mapping[str, str], Path | None], Session | None]
+    id: Callable[[Mapping[str, str]], str | None]
 
 
 @dataclass(frozen=True)
@@ -293,14 +342,13 @@ class Adapter:
     # Required to run a team.
     command: Drive | None = None
     #: ``(team, words)``: what the files and the command's words show that
-    #: stops a job from starting now. Cheap: it starts nothing.
+    #: stops a job from starting now; no *words*, the files alone. Cheap:
+    #: it starts nothing.
     ready: Callable[[Path, Sequence[str]], list[Problem]] | None = None
-    #: ``(output, exit code)``, the code negative for a signal.
+    #: ``(output, exit code)``, the code negative for a signal. Asked with
+    #: no output too, for how alone.
     ended: Callable[[bytes, int], Ended] | None = None
-    #: ``(process, env, proc_root)``: this vendor's session in that process,
-    #: or None. The journal asks every adapter, the nearest process first.
-    session: Callable[[ProcStat, Mapping[str, str], Path | None],
-                      Session | None] | None = None
+    session: Sessions | None = None
     guard: Guard | None = None
     #: ``(team)``: write the vendor's own files of a new team; returns them.
     setup: Callable[[Path], list[Path]] | None = None
@@ -310,6 +358,11 @@ class Adapter:
     #: for a look at the tools it is offered, and stop it. For a tool that
     #: gains tools by itself. Raises :class:`CannotStart`.
     look: Callable[..., Look] | None = None
+    #: ``(tool)``: is that the name of a tool this vendor's program may have
+    #: gained by itself, which nobody has reviewed yet? Goes with ``look``,
+    #: which turns such a tool off: the team hears of it until it is
+    #: reviewed. The name may come from a file a drive can write.
+    new_tool: Callable[[str], bool] | None = None
     #: ``(team, session id)``: did the guard run in this session?
     guard_seen: Callable[[Path, str], bool] | None = None
 
@@ -321,10 +374,13 @@ class Adapter:
     #: ``usage_guard.NAMES``. Raises :class:`NotRead`, or anything for an
     #: answer it does not understand: either is a failed reading.
     limits: Callable[[], tuple[Limit, ...]] | None = None
-    #: What a job's output so far says it did.
+    #: What a job's output so far says it did. The drive feed posts the
+    #: closing summary, the event ``end``.
     events: Callable[[bytes], list[Event]] | None = None
-    #: ``(session, start, end)``: what the session used in that time, as
-    #: ``journal/cost.py`` keeps it.
+    #: ``(session, start, end)``: what the session and its helpers used in
+    #: that time, as ``journal/cost.py`` keeps it: ``to`` (the last turn's
+    #: time), ``turns``, ``usd``, ``unpriced`` (models with no known price)
+    #: and ``partial``. No ``turns`` for a session it does not know.
     cost: Callable[[str, float, float], dict[str, Any]] | None = None
     #: ``(hook event, team, env)``: the hook's answer that tells a session
     #: to stop, None when there is nothing to say.
@@ -346,7 +402,7 @@ class Adapter:
 REQUIRED = ("find", "command", "ready", "billing", "ended", "session",
             "guard", "setup")
 #: Asked only of a vendor that needs it: no shim either.
-WHERE_NEEDED = ("look", "guard_seen")
+WHERE_NEEDED = ("look", "new_tool", "guard_seen")
 #: What a team can go without, or take a shim for.
 OPTIONAL = tuple(f.name for f in fields(Adapter) if f.name not in
                  ("name", "title", "plan", *REQUIRED, *WHERE_NEEDED))

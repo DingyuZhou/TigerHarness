@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_core_names_no_vendor import SRC, is_small_file
 from tigerharness import _moved
 
 NEW = '''\
@@ -140,6 +141,34 @@ def test_the_new_file_is_gone_here(package, capsys):
         runpy.run_path(str(package / "check.py"), run_name="__main__")
     assert ended.value.code == 2
     assert "check.py: No such file" in capsys.readouterr().err
+
+
+# ------------------------------------------------- the ones there are
+
+SMALL = [p for p in sorted(SRC.rglob("*.py"))
+         if is_small_file(p, p.read_text(encoding="utf-8"))]
+
+
+@pytest.mark.parametrize("path", SMALL, ids=lambda p: p.name)
+def test_each_small_file_blocks_when_its_way_there_is_broken(
+        path, monkeypatch, capsys):
+    """Run here, so that the lines count as run: as a hook it exits 2, for
+    any other loader it raises."""
+    name = ".".join(path.relative_to(SRC.parent).with_suffix("").parts)
+    code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
+
+    def broken(*args):
+        raise OSError("gone")
+
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", broken)
+    # Its own name first: coverage measures a file by the name it first
+    # sees it run under.
+    with pytest.raises(OSError, match="gone"):
+        exec(code, {"__name__": name, "__file__": str(path)})
+    with pytest.raises(SystemExit) as ended:
+        exec(code, {"__name__": "__main__", "__file__": str(path)})
+    assert ended.value.code == 2
+    assert capsys.readouterr().err == "tigerharness: OSError: gone\n"
 
 
 # ------------------------------------------------- vendors.py, now a folder

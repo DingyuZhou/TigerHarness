@@ -335,7 +335,7 @@ def dt_units(team: Path) -> None:
     service.write_text(dt.render_service(
         team_dir=team, tigerharness_bin=Path("/t"), path_env="/p"))
     dt.template_path(service).write_text(dt.render_drive(
-        team_dir=team, claude_bin=Path("/c"), tigerharness_bin=Path("/t"),
+        team_dir=team, program=Path("/c"), tigerharness_bin=Path("/t"),
         path_env="/p", settings=dt.DriveSettings()))
 
 

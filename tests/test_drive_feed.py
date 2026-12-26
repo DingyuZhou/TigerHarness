@@ -8,6 +8,7 @@ records its posts, or, in the end-to-end tests, a server on localhost
 from __future__ import annotations
 
 import http.server
+import importlib
 import json
 import os
 import signal
@@ -170,7 +171,7 @@ def test_bold_is_slacks(text: str, shown: str) -> None:
     ('{"result": "a\u2028b"}'.encode(), "a\u2028b"),
 ])
 def test_summary(output: bytes, summary: str) -> None:
-    assert df._summary(output) == summary
+    assert df._summary(Path("/t"), output) == summary
 
 
 @pytest.mark.parametrize("seconds, shown", [
@@ -483,6 +484,22 @@ def test_the_processes_end_while_a_post_hangs(
     assert (done.returncode, done.stdout) == (7, "hi\n"), done.stderr
     assert "no answer from Slack in 0.2 s" in done.stderr
     assert df.JOIN_S + df.ENDED_S < 30
+
+
+def test_the_code_that_reads_the_ending_is_loaded_at_the_start(
+        team: Path, slack: Slack, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An update that lands while a drive runs changes the files under it:
+    code first loaded at the end would be another version's."""
+    feed, _ = _feed(team, slack)
+    name = "tigerharness.vendors.claude.events"
+    events = importlib.import_module(name)
+    # Both ways to the module, so that the first copy is back afterwards.
+    monkeypatch.setattr(sys.modules[events.__package__], "events", events)
+    monkeypatch.delitem(sys.modules, name)
+    feed.start()
+    loaded = name in sys.modules
+    feed.finish()
+    assert loaded
 
 
 def test_no_thread_to_be_had(team: Path, paths: JournalPaths, slack: Slack,
@@ -1537,13 +1554,13 @@ def test_at_most_one_drives_worth_at_once(
 ) -> None:
     from tigerharness import tool_check as tc
 
-    names = tuple(f"New{chr(ord('A') + i)}" for i in range(tc.OFF_MAX + 2))
+    names = tuple(f"New{chr(ord('A') + i)}" for i in range(df.TOOLS_TOLD_AT_ONCE + 2))
     df.tools_turned_off(team, names, 100.0)
     _check(team)
     _check(team)
     said = [t.split("reviewed: ")[1].split(". ")[0].split(", ")
             for t in slack.texts]
-    assert [len(names) for names in said] == [tc.OFF_MAX, 2]
+    assert [len(names) for names in said] == [df.TOOLS_TOLD_AT_ONCE, 2]
     assert sorted(sum(said, [])) == sorted(names)
 
 
@@ -1689,9 +1706,9 @@ def test_status_lists_the_tools_turned_off_this_week(
     assert text.endswith(", Toolf and 5 more: nobody has reviewed them, so "
                          "each drive turns them off")
 
-    def broken(paths: JournalPaths, now: float) -> dict:
+    def broken(*args: object) -> dict:
         raise OSError("boom")
-    monkeypatch.setattr(df, "_still_off", broken)
+    monkeypatch.setattr(df, "_tool_names", broken)
     assert df.tools_off_text(team, now) == "unknown: OSError: boom"
 
 

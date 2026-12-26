@@ -91,12 +91,13 @@ until they have moved (the end of step B).
 | Answer | What it says | Required |
 |---|---|---|
 | `find` | is the program here, and which version | yes |
-| `command` | the command line and environment of one unattended job, guard on it | yes |
+| `command` | the command line and environment of one unattended job, guard on it; and the way back, from an installed unit to its settings | yes |
 | `ready` | what the files and the command show that stops a job from starting now (the guard is not in force) | yes |
 | `look` | the tools the job is offered, by starting it for a moment: an unknown one is turned off or stops it | where needed |
+| `new_tool` | whether a name is that of a tool nobody has reviewed; goes with `look` | where needed |
 | `billing` | which login pays; "cannot tell" means no | yes |
 | `ended` | done, failed, stopped, or out of plan, and the closing words | yes |
-| `session` | which process and session hold a claim | yes |
+| `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
 | `guard` | the vendor's hook call in the guard's words, and the answer back | yes |
 | `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor (hooks, settings) | yes |
@@ -167,7 +168,10 @@ commands and open worker sessions name files by their old path.
 - **A file that a unit, a hook or an open session starts by its path** (the
   checks, the worker's hooks) leaves a small file at the old path that runs the
   new one. It stays until a release whose upgrade notes say it is gone, and no
-  sooner than two minor versions after the move.
+  sooner than two minor versions after the move. The commands `init` and the
+  timer write name the old path for as long as an undo could take the new file
+  away: a hook whose file is gone blocks every call of the sessions that have
+  it.
 - **An old import path** (`tigerharness.billing`, say) leaves a small module
   that hands out the same module object, for as long, however the file is loaded
   (some hooks load the file beside them by its path). `_moved.text` writes such
@@ -187,7 +191,11 @@ commands and open worker sessions name files by their old path.
   `init` copies into teams, and a guard file, has its count in the test: a new
   line there would make a new version of it. In the end these
   remain: the list of adapters, the default vendor, the small files of section
-  6, and `hard_limits.py`, whose rules are also about starting `claude` or
+  6, the names of installed units (`claude-schedule-...`: a unit keeps its name),
+  `stop_check.py` (its two words are the variable Claude Code gives its hooks and
+  the plan's name; it is copied into teams as one file that imports nothing, so
+  the rules and Claude's message stay together, and another vendor's hook gets a
+  file of its own with its adapter), and `hard_limits.py`, whose rules are also about starting `claude` or
   `codex` past the guard, whoever does it.
 - **A test for the imports:** no core module imports an adapter.
 - **Tests that nothing changed:** Claude's units, hook commands, settings and

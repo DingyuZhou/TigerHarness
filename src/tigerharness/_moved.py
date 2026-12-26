@@ -39,9 +39,9 @@ import pathlib
 import sys
 
 try:
+    _root = pathlib.Path(__file__).parents[{up}]
     _spec = importlib.util.spec_from_file_location(
-        "_tigerharness_moved",
-        pathlib.Path(__file__).parents[{up}] / "_moved.py")
+        f"{{_root.name}}._moved", _root / "_moved.py")
     _moved = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(_moved)
     _stand_in = _moved.stand_in

@@ -162,7 +162,7 @@ def test_review_rule():
     assert "one independent reviewer by default" in FLAT
     assert "the reviewer gets the code and the brief, not your conclusion" in FLAT
     assert "a helper session" in FLAT
-    assert "`tigerharness ask codex <prompt.md>`" in FLAT
+    assert "`tigerharness ask <vendor> <prompt.md>`" in FLAT
     assert ("Releases, migrations, and anything that touches memory, auth "
             "or money get three reviewers") in FLAT
 
@@ -191,9 +191,10 @@ def test_notify_rule():
 def test_billing_rule_names_every_source_billing_checks():
     """billing.py asks `claude auth status` and checks API keys, the
     profile, the provider-switch family and a Console key; the contract
-    names them in general terms, and the marker a refusal leaves."""
+    names them in general terms and no vendor, and the marker a refusal
+    leaves."""
     assert "`journal claim` refuses with exit 2" in FLAT
-    for word in ("`claude auth status`", "API key", "profile",
+    for word in ("the vendor's tool shows another login", "API key", "profile",
                  "provider switch", "Console key", "cannot be checked",
                  "journal/.billing-refused"):
         assert word in FLAT, word

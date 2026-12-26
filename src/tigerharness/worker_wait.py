@@ -571,4 +571,4 @@ def _main(team_dir: Path, tools: str | None, skip: Iterable[str],
         return code
     return wait(team_dir, session, tools=tools, out=out,
                 skip=frozenset(skip),
-                session_id=env.get(_owner.SESSION_ID_ENV, "").strip())
+                session_id=_owner.session_id(env) or "")
