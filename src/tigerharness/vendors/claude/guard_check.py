@@ -60,7 +60,7 @@ In force means all of:
   ``init.py`` keeps for ``--refresh``;
 - ``.claude/settings.json`` has a ``PreToolUse`` entry, with no keys but
   ``matcher`` and ``hooks``, whose matcher covers every tool in
-  :data:`~tigerharness.init.GUARDED_TOOLS` and one of whose hooks is
+  :data:`~.setup.GUARDED_TOOLS` and one of whose hooks is
   exactly ``{"type": "command", "command": <a shipped command>}``. Any
   other key can keep it from blocking (``async``, ``if``, ``timeout``,
   ``shell``, ``onFailure``), so an entry with one is not the shipped one.
@@ -70,7 +70,7 @@ In force means all of:
   finds every one of those tools (:data:`_NAMES_PATTERN`, such as
   ``^(Bash|Edit|...)$`` or ``(Bash|Edit|Write)``, and ``.*``);
 - while a command naming the guard is an old shipped form, without
-  ``python3 -I`` (:data:`~tigerharness.init.OLD_HOOK_COMMANDS`),
+  ``python3 -I`` (:data:`~.setup.OLD_HOOK_COMMANDS`),
   ``.claude/hooks/`` holds nothing Python could import in place of a
   standard-library module (:func:`_could_shadow`): that folder comes first
   on such a hook's ``sys.path``;
@@ -117,7 +117,9 @@ import sys
 from pathlib import Path
 
 from tigerharness import billing, markers, shipped
-from tigerharness.init import (
+# `key` and `describe` are the core's; the worker asks for them here.
+from tigerharness.vendors.answers import Problem, describe, told_key as key
+from tigerharness.vendors.claude.setup import (
     BOARD_WATCH_HOOK,
     GUARDED_TOOLS,
     HARD_LIMITS_COMMAND,
@@ -128,8 +130,6 @@ from tigerharness.init import (
     STOP_CHECK_HOOK,
     hook_objects,
 )
-# `key` and `describe` are the core's; the worker asks for them here.
-from tigerharness.vendors.answers import Problem, describe, told_key as key
 
 log = logging.getLogger("tigerharness.vendors.claude.guard_check")
 

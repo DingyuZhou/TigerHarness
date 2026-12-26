@@ -100,7 +100,7 @@ until they have moved (the end of step B).
 | `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
 | `guard` | the vendor's hook call in the guard's words, and the answer back | yes |
 | `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
-| `setup` | the files `init` writes for this vendor (hooks, settings) | yes |
+| `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook | yes |
 | `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
 | `helper` | the command line and sandbox of a session on a helper computer | optional |
 | `limits` | how much of the plan is used | optional |

@@ -290,6 +290,59 @@ class Helper:
     sandbox: Callable[..., dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class Refreshed:
+    """What ``init --refresh`` did to the vendor's own files, in lines for
+    a person: the *changes* made, *notes* on what somebody edited and so
+    stays, and the *steps* left to do by hand."""
+
+    changes: Sequence[str] = ()
+    notes: Sequence[str] = ()
+    steps: Sequence[str] = ()
+
+
+class Memory(Protocol):
+    """How the default persona's notebook came to load in the team's
+    sessions: *status* is ``added`` when the setting was written now, at
+    *path*."""
+
+    path: Path
+    status: str
+
+    def said(self, where: str) -> str:
+        """The line about a setting written at *where*."""
+    def note(self) -> str:
+        """What is left to a person, "" for nothing."""
+
+
+@dataclass(frozen=True)
+class Setup:
+    """The answer ``setup``: what ``init`` writes for this vendor beside
+    what every team has (the folders, the roster, ``AGENTS.md``, the
+    journal, the notebooks, the skills): the wiring of its hooks, its
+    settings.
+
+    *create(team)* writes the files of a new team, leaves what is there,
+    and returns those it wrote. *refresh(team, shown)* brings an existing
+    team's up to date without losing an edit; *shown* is how a path reads
+    in its lines. *memory(team, notebook)* makes *notebook*, the default
+    persona's (None: the team names none), load when a session starts;
+    *loads(team, notebooks)* says which setting loads one of *notebooks*
+    now ("X points Y"), "" for none. *hears_stop(team)*: is what tells a
+    running session to stop in place there? *agent_note(name, text)* is a
+    line on the new persona file *text* when the vendor's checks would
+    refuse it, None when they do not. *leftovers(team)* names what
+    an older version left in the vendor's files, one line each."""
+
+    create: Callable[[Path], list[Path]]
+    refresh: Callable[[Path, Callable[[Path], str]], Refreshed]
+    memory: Callable[[Path, Path | None], Memory]
+    loads: Callable[[Path, Sequence[Path]], str]
+    hears_stop: Callable[[Path], bool]
+    agent_note: Callable[[str, str], str | None]
+    leftovers: Callable[[Path], list[str]]
+
+
 class AskRefused(ValueError):
     """A prompt this vendor's tool would not take for a question; the
     message says why, in fixed words."""
@@ -350,8 +403,7 @@ class Adapter:
     ended: Callable[[bytes, int], Ended] | None = None
     session: Sessions | None = None
     guard: Guard | None = None
-    #: ``(team)``: write the vendor's own files of a new team; returns them.
-    setup: Callable[[Path], list[Path]] | None = None
+    setup: Setup | None = None
 
     # Where needed.
     #: ``(argv, env, setup=, deadline=, total=, deny=, reviewed=)``: start the job's command

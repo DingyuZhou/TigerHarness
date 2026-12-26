@@ -24,7 +24,9 @@ from tigerharness import billing
 from tigerharness import guard_check as gc
 from tigerharness import init as init_mod
 from tigerharness import shipped, web_check
-from tigerharness.init import HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY
+from tigerharness.vendors.claude import setup as claude_setup
+from tigerharness.vendors.claude.setup import (
+    HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY)
 
 OLD_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true'
 FIRST_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py"'
@@ -363,7 +365,7 @@ def test_a_hooks_folder_that_cannot_be_listed(team: Path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("command", [
-    init_mod.HARD_LIMITS_COMMAND, OLD_COMMAND,
+    claude_setup.HARD_LIMITS_COMMAND, OLD_COMMAND,
 ])
 def test_isolated_mode_stops_a_planted_json(tmp_path: Path, command: str) -> None:
     """a2's plant, run as Claude Code runs the hook: under the new command

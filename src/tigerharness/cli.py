@@ -29,8 +29,6 @@ report on tigerharness itself to the team on this computer that takes them, or
 makes it ready for a person to post.
 """
 
-# vendor words left: 6 (ADR 0019)
-
 from __future__ import annotations
 
 import sys
@@ -105,18 +103,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _usage() -> None:
-    print("tigerharness -- vendor-agnostic agent harness (Claude Code / OpenAI Codex)")
+    print("tigerharness -- vendor-agnostic agent harness")
     print()
     print("Sub-commands:")
     print("  init               Set up a team folder, or add a persona to one")
     print("  dismiss            Remove a team or a persona (asks first)")
     print("  journal (j)        The team's task queue")
     print("  remote-control (rc) Always-on Remote Control server per team")
-    print("  drive-timer (dt)   Work the queue unattended (claude -p, systemd)")
+    print("  drive-timer (dt)   Work the queue unattended (systemd timers)")
     print("  worker             The team's worker server (Remote Control, by hand)")
     print("  units              Every timer and service that works in a team's folder")
     print("  schedule           Tasks that repeat: queue the same brief every week, say")
-    print("  ask                One prompt to codex or claude; answer on stdout")
+    print("  ask                One prompt to another vendor's AI; answer on stdout")
     print("  notify             A Slack message or file: a DM, or --log to the team's channel")
     print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")
     print("  helper             Work on the project from another computer, through GitHub")

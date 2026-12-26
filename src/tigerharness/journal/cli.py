@@ -72,7 +72,7 @@ from tigerharness.journal import (
     board, cost, deps, operator_words, owner as _owner, worklog,
 )
 from tigerharness import (
-    drive_timer, markers, usage_guard, vendors, work_hours,
+    drive_timer, markers, shims, usage_guard, vendors, work_hours,
 )
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
@@ -2780,10 +2780,9 @@ def _stopping(paths: JournalPaths, status: Status) -> str:
     if own:
         lines.append(f"That session is this one. {_stop_notice(status)}")
         return "\n".join(lines)
-    from tigerharness.init import STOP_CHECK_HOOK
-
     team = _team_root_of(paths)
-    if team and not (team / STOP_CHECK_HOOK).is_file():
+    if team and not shims.answer(vendors.of_drives(team),
+                                 "setup").hears_stop(team):
         lines.append("This team has no stop check yet, so that session may "
                      "not hear of it. `tigerharness init --refresh` installs "
                      "one, for the sessions after this.")

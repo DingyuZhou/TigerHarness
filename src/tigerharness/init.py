@@ -30,7 +30,7 @@ Non-interactive use::
     tigerharness init --persona scout --team tigers --no-slack
 """
 
-# vendor words left: 68 (ADR 0019)
+# vendor words left: 44 (ADR 0019)
 from __future__ import annotations
 
 import logging
@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
-from . import layout, shipped
+from . import layout, shims, shipped, vendors
 from ._create_once import create_once
 from .vendors import (
     DEFAULT_VENDOR,
@@ -60,6 +60,7 @@ from .vendors import (
 
 if TYPE_CHECKING:  # pragma: no cover
     from . import drive_timer, remote_control
+    from .vendors.answers import Memory, Setup
 
 log = logging.getLogger("tigerharness.init")
 
@@ -578,19 +579,6 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
-# CLAUDE.md: a thin pointer that imports AGENTS.md so Claude Code auto-loads
-# the same vendor-neutral source. All actual guidance lives in AGENTS.md.
-_CLAUDE_MD = """\
-# {team} team
-
-Single source of truth is `AGENTS.md` (the vendor-neutral session
-bootstrap). It is imported below so Claude Code loads it automatically in
-every session that starts in this folder. Do not duplicate guidance here --
-edit `AGENTS.md`.
-
-@AGENTS.md
-"""
-
 # Charter: the team's operating manual -- mission, scope, permissions,
 # conventions, and how to use the knowledge base. Seeded with TODOs so
 # the team fills in the team-specific bits, but the structure is fixed.
@@ -1050,137 +1038,6 @@ def _scaffold_repos_yaml(team_dir: Path, project: Path | None = None
     return path
 
 
-def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
-    """Create ``.claude/settings.json`` and ``.claude/skills/`` for a team.
-
-    Claude Code reads ``.claude/settings.json`` from the project root
-    (its hooks, its env), and discovers skills from
-    ``.claude/skills/<name>/SKILL.md``; Codex discovers the same files
-    through the ``.agents/skills`` symlink. Scaffolding these at
-    ``tigerharness init`` time means every new team gets:
-
-    - the board watch, registered as a ``SessionStart`` hook: it wakes an
-      open session when a task on the board finishes
-      (:mod:`tigerharness.board_watch`).
-    - the stop check, registered as a ``PostToolUse`` hook: it tells a
-      session when the Operator asked to stop the task it works on
-      (:mod:`tigerharness.stop_check`).
-    - the hard-limits guard, registered as a ``PreToolUse`` hook. (No
-      ``env``: tigerharness finds the roster from the team folder, so the
-      ``TIGERHARNESS_PERSONAS_CONFIG`` 0.6.x wrote here is read by nothing,
-      and ``init --refresh`` names it as a leftover.)
-    - the bundled skills -- every one in ``_bundled_skills/`` -- so
-      agents know how to drive the journal, send Slack messages, operate
-      their own team, and wait for the next task.
-
-    Skills are read from the ``_bundled_skills/`` directory shipped
-    inside the tigerharness package. If a skill file already exists on
-    disk, it's left untouched (idempotent, user edits preserved). An
-    existing ``settings.json`` is not touched here -- only a missing one is
-    created; ``init --refresh`` merges the entries of the board watch and
-    the stop check into it (:func:`_merge_hook`).
-    """
-    created: list[Path] = []
-
-    # settings.json: create fresh for a new team; an existing file is
-    # left as it is here (only `init --refresh` merges entries into it:
-    # _merge_hook). It
-    # holds nothing machine-specific, so the checked-in file works on
-    # every machine (T6 portability convention).
-    settings_path = team_dir / ".claude" / "settings.json"
-    if not settings_path.exists():
-        settings: dict = {
-            "hooks": {
-                "PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
-                "PostToolUse": [STOP_CHECK_HOOK_ENTRY],
-                "SessionStart": [BOARD_WATCH_HOOK_ENTRY],
-            },
-        }
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        settings_path.write_text(
-            json.dumps(settings, indent=2) + "\n", encoding="utf-8"
-        )
-        created.append(settings_path)
-
-    guard = install_hard_limits_hook(team_dir)
-    if guard in ("created", "updated"):
-        created.append(team_dir / HARD_LIMITS_HOOK)
-    elif guard == "hand-edited":
-        log.warning(
-            "%s differs from every shipped version; leaving it alone "
-            "(delete it to adopt the current one)", team_dir / HARD_LIMITS_HOOK,
-        )
-    for hook, status in ((BOARD_WATCH_HOOK, install_board_watch_hook(team_dir)),
-                         (STOP_CHECK_HOOK, install_stop_check_hook(team_dir))):
-        if status in ("created", "updated"):
-            created.append(team_dir / hook)
-        elif status == "hand-edited":
-            log.warning(
-                "%s differs from every shipped version; leaving it alone "
-                "(delete it to adopt the current one)", team_dir / hook,
-            )
-
-    # Skills: copy from tigerharness package's _bundled_skills/ directory.
-    # Each skill lives at _bundled_skills/<name>/SKILL.md, shipped as
-    # package data so they're available in installed wheels too.
-    created.extend(install_bundled_skills(team_dir).created)
-    # ... and the second door to the same folder, for Codex.
-    link = ensure_agents_skills_link(team_dir)
-    if link is not None:
-        created.append(link)
-
-    return created
-
-
-#: The team's hard-limits guard (ADR 0014): ``tigerharness.hard_limits``
-#: copied into the team and run by Claude Code before every Bash and
-#: file-edit call. Standard library only, so the system ``python3`` runs it.
-#: ``-I`` (isolated, as for every hook here): the hook's own folder is not
-#: on ``sys.path`` and ``PYTHON*`` variables are ignored, so a ``json.py``
-#: planted next to it cannot run in place of the module it imports.
-#: ``|| true``: a missing or broken guard file must not block every tool
-#: call (``python3 missing.py`` exits 2, and exit 2 blocks).
-HARD_LIMITS_HOOK = Path(".claude") / "hooks" / "hard-limits.py"
-HARD_LIMITS_COMMAND = 'python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true'
-#: The tools the guard must run before; ``drive-timer run`` refuses a drive
-#: when the guard's matcher leaves one out (:mod:`tigerharness.guard_check`).
-GUARDED_TOOLS = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit")
-#: The tools the guard also runs before, where it refuses only the lead's
-#: token (``hard_limits.READ_TOOLS``). A drive needs no matcher to name
-#: them: a team's entry from before them does not.
-READ_TOOLS = ("Read", "Grep", "Glob")
-#: The tools besides Bash whose ``command`` runs in a shell, which the
-#: guard reads as a Bash line (``hard_limits.SHELL_TOOLS``). A drive needs
-#: no matcher to name them either.
-MORE_SHELL_TOOLS = ("Monitor",)
-HARD_LIMITS_HOOK_ENTRY: dict = {
-    "matcher": "|".join(GUARDED_TOOLS + MORE_SHELL_TOOLS + READ_TOOLS),
-    "hooks": [{
-        "type": "command",
-        "command": HARD_LIMITS_COMMAND,
-    }],
-}
-
-# A team guard whose hash is a shipped version of hard_limits.py
-# (``shipped.known(shipped.HARD_LIMITS)``) was never edited, so install and
-# --refresh replace it with the current source; a guard matching none is
-# hand-edited and left alone. The landing registers each version it puts
-# live (see :mod:`tigerharness.shipped`): a change to hard_limits.py rolls
-# nothing here.
-
-
-def install_hard_limits_hook(team_dir: Path) -> str:
-    """Bring the team's guard file current. Returns what happened:
-    ``"created"`` (it was missing), ``"updated"`` (it matched an earlier
-    ship, so it was replaced), ``"current"`` (already the shipped source)
-    or ``"hand-edited"`` (it matches no ship: left alone)."""
-    from . import hard_limits
-
-    return _install_hook_copy(Path(hard_limits.__file__),
-                              team_dir / HARD_LIMITS_HOOK,
-                              shipped.known(shipped.HARD_LIMITS))
-
-
 def _install_hook_copy(source_file: Path, target: Path,
                        prior: frozenset[str]) -> str:
     """Copy a standard-library hook module into a team, the way
@@ -1202,479 +1059,6 @@ def _install_hook_copy(source_file: Path, target: Path,
     return status
 
 
-#: The board watch (:mod:`tigerharness.board_watch`), copied into the team
-#: and started by Claude Code when a session opens. ``asyncRewake``: it runs
-#: in the background, and its exit code 2 wakes the session with the board
-#: update it printed. ``timeout`` must stay equal to
-#: ``board_watch.HOOK_TIMEOUT_S``: Claude Code kills the hook at its timeout,
-#: so the watch ends just before it. No ``|| true`` here, unlike the guard:
-#: that would turn the waking exit code 2 into 0.
-BOARD_WATCH_HOOK = Path(".claude") / "hooks" / "board-watch.py"
-BOARD_WATCH_COMMAND = 'python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py" --hook'
-BOARD_WATCH_HOOK_ENTRY: dict = {
-    "hooks": [{
-        "type": "command",
-        "command": BOARD_WATCH_COMMAND,
-        "asyncRewake": True,
-        "timeout": 86400,
-    }],
-}
-
-# The board watch's shipped versions are ``shipped.known(shipped.BOARD_WATCH)``,
-# as for the guard.
-
-
-def install_board_watch_hook(team_dir: Path) -> str:
-    """Bring the team's board-watch file current; the same answers as
-    :func:`install_hard_limits_hook`."""
-    from . import board_watch
-
-    return _install_hook_copy(Path(board_watch.__file__),
-                              team_dir / BOARD_WATCH_HOOK,
-                              shipped.known(shipped.BOARD_WATCH))
-
-
-#: The stop check (:mod:`tigerharness.stop_check`), copied into the team
-#: and run by Claude Code after every tool call, where it adds a message
-#: once the Operator asked to stop the task the session works on. ``|| true``
-#: as for the guard: a missing file must not trouble every tool call.
-STOP_CHECK_HOOK = Path(".claude") / "hooks" / "stop-check.py"
-STOP_CHECK_COMMAND = 'python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" || true'
-
-#: Every command an earlier tigerharness wrote into ``.claude/settings.json``
-#: for one of the three hooks, and the command that replaces it.
-#: ``init --refresh`` swaps a command that is exactly one of these for its
-#: replacement (:func:`migrate_hook_commands`); any other command naming a
-#: hook was made by hand and is left alone. ``drive-timer run`` accepts the
-#: guard's old forms too (:mod:`tigerharness.guard_check`), so a team runs
-#: between an upgrade and its refresh. **When a shipped command changes,
-#: add the old one here.**
-OLD_HOOK_COMMANDS: dict[str, str] = {
-    # 2026-12-08 (caf2505): the guard, before `|| true`.
-    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py"':
-        HARD_LIMITS_COMMAND,
-    # 2026-12-08 (3afcbd7) to 2026-12-11: before `-I`.
-    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true':
-        HARD_LIMITS_COMMAND,
-    # 2026-12-09 (f167b7f) to 2026-12-11: before `-I`.
-    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py" --hook':
-        BOARD_WATCH_COMMAND,
-    # 2026-12-09 (3ab8719) to 2026-12-11: before `-I`.
-    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" || true':
-        STOP_CHECK_COMMAND,
-}
-STOP_CHECK_HOOK_ENTRY: dict = {
-    "hooks": [{
-        "type": "command",
-        "command": STOP_CHECK_COMMAND,
-        "timeout": 10,
-    }],
-}
-
-# The stop check's shipped versions are ``shipped.known(shipped.STOP_CHECK)``,
-# as for the guard.
-
-
-def install_stop_check_hook(team_dir: Path) -> str:
-    """Bring the team's stop-check file current; the same answers as
-    :func:`install_hard_limits_hook`."""
-    from . import stop_check
-
-    return _install_hook_copy(Path(stop_check.__file__),
-                              team_dir / STOP_CHECK_HOOK,
-                              shipped.known(shipped.STOP_CHECK))
-
-
-def _hard_limits_commands(team_dir: Path) -> list[str]:
-    """The PreToolUse hook commands in ``.claude/settings.json`` that run
-    the guard. Anything malformed on the way reads as none."""
-    return _hook_commands(team_dir, "PreToolUse", HARD_LIMITS_HOOK.name)
-
-
-def _hook_commands(team_dir: Path, event: str, script: str) -> list[str]:
-    """The *event* hook commands in ``.claude/settings.json`` that name
-    *script*. Anything malformed on the way reads as none."""
-    try:
-        settings = json.loads(
-            (team_dir / ".claude" / "settings.json").read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError):
-        return []
-    commands = [str(h.get("command", ""))
-                for _, h in hook_objects(settings, event)]
-    return [c for c in commands if script in c]
-
-
-def hook_objects(settings: object,
-                 event: str | None = None) -> Iterator[tuple[dict, dict]]:
-    """``(entry, hook)`` for each hook object of a parsed settings file:
-    the *event* ones, or every event's. A part that is not the shape
-    Claude Code reads (``{"hooks": {EVENT: [{"hooks": [{...}]}]}}``) is
-    passed over."""
-    def pick(obj: object, key: str, kind: type) -> Any:
-        value = obj.get(key) if isinstance(obj, dict) else None
-        return value if isinstance(value, kind) else kind()
-
-    hooks = pick(settings, "hooks", dict)
-    for name, entries in hooks.items():
-        if event is not None and name != event:
-            continue
-        for entry in entries if isinstance(entries, list) else []:
-            for hook in pick(entry, "hooks", list):
-                if isinstance(hook, dict):
-                    yield entry, hook
-
-
-def _board_watch_off(team_dir: Path) -> bool:
-    """Did the team turn the board watch off: ``TIGERHARNESS_BOARD_WATCH``
-    set to ``"0"`` in the ``env`` of ``.claude/settings.json`` or
-    ``.claude/settings.local.json`` (Claude Code passes that ``env`` to
-    hooks, so the watch itself sees it too)?"""
-    from .board_watch import OFF_ENV
-
-    for name in ("settings.json", "settings.local.json"):
-        try:
-            data = json.loads((team_dir / ".claude" / name)
-                              .read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
-            continue
-        env = data.get("env") if isinstance(data, dict) else None
-        if isinstance(env, dict) and str(env.get(OFF_ENV, "")).strip() == "0":
-            return True
-    return False
-
-
-def add_board_watch_to_settings(team_dir: Path) -> str:
-    """Start the board watch in an existing team's sessions
-    (:func:`_merge_hook`), or ``"off"`` when the team turned it off
-    (:func:`_board_watch_off`)."""
-    if _board_watch_off(team_dir):
-        return "off"
-    return _merge_hook(team_dir, "SessionStart", BOARD_WATCH_HOOK_ENTRY,
-                       BOARD_WATCH_HOOK.name)
-
-
-def add_stop_check_to_settings(team_dir: Path) -> str:
-    """Run the stop check in an existing team's sessions
-    (:func:`_merge_hook`)."""
-    return _merge_hook(team_dir, "PostToolUse", STOP_CHECK_HOOK_ENTRY,
-                       STOP_CHECK_HOOK.name)
-
-
-def add_hard_limits_to_settings(team_dir: Path) -> str:
-    """Run the hard-limits guard in an existing team's sessions
-    (:func:`_merge_hook`). Without it no drive starts
-    (:mod:`tigerharness.guard_check`), and an entry somebody removed looks
-    the same on disk as one never added, so the refresh puts it in."""
-    return _merge_hook(team_dir, "PreToolUse", HARD_LIMITS_HOOK_ENTRY,
-                       HARD_LIMITS_HOOK.name)
-
-
-@dataclass
-class HookMigration:
-    """What :func:`migrate_hook_commands` did: ``status`` is ``"migrated"``,
-    ``"none"`` (nothing to switch), ``"unreadable"`` (left as it is;
-    :func:`_merge_hook`'s note covers that file) or ``"failed"`` (it
-    changed meanwhile, or could not be written). ``migrated`` names the
-    hooks switched; ``hand_made`` the board watch or stop check when a
-    command made by hand runs it (the guard's own note covers the guard)."""
-
-    status: str
-    migrated: list[str] = field(default_factory=list)
-    hand_made: list[str] = field(default_factory=list)
-    why: str = ""
-
-
-def migrate_hook_commands(team_dir: Path) -> HookMigration:
-    """Switch each hook command in ``.claude/settings.json`` that is exactly
-    an old shipped form (:data:`OLD_HOOK_COMMANDS`) to its ``python3 -I``
-    replacement, keeping the rest of the file and every other key of that
-    hook. A command made by hand is never changed."""
-    path = team_dir / ".claude" / "settings.json"
-    if path.is_symlink():
-        return HookMigration("unreadable")
-    try:
-        before = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return HookMigration("none")
-    except (OSError, UnicodeDecodeError):
-        return HookMigration("unreadable")
-    try:
-        data = json.loads(before)
-    except ValueError:
-        return HookMigration("unreadable")
-    shipped = {HARD_LIMITS_COMMAND, BOARD_WATCH_COMMAND, STOP_CHECK_COMMAND}
-    migrated, hand_made = [], []
-    for _, hook in hook_objects(data):
-        command = hook.get("command")
-        if not isinstance(command, str):
-            continue
-        if command in OLD_HOOK_COMMANDS:
-            hook["command"] = OLD_HOOK_COMMANDS[command]
-            migrated.append(_hook_script(command))
-        elif command not in shipped:
-            hand_made.append(_hook_script(command))
-    result = HookMigration(
-        "none", list(dict.fromkeys(migrated)),
-        [s for s in dict.fromkeys(hand_made)
-         if s and s != HARD_LIMITS_HOOK.name])
-    if not result.migrated:
-        return result
-    try:
-        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
-                      + "\n", expected=before)
-    except _ChangedUnderUs:
-        return HookMigration("failed", hand_made=result.hand_made,
-                             why="it changed while being rewritten")
-    except OSError as exc:
-        return HookMigration("failed", hand_made=result.hand_made,
-                             why=f"{type(exc).__name__}: {exc}")
-    log.info("switched the hook commands of %s to python3 -I in %s",
-             ", ".join(result.migrated), path)
-    result.status = "migrated"
-    return result
-
-
-#: The guard's matchers as init wrote them before: without the tools
-#: that read by path, then with them but without Monitor.
-OLD_GUARD_MATCHERS = ("|".join(GUARDED_TOOLS),
-                      "|".join(GUARDED_TOOLS + READ_TOOLS))
-#: What :func:`widen_guard_matcher` answers, before the tools it names,
-#: when the guard's entries were changed by hand and leave some out.
-BY_HAND = "by hand: "
-
-
-def widen_guard_matcher(team_dir: Path) -> str:
-    """Widen the guard's ``PreToolUse`` entry in ``.claude/settings.json``
-    whose matcher is one init wrote before (:data:`OLD_GUARD_MATCHERS`),
-    whose command is the shipped one, of a ``command`` hook, and which
-    holds no other hook and no key init does not write, to the current
-    matcher, so that the team's own sessions, not only its
-    drives, run the guard before Monitor, Read, Grep and Glob (the lead's
-    token). A matcher or entry made by hand is left alone. Returns
-    ``"widened"``, :data:`BY_HAND` and the tools (``|`` between them) that
-    every entry of the shipped guard, all changed by hand, leaves out,
-    read as Claude Code reads a matcher (an entry or hook with more keys
-    than init writes, ``async`` say, may not block, and covers nothing),
-    ``"none"`` (nothing to widen, or a file the other steps of a refresh
-    already say they cannot read) or why the file could not be
-    written."""
-    from .guard_check import _ENTRY_KEYS, _HOOK_KEYS, _left_out
-
-    path = team_dir / ".claude" / "settings.json"
-    if path.is_symlink():
-        return "none"
-    try:
-        before = path.read_text(encoding="utf-8")
-        data = json.loads(before)
-    except (OSError, UnicodeDecodeError, ValueError):
-        return "none"
-    found = guard = False
-    extra = MORE_SHELL_TOOLS + READ_TOOLS
-    left = list(extra)
-    for entry, hook in hook_objects(data, "PreToolUse"):
-        if hook.get("command") != HARD_LIMITS_COMMAND:
-            continue
-        guard = True
-        if not (set(entry) <= _ENTRY_KEYS and set(hook) <= _HOOK_KEYS
-                and hook.get("type") == "command"):
-            continue
-        # Only an entry of the guard alone: another hook in it would run
-        # before Monitor, Read, Grep and Glob too.
-        if (entry.get("matcher") in OLD_GUARD_MATCHERS
-                and len(entry.get("hooks") or ()) == 1):
-            entry["matcher"] = HARD_LIMITS_HOOK_ENTRY["matcher"]
-            found = True
-        # What no entry of the guard covers, together.
-        left = [tool for tool in left
-                if tool in _left_out(entry.get("matcher"), extra)]
-    if not found:
-        return BY_HAND + "|".join(left) if guard and left else "none"
-    try:
-        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
-                      + "\n", expected=before)
-    except _ChangedUnderUs:
-        return "it changed while being rewritten"
-    except OSError as exc:
-        return f"{type(exc).__name__}: {exc}"
-    log.info("widened the guard's matcher to %s in %s",
-             HARD_LIMITS_HOOK_ENTRY["matcher"], path)
-    return "widened"
-
-
-def _widen_note(widened: str, entry_note: str = "") -> str:
-    """The ``--refresh`` note when :func:`widen_guard_matcher` left the
-    guard's entries as they were and they leave tools out (an entry to
-    add beside them, for those tools: appending to a matcher made by
-    hand, a pattern, say, could make one the drives cannot read), or
-    could not write the file; "" otherwise. Not the first when the
-    refresh's *entry_note* already gives the whole shipped entry."""
-    if widened in ("widened", "none"):
-        return ""
-    if widened.startswith(BY_HAND):
-        if entry_note:
-            return ""
-        tools = widened[len(BY_HAND):].split("|")
-        return (f"note: the hard-limits guard's entries in "
-                f".claude/settings.json were changed by hand, so they were "
-                f"left as they are: sessions started here do not run the "
-                f"guard before {_and_names(tools)}, which keeps them off the "
-                f"lead's GitHub token. Add this entry to PreToolUse, beside "
-                f"them:\n" + json.dumps(
-                    {**HARD_LIMITS_HOOK_ENTRY, "matcher": "|".join(tools)},
-                    indent=2))
-    return (f"note: .claude/settings.json could not be rewritten "
-            f"({widened}), so sessions started here do not yet run the "
-            f"hard-limits guard before Monitor, Read, Grep and Glob, "
-            f"which keeps "
-            f"them off the lead's GitHub token. Run --refresh again.")
-
-
-def _hook_script(command: str) -> str:
-    """Which of the three shipped hooks *command* names ("" for none)."""
-    for hook in (HARD_LIMITS_HOOK, BOARD_WATCH_HOOK, STOP_CHECK_HOOK):
-        if hook.name in command:
-            return hook.name
-    return ""
-
-
-def _migration_notes(migration: HookMigration) -> list[str]:
-    """The ``--refresh`` notes :func:`migrate_hook_commands` leaves: a
-    file it could not rewrite, and each hook a hand-made command runs."""
-    notes = []
-    if migration.status == "failed":
-        notes.append(
-            f"note: .claude/settings.json could not be rewritten "
-            f"({migration.why}), so its hooks still run without "
-            f"`python3 -I`, and a file planted next to a hook could run in "
-            f"place of a module it imports. Run --refresh again.")
-    shipped = {BOARD_WATCH_HOOK.name: BOARD_WATCH_COMMAND,
-               STOP_CHECK_HOOK.name: STOP_CHECK_COMMAND}
-    for script in migration.hand_made:
-        notes.append(
-            f"note: .claude/settings.json runs {script} through a command "
-            f"edited by hand, so it was left as it is. The shipped command "
-            f"is: {shipped[script]}")
-    return notes
-
-
-def _merge_hook(team_dir: Path, event: str, entry: dict, script: str) -> str:
-    """Add *entry*, which runs *script*, to the *event* hooks in an
-    existing team's ``.claude/settings.json``.
-
-    The two entries added so are the only changes ``init --refresh`` makes
-    to that file, merged the way :func:`sync_auto_memory_directory` merges
-    its key: the entry is appended when no *event* hook runs *script*, and
-    the rest of the file is kept; a team with no settings.json gets one
-    holding only this entry. Returns ``"added"``, ``"present"`` or
-    ``"unreadable"`` (a symlink, not a JSON object, an odd ``hooks``
-    shape, or changed while being merged: left as it is, and a note asks
-    for the entry by hand).
-    """
-    path = team_dir / ".claude" / "settings.json"
-    if path.is_symlink():
-        return "unreadable"
-    try:
-        before: str | None = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        before = None
-    except (OSError, UnicodeDecodeError):
-        return "unreadable"
-    try:
-        data = json.loads(before if before is not None else "{}")
-    except ValueError:
-        return "unreadable"
-    if not isinstance(data, dict):
-        return "unreadable"
-    if _hook_commands(team_dir, event, script):
-        return "present"
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        return "unreadable"
-    entries = hooks.setdefault(event, [])
-    if not isinstance(entries, list):
-        return "unreadable"
-    entries.append(json.loads(json.dumps(entry)))
-    try:
-        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
-                      + "\n", expected=before)
-    except (_ChangedUnderUs, OSError):
-        return "unreadable"
-    log.info("added the %s hook %s to %s", event, script, path)
-    return "added"
-
-
-def _settings_note(status: str, missing: str, event: str, entry: dict) -> str:
-    """The ``.claude/settings.json`` step left for a hook ("" when none),
-    from :func:`_merge_hook`'s answer; *missing* says what sessions do
-    not do without it."""
-    if status != "unreadable":
-        return ""
-    return (
-        f"note: .claude/settings.json could not be merged (a symlink, not a "
-        f"JSON object, an odd \"hooks\" shape, or it changed meanwhile), so "
-        f"sessions here do not {missing}. Add this to its \"hooks\" -> "
-        f"\"{event}\" list by hand:\n"
-        + json.dumps(entry, indent=2)
-    )
-
-
-def _hard_limits_settings_note(team_dir: Path, status: str) -> str:
-    """What the operator still has to change in ``.claude/settings.json``
-    for the guard ("" when nothing), once
-    :func:`add_hard_limits_to_settings` answered *status*: the entry to add
-    by hand when the file could not be merged, or the shipped entry when
-    the one there was edited by hand (a refresh never rewrites that; drives
-    refuse to start until it is the shipped one)."""
-    from .guard_check import entry_problem
-
-    if status == "unreadable":
-        return _settings_note(status, "run the hard-limits guard, and no "
-                              "drive starts", "PreToolUse",
-                              HARD_LIMITS_HOOK_ENTRY)
-    problem = entry_problem(team_dir)
-    if problem is None or problem.key != "entry-changed":
-        return ""
-    return (
-        f"note: .claude/settings.json runs the hard-limits guard through an "
-        f"entry edited by hand ({problem.detail}), which a refresh does not "
-        f"replace, and no drive starts until it is the shipped entry. "
-        f"Replace it with:\n" + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
-    )
-
-
-def _and_names(names: list[str]) -> str:
-    """``a``, ``a and b``, ``a, b and c``."""
-    return (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1
-            else names[0])
-
-
-def _print_hook_note(status: str, what: str, path: str) -> None:
-    """The ``--refresh`` line for a hand-edited hook."""
-    if status == "hand-edited":
-        print(f"Left the hand-edited {what} unchanged (delete it to "
-              f"adopt the shipped version): {path}")
-
-
-def _print_hook_changes(status: str, what: str, path: str) -> None:
-    """The ``--refresh`` lines for a hook it installed, refreshed or left."""
-    if status == "created":
-        print(f"Installed the {what}: {path}")
-    elif status == "updated":
-        print(f"Refreshed the unmodified {what} to the current "
-              f"shipped version: {path}")
-    _print_hook_note(status, what, path)
-
-
-def _print_guard_notes(guard: str, guard_path: str, settings_note: str) -> None:
-    """The ``--refresh`` lines that ask the operator to act on the guard."""
-    if guard == "hand-edited":
-        print(f"Left the hand-edited hard-limits guard unchanged (delete "
-              f"it to adopt the shipped version): {guard_path}")
-    if settings_note:
-        print(settings_note)
-
-
 def _print_contract_notes(
     team_dir: Path, search_root: Path, operating: str, agents: "AgentsMdSync",
 ) -> None:
@@ -1690,20 +1074,14 @@ def _print_contract_notes(
 
 
 def _print_persona_notes(
-    agent_files: "AgentFileSync", auto_memory: "AutoMemorySync",
+    agent_files: "AgentFileSync", auto_memory: Memory,
 ) -> None:
     """The ``--refresh`` lines about agent files it could not write and a
-    settings.local.json it would not change."""
+    memory setting it would not change."""
     for note in agent_files.notes:
         print(note)
     if auto_memory.note():
         print(auto_memory.note())
-
-
-def hard_limits_registered(team_dir: Path) -> bool:
-    """Whether ``.claude/settings.json`` runs the guard as a PreToolUse
-    hook (the command before ``|| true`` was added counts too)."""
-    return bool(_hard_limits_commands(team_dir))
 
 
 #: Where Codex looks for a team's skills, relative to the team root, and
@@ -2071,21 +1449,22 @@ def create_team(
     if _write_if_missing(knowledge, _KNOWLEDGE_README.format(team=team_dir.name)):
         created.append(knowledge)
 
-    # AGENTS.md + CLAUDE.md: the always-loaded entry point. AGENTS.md is the
-    # vendor-neutral source (Codex/Cursor/etc. read it directly); CLAUDE.md
-    # imports it so Claude Code auto-loads the same content. Both apply to
-    # every persona; the persona-default rule inside is conditional, so a
+    # AGENTS.md: the always-loaded entry point, for every vendor (Claude
+    # Code loads it through the CLAUDE.md its adapter writes) and every
+    # persona; the persona-default rule inside is conditional, so a
     # launcher-spawned persona session is never overwritten.
     agents_md = team_dir / "AGENTS.md"
     if _write_if_missing(agents_md, _AGENTS_MD.format(team=team_dir.name)):
         created.append(agents_md)
 
-    claude_md = team_dir / "CLAUDE.md"
-    if _write_if_missing(claude_md, _CLAUDE_MD.format(team=team_dir.name)):
-        created.append(claude_md)
+    # The files only the vendor's tool reads: its hooks, its settings, ...
+    created.extend(team_setup(team_dir).create(team_dir))
 
-    # .claude/ directory: settings.json + skills from the package.
-    created.extend(_scaffold_claude_dir(team_dir))
+    # The skills from the package, and the second door to their folder.
+    created.extend(install_bundled_skills(team_dir).created)
+    link = ensure_agents_skills_link(team_dir)
+    if link is not None:
+        created.append(link)
     repos_path = _scaffold_repos_yaml(team_dir, project)
     if repos_path is not None:
         created.append(repos_path)
@@ -2162,7 +1541,7 @@ def add_persona(
     notes: list[str] | None = None,
 ) -> list[Path]:
     """Add a persona to a team. Returns paths created or updated; a note
-    on the agent file written (:func:`agent_check_note`) goes to *notes*.
+    on the agent file written (the answer ``setup``'s ``agent_note``) goes to *notes*.
 
     The persona is its agent file, ``.claude/agents/<persona>.md``
     (ADR 0014), written once from :data:`_AGENT_BODY_TEMPLATE` and never
@@ -2208,7 +1587,7 @@ def add_persona(
         is_default=team_default_persona(team_dir) == persona,
     )
     _write_new_file(agent_path, text)
-    note = agent_check_note(persona, text)
+    note = team_setup(team_dir).agent_note(persona, text)
     if note and notes is not None:
         notes.append(note)
     created: list[Path] = [agent_path]
@@ -2231,10 +1610,20 @@ def add_persona(
 # Native personas: agent files and the default persona's notebook (ADR 0014)
 # ---------------------------------------------------------------------------
 
-#: The machine-local Claude Code settings file, relative to the team root.
-SETTINGS_LOCAL = Path(".claude") / "settings.local.json"
-#: The setting that points Claude Code's auto memory at a folder.
-AUTO_MEMORY_KEY = "autoMemoryDirectory"
+def team_setup(team_dir: Path) -> Setup:
+    """What writes the files that only the team's vendor reads (the
+    adapter's answer ``setup``)."""
+    answer: Setup = shims.answer(vendors.of_drives(team_dir), "setup")
+    return answer
+
+
+def sync_memory(team_dir: Path) -> Memory:
+    """Have the default persona's notebook load in the team's sessions: the
+    main session runs as that persona without starting as an agent."""
+    default = team_default_persona(team_dir)
+    notebook = (layout.notebooks(team_dir.resolve()) / default
+                if default and _AGENT_NAME_RE.fullmatch(default) else None)
+    return team_setup(team_dir).memory(team_dir, notebook)
 
 
 def agent_file_path(team_dir: Path, persona: str) -> Path:
@@ -2296,30 +1685,6 @@ def render_agent_file(
     return head + body if body.endswith("\n") else head + body + "\n"
 
 
-def agent_check_note(name: str, text: str) -> str | None:
-    """A note when the agent check would refuse *text*, the agent file
-    init wrote for *name*, or None (Sakuragi, T3 attack 5). Its
-    description may hold what the check takes for a way to spell a key: a
-    ``*``, a ``"`` (JSON writes it ``\\"``) or the word ``isolation``,
-    and in workers the word ``background`` (a persona or team of that
-    name too). The file is written all the same: only drives and workers
-    run the check, and a team may have neither."""
-    from . import agent_check
-    from .guard_check import LOCAL_ISOLATION
-
-    why = agent_check.definition_trouble(text, LOCAL_ISOLATION)
-    who = "drives and workers start"
-    if why is None:
-        why = agent_check.definition_trouble(text, LOCAL_ISOLATION, True)
-        who = "workers start"
-    if why is None:
-        return None
-    return (f"note: .claude/agents/{name}.md {why}; until that changes, "
-            f"{who} no agent (the agent check). Change those words there "
-            f"and in configs/personas.yaml: its description, or the "
-            f"persona's or the team's name it quotes.")
-
-
 def _write_new_file(path: Path, text: str) -> None:
     """Create *path* with *text*, whole or not at all; never replaces
     anything already there (``FileExistsError``), so an agent file is
@@ -2357,9 +1722,9 @@ def team_default_persona(team_dir: Path) -> str | None:
 
 def _vendor_note(team_dir: Path, persona: str,
                  data: dict | None = None) -> str:
-    """A note when *persona* runs on a vendor other than Claude: Claude
-    Code loads its agent file, but that vendor is reached by calling it.
-    Empty when it runs on Claude or its vendor cannot be read."""
+    """A note when *persona* runs on another vendor than the team's
+    drives: that one's tool loads its agent file, but the other is reached
+    by calling it. Empty when both are one, or its vendor cannot be read."""
     from .vendors import resolve_model_policy
 
     try:
@@ -2367,12 +1732,13 @@ def _vendor_note(team_dir: Path, persona: str,
     except ValueError as exc:
         return (f"note: {persona}'s vendor in configs/personas.yaml cannot "
                 f"be read ({exc}); its agent file was written anyway.")
-    if policy.vendor == DEFAULT_VENDOR:
+    own = vendors.of_drives(team_dir)
+    if policy.vendor == own.name:
         return ""
     return (f"note: {persona} runs on {policy.vendor} (configs/personas.yaml), "
-            f"but its agent file is read by Claude Code. To have "
+            f"but its agent file is read by {own.title}. To have "
             f"{policy.vendor} do {persona}'s work, call it with "
-            f"`tigerharness ask codex <prompt.md>` and point the prompt at "
+            f"`tigerharness ask {policy.cli} <prompt.md>` and point the prompt at "
             f".claude/agents/{persona}.md.")
 
 
@@ -2401,39 +1767,6 @@ def roster_model_note(team_dir: Path) -> str:
             f"its agent file); to pin one, set `model:` in "
             f".claude/agents/<Name>.md. Delete "
             f"{'that line' if one else 'those lines'} from the roster.")
-
-
-@dataclass
-class AutoMemorySync:
-    """Outcome of :func:`sync_auto_memory_directory`. ``status`` is
-    ``added`` (the setting was written), ``current`` (already set to the
-    notebook), ``different`` (set to another folder: left alone),
-    ``unreadable`` (the file could not be read, parsed or replaced: left
-    alone) or ``no-default`` (no usable ``default_persona``)."""
-
-    path: Path
-    status: str
-    target: Path | None = None
-    detail: str = ""
-
-    def note(self) -> str:
-        """The line to print, or "" when there is nothing to say."""
-        where = SETTINGS_LOCAL.as_posix()
-        if self.status == "different":
-            return (f"note: {where} sets {AUTO_MEMORY_KEY} to {self.detail}, "
-                    f"not the default persona's notebook {self.target}; it "
-                    f"was left as it is. Change it by hand if the default "
-                    f"persona's memory should load there.")
-        if self.status == "unreadable":
-            return (f"note: {where} was left as it is ({self.detail}), so "
-                    f"{AUTO_MEMORY_KEY} is not set. Add "
-                    f"\"{AUTO_MEMORY_KEY}\": \"{self.target}\" to it by hand.")
-        if self.status == "no-default":
-            return (f"note: configs/personas.yaml names no default_persona "
-                    f"that can be read (or the name cannot name an agent), so "
-                    f"{AUTO_MEMORY_KEY} was not set in {where}; the default "
-                    f"persona's notebook will not load at session start.")
-        return ""
 
 
 class _ChangedUnderUs(Exception):
@@ -2466,75 +1799,6 @@ def _replace_file(path: Path, text: str, *, expected: str | None) -> None:
     finally:
         if os.path.lexists(tmp):
             os.unlink(tmp)
-
-
-def _same_folder(value: str, target: Path) -> bool:
-    """Whether a settings path value names *target* (``~`` expanded; a
-    relative value names nothing)."""
-    path = Path(os.path.expanduser(value))
-    return path.is_absolute() and path.resolve() == target.resolve()
-
-
-def sync_auto_memory_directory(team_dir: Path) -> AutoMemorySync:
-    """Point Claude Code's auto memory at the default persona's notebook.
-
-    The main session runs as the default persona without starting as an
-    agent (an agent's body would replace Claude Code's system prompt), so
-    its notebook loads through ``autoMemoryDirectory`` instead. The value
-    is an absolute path, so it lives in the machine-local
-    ``.claude/settings.local.json``. The file is merged, never clobbered:
-    the key is added when absent, and the rest of the file is kept. A
-    file that cannot be read or parsed, is a symlink, changes while being
-    merged, or already names another folder is left exactly as it is.
-    """
-    # A Claude Code write landing after _replace_file's last re-read and
-    # before its rename is lost; that window is microseconds wide, and the
-    # re-read just before the rename is the accepted guard (review X-2).
-    path = team_dir / SETTINGS_LOCAL
-    default = team_default_persona(team_dir)
-    if default is None or not _AGENT_NAME_RE.fullmatch(default):
-        return AutoMemorySync(path, "no-default")
-    target = layout.notebooks(team_dir.resolve()) / default
-    result = AutoMemorySync(path, "unreadable", target)
-    if path.is_symlink():
-        result.detail = "it is a symlink"
-        return result
-    try:
-        before: str | None = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        before = None
-    except (OSError, UnicodeDecodeError) as exc:
-        result.detail = f"cannot read it: {exc}"
-        return result
-    try:
-        data = json.loads(before) if before is not None else {}
-    except ValueError as exc:
-        result.detail = f"not valid JSON: {exc}"
-        return result
-    if not isinstance(data, dict):
-        result.detail = "it is not a JSON object"
-        return result
-    value = data.get(AUTO_MEMORY_KEY)
-    if value is not None:
-        if isinstance(value, str) and _same_folder(value, target):
-            result.status = "current"
-        else:
-            result.status = "different"
-            result.detail = json.dumps(value, ensure_ascii=False)
-        return result
-    data[AUTO_MEMORY_KEY] = str(target)
-    try:
-        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
-                      + "\n", expected=before)
-    except _ChangedUnderUs:
-        result.detail = "it changed while being merged; run init again"
-        return result
-    except OSError as exc:
-        result.detail = f"cannot write it: {exc}"
-        return result
-    log.info("set %s in %s to %s", AUTO_MEMORY_KEY, path, target)
-    result.status = "added"
-    return result
 
 
 @dataclass
@@ -2708,7 +1972,7 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
             continue
         log.info("wrote %s from %s", agent, prompt)
         result.created.append(agent)
-        refused = agent_check_note(name, text)
+        refused = team_setup(team_dir).agent_note(name, text)
         if refused:
             result.notes.append(refused)
         if dropped:
@@ -2972,9 +2236,8 @@ def init(
     model_note = roster_model_note(final_team_dir)
     if model_note:
         print(model_note, file=sys.stderr)
-    # The default persona's notebook loads in the main session through
-    # autoMemoryDirectory (machine-local); a no-op once it is set.
-    auto_memory = sync_auto_memory_directory(final_team_dir)
+    # A no-op once it is set.
+    auto_memory = sync_memory(final_team_dir)
     if auto_memory.status == "added" and auto_memory.path not in created:
         created.append(auto_memory.path)
     if auto_memory.note():
@@ -3047,12 +2310,14 @@ def _maybe_install_drive_timer(
         f"`{_command_prefix()}tigerharness drive-timer install "
         f"--team-dir {shlex.quote(str(team_dir))}`"
     )
+    called = shims.answer(vendors.of_drives(team_dir), "command").called
     wanted = args.drive_timer
     if wanted is None and not args.yes:
         try:
             wanted = _prompt_yes_no(
-                "\nWork this team's journal on a timer (unattended `claude "
-                "-p` drives with bypassPermissions, on your subscription)?",
+                f"\nWork this team's journal on a timer (unattended "
+                f"`{called}` drives with bypassPermissions, on your "
+                f"subscription)?",
                 default=False,
             )
         except (EOFError, KeyboardInterrupt):
@@ -3219,60 +2484,6 @@ def _bridge_leftover_notes(
     return notes
 
 
-#: Text in a SessionStart hook that marks it as tiger-memory's: the package,
-#: or a sweep that is not the journal's.
-_MEMORY_SETTING_RE = re.compile(r"tiger[-_ ]?memory|sweep", re.IGNORECASE)
-#: The journal's own ``sweep`` (``journal`` or its alias ``j`` as a command
-#: word, any flags, then ``sweep``, within one command of a command line):
-#: the task queue's command, not the memory sweep.
-_JOURNAL_SWEEP_RE = re.compile(
-    r"(?<![\w/-])(?:j|journal)(?=\s)[^;&|\n]*?\bsweep\b", re.IGNORECASE)
-#: A settings ``env`` key tiger-memory read (``TIGER_MEMORY_CONFIG``,
-#: ``TIGER_MEMORY_CLI``, ...). Keys, never values: a value is the team's.
-_MEMORY_ENV_KEY_RE = re.compile(r"^TIGER_?MEMORY", re.IGNORECASE)
-#: A settings ``env`` key 0.6.x ``init`` wrote that nothing reads in 0.7:
-#: tigerharness finds the roster from the team folder.
-_PERSONAS_CONFIG_KEY = "TIGERHARNESS_PERSONAS_CONFIG"
-
-
-def _mentions_memory(hook: object) -> bool:
-    """Whether one SessionStart *hook* (read as JSON text) names
-    tiger-memory or its sweep. The journal's own ``sweep`` does not
-    count (:data:`_JOURNAL_SWEEP_RE`)."""
-    text = _JOURNAL_SWEEP_RE.sub("", json.dumps(hook, ensure_ascii=False))
-    return bool(_MEMORY_SETTING_RE.search(text))
-
-
-def _memory_hooks(starts: list) -> list[str]:
-    """Where each SessionStart hook naming tiger-memory sits, as "group G
-    hook H" (1-based), judged one hook at a time so a note never takes an
-    unrelated hook of the same group with it. A group without a list of
-    hooks runs nothing and is passed over."""
-    found: list[str] = []
-    for g, group in enumerate(starts, 1):
-        hooks = group.get("hooks") if isinstance(group, dict) else None
-        if isinstance(hooks, list):
-            found += [f"group {g} hook {h}" for h, hook in enumerate(hooks, 1)
-                      if _mentions_memory(hook)]
-    return found
-
-
-def _settings_files(team_dir: Path) -> list[tuple[str, dict]]:
-    """The team's ``.claude/settings.json`` and ``settings.local.json``
-    that read as JSON objects, by file name; the others are passed over (a
-    note is not worth failing a refresh over)."""
-    found: list[tuple[str, dict]] = []
-    for name in ("settings.json", "settings.local.json"):
-        try:
-            data = json.loads((team_dir / ".claude" / name).read_text(
-                encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict):
-            found.append((name, data))
-    return found
-
-
 def _memory_leftover_notes(team_dir: Path, *,
                            home: Path | None = None) -> list[str]:
     """Retired tiger-memory's leftovers (phase 6): the drive-thread
@@ -3298,36 +2509,7 @@ def _memory_leftover_notes(team_dir: Path, *,
     if (team_dir / "configs" / "tiger-memory.defaults.yaml").is_file():
         notes.append("note: configs/tiger-memory.defaults.yaml is left "
                      "over; only tiger-memory read it. Delete it.")
-    for name, data in _settings_files(team_dir):
-        hooks = data.get("hooks")
-        starts = hooks.get("SessionStart") if isinstance(hooks, dict) else None
-        where = _memory_hooks(starts) if isinstance(starts, list) else []
-        if where:
-            one = len(where) == 1
-            notes.append(
-                f"note: .claude/{name} has {len(where)} SessionStart "
-                f"hook{'' if one else 's'} naming tiger-memory or its sweep "
-                f"({', '.join(where)}), both retired; "
-                f"{'it' if one else 'each'} can only fail now. Remove "
-                f"{'that hook' if one else 'those hooks'} and any script "
-                f"{'it runs' if one else 'they run'}; any other hook in "
-                f"the same group stays.")
-        env = data.get("env")
-        keys = ([k for k in env if isinstance(k, str)
-                 and _MEMORY_ENV_KEY_RE.match(k)]
-                if isinstance(env, dict) else [])
-        if keys:
-            one = len(keys) == 1
-            notes.append(
-                f"note: .claude/{name} sets {', '.join(keys)} in its "
-                f"env for tiger-memory, which is retired; nothing reads "
-                f"{'it' if one else 'them'}. Delete "
-                f"{'that entry' if one else 'those entries'}.")
-        if isinstance(env, dict) and _PERSONAS_CONFIG_KEY in env:
-            notes.append(
-                f"note: .claude/{name} sets {_PERSONAS_CONFIG_KEY} in its "
-                f"env; nothing reads it (tigerharness finds the roster in "
-                f"the team folder). Delete that entry.")
+    notes += team_setup(team_dir).leftovers(team_dir)
     unit_dir = remote_control.default_unit_dir(home)
     doctor = memory_doctor_units_of(team_dir, unit_dir)
     if doctor:
@@ -3410,6 +2592,9 @@ def main(argv: list[str] | None = None) -> int:
         prog="tigerharness init",
         description="Create a persona inside a tigerharness team folder.",
     )
+    runs = " or ".join(
+        f"{v} (runs `{vendors.adapter(v).ask.runs}`)"
+        for v in _vendor_choices())
     parser.add_argument("--persona", help="Persona name (skips the prompt).")
     parser.add_argument("--team", help="Team name (skips the team picker).")
     parser.add_argument(
@@ -3455,9 +2640,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--vendor", default=None,
-        help="A NEW team's default model vendor: claude (runs `claude -p`) "
-             "or chatgpt (runs `codex exec`). Skips the prompt; --yes "
-             "takes claude. Written to configs/personas.yaml as "
+        help=f"A NEW team's default model vendor: {runs}. Skips the prompt; "
+             f"--yes takes {DEFAULT_VENDOR}. Written to configs/personas.yaml as "
              "`default_vendor`. (No --model: a persona's model is the "
              "`model:` line of its agent file, `inherit` by default.)",
     )
@@ -3478,7 +2662,7 @@ def main(argv: list[str] | None = None) -> int:
         "--drive-timer", dest="drive_timer", action="store_true",
         default=None,
         help="For a NEW team: install the drive timer, which works the "
-             "journal with unattended `claude -p` drives (systemd user "
+             "journal with unattended drives (systemd user "
              "units, Linux). Off by default, and --yes does not turn it "
              "on: it spends subscription quota and runs with "
              "bypassPermissions.",
@@ -3550,31 +2734,10 @@ def main(argv: list[str] | None = None) -> int:
         operating = refresh_journal_operating_md(team_dir)
         agents = refresh_agents_md(team_dir)
         agent_files = write_missing_agent_files(team_dir)
-        auto_memory = sync_auto_memory_directory(team_dir)
+        auto_memory = sync_memory(team_dir)
         link = ensure_agents_skills_link(team_dir)
-        # The old commands first, so the merges below see the new ones.
-        migration = migrate_hook_commands(team_dir)
-        widened = widen_guard_matcher(team_dir)
-        guard = install_hard_limits_hook(team_dir)
-        guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
-        guard_settings = add_hard_limits_to_settings(team_dir)
-        watch = install_board_watch_hook(team_dir)
-        watch_path = _format_path(team_dir / BOARD_WATCH_HOOK, search_root)
-        watch_settings = add_board_watch_to_settings(team_dir)
-        check = install_stop_check_hook(team_dir)
-        check_path = _format_path(team_dir / STOP_CHECK_HOOK, search_root)
-        check_settings = add_stop_check_to_settings(team_dir)
-        guard_note = _hard_limits_settings_note(team_dir, guard_settings)
-        settings_note = "\n".join(note for note in (
-            guard_note,
-            *_migration_notes(migration),
-            _widen_note(widened, guard_note),
-            _settings_note(watch_settings, "start the board watch",
-                           "SessionStart", BOARD_WATCH_HOOK_ENTRY),
-            _settings_note(check_settings, "hear when the Operator asks to "
-                           "stop their task", "PostToolUse",
-                           STOP_CHECK_HOOK_ENTRY),
-        ) if note)
+        own = team_setup(team_dir).refresh(
+            team_dir, lambda p: _format_path(p, search_root))
         env_mode = make_env_private(team_dir)
         timer = _refresh_drive_timer(team_dir)
         timer_quiet = timer is None or (timer.ok and not timer.changed
@@ -3602,17 +2765,10 @@ def main(argv: list[str] | None = None) -> int:
                 and operating not in ("created", "updated")
                 and not agents.replaced and not agent_files.created
                 and auto_memory.status != "added"
-                and guard in ("current", "hand-edited")
-                and watch in ("current", "hand-edited")
-                and check in ("current", "hand-edited")
-                and watch_settings != "added"
-                and check_settings != "added" and timer_quiet
-                and server_quiet
-                and guard_settings != "added" and not migration.migrated
-                and widened != "widened"
+                and not own.changes and timer_quiet and server_quiet
                 and env_mode.status != "tightened"):
             where = _format_path(team_dir, search_root)
-            if settings_note:
+            if own.steps:
                 # Files are current, but the operator still has a step.
                 msg = (
                     f"Bundled skills and .gitignore are already up to date "
@@ -3631,43 +2787,13 @@ def main(argv: list[str] | None = None) -> int:
             print(msg)
             _print_contract_notes(team_dir, search_root, operating, agents)
             _print_persona_notes(agent_files, auto_memory)
-            _print_hook_note(watch, "board watch", watch_path)
-            _print_hook_note(check, "stop check", check_path)
-            _print_guard_notes(guard, guard_path, settings_note)
+            for line in (*own.notes, *own.steps):
+                print(line)
             if env_mode.line:
                 print(env_mode.line)
             return refresh_rc
-        _print_hook_changes(watch, "board watch", watch_path)
-        if watch_settings == "added":
-            print("Added the board watch to .claude/settings.json "
-                  "(SessionStart): sessions started here from now on wake "
-                  "when a task finishes.")
-        _print_hook_changes(check, "stop check", check_path)
-        if check_settings == "added":
-            print("Added the stop check to .claude/settings.json "
-                  "(PostToolUse): sessions started here from now on hear "
-                  "when the Operator asks to stop their task.")
-        if guard == "created":
-            print(f"Installed the hard-limits guard: {guard_path}")
-        elif guard == "updated":
-            print(f"Refreshed the unmodified hard-limits guard to the "
-                  f"current shipped version: {guard_path}")
-        if guard_settings == "added":
-            print("Added the hard-limits guard to .claude/settings.json "
-                  "(PreToolUse): sessions and drives started here from now "
-                  "on run it before every Bash and file-edit call.")
-        if migration.migrated:
-            print(f"Switched the {_and_names(migration.migrated)} command"
-                  f"{'s' if len(migration.migrated) > 1 else ''} in "
-                  f".claude/settings.json to `python3 -I`: a file planted "
-                  f"next to a hook can no longer run in place of a module "
-                  f"it imports.")
-        if widened == "widened":
-            print("Widened the hard-limits guard's matcher in "
-                  ".claude/settings.json to Monitor, Read, Grep and Glob: "
-                  "sessions "
-                  "started here from now on run it before those too, which "
-                  "keeps them off the lead's GitHub token.")
+        for line in own.changes:
+            print(line)
         if sync.created:
             print(f"Installed {len(sync.created)} new skill(s):")
             for p in sync.created:
@@ -3729,12 +2855,12 @@ def main(argv: list[str] | None = None) -> int:
             for p in agent_files.created:
                 print(f"  {_format_path(p, search_root)}")
         if auto_memory.status == "added":
-            print(f"Set {AUTO_MEMORY_KEY} in "
-                  f"{_format_path(auto_memory.path, search_root)} to the "
-                  f"default persona's notebook: {auto_memory.target}")
+            print(auto_memory.said(
+                _format_path(auto_memory.path, search_root)))
         _print_contract_notes(team_dir, search_root, operating, agents)
         _print_persona_notes(agent_files, auto_memory)
-        _print_guard_notes(guard, guard_path, settings_note)
+        for line in (*own.notes, *own.steps):
+            print(line)
         if env_mode.line:
             print(env_mode.line)
         return refresh_rc

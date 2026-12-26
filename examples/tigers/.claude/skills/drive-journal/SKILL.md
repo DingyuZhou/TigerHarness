@@ -1,6 +1,6 @@
 ---
 name: drive-journal
-description: Drive the journal -- sweep, pick exactly one actionable task, claim it, work it until it is done, blocked or needs the Operator, release it, and stop (one task per drive). Use when the user asks to "work the journal", "pick up the next task", "drive a journal task", or gives you the floor while journal tasks are waiting. The team's drive timer also runs it unattended through `claude -p`.
+description: Drive the journal -- sweep, pick exactly one actionable task, claim it, work it until it is done, blocked or needs the Operator, release it, and stop (one task per drive). Use when the user asks to "work the journal", "pick up the next task", "drive a journal task", or gives you the floor while journal tasks are waiting. The team's drive timer also runs it unattended, in a headless session.
 ---
 
 # drive-journal
@@ -110,7 +110,7 @@ resumes from.
   even a review round. Commit what is whole, log in `progress.md` what is
   done, half done and next, and release as "work left" (step 5), which
   parks the task as `paused`. Then notify and end. A drive is also asked
-  to stop when **the Claude plan is nearly used up** or **the team's work
+  to stop when **the team's plan is nearly used up** or **the team's work
   hours are over** (`journal hours`): do the same, except
   that nothing is parked (a later drive goes on with the task by itself)
   and there is no need to notify.
