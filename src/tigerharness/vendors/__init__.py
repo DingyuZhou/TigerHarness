@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -188,6 +189,105 @@ def of_drives(team_dir: Path | None) -> Adapter:
         name = DEFAULT_VENDOR
     found = adapter(name)
     return adapter(DEFAULT_VENDOR) if found.missing() else found
+
+
+@dataclass(frozen=True)
+class NoTool:
+    """No vendor's tool can work a persona's tasks, and *why*: fixed words,
+    never the roster's own, since a session reads them."""
+
+    why: str
+
+
+def _names_a_vendor(text: str) -> bool:
+    """Whether the roster *text* holds the word ``vendor:`` outside a
+    comment (``default_vendor:`` is another word). Without a parser, since
+    it is asked of a roster that may not parse. A ``#`` after an open quote
+    starts no comment, so in doubt the answer is yes."""
+    for line in text.splitlines():
+        line = " " + line.replace("\t", " ")
+        code = line.partition(" #")[0]
+        if code.count('"') % 2 or code.count("'") % 2:
+            code = line
+        at = code.find("vendor")
+        while at >= 0:
+            before, end = code[at - 1], at + len("vendor")
+            if (not (before.isalnum() or before in "_-")
+                    and code[end:end + 20].lstrip("\"' ").startswith(":")):
+                return True
+            at = code.find("vendor", end)
+    return False
+
+
+def _naming_roster(team_dir: Path | None) -> dict[str, Any] | NoTool | None:
+    """The roster, when it may give a persona a vendor of its own; None
+    when it does not, or is not there; :class:`NoTool` when it does and
+    cannot be used, so nobody's vendor is known."""
+    if team_dir is None:
+        return None
+    path = personas_yaml_path(team_dir)
+    try:
+        if not path.is_file():
+            return None
+        text = path.read_bytes().decode("utf-8", "replace")
+    except OSError as exc:
+        log.info("vendors: cannot open %s: %s", path, exc)
+        return None
+    if not _names_a_vendor(text):
+        return None
+    try:
+        data = read_personas_yaml(team_dir)
+    except (ValueError, OSError, RecursionError) as exc:
+        log.info("vendors: cannot use %s: %s", path, exc)
+        data = None
+    if data is None or not isinstance(data.get("personas") or [], list):
+        return NoTool("configs/personas.yaml has a `vendor:` line but cannot "
+                      "be read, so nobody's tool is known: fix the file")
+    return data
+
+
+def _own_tool(roster: dict[str, Any] | NoTool | None,
+              persona: str | None) -> Adapter | NoTool | None:
+    """The tool *roster* gives *persona* by name; None when it names none
+    for them, or does not list them."""
+    if roster is None or isinstance(roster, NoTool):
+        return roster
+    entry = _find_persona_entry(roster, persona) if persona else None
+    try:
+        name = normalize_vendor(entry.get("vendor")) if entry else None
+    except ValueError:
+        return NoTool("this persona's `vendor:` in configs/personas.yaml is "
+                      f"none of {', '.join(sorted(VENDORS))}")
+    if name is None:
+        return None
+    found = adapter(name)
+    if found.missing():
+        return NoTool(f"this persona's vendor, {found.title}, cannot run a "
+                      f"team's tasks yet")
+    return found
+
+
+def of_persona(team_dir: Path | None, persona: str | None) -> Adapter | NoTool:
+    """The adapter of the vendor whose tool works *persona*'s tasks, or why
+    none can (ADR 0019, section 10): the vendor their roster entry names,
+    never the team's in its place; without one, :func:`of_drives`."""
+    own = _own_tool(_naming_roster(team_dir), persona)
+    return of_drives(team_dir) if own is None else own
+
+
+def not_the_teams(team_dir: Path | None, personas: Iterable[str | None],
+                  ) -> dict[str | None, Adapter | NoTool]:
+    """:func:`of_persona` for those of *personas* whose tool is not the
+    team's own (:func:`of_drives`), with the roster read once. Empty for a
+    team with one vendor."""
+    roster = _naming_roster(team_dir)
+    named = {p: own for p in set(personas)
+             if (own := _own_tool(roster, p)) is not None}
+    if all(isinstance(own, NoTool) for own in named.values()):
+        return named
+    team = of_drives(team_dir).name
+    return {p: own for p, own in named.items()
+            if isinstance(own, NoTool) or own.name != team}
 
 
 def backend_for_vendor(vendor: str) -> str:
