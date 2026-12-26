@@ -813,12 +813,26 @@ class CodexAccount:
         return self.answers
 
 
+@pytest.fixture(scope="session")
+def _codex_bin(tmp_path_factory: pytest.TempPathFactory) -> "Path":
+    """A folder with a ``codex`` that only says it is a stand-in."""
+    folder = tmp_path_factory.mktemp("codex-bin")
+    (folder / "codex").write_text(
+        "#!/bin/sh\necho 'the suite has no real codex' >&2\nexit 97\n")
+    (folder / "codex").chmod(0o755)
+    return folder
+
+
 @pytest.fixture(autouse=True)
-def sandbox_codex(monkeypatch: pytest.MonkeyPatch) -> CodexAccount:
-    """Autouse: no test asks the real ``codex`` who pays. Returns the
+def sandbox_codex(monkeypatch: pytest.MonkeyPatch,
+                  _codex_bin: "Path") -> CodexAccount:
+    """Autouse: no test asks the real ``codex`` who pays, or finds it: a
+    stand-in is first on PATH, so a test says the same on a computer without
+    Codex (GitHub's runners) as on one with it. Returns the account's
     stand-in."""
     from tigerharness.vendors.codex import account
 
+    monkeypatch.setenv("PATH", str(_codex_bin), prepend=os.pathsep)
     said = CodexAccount()
     monkeypatch.setattr(account, "_run_codex", said.run)
     return said
