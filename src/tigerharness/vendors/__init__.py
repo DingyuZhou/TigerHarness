@@ -168,6 +168,24 @@ def adapter(name: str) -> Adapter:
     return found
 
 
+def driving(team_root: Path) -> str:
+    """The vendor whose tool runs the unattended work of the team at
+    *team_root*: its default vendor, once that one's adapter can run a team
+    (:meth:`.answers.Adapter.missing`); until then the built-in one, whose
+    tool runs every team's. A roster that cannot be used counts as
+    unset."""
+    able = {name for name in VENDORS if not adapter(name).missing()}
+    if able == {DEFAULT_VENDOR}:
+        return DEFAULT_VENDOR
+    try:
+        name = team_default_policy(team_root).vendor
+    except (ValueError, OSError, RecursionError) as exc:
+        log.warning("vendors: cannot tell the vendor of %s, so it counts as "
+                    "%s: %s", team_root, DEFAULT_VENDOR, exc)
+        return DEFAULT_VENDOR
+    return name if name in able else DEFAULT_VENDOR
+
+
 def backend_for_vendor(vendor: str) -> str:
     """agent_sdk backend name for a (canonical or aliased) vendor name."""
     canon = normalize_vendor(vendor)

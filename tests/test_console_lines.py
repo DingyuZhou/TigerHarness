@@ -22,6 +22,7 @@ from tigerharness import _logging
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness import usage_guard
+from tigerharness.vendors import answers
 from tigerharness._logging import ALSO_PRINTED, ENV_VAR, configure_cli_logging
 from tigerharness.billing import BillingCheck
 from tigerharness.cli import main as cli_main
@@ -269,7 +270,7 @@ def test_drive_timer_status_before_install(fresh_root, capsys, tmp_path):
 def test_drive_timer_usage_when_not_signed_in(fresh_root, capsys,
                                               sandbox_usage):
     fresh_root()
-    sandbox_usage.error = usage_guard._NoReading(
+    sandbox_usage.error = answers.NotRead(
         "claude shows no plan limits for this login")
     assert cli_main(["dt", "usage"]) == 0
     out, err = capsys.readouterr()
@@ -322,7 +323,7 @@ def test_owner_identify(caplog, tmp_path, says):
 
 @pytest.mark.parametrize("says", [False, True])
 def test_usage_guard_read(caplog, sandbox_usage, says):
-    sandbox_usage.error = usage_guard._NoReading("not signed in")
+    sandbox_usage.error = answers.NotRead("not signed in")
     assert usage_guard.read(caller_says_why=says).error == "not signed in"
     assert _said(caplog) == [says]
 

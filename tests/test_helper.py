@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tigerharness import usage_guard
+from tigerharness import billing, usage_guard
 from tigerharness.helpers import (
     github, helper, hours, notebook, project, sandbox, usage)
 from tigerharness.helpers.github import (
@@ -6229,7 +6229,7 @@ class TestUsageLines:
     def test_start_runs_the_reader_then_becomes_claude(self, monkeypatch,
                                                        tmp_path):
         spawned, became = [], []
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
         out = io.StringIO()
         code = helper.main(
@@ -6251,7 +6251,7 @@ class TestUsageLines:
 
     def test_start_after_the_config_option_takes_no_options(
             self, monkeypatch, tmp_path):
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
         became = []
         out = io.StringIO()
@@ -6266,10 +6266,10 @@ class TestUsageLines:
 
     def test_start_says_what_kept_it_from_starting(self, monkeypatch):
         out = io.StringIO()
-        monkeypatch.setattr(usage.billing, "_claude_path", lambda: None)
+        monkeypatch.setattr(billing, "_claude_path", lambda: None)
         assert helper.main(["start"], env={}, out=out) == 1
         assert "claude is not on PATH" in out.getvalue()
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
 
         def no_reader(argv, **kw):
@@ -6293,7 +6293,7 @@ class TestUsageLines:
 
     def test_start_on_a_login_with_no_password_entry_says_so(
             self, monkeypatch):
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
 
         def no_entry():
@@ -6306,7 +6306,7 @@ class TestUsageLines:
             "entry. Nothing was started.\n")
 
     def test_no_test_starts_a_real_process(self, monkeypatch):
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
         with pytest.raises(AssertionError, match="a real process"):
             helper.main(["start"], env={}, out=io.StringIO())

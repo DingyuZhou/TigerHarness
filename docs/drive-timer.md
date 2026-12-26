@@ -756,6 +756,11 @@ team's next check goes on from that reading. Claude Code does not promise
 the answer's shape, so a reading can fail (a Claude Code update, no login,
 an API key).
 
+The reading belongs to one AI vendor's plan: it pauses only teams that run on
+that vendor ([vendors.md](vendors.md)). A vendor whose tool does not say how
+far its plan is used pauses nothing: `drive-timer status` says so, and the team
+gets one line about it.
+
 **A failed reading never stops work.** A pause already begun goes on for up
 to an hour after the last good reading, or until the limit it names has
 reset, so that a dropped network does not start every drive at 95%. After

@@ -246,6 +246,29 @@ class AskRefused(ValueError):
     message says why, in fixed words."""
 
 
+@dataclass(frozen=True)
+class Ask:
+    """The answer ``ask``: one question to the vendor's tool, reading only
+    or writing, with nothing else in reach. *config(prompt, write=,
+    model=)* is what the agent_sdk backend is given; it raises
+    :class:`AskRefused`.
+
+    The rest is for ``tigerharness ask --help``: *runs* the command it
+    starts, *names* what a person types for it, and, either may be empty,
+    *about* and *reach*, half a sentence each on what a session is offered
+    or not: *about* stands in the description, *reach* beside *names*."""
+
+    config: Callable[..., AgentConfig]
+    runs: str
+    names: str
+    about: str = ""
+    reach: str = ""
+
+
+class NotRead(Exception):
+    """The answer ``limits`` could not be had; why, for a person."""
+
+
 Extra = Callable[[], ModuleType]
 
 
@@ -256,6 +279,8 @@ class Adapter:
 
     name: str
     title: str
+    #: The plan's name, as in "the Claude plan"; "": the *title*.
+    plan: str = ""
 
     # Needed for anything, a second opinion too.
     #: The program and its version, or None when it is not here.
@@ -290,10 +315,11 @@ class Adapter:
 
     # Optional: without one the core takes the feature's shim, or goes
     # without.
-    #: ``(prompt, write=, model=)``; raises :class:`AskRefused`.
-    ask: Callable[..., AgentConfig] | None = None
+    ask: Ask | None = None
     helper: Helper | None = None
-    #: How far the plan is used; raises when that cannot be read.
+    #: How far the plan is used, its limits named as in
+    #: ``usage_guard.NAMES``. Raises :class:`NotRead`, or anything for an
+    #: answer it does not understand: either is a failed reading.
     limits: Callable[[], tuple[Limit, ...]] | None = None
     #: What a job's output so far says it did.
     events: Callable[[bytes], list[Event]] | None = None
@@ -323,4 +349,4 @@ REQUIRED = ("find", "command", "ready", "billing", "ended", "session",
 WHERE_NEEDED = ("look", "guard_seen")
 #: What a team can go without, or take a shim for.
 OPTIONAL = tuple(f.name for f in fields(Adapter) if f.name not in
-                 ("name", "title", *REQUIRED, *WHERE_NEEDED))
+                 ("name", "title", "plan", *REQUIRED, *WHERE_NEEDED))

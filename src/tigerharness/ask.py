@@ -18,40 +18,8 @@ Read-only unless ``--write``: a Claude session is offered no edit tool
 reviewer has no reason to change the tree it reviews, and a read-only one
 cannot change it by mistake.
 
-Plan mode alone is no wall: it ran any shell line it was handed, and the
-web's and the account's tools came with it (Claude Code 2.1.346). So a
-Claude call is offered file tools only, by ``--tools``, an allow-list:
-``Read``, ``Grep`` and ``Glob``, plus ``Edit`` and ``Write`` with
-``--write``. No shell, no helper agents, no tool search or skills, no web
-and none of the account's tools, a built-in tool Claude Code adds later
-included; no option turns one back on. A reviewer gets the diff in its
-prompt, or the files in ``--cwd``. A read-only call also gets
-``--disallowedTools Edit,Write,NotebookEdit``.
-
-Every Claude call, read-only or not, gets ``--setting-sources user
---strict-mcp-config --restricted --disable-slash-commands``: the folder
-asked about is often a repository somebody else wrote, and its
-``.claude/settings.json`` and ``.claude/settings.local.json`` (hooks,
-which run as you, permissions, plugins), its MCP servers (``.mcp.json``),
-skills and commands are not loaded. ``--restricted`` skips your own
-settings files too (``--model`` names the model, else the CLI's default
-model and effort apply), and keeps the file tools inside ``--cwd``: a path outside it, or
-a link in it that leads out, is refused (2.1.346). The prompt may be such
-text too, and one that started with ``/`` ran a built-in command that
-needs no tool (``/heapdump`` wrote the environment into ``$HOME``). Now
-none runs, and ``ask`` refuses every prompt that starts with ``/`` before
-starting anything (exit 2), since claude may take one for a command and
-then only say "isn't available". Its ``CLAUDE.md``
-does not load either (measured on Claude
-Code 2.1.341); the session can still read any file there with its tools.
-Codex needs no such flag: it loads a folder's own config, hooks and rules
-only once you have marked that folder trusted.
-
-Every Codex call, read-only or not, runs without the ChatGPT account's
-connected apps (GitHub writes, deploys), image generation and the web tool,
-which Codex 0.154 offers by default: the ``codex_exec`` backend turns them
-off on every call (``_TOOLS_OFF_ARGV``), and nothing here turns them back
-on. A review that should check a web page gets its text in the prompt.
+What each vendor's call is offered, and with which flags, is in its
+adapter: ``vendors/<name>/ask.py``.
 
 The call is only worth making on the vendor's subscription, so it
 refuses, before starting anything, when the vendor's CLI would bill the
@@ -66,7 +34,7 @@ returned no answer; 2 a usage error (a claude prompt that starts with
 ``/`` too); 3 the billing refusal.
 """
 
-# vendor words left: 40 (ADR 0019)
+# vendor words left: 18 (ADR 0019)
 
 from __future__ import annotations
 
@@ -89,8 +57,11 @@ from tigerharness.agent_sdk import (
     RunResult,
     get_backend,
 )
-from tigerharness import billing
-from tigerharness.vendors import VENDOR_BACKENDS, VENDOR_CLIS, normalize_vendor
+from tigerharness import billing, shims
+from tigerharness.vendors import (
+    VENDOR_BACKENDS, VENDOR_CLIS, VENDORS, adapter, normalize_vendor,
+)
+from tigerharness.vendors.answers import Ask, AskRefused
 
 log = logging.getLogger("tigerharness.ask")
 
@@ -113,26 +84,6 @@ CODEX_API_KEY_ENV_VARS = ("OPENAI_API_KEY", "CODEX_API_KEY")
 CODEX_HOME_ENV = "CODEX_HOME"
 #: The field ``codex login --with-api-key`` saves the key in.
 CODEX_AUTH_KEY_FIELD = "OPENAI_API_KEY"
-#: Tools a read-only Claude call never gets.
-READ_ONLY_DISALLOWED_TOOLS = ("Edit", "Write", "NotebookEdit")
-#: The only tools a Claude call is offered (``--tools``): it reads and
-#: searches, and with ``--write`` edits too. An allow-list, so a built-in
-#: tool Claude Code adds later is not offered either. None that runs or loads more
-#: (``Bash``, ``Task``, ``ToolSearch``, ``Skill``), and none of the web's
-#: or the account's; no option turns one back on.
-CLAUDE_READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
-CLAUDE_WRITE_TOOLS = CLAUDE_READ_ONLY_TOOLS + ("Edit", "Write")
-#: Every Claude call loads no settings file but the user's, and no MCP
-#: server but those it is given (none): never the asked folder's.
-#: ``--restricted`` then drops the user's files too, and keeps the file
-#: tools inside the working directory: a path outside it, or a link in it
-#: that leads out, is refused (Claude Code 2.1.346). A prompt that starts
-#: with ``/`` ran a built-in command with no tool at all (``/heapdump``
-#: wrote the environment into ``$HOME``, ``/insights`` read every earlier
-#: session): ``--disable-slash-commands`` turns them all off.
-CLAUDE_ISOLATION_ARGS = {"setting-sources": "user", "strict-mcp-config": None,
-                         "restricted": None, "disable-slash-commands": None}
-
 #: Builds the backend for a backend name and a working directory. The
 #: default is the agent_sdk registry; tests pass a fake so no real CLI runs.
 BackendFactory = Callable[[str, str], AgentBackend]
@@ -180,35 +131,9 @@ def billing_sources(vendor: str, cwd: Path) -> list[str]:
             if os.environ.get(name)] + codex_auth_sources(codex_auth_json())
 
 
-def _mode(write: bool) -> str:
+def mode(write: bool) -> str:
+    """The permission mode of a call, for an adapter's ``ask``."""
     return WRITE_MODE if write else READ_ONLY_MODE
-
-
-def slash_refusal(prompt: str) -> str:
-    """Why *prompt* is not sent to claude, "" when it is. ``claude -p``
-    may take a leading ``/`` for a command (a known name is one, ``/*`` or
-    a path is text); with every command off it says "isn't available",
-    which would pass for an answer. Every leading ``/`` is refused, so a
-    command a later claude adds is covered too. Fixed words: the prompt is
-    often somebody else's text."""
-    if not prompt.startswith("/"):
-        return ""
-    return ("the prompt starts with '/', which claude may take for a "
-            "command (and runs none here); start it with the question")
-
-
-def locked_extra(write: bool) -> dict[str, Any]:
-    """The backend's options for a claude call that may edit (*write*) or
-    only read. The tools go through ``cli_args``, not
-    ``AgentConfig.builtin_tools``: the backend adds ``--allowedTools`` for
-    those, which approves every tool it names."""
-    tools = CLAUDE_WRITE_TOOLS if write else CLAUDE_READ_ONLY_TOOLS
-    extra: dict[str, Any] = {
-        "permission_mode": _mode(write),
-        "cli_args": {**CLAUDE_ISOLATION_ARGS, "tools": ",".join(tools)}}
-    if not write:
-        extra["disallowed_tools"] = list(READ_ONLY_DISALLOWED_TOOLS)
-    return extra
 
 
 def _read_prompt(source: str, stdin: IO[str]) -> str:
@@ -253,23 +178,32 @@ async def _run(
         return handle.result, errors
 
 
+def _asks() -> list[Ask]:
+    """What each vendor that can be asked says of it, for the help."""
+    found = [shims.answer(adapter(name), "ask") for name in sorted(VENDORS)]
+    return [ask for ask in found if ask is not None]
+
+
 def build_parser() -> argparse.ArgumentParser:
+    asks = _asks()
+    abouts = [a.about for a in asks if a.about]
     p = argparse.ArgumentParser(
         prog="tigerharness ask",
         description=(
-            "Send one prompt to a vendor's CLI (codex exec or claude -p) and "
-            "print its answer: the answer on stdout, cost and tokens on "
-            "stderr. Read-only unless --write; codex runs without the "
-            "ChatGPT account's apps or a web tool. Exit 0 answered, 1 the CLI "
+            f"Send one prompt to a vendor's CLI "
+            f"({' or '.join(a.runs for a in asks)}) and "
+            f"print its answer: the answer on stdout, cost and tokens on "
+            f"stderr. "
+            f"{'; '.join(['Read-only unless --write', *abouts])}"
+            f". Exit 0 answered, 1 the CLI "
             "failed or timed out, 2 usage error, 3 refused because the CLI "
             "would bill the API instead of the subscription."
         ),
     )
     p.add_argument(
         "vendor",
-        help=("codex (also chatgpt, openai) or claude (also anthropic); "
-              "claude only reads and searches files in --cwd (and edits "
-              "them with --write): no shell, web or account tools"),
+        help="; ".join([" or ".join(a.names for a in asks),
+                        *(a.reach for a in asks if a.reach)]),
     )
     p.add_argument(
         "prompt_file", nargs="?", default="-", metavar="PROMPT_FILE",
@@ -309,9 +243,16 @@ def main(
         print(exc, file=sys.stderr)
         return EXIT_USAGE
     if vendor is None:
-        print("ask: name a vendor: codex or claude", file=sys.stderr)
+        print(f"ask: name a vendor: "
+              f"{' or '.join(VENDOR_CLIS[name] for name in sorted(VENDORS))}",
+              file=sys.stderr)
         return EXIT_USAGE
     cli = VENDOR_CLIS[vendor]
+    asked = shims.answer(adapter(vendor), "ask")
+    if asked is None:
+        print(f"ask: {cli} takes no questions here: its adapter has no "
+              f"`ask`", file=sys.stderr)
+        return EXIT_USAGE
 
     cwd = (args.cwd or Path.cwd()).resolve()
     if not cwd.is_dir():
@@ -329,9 +270,10 @@ def main(
     if not prompt.strip():
         print("ask: the prompt is empty", file=sys.stderr)
         return EXIT_USAGE
-    refusal = slash_refusal(prompt) if vendor == "claude" else ""
-    if refusal:
-        print(f"ask: {refusal}", file=sys.stderr)
+    try:
+        cfg = asked.config(prompt, write=args.write, model=args.model)
+    except AskRefused as exc:
+        print(f"ask: {exc}", file=sys.stderr)
         return EXIT_USAGE
 
     sources = billing_sources(vendor, cwd)
@@ -344,9 +286,6 @@ def main(
         )
         return EXIT_BILLING
 
-    extra = (locked_extra(args.write) if vendor == "claude"
-             else {"permission_mode": _mode(args.write)})
-    cfg = AgentConfig(name="ask", model=args.model, extra=extra)
     factory = backend_factory or _default_factory
     label = "may edit files" if args.write else "read-only"
     log.info("ask: %s in %s (%s, timeout %ss)", cli, cwd, label, args.timeout)
