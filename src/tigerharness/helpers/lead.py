@@ -1125,10 +1125,10 @@ ROLL_LINE_FIELDS: Fields = {
     "answer": (lambda v: type(v) is int and v >= 0, False)}
 
 #: The lead's last knock at a helper (:mod:`.knock`): its number, when,
-#: and whether a check waits for its answer.
+#: and the check that waits for its answer.
 KNOCK_FIELDS: Fields = {
     "n": (_is_number, True), "at": (_is_stamp, True),
-    "wanted": (_is_bool, False)}
+    "wanted": (_is_stamp, False)}
 
 
 def _roll_lines(value: Any) -> bool:

@@ -447,6 +447,10 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     if once_a_day and before == record:
         return True
     try:
+        if before is not None:
+            # Killed after the post and before its note (a goodbye), the
+            # note must not say that an earlier line stands.
+            write_lease(memory, {"answered": _answered(memory)})
         # With no roll call yet, it is looked for again at the next write:
         # the lead opens one at its first check.
         if write_roll_call(ctx, line, record["day"], secrets,

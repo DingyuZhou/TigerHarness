@@ -215,10 +215,12 @@ class TestSendAsks:
             "asleep or off" in out and "--anyway" in out
         assert board.calls == [] and ISSUE not in fake.issues
         assert status_of(root, task) != "paused"
-        # Said at once the next time, and sent all the same when asked to.
+        # The next time it waits for the same knock, as the computer may
+        # have woken just now; and it is sent all the same when asked to.
         naps = []
-        assert send(fake, path, task, tmp_path, minutes=30,
-                    naps=naps)[0] == REFUSED and naps == []
+        assert send(fake, path, task, tmp_path, minutes=600,
+                    naps=naps)[0] == REFUSED and len(naps) == 12
+        assert asked(fake) == 1
         code, out = send(fake, path, task, tmp_path, "--anyway", minutes=30)
         assert code == 0 and out.startswith(f"Sent: issue #{ISSUE}")
 
@@ -229,7 +231,30 @@ class TestSendAsks:
         code, out = send(fake, path, task, tmp_path, then=lambda n: here(
             fake, minutes=0.2, answer=1))
         assert code == 0 and "Sent: issue" in out
-        assert "wanted" not in state(root)["roll"]["knocks"]["Sai"]
+
+    @pytest.mark.parametrize("fails", [1, 11])
+    def test_a_failed_look_meanwhile_is_no_answer(self, fake, path, root,
+                                                  task, tmp_path, fails):
+        """The wait goes on, and the Operator hears nothing of the blip
+        (review finding)."""
+        here(fake)
+        knows_the_roll(root)
+        code, out = send(fake, path, task, tmp_path, then=lambda n: (
+            fake.fail_on.update({
+                f"GET /repos/owner/project/issues/{ROLL}": ["500"] * fails})
+            if n == 1 else None))
+        assert code == REFUSED and "does not answer" in out
+        assert "tell" not in state(root)
+
+    def test_when_the_last_look_fails_it_says_so(self, fake, path, root,
+                                                 task, tmp_path):
+        here(fake)
+        knows_the_roll(root)
+        code, out = send(fake, path, task, tmp_path, then=lambda n:
+                         fake.fail_on.update({
+                             f"GET /repos/owner/project/issues/{ROLL}": [
+                                 "500"]}))
+        assert code == 0 and "Whether Sai is there is not known" in out
 
     @pytest.mark.parametrize("kw", [
         {"minutes": -10}, {"hears": False},
@@ -272,7 +297,22 @@ class TestCheckAsks:
         check(fake, path, root)
         here(fake, minutes=1, answer=1)
         assert check(fake, path, root, 120)[-1] == sent_to(task, "Sai")
-        assert "wanted" not in state(root)["roll"]["knocks"]["Sai"]
+
+    @pytest.mark.parametrize("other_took_it", [False, True])
+    def test_an_answer_counts_for_one_check(self, fake, path, root, task,
+                                            tmp_path, other_took_it):
+        """Later the helper is asked again: it may sleep by then (review
+        finding)."""
+        here(fake)
+        if other_took_it:
+            here(fake, "Rukawa", minutes=-5)
+        for_any(fake, path, task, tmp_path)
+        check(fake, path, root)
+        here(fake, minutes=1, answer=1)
+        check(fake, path, root, 10)
+        check(fake, path, root, 20)
+        knock_ = state(root)["roll"]["knocks"]["Sai"]
+        assert knock_["n"] == 1 and "wanted" not in knock_
 
     def test_a_silent_one_is_passed_over_and_said(self, fake, path, root,
                                                   task, tmp_path):
@@ -321,6 +361,7 @@ class TestCheckAsks:
 
     @pytest.mark.parametrize("knocks", [
         [], {"Sai": {"n": 0, "at": stamp(0)}}, {"Sai": {"n": 1}},
+        {"Sai": {"n": 1, "at": stamp(0), "wanted": True}},
         {"S ai": {"n": 1, "at": stamp(0)}}])
     def test_a_record_of_another_shape_is_refused(self, root, knocks):
         lead.write_state(root, {"sent": {}, "reviewed": [],

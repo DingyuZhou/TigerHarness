@@ -14,6 +14,7 @@ work for the next.
 """
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any, Callable, TextIO
 
@@ -81,8 +82,9 @@ def _fresh(ck: Check, entry: dict[str, Any]) -> bool:
 
 def there(ck: Check, data: dict[str, Any], h: Known,
           entry: dict[str, Any]) -> bool | None:
-    """Is helper *h* there, by its line *entry* in the roll call: heard of
-    within :data:`FRESH_S`, or it answered the knock this waited for. Not
+    """For a check: is helper *h* there, by its line *entry* in the roll
+    call: heard of within :data:`FRESH_S`, or it answered the knock the
+    last check waited for (``wanted``; :func:`forget`). Not
     (False) when it left a knock unanswered for :data:`ANSWER_S`; None
     when it was asked just now. One too old to answer counts as there, as
     before there was a knock."""
@@ -90,36 +92,53 @@ def there(ck: Check, data: dict[str, Any], h: Known,
         return True
     asked = _asked(ck, data, h.name, entry)
     if asked is None:
-        last = data["roll"].get("knocks", {}).get(h.name, {})
-        # However long this check took to come.
-        if last.pop("wanted", False):
-            return True
+        if data["roll"].get("knocks", {}).get(h.name, {}).get("wanted"):
+            return True  # however long this check took to come
         asked = _knock(ck, data, h.name, entry)
     elif ck.now - _seconds(asked["at"]) >= ANSWER_S:
         return False
-    asked["wanted"] = True
+    asked["wanted"] = _stamp(ck.now)
     return None
 
 
+def forget(ck: Check, data: dict[str, Any]) -> None:
+    """At the end of a check: it waited for the answers the last one
+    wanted; one that came is old by the time another needs it."""
+    for asked in data.get("roll", {}).get("knocks", {}).values():
+        if asked.get("wanted") != _stamp(ck.now):
+            asked.pop("wanted", None)
+
+
 def _look(ck: Check, data: dict[str, Any]) -> dict[str, dict]:
+    """The roll call, or :class:`Unknown`. A read that fails here leaves
+    the record as it was: the check tells the Operator of its own."""
+    before = copy.deepcopy(data)
     roll = read_roll(ck, data)
-    write_state(ck.root, data)
     if roll is None:
+        data.clear()
+        data.update(before)
         raise Unknown("the roll call cannot be read")
+    write_state(ck.root, data)
     return roll
 
 
 def _wait(ck: Check, data: dict[str, Any], names: list[str], out: TextIO,
           sleep: Callable[[float], None]) -> dict[str, dict]:
     """The roll call once each of *names*, asked already, has answered, or
-    :data:`ANSWER_S` later."""
+    :data:`ANSWER_S` later. One look that fails is no answer, and the
+    next goes on; when the last failed, :class:`Unknown`."""
     print(f"Asked {', '.join(names)}. An answer takes up to "
           f"{ANSWER_S / 60:g} minutes ...", file=out, flush=True)
-    roll: dict[str, dict] = {}
-    for _ in range(int(ANSWER_S // POLL_S)):
+    looks = int(ANSWER_S // POLL_S)
+    for left in reversed(range(looks)):
         sleep(POLL_S)
         ck.now += POLL_S
-        roll = _look(ck, data)
+        try:
+            roll = _look(ck, data)
+        except Unknown:
+            if left:
+                continue
+            raise
         if not any(_asked(ck, data, name, roll.get(name, {}))
                    for name in names):
             break
@@ -140,19 +159,22 @@ def silent(ck: Check, data: dict[str, Any], h: Known, out: TextIO,
             return f"{h.name} is off: it said so {_when(ck, entry)}"
         if not h.inside(ck.now) or _deaf(entry):
             return ""
-        answers = there(ck, data, h, entry)
-        if answers is None:
-            entry = _wait(ck, data, [h.name], out, sleep).get(h.name, {})
-            answers = _asked(ck, data, h.name, entry) is None
+        if not entry.get("hears") or _fresh(ck, entry):
+            return ""
+        # A knock from last night is waited for too: the computer may have
+        # woken a moment ago.
+        if _asked(ck, data, h.name, entry) is None:
+            _knock(ck, data, h.name, entry)
+        entry = _wait(ck, data, [h.name], out, sleep).get(h.name, {})
+        if _asked(ck, data, h.name, entry) is None:
+            return ""
     except Unknown as exc:
         log.info("helpers send: whether %s is there: %s", h.name, exc)
+        print(f"Whether {h.name} is there is not known ({exc}): the order "
+              f"goes out all the same.", file=out)
         return ""
-    finally:
-        data["roll"].get("knocks", {}).get(h.name, {}).pop("wanted", None)
-        write_state(ck.root, data)
-    return "" if answers else (f"{h.name} does not answer: its computer is "
-                               f"asleep or off, or its helper session ended "
-                               f"(last seen {_when(ck, entry)})")
+    return (f"{h.name} does not answer: its computer is asleep or off, or its "
+            f"helper session ended (last seen {_when(ck, entry)})")
 
 
 def _deaf(entry: dict[str, Any]) -> bool:

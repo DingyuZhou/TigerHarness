@@ -300,8 +300,8 @@ helper's lid was closed. So the lead asks, when it needs to know.
   nothing and says so (`--anyway` sends it for when the computer is back); and
   the check, before it picks a helper heard of that long ago for an order for any
   helper. The check does not wait: it asks, takes another helper that is there,
-  or looks for the answer at the next check, and passes over one that gave none
-  in three minutes.
+  or looks for the answer at the next check (it counts for that one only), and
+  passes over one that gave none in three minutes.
 - **A goodbye:** a wait whose session closes, or that is told to end (SIGTERM),
   writes `off` as its line, when there is time: Claude Code kills it about 1.5
   seconds later. The lead picks no helper that is off. A closed lid writes

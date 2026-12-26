@@ -1911,6 +1911,24 @@ class TestKnock:
         self.wait(c, tmp_path, Clock(), minutes=0)
         assert "\nwaiting · 2026-12-17" in fake.posted(50)[0]
 
+    def test_a_goodbye_cut_short_does_not_last(self, fake, c, tmp_path,
+                                               monkeypatch):
+        """Killed once GitHub has the "off", before the note of it: the
+        next wait says at once that it is back (review finding)."""
+        self.wait(c, tmp_path, Clock(), minutes=0)
+        real = helper.write_lease
+
+        def killed(path, record):
+            if record.get("line") == OFF_LINE:
+                raise KeyboardInterrupt
+            real(path, record)
+        monkeypatch.setattr(helper, "write_lease", killed)
+        with pytest.raises(KeyboardInterrupt):
+            helper.wait(c, tmp_path / "helper.lock", alive=lambda: False)
+        assert f"\n{OFF_LINE} · " in fake.posted(50)[0]
+        self.wait(c, tmp_path, Clock(), minutes=0)
+        assert "\nwaiting · " in fake.posted(50)[0]
+
     def test_a_wait_whose_session_is_gone_says_off(self, fake, c, tmp_path):
         assert helper.wait(c, tmp_path / "helper.lock",
                            alive=lambda: False) == 0

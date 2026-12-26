@@ -183,6 +183,8 @@ def place(ck: Check, data: dict[str, Any]) -> None:
     """Give each task for any helper that no order holds to a helper, the
     most urgent and the oldest first. One that cannot be placed now is
     looked at again at the next check."""
+    from .knock import forget
+
     data.setdefault("any", {})
     state = data.setdefault("roll", {})
     if ck.cfg.helpers and "issue" not in state:
@@ -209,7 +211,9 @@ def place(ck: Check, data: dict[str, Any]) -> None:
             log.info("helpers check: task %s: %s", task_id, exc)
         finally:  # out of time too: a mark it cleared stays cleared
             write_state(ck.root, data)
+    forget(ck, data)
     tell_all(ck, data)
+    write_state(ck.root, data)
 
 
 def _place(ck: Check, data: dict[str, Any], task_id: str,
