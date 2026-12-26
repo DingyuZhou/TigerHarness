@@ -157,7 +157,7 @@ def take(team: Path, persona: str, parts: list[str]) -> str:
     """Make *team* the one that takes this computer's reports; what to say."""
     from .drive_timer import owned_services
     from .journal.scaffold import canonicalize_persona, validate_personas
-    from .remote_control import default_unit_dir
+    from .systemd import default_unit_dir
 
     owners = {}
     for part in parts:

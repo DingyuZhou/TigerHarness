@@ -30,14 +30,16 @@ def in_own_unit(pid: int | str, root: Path) -> bool | None:
     unit, by its control group (systemd puts every process of a unit in a
     folder named after it, and no variable moves one out); None when that
     cannot be read."""
-    from tigerharness import drive_timer, worker
+    from tigerharness import drive_timer, vendors
 
     try:
         with open(root / str(pid) / "cgroup", "rb") as handle:
             text = handle.read(CGROUP_MAX).decode("utf-8", "replace")
     except OSError:
         return None
-    return any(part.startswith((worker.UNIT_PREFIX, drive_timer.UNIT_PREFIX))
+    prefixes = (drive_timer.UNIT_PREFIX,
+                *(w.prefix for w in vendors.having("workers")))
+    return any(part.startswith(prefixes)
                and part.endswith(".service")
                for line in text.splitlines() for part in line.split("/"))
 

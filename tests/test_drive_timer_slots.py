@@ -23,7 +23,6 @@ from tests.conftest import claude_shim, guard_team
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
 from tigerharness import guard_check as gc
-from tigerharness import remote_control as rc
 from tigerharness.journal.paths import JournalPaths
 
 

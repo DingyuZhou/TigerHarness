@@ -1441,18 +1441,18 @@ def test_report_result_does_not_depend_on_the_feed(
 def test_status_says_whether_the_feed_is_on(team: Path, paths: JournalPaths,
                                             server: SlackServer) -> None:
     from tests.test_drive_timer_parallel import Systemd, _units
-    from tigerharness import remote_control as rc
+    from tigerharness import systemd as sd
 
     service = _units(team)
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert "status feed:  on, in the Slack channel SLACK_NOTIFY_CHANNEL names" in lines
     (team / "configs" / ".env").unlink()
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert any(line.startswith("status feed:  off:") for line in lines)
     service.write_text(f"WorkingDirectory={team}\nExecStart=/bin/claude -p x\n")
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert not any(line.startswith("status feed:") for line in lines)
     assert server.posts == []
@@ -1716,14 +1716,14 @@ def test_status_says_which_tools_drives_turn_off(
     team: Path, paths: JournalPaths, server: SlackServer,
 ) -> None:
     from tests.test_drive_timer_parallel import Systemd, _units
-    from tigerharness import remote_control as rc
+    from tigerharness import systemd as sd
 
     _units(team)
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert not any(line.startswith("tools off:") for line in lines)
     df.tools_turned_off(team, ("Teleport",), time.time())
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert ("tools off:    Teleport: nobody has reviewed it, so each drive "
             "turns it off") in lines

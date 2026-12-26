@@ -55,7 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import layout, markers
+from . import layout, markers, vendors
 from .init import discover_teams, list_personas_in_team
 from .journal.scaffold import persona_file
 
@@ -682,9 +682,7 @@ def build_team_plan(
 
     home = home or Path.home()
     fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-    from .remote_control import (
-        INSIDE_ENV, _have_systemctl, default_unit_dir, owned_units,
-    )
+    from .systemd import _have_systemctl, default_unit_dir
 
     removals: list[FileRemoval] = [
         FileRemoval(
@@ -730,23 +728,23 @@ def build_team_plan(
 
     # The team's Remote Control server (ADR 0014). Ownership is by
     # content -- the unit's WorkingDirectory is this team root -- so a
-    # same-named unit serving another root is never touched.
+    # same-named unit serving another root is never touched. Then its worker
+    # server, owned the same way: its WorkingDirectory is this team's worker
+    # folder. Every vendor's are looked for, whichever the team is on now.
     unit_dir = default_unit_dir(home)
-    rc_units = owned_units(team_dir, unit_dir)
-    inside = os.environ.get(INSIDE_ENV)
-    if inside and inside in {u.name for u in rc_units}:
-        # A phone session runs inside the unit: the blocking stop would
-        # kill this very process before disable/remove ever ran, leaving
-        # the unit enabled and back at the next boot.
-        raise _runs_inside(inside, team)
-    # The team's worker server, owned the same way: its WorkingDirectory is
-    # this team's worker folder. Refused from inside it by its marker or by
-    # this process's control group (a marker can be unset).
-    from . import worker
-    worker_units = worker.owned_units(team_dir, unit_dir)
-    inside = worker._inside([u.name for u in worker_units])
-    if inside:
-        raise _runs_inside(inside, team)
+    server_units: dict[str, list[Path]] = {}
+    for answer in ("phone", "workers"):
+        server_units[answer] = []
+        for server in vendors.having(answer):
+            serving = server.owned(team_dir, unit_dir)
+            inside = server.inside([u.name for u in serving])
+            if inside:
+                # A session runs inside the unit: the blocking stop would
+                # kill this very process before disable/remove ever ran,
+                # leaving the unit enabled and back at the next boot.
+                raise _runs_inside(inside, team)
+            server_units[answer] += serving
+    rc_units, worker_units = server_units["phone"], server_units["workers"]
     # The team's drive timer (ADR 0014), owned the same way: the service's
     # WorkingDirectory is this team root, and its timer goes with it.
     # Timer first, so it cannot start a drive while the service is removed.

@@ -449,6 +449,57 @@ class NotRead(Exception):
 Extra = Callable[[], ModuleType]
 
 
+# ------------------------------------------------------- phone and workers
+
+
+@dataclass(frozen=True)
+class Phone:
+    """Sessions of the vendor's app that run on this computer, in the team's
+    folder: a server, one unit a team. (``Result`` is
+    :class:`tigerharness.systemd.Result`.)"""
+
+    #: The app, in the question ``init`` asks ("the Claude app").
+    app: str
+    #: ``tigerharness remote-control``: its words, and the exit code back.
+    main: Callable[[list[str]], int]
+    #: ``(team, unit folder)``: the files of the team's own units.
+    owned: Callable[[Path, Path], list[Path]]
+    #: The one of the units *names* that this process runs in, by the
+    #: marker its unit sets, or None.
+    inside: Callable[[list[str]], str | None]
+    #: Write and start the team's unit.
+    install: Callable[[Path], Any]
+    #: ``init --refresh``: bring an installed unit up to date, with no
+    #: restart (that ends every session in it); None when there is none.
+    refresh: Callable[[Path], Any]
+
+
+@dataclass(frozen=True)
+class Workers:
+    """Sessions that stay open and take the team's tasks one after another,
+    in a server of their own, one unit a team."""
+
+    #: Of every worker unit's name: a process in such a unit is a worker's.
+    prefix: str
+    #: ``tigerharness worker``: its words, and the exit code back.
+    main: Callable[[list[str]], int]
+    #: The name of the team's unit.
+    unit: Callable[[Path], str]
+    #: As :class:`Phone`'s.
+    owned: Callable[[Path, Path], list[Path]]
+    inside: Callable[[list[str]], str | None]
+    #: How many workers of the team are open now.
+    open: Callable[[Path], int]
+    #: ``(team, notifier=...)``, after each check of the drive timer: end
+    #: what workers left behind, and see to the open ones. Never raises.
+    check: Callable[..., None]
+    #: ``(team, owner)``: end the session that holds a claim, and what runs
+    #: below it, never the server: "" when it is gone, else why not.
+    end: Callable[[Path, Any], str]
+    #: ``(why, task id)``: what the Operator can do after that answer.
+    way_out: Callable[[str, str], str]
+
+
 @dataclass(frozen=True, kw_only=True)
 class Adapter:
     """One vendor's answers. ``name`` is the vendor's name in the roster,
@@ -515,10 +566,10 @@ class Adapter:
     #: ``(hook event, team, env)``: the hook's answer that tells a session
     #: to stop, None when there is nothing to say.
     stop_hook: Callable[..., dict[str, Any] | None] | None = None
+    phone: Phone | None = None
+    workers: Workers | None = None
     web: Extra | None = None
     subagents: Extra | None = None
-    phone: Extra | None = None
-    workers: Extra | None = None
     board_watch: Extra | None = None
 
     def missing(self) -> tuple[str, ...]:

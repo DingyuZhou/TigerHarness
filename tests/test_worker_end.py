@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness import drive_timer, worker
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness import worker_end as we
 from tigerharness import worker_session as ws
 from tigerharness import worker_take as wt
@@ -508,7 +508,7 @@ class TestEnd:
 
     def test_the_command(self, world, monkeypatch, capsys):
         self.outside(world)
-        monkeypatch.setattr(rc, "_systemctl", world.runner)
+        monkeypatch.setattr(sd, "_systemctl", world.runner)
         monkeypatch.setattr(we, "SIGNALLER", world.signals)
         world.other_session(4242, starttime=300)
         held(world, TASK, 4242, 300)
@@ -536,7 +536,7 @@ class TestStopNow:
     def worker_task(self, world, monkeypatch):
         (world.proc.root / str(os.getpid()) / "cgroup").write_text(
             "0::/user.slice/session-2.scope\n")  # the Operator's terminal
-        monkeypatch.setattr(rc, "_systemctl", world.runner)
+        monkeypatch.setattr(sd, "_systemctl", world.runner)
         monkeypatch.setattr(we, "SIGNALLER", world.signals)
         monkeypatch.delenv(worker.INSIDE_ENV)
         world.other_session(4242, starttime=300)

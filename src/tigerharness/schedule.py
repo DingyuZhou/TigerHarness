@@ -41,7 +41,7 @@ from typing import Callable
 
 from . import drive_timer as dt
 from . import markers
-from . import remote_control as rc
+from . import systemd as sd
 from ._logging import ALSO_PRINTED
 from .journal import operator_words, scaffold
 from .journal.paths import JournalPaths
@@ -83,7 +83,7 @@ class Schedule:
 def service_name(team_dir: Path, name: str) -> str:
     """The team's part may hold a dot, *name* never does: so two teams'
     units never share a name because of where the dashes fall."""
-    return f"{UNIT_PREFIX}{rc.unit_slug(team_dir)}.{name}.service"
+    return f"{UNIT_PREFIX}{sd.unit_slug(team_dir)}.{name}.service"
 
 
 # ---------------------------------------------------------------- the units
@@ -96,17 +96,17 @@ def render_service(team_dir: Path, tigerharness_bin: Path,
     data = base64.b64encode(schedule.brief.encode("utf-8")).decode("ascii")
     brief = "\n".join(f"Brief={data[i:i + _BRIEF_LINE]}"
                       for i in range(0, len(data), _BRIEF_LINE))
-    return rc._stamped(f"""\
+    return sd._stamped(f"""\
 [Unit]
-Description=Queue team {rc._spec(team_dir.name)}'s repeating task {schedule.name}
+Description=Queue team {sd._spec(team_dir.name)}'s repeating task {schedule.name}
 
 [Service]
 Type=oneshot
-WorkingDirectory={rc._spec(str(team_dir))}
+WorkingDirectory={sd._spec(str(team_dir))}
 Nice=10
 TimeoutStartSec=5min
 {dt._limit_lines(dt.CHECK_LIMITS)}
-ExecStart={rc._exec_path(str(tigerharness_bin))} schedule run {schedule.name} --team-dir {rc._exec_word(str(team_dir))}
+ExecStart={sd._exec_path(str(tigerharness_bin))} schedule run {schedule.name} --team-dir {sd._exec_word(str(team_dir))}
 # Logs: journalctl --user -u {name.removesuffix(".service")}
 StandardOutput=journal
 StandardError=journal
@@ -115,16 +115,16 @@ SyslogIdentifier={name.removesuffix(".service")}
 # What is queued. systemd ignores this section; `tigerharness schedule run`
 # reads it. To read the brief: tigerharness schedule show {schedule.name}
 [X-Schedule]
-Persona={rc._check_value(schedule.persona)}
+Persona={sd._check_value(schedule.persona)}
 Title={schedule.title}
 {brief}
 """)
 
 
 def render_timer(team_dir: Path, schedule: Schedule) -> str:
-    return rc._stamped(f"""\
+    return sd._stamped(f"""\
 [Unit]
-Description=When team {rc._spec(team_dir.name)}'s repeating task {schedule.name} is queued
+Description=When team {sd._spec(team_dir.name)}'s repeating task {schedule.name} is queued
 
 [Timer]
 Unit={service_name(team_dir, schedule.name)}
@@ -142,16 +142,16 @@ def read(service: Path) -> Schedule:
     file does not hold one (edited by hand, or gone)."""
     said: dict[str, str] = {}
     brief = ""
-    for line in rc._unit_lines(service):
+    for line in sd._unit_lines(service):
         for key in ("Persona", "Title", "Brief"):
-            value = rc._value_of(line, key)
+            value = sd._value_of(line, key)
             if value is not None and key == "Brief":
                 brief += value
             elif value is not None:
                 said[key] = value
     when = ""
-    for line in rc._unit_lines(service.with_suffix(".timer")):
-        when = rc._value_of(line, "OnCalendar") or when
+    for line in sd._unit_lines(service.with_suffix(".timer")):
+        when = sd._value_of(line, "OnCalendar") or when
     try:
         text = base64.b64decode(brief, validate=True).decode("utf-8")
         if not text:
@@ -171,9 +171,9 @@ def read(service: Path) -> Schedule:
 def owned_services(team_dir: Path, unit_dir: Path | None = None) -> list[Path]:
     """The services of the team's schedules, by their WorkingDirectory."""
     team = team_dir.resolve()
-    return [p for p in sorted((unit_dir or rc.default_unit_dir()).glob(
+    return [p for p in sorted((unit_dir or sd.default_unit_dir()).glob(
                 f"{UNIT_PREFIX}*.service"))
-            if rc.read_working_directory(p) == team]
+            if sd.read_working_directory(p) == team]
 
 
 def owned_units(team_dir: Path, unit_dir: Path | None = None) -> list[Path]:
@@ -227,12 +227,12 @@ def _tell(team_dir: Path, text: str, notifier: Notifier | None, *,
 
 def run(team_dir: Path, name: str, *, unit_dir: Path | None = None,
         log_notifier: Notifier | None = None,
-        notifier: Notifier | None = None) -> rc.Result:
+        notifier: Notifier | None = None) -> sd.Result:
     """Queue schedule *name*'s task, unless its last one is still open.
     A failure is told to the Operator, and fails the unit; not a name
     nobody set up, which only a hand can type."""
     team_dir = team_dir.resolve()
-    result = rc.Result(ok=True)
+    result = sd.Result(ok=True)
     title = name
     try:
         schedule = _find(team_dir, name, unit_dir)
@@ -270,7 +270,7 @@ def run(team_dir: Path, name: str, *, unit_dir: Path | None = None,
 # ------------------------------------------------------------- the commands
 
 
-def _fail(result: rc.Result, message: str) -> rc.Result:
+def _fail(result: sd.Result, message: str) -> sd.Result:
     result.ok = False
     result.messages.append(message)
     log.warning("schedule: %s", message, extra=ALSO_PRINTED)
@@ -352,23 +352,23 @@ def _schedule_of(team_dir: Path, name: str, when: str, persona: str,
 def add(team_dir: Path, *, name: str, when: str, persona: str,
         brief: Path, title: str | None = None, replace: bool = False,
         tigerharness_bin: Path | None = None, unit_dir: Path | None = None,
-        runner: rc.Runner | None = None,
-        log_notifier: Notifier | None = None) -> rc.Result:
+        runner: sd.Runner | None = None,
+        log_notifier: Notifier | None = None) -> sd.Result:
     """Write the schedule's two units and start its timer. With *replace*
     an existing schedule of the same name is written anew."""
     team_dir = team_dir.resolve()
-    unit_dir = unit_dir or rc.default_unit_dir()
-    result = rc.Result(ok=True)
+    unit_dir = unit_dir or sd.default_unit_dir()
+    result = sd.Result(ok=True)
     refused = markers.refused("setting up a repeating task")
     if refused:
         return _fail(result, refused)
-    if not (rc._is_linux() and rc._have_systemctl()):
+    if not (sd._is_linux() and sd._have_systemctl()):
         return _fail(result, "a schedule is a systemd user timer (Linux), "
                              "and this computer has no systemctl")
-    if not rc._is_team_root(team_dir):
+    if not sd._is_team_root(team_dir):
         return _fail(result, f"{team_dir} is not a team's folder (it has no "
                              f"configs/personas.yaml)")
-    runner = runner or rc._systemctl
+    runner = runner or sd._systemctl
     service = unit_dir / service_name(team_dir, name)
     timer = service.with_suffix(".timer")
     was = service.exists() or timer.exists()
@@ -376,13 +376,13 @@ def add(team_dir: Path, *, name: str, when: str, persona: str,
         schedule = _schedule_of(team_dir, name, when, persona, title, brief)
         times = _next_times(schedule.when)
         if service.exists() and (
-                owner := rc.read_working_directory(service)) != team_dir:
+                owner := sd.read_working_directory(service)) != team_dir:
             raise ValueError(f"{service.name} is another folder's: {owner}. "
                              f"Give this schedule another name")
         if was and not replace:
             raise ValueError(f"there is a schedule {name!r} already: pass "
                              f"--replace to write it anew")
-        found = rc.team_bin_dir(team_dir)
+        found = sd.team_bin_dir(team_dir)
         th = tigerharness_bin or (found and found / "tigerharness")
         if not th:
             raise ValueError("the team's tigerharness was not found: pass "
@@ -398,7 +398,7 @@ def add(team_dir: Path, *, name: str, when: str, persona: str,
         return _fail(result, f"{exc}. Nothing was changed.")
     # Off while it changes: systemd clears a timer's memory of its last run
     # only then (below).
-    if timer.exists() and not rc._run(runner, ["stop", timer.name],
+    if timer.exists() and not sd._run(runner, ["stop", timer.name],
                                       result):
         return result
     try:
@@ -417,8 +417,8 @@ def add(team_dir: Path, *, name: str, when: str, persona: str,
         # otherwise catch up at once on a time it missed in between. One
         # task too early at worst, so it stops nothing (it needs the user's
         # D-Bus, which not every computer has).
-        step = rc.Result(ok=True) if args[0] == "clean" else result
-        if rc._run(runner, args, step):
+        step = sd.Result(ok=True) if args[0] == "clean" else result
+        if sd._run(runner, args, step):
             continue
         if step is not result:
             result.messages.append("note: a first task may be queued at once "
@@ -438,12 +438,12 @@ def add(team_dir: Path, *, name: str, when: str, persona: str,
 
 
 def remove(team_dir: Path, name: str, *, unit_dir: Path | None = None,
-           runner: rc.Runner | None = None,
-           log_notifier: Notifier | None = None) -> rc.Result:
+           runner: sd.Runner | None = None,
+           log_notifier: Notifier | None = None) -> sd.Result:
     """Stop the schedule and delete its units. A task it queued stays."""
     team_dir = team_dir.resolve()
-    runner = runner or rc._systemctl
-    result = rc.Result(ok=True)
+    runner = runner or sd._systemctl
+    result = sd.Result(ok=True)
     refused = markers.refused("removing a repeating task")
     if refused:
         return _fail(result, refused)
@@ -452,26 +452,26 @@ def remove(team_dir: Path, name: str, *, unit_dir: Path | None = None,
     if not units:
         return _fail(result, f"{team_dir.name} has no schedule {name!r}")
     for unit in units:
-        if not rc._run(runner, ["stop", unit.name], result):
+        if not sd._run(runner, ["stop", unit.name], result):
             return result
     for unit in units:
         if unit.suffix == ".timer":
-            rc._run(runner, ["disable", unit.name], result)
+            sd._run(runner, ["disable", unit.name], result)
         unit.unlink(missing_ok=True)
         result.messages.append(f"removed {unit}")
     result.changed = True
-    rc._run(runner, ["daemon-reload"], result)
+    sd._run(runner, ["daemon-reload"], result)
     _tell(team_dir, f"Repeating task removed: {name}. It is not queued "
                     f"any more.", log_notifier)
     return result
 
 
 def listing(team_dir: Path, *, unit_dir: Path | None = None,
-            runner: rc.Runner | None = None) -> rc.Result:
+            runner: sd.Runner | None = None) -> sd.Result:
     """Each schedule: when, its next run, whose, and the task still open."""
     team_dir = team_dir.resolve()
-    runner = runner or rc._systemctl
-    result = rc.Result(ok=True)
+    runner = runner or sd._systemctl
+    result = sd.Result(ok=True)
     services = owned_services(team_dir, unit_dir)
     if not services:
         result.messages.append(f"{team_dir.name} has no repeating tasks")
@@ -492,8 +492,8 @@ def listing(team_dir: Path, *, unit_dir: Path | None = None,
 
 
 def show(team_dir: Path, name: str, *,
-         unit_dir: Path | None = None) -> rc.Result:
-    result = rc.Result(ok=True)
+         unit_dir: Path | None = None) -> sd.Result:
+    result = sd.Result(ok=True)
     try:
         s = _find(team_dir.resolve(), name, unit_dir)
     except ValueError as exc:
@@ -545,7 +545,7 @@ def main(argv: list[str] | None = None) -> int:
                             "team's)")
     args = parser.parse_args(argv)
     team_dir = args.team_dir.resolve()
-    if args.cmd in ("list", "show", "remove") and not rc._is_team_root(team_dir):
+    if args.cmd in ("list", "show", "remove") and not sd._is_team_root(team_dir):
         # Else a full list would be called empty from the wrong folder.
         print(f"error: {team_dir} is not a team's folder (it has no "
               f"configs/personas.yaml): run this in the team's, or pass "

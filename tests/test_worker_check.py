@@ -16,7 +16,7 @@ import pytest
 
 from tigerharness import drive_feed, worker
 from tigerharness import drive_timer as dt
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness import worker_check as wc
 from tigerharness import worker_session as ws
 from tigerharness import worker_wait as ww
@@ -280,7 +280,7 @@ class TestBackupDrives:
         task(world.team, TASK)
         world.session()
         world.wait()
-        monkeypatch.setattr(rc, "_systemctl", show())
+        monkeypatch.setattr(sd, "_systemctl", show())
         started = Started()
         assert dt.dispatch(world.team, runner=started) == 0
         assert started.units == []
@@ -340,7 +340,7 @@ class Started:
 
 
 def dt_units(team: Path) -> None:
-    unit_dir = rc.default_unit_dir()
+    unit_dir = sd.default_unit_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
     service = unit_dir / dt.service_name(team)
     service.write_text(dt.render_service(
@@ -1055,10 +1055,10 @@ class TestInstall:
     def install(self, world, tmp_path, monkeypatch, runner=None):
         claude = tmp_path / "claude"
         claude.write_text("#!/bin/sh\n")
-        monkeypatch.setattr(worker.rc, "_is_linux", lambda: True)
+        monkeypatch.setattr(sd, "_is_linux", lambda: True)
         monkeypatch.setattr(worker, "_tigerharness_bin",
                             lambda team: Path("/opt/th/bin/tigerharness"))
-        unit = worker.rc.default_unit_dir() / world.unit
+        unit = sd.default_unit_dir() / world.unit
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text("[Service]\nWorkingDirectory="
                         f"-{world.team / '.worker'}\n")
