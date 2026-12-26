@@ -8,6 +8,7 @@ records its posts, or, in the end-to-end tests, a server on localhost
 from __future__ import annotations
 
 import http.server
+import importlib
 import json
 import os
 import signal
@@ -491,6 +492,9 @@ def test_the_code_that_reads_the_ending_is_loaded_at_the_start(
     code first loaded at the end would be another version's."""
     feed, _ = _feed(team, slack)
     name = "tigerharness.vendors.claude.events"
+    events = importlib.import_module(name)
+    # Both ways to the module, so that the first copy is back afterwards.
+    monkeypatch.setattr(sys.modules[events.__package__], "events", events)
     monkeypatch.delitem(sys.modules, name)
     feed.start()
     loaded = name in sys.modules

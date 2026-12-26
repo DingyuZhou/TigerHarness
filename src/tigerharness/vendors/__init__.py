@@ -168,6 +168,14 @@ def adapter(name: str) -> Adapter:
     return found
 
 
+def backend_for_vendor(vendor: str) -> str:
+    """agent_sdk backend name for a (canonical or aliased) vendor name."""
+    canon = normalize_vendor(vendor)
+    if canon is None:
+        canon = DEFAULT_VENDOR
+    return VENDOR_BACKENDS[canon]
+
+
 def of_drives(team_dir: Path | None) -> Adapter:
     """The adapter of the vendor that works *team_dir*'s drives: the
     default vendor's, for every team. A team's ``default_vendor`` names who
@@ -176,14 +184,6 @@ def of_drives(team_dir: Path | None) -> Adapter:
     of a team that names one today runs on the default vendor, and goes on
     doing so."""
     return adapter(DEFAULT_VENDOR)
-
-
-def backend_for_vendor(vendor: str) -> str:
-    """agent_sdk backend name for a (canonical or aliased) vendor name."""
-    canon = normalize_vendor(vendor)
-    if canon is None:
-        canon = DEFAULT_VENDOR
-    return VENDOR_BACKENDS[canon]
 
 
 def vendor_for_backend(backend: str) -> str | None:
