@@ -39,6 +39,7 @@ import os
 
 import argparse
 import hashlib
+import importlib
 import json
 import re
 import shlex
@@ -1616,6 +1617,19 @@ def team_setup(team_dir: Path) -> Setup:
     adapter's answer ``setup``)."""
     answer: Setup = shims.answer(vendors.of_drives(team_dir), "setup")
     return answer
+
+
+def __getattr__(name: str) -> Any:
+    """A name that moved into the adapter's ``setup`` (the hooks, their
+    commands, the settings), for code that still asks for it here (ADR
+    0019, section 6)."""
+    if not name.startswith("__"):
+        moved = importlib.import_module(
+            f"{vendors.__name__}.{vendors.VENDORS[DEFAULT_VENDOR].folder}"
+            f".setup")
+        if hasattr(moved, name):
+            return getattr(moved, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def sync_memory(team_dir: Path) -> Memory:

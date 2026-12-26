@@ -269,6 +269,16 @@ def test_setup_writes_the_tools_own_files(claude, tmp_path):
     assert not layout.skills(tmp_path).exists()
 
 
+def test_a_name_that_moved_out_of_init_is_still_handed_out_there():
+    from tigerharness import init
+    from tigerharness.vendors.claude import setup
+
+    assert init.HARD_LIMITS_HOOK is setup.HARD_LIMITS_HOOK
+    for name in ("no_such_name", "__path__"):
+        with pytest.raises(AttributeError, match=f"no attribute '{name}'"):
+            getattr(init, name)
+
+
 def test_ask(claude):
     cfg = claude.ask.config("Is this right?", model="opus")
     assert (cfg.name, cfg.model) == ("ask", "opus")
