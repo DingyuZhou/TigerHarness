@@ -24,7 +24,8 @@ by the wait's rules, so it would be named, and refused, again; a task
 another worker or a drive took first is busy, so the wait does not name it,
 and is not skipped; and only when the same task was refused so the time
 before too, a claim refused for a moment (a lock held past its wait) is
-no reason to leave a task out for days (Sakuragi, T4b attack 2). Taken: the lease (``journal/.workers/<session
+no reason to leave a task out for days (Sakuragi, T4b attack 2), nor one
+refused because the team works as many tasks as its limit allows. Taken: the lease (``journal/.workers/<session
 id>.json``, :func:`tigerharness.worker_wait.write_lease`) records the task
 and the time, for the stop check's four-hour request, and the take record
 in the worker's state folder (outside every write zone; never a lease)
@@ -112,6 +113,8 @@ ONCE = ("Not taken: the claim was refused, perhaps for a moment. Start the "
 NOT_FREE = ("Not taken: the task cannot be claimed now (another worker or a "
             "drive took it first, or it was stopped, blocked or answered "
             "for). Start the wait again.")
+AT_LIMIT = ("Not taken: the team works as many tasks at once as its limit "
+            "allows (`journal parallel`). Start the wait again.")
 BILLING = ("Not taken: the claim was refused for billing (the Operator is "
            "told). Start the wait again.")
 TAKEN = ("Task `{id}` is this session's now: hand it to one fresh "
@@ -418,11 +421,16 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
             session.pid, session.starttime, session.boot_id):
         print(NOT_ITS_OWN, file=out)
         return REFUSED
+    from .journal import cli as journal_cli
+
     # Before the claim: what started before it is no work of this task.
     boottime = (clock or we._clock)()
     code = _journal(team_dir, ["claim", task_id, *_driver(team_dir)])
     if code == 2 and ww._billing_refused(paths, epoch()):
         print(BILLING, file=out)
+        return REFUSED
+    if code == journal_cli.AT_LIMIT:  # another took the last place first
+        print(AT_LIMIT, file=out)
         return REFUSED
     if code != 0:
         due = _still_due(paths, task_id)

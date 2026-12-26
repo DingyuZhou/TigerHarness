@@ -2110,12 +2110,15 @@ def main(argv: list[str] | None = None) -> int:
                  "(one task per session)"),
         ("done", "after the task's helper returned: wait again, send the "
                  "task back once, or release it"),
+        ("status", "the team's open workers: which task each works, or since "
+                   "when it waits, and how many more may be open"),
         ("end", "end the worker session that holds the task, and everything "
                 "below it (the Operator's, and the check's at four and a "
                 "half hours; never from inside a worker)"),
     ):
         p = sub.add_parser(name, help=help_text)
-        p.add_argument("task_id", metavar="TASK", help="the task's id")
+        if name != "status":
+            p.add_argument("task_id", metavar="TASK", help="the task's id")
         p.add_argument("--team-dir", default=None, type=Path,
                        help="the team root (default: the folder above, in "
                             "a worker's own folder; else the current one)")
@@ -2134,6 +2137,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import worker_take
 
         return worker_take.main(team_dir, args.cmd, args.task_id)
+    if args.cmd == "status":
+        from . import worker_status
+
+        return worker_status.main(team_dir)
     if args.cmd == "end":
         from . import worker_end
 

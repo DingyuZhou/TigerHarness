@@ -2597,6 +2597,69 @@ def test_scaffold_warns_about_a_hand_edited_watch(
     assert "board-watch.py differs from every shipped version" in caplog.text
 
 
+# ------------------------------------------------- no worker is open
+
+def worker_note(team: Path, body: str = '{"waiting": 2}') -> Path:
+    folder = team / "journal" / bw.STATE_DIR
+    folder.mkdir(exist_ok=True)
+    (folder / bw.WORKER_NOTE).write_text(body)
+    return folder / bw.WORKER_NOTE
+
+
+def test_watch_wakes_one_session_to_open_a_worker(team: Path) -> None:
+    baseline(team)
+    note = worker_note(team)
+    out = io.StringIO()
+    assert bw.watch(team, session="s-1", out=out, clock=Clock(), sleep=_boom,
+                    script=Path("/x/board-watch.py")) == bw.WAKE
+    text = out.getvalue()
+    assert "no worker of the team is open, and 2 tasks wait." in text
+    assert text.index("keep watching") < text.index("tigerharness worker status")
+    assert "without asking" in text and "in Shohoku-worker and send: work" in text
+    assert not note.exists()
+    assert bw.claim_worker(team / "journal") is None  # told once
+
+
+def test_a_worker_note_that_could_not_be_printed_is_told_later(
+        team: Path) -> None:
+    note = worker_note(team, '{"waiting": 1}')
+
+    def broken(waiting) -> None:
+        raise BrokenPipeError("the session is gone")
+    with pytest.raises(BrokenPipeError):
+        bw.claim_worker(team / "journal", broken)
+    assert note.exists()
+    assert bw.claim_worker(team / "journal") == 1
+    assert "1 task waits." in bw.worker_update(1, team, Path("/x/w.py"))
+
+
+@pytest.mark.parametrize("body", ["{not json", "[]", "{}", '{"waiting": "x"}',
+                                  '{"waiting": 1e999}', DEEP])
+def test_a_worker_note_that_cannot_be_read_is_left_to_the_check(
+        team: Path, body: str) -> None:
+    note = worker_note(team, body)
+    assert bw.claim_worker(team / "journal") is None
+    assert note.exists()
+
+
+def test_a_worker_notes_count_is_bounded(team: Path) -> None:
+    worker_note(team, '{"waiting": 123456789}')
+    assert bw.claim_worker(team / "journal") == bw.WAITING_MAX
+
+
+def test_a_worker_note_that_cannot_be_taken_away_is_still_said(
+        team: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    worker_note(team)
+
+    def refuse(*a, **kw):
+        raise PermissionError(13, "no")
+    monkeypatch.setattr(bw.os, "unlink", refuse)
+    with caplog.at_level(logging.INFO, logger="tigerharness.board_watch"):
+        assert bw.claim_worker(team / "journal") == 2
+    assert "could not be taken away" in caplog.text
+
+
 # ------------------------------------------------- Slack notices that fail
 
 LAST = "POST chat.postMessage: TimeoutError('timed out')"

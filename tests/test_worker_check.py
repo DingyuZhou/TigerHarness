@@ -20,7 +20,10 @@ from tigerharness import remote_control as rc
 from tigerharness import worker_check as wc
 from tigerharness import worker_session as ws
 from tigerharness import worker_wait as ww
+from tigerharness.journal import board
 from tigerharness.journal.models import State
+from tigerharness.journal.paths import JournalPaths
+from tigerharness.vendors.claude import board_watch as bw
 
 from tests.test_worker_take import TASK, TASK2, task, team  # noqa: F401
 
@@ -50,6 +53,7 @@ class World:
         self.runner = show()
         self.sent: list[str] = []
         self.ok = True
+        self.now = 1_800_000_000.0
 
     def session(self, pid: int = S1, start: int = START,
                 comm: str = "claude") -> ws.Session:
@@ -86,8 +90,14 @@ class World:
                 return world.ok
         return Notes()
 
-    def check(self) -> wc.Look:
-        return wc.check(self.team, runner=self.runner, notifier=self.notifier)
+    def check(self, *, later: float = 0) -> wc.Look:
+        """A check; *later*, that many seconds after the ones before."""
+        self.now += later
+        return wc.check(self.team, runner=self.runner, notifier=self.notifier,
+                        now=lambda: self.now)
+
+    def note(self) -> Path:
+        return self.team / "journal" / wc.NOTE_FOLDER / wc.NOTE
 
     def open(self) -> int:
         return wc.open_count(self.team, runner=self.runner)
@@ -348,13 +358,18 @@ NONE_OPEN = ("No worker is open for team, and 1 task waits. In the Claude "
              "Anzai: open a worker.")
 
 
+#: Past the time a session's watch has to take the note.
+LATER = wc.TAKEN_S + 1
+
+
 class TestWhatToOpen:
     def test_one_dm_per_outage_and_none_while_nothing_waits(self, world):
         world.check()
         assert world.sent == []  # nothing waits
         task(world.team, TASK)
         world.check()
-        world.check()
+        world.check(later=LATER)
+        world.check(later=LATER)
         assert world.sent == [NONE_OPEN]
         world.session()
         world.wait()
@@ -363,6 +378,7 @@ class TestWhatToOpen:
         world.proc.kill(S1)
         task(world.team, TASK2)
         world.check()
+        world.check(later=LATER)
         assert world.sent == [NONE_OPEN, NONE_OPEN.replace(
             "1 task waits", "2 tasks wait")]
 
@@ -375,16 +391,113 @@ class TestWhatToOpen:
             sessions=[wc.Seen(S1, START, TASK)]))
         task(world.team, TASK)
         world.check()
+        world.check(later=LATER)
         assert world.sent == [NONE_OPEN]
 
     def test_a_dm_slack_did_not_take_goes_at_the_next_check(self, world):
         task(world.team, TASK)
         world.ok = False
         world.check()
+        world.check(later=LATER)
         world.ok = True
-        world.check()
-        world.check()
+        for _ in range(3):  # the main session is asked once more first
+            world.check(later=LATER)
         assert world.sent == [NONE_OPEN, NONE_OPEN]
+
+    def test_a_main_session_that_takes_the_note_spares_the_dm(self, world):
+        """The board watch of the Operator's chat takes the note, so it
+        opens a worker and no DM goes; the next outage asks again."""
+        task(world.team, TASK)
+        world.check()
+        assert json.loads(world.note().read_text()) == {"waiting": 1}
+        assert bw.claim_worker(world.team / "journal") == 1
+        assert not world.note().exists()
+        for _ in range(3):
+            world.check(later=LATER)
+        assert world.sent == [] and not world.note().exists()
+        world.session()
+        world.wait()
+        world.check()
+        world.stop_waiting()
+        world.proc.kill(S1)
+        world.check()
+        assert world.note().exists() and world.sent == []
+
+    def test_a_session_that_took_the_note_and_opened_none(self, world):
+        task(world.team, TASK)
+        world.check()
+        bw.claim_worker(world.team / "journal")
+        world.check(later=wc.OPENED_S - 1)
+        assert world.sent == []
+        world.check(later=1)
+        world.check(later=LATER)
+        world.check(later=wc.OPENED_S)
+        assert world.sent == [NONE_OPEN] and not world.note().exists()
+
+    @pytest.mark.parametrize("taken", [True, False])
+    def test_work_that_goes_away_ends_the_ask(self, world, taken):
+        """A drive took the task before the session looked: the next task
+        asks anew (Rukawa's review: it was told to nobody)."""
+        task(world.team, TASK)
+        world.check()
+        if taken:
+            bw.claim_worker(world.team / "journal")
+        task(world.team, TASK, state=State.DONE)
+        world.check(later=LATER)
+        assert not world.note().exists()
+        task(world.team, TASK2)
+        world.check(later=6 * 3600)
+        assert world.note().exists() and world.sent == []
+
+    def test_a_note_is_given_time_before_the_dm(self, world):
+        """Two checks a moment apart (a task landed, a drive ended): the
+        watch looks every 30 seconds."""
+        task(world.team, TASK)
+        world.check()
+        world.check(later=10)
+        assert world.sent == [] and world.note().exists()
+        world.check(later=LATER)
+        assert world.sent == [NONE_OPEN] and not world.note().exists()
+
+    def test_a_worker_that_opens_takes_the_note_back(self, world):
+        task(world.team, TASK)
+        world.check()
+        world.session()
+        world.wait()
+        world.check(later=LATER)
+        assert not world.note().exists() and world.sent == []
+
+    def test_a_note_that_cannot_be_written_is_a_dm_at_once(self, world,
+                                                           tmp_path, caplog):
+        (world.team / "journal" / wc.NOTE_FOLDER).symlink_to(tmp_path)
+        task(world.team, TASK)
+        world.check()
+        assert world.sent == [NONE_OPEN]
+        assert any("the Operator is told instead" in w for w in warnings(caplog))
+        assert not (tmp_path / wc.NOTE).exists()
+
+    def test_a_note_that_cannot_be_taken_back_is_a_dm(self, world, caplog):
+        task(world.team, TASK)
+        world.check()
+        world.note().unlink()
+        world.note().mkdir()
+        world.check(later=LATER)
+        assert world.sent == [NONE_OPEN]
+        assert any("cannot be taken back" in w for w in warnings(caplog))
+
+    def test_at_the_limit_nobody_is_asked(self, world):
+        """Drives work as many tasks as the team allows: a worker would
+        get none."""
+        world.proc.add(900, "claude", unit="claude-drive-team@x.service")
+        task(world.team, TASK, state=State.IN_PROGRESS,
+             owner=world.proc.owner(900))
+        task(world.team, TASK2)
+        world.check()
+        world.check(later=LATER)
+        assert world.sent == [] and not world.note().exists()
+
+    def test_the_note_is_the_board_watchs(self):
+        assert (wc.NOTE_FOLDER, wc.NOTE) == (bw.STATE_DIR, bw.WORKER_NOTE)
 
     def test_no_dm_when_the_server_does_not_run(self, team, sandbox_proc):  # noqa: F811
         task(team, TASK)
@@ -887,6 +1000,7 @@ class TestDueButNotTaken:
 
     def test_a_task_the_free_worker_skips_beside_a_busy_one(self, looks):
         looks.holds(TASK2)
+        board.write_parallel(JournalPaths(looks.team / "journal"), 2)
         looks.session(S2)
         looks.wait(S2, words=("worker", "wait", "--skip", TASK))
         task(looks.team, TASK)

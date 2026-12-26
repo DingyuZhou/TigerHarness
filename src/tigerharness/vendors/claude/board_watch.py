@@ -39,6 +39,13 @@ under the same lock as finishes, so one session hears each. It repeats
 only the kind of error: the rest can quote whatever answered in Slack's
 place, and an update reaches a session as the watch's own words.
 
+And it wakes a session when no worker of the team is open while work
+waits: the drive check leaves a note, :data:`WORKER_NOTE`, in the watch's
+folder, and the first session to read it takes it away and opens a worker
+(the update says how, and what to do where it cannot). When no session
+took it, or no worker opens, the check tells the Operator instead
+(``tigerharness.worker_check``).
+
 It runs only where a person is: a session Claude Code marks attended
 (``CLAUDE_CODE_SESSION_ATTENDED=1``: the terminal, VS Code) or a Remote
 Control session (the phone; its process runs with ``--sdk-url``). It
@@ -209,6 +216,11 @@ NOTIFY_HEALTH = ".notify_health.json"
 NOTIFY_ALERT_AT = 3
 #: The watch's record of the Slack alert it gave, beside the finishes'.
 NOTIFY_RECORD = "notify.json"
+#: The drive check's note, in the watch's folder, that no worker is open
+#: while work waits: ``{"waiting": <tasks>}``
+#: (``tigerharness.worker_check.NOTE``, copied: a test holds them equal).
+WORKER_NOTE = "worker-wanted.json"
+WAITING_MAX = 999
 #: The longest error name and time an alert repeats.
 CAUSE_MAX = 40
 #: The sends ``notify`` makes, as its record names them: an alert names
@@ -738,6 +750,32 @@ def claim_notify(journal: Path, now: float,
         return news
 
 
+# ---------------------------------------------------- no worker is open
+
+def claim_worker(journal: Path,
+                 deliver: Callable[[int], None] | None = None) -> int | None:
+    """Claim the check's note that no worker is open, if there is one:
+    how many tasks wait, or None. Under the ledger lock *deliver* gets the
+    count, and only then the note is taken away, so one session hears it
+    and a failed print is heard later. A note that cannot be read is left:
+    the check then tells the Operator."""
+    with _state(journal) as state, _open_lock(LEDGER_LOCK, state) as lock:
+        _lock(lock, CLAIM_LOCK_WAIT_S)
+        try:
+            data = json.loads(_read_text(WORKER_NOTE, READ_MAX, state))
+            waiting = min(max(int(data["waiting"]), 1), WAITING_MAX)
+        except (OSError, *BAD_JSON, TypeError, KeyError, OverflowError):
+            return None
+        if deliver is not None:
+            deliver(waiting)
+        try:
+            os.unlink(WORKER_NOTE, dir_fd=state)
+        except OSError as exc:
+            log.info("board watch: that no worker is open was said, but the "
+                     "note of %s could not be taken away: %s", journal, exc)
+        return waiting
+
+
 # --------------------------------------------------------------- messages
 
 NOT_AN_ERROR = "This is not an error."
@@ -937,6 +975,30 @@ def notify_update(news: NotifyNews, team: Path, script: Path, *,
         "Then tell the Operator in a line, here: Slack notices from the team "
         "work again, and what was sent while they failed did not arrive "
         "(the board has it).",
+    ])
+
+
+def worker_update(waiting: int, team: Path, script: Path, *,
+                  remote: bool = False) -> str:
+    """The message a session reads when no worker is open and *waiting*
+    tasks wait: fixed words and that count."""
+    tasks = f"{waiting} task{' waits' if waiting == 1 else 's wait'}"
+    return "\n".join([
+        f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
+        f"Claude Code hook): no worker of the team is open, and {tasks}.",
+        "", *_rearm_lines(script, team, "First, keep", remote=remote), "",
+        "Then:",
+        "1. Look: `tigerharness worker status`, run in the team's folder. "
+        "If a worker is open again, or it says to open none, there is "
+        "nothing to do.",
+        "2. Else open a worker yourself, without asking, as the "
+        "tigerharness-basics skill says (\"Opening and closing workers\"). "
+        "The Operator needs to hear nothing of it.",
+        "3. Only if this session cannot (it has no `create_session` tool, "
+        "or the new worker does not start working), tell the Operator, who "
+        "was told nothing yet: `tigerharness notify text \"No worker is open "
+        f"for {team.name}, and {tasks}. In the Claude app, open a new chat "
+        f"in {team.name}-worker and send: work.\"`",
     ])
 
 
@@ -1211,8 +1273,16 @@ def watch(
                                     out, notify_update(found, team, script,
                                                        remote=remote)),
                             )
-                            failures = 0
                             if news is not None:
+                                return WAKE
+                            wanted = claim_worker(
+                                journal,
+                                deliver=lambda found: _deliver(
+                                    out, worker_update(found, team, script,
+                                                       remote=remote)),
+                            )
+                            failures = 0
+                            if wanted is not None:
                                 return WAKE
                         except OSError as exc:
                             failures += 1
