@@ -290,6 +290,22 @@ def not_the_teams(team_dir: Path | None, personas: Iterable[str | None],
             if isinstance(own, NoTool) or own.name != team}
 
 
+def others(team_dir: Path | None) -> list[Adapter] | NoTool:
+    """The adapters of the vendors that work for one teammate or more of
+    *team_dir* and are not the team's own, each once. Empty for a team with
+    one vendor; :class:`NoTool` when the roster that names them cannot be
+    read."""
+    roster = _naming_roster(team_dir)
+    if isinstance(roster, NoTool):
+        return roster
+    found = [entry.get("name") for entry in (roster or {}).get("personas") or ()
+             if isinstance(entry, dict)]
+    tools = not_the_teams(team_dir, (n for n in found if isinstance(n, str)))
+    by_name = {tool.name: tool for tool in tools.values()
+               if not isinstance(tool, NoTool)}
+    return [by_name[name] for name in sorted(by_name)]
+
+
 def backend_for_vendor(vendor: str) -> str:
     """agent_sdk backend name for a (canonical or aliased) vendor name."""
     canon = normalize_vendor(vendor)

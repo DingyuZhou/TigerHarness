@@ -126,7 +126,8 @@ def main(team_dir: Path, *, out: TextIO | None = None,
             "journal due` says which, once a task is ready).")
     try:
         with ww.quiet():
-            paused = bool(usage_guard.why_paused(paths, now))
+            paused = bool(usage_guard.why_paused(
+                paths, now, ww.own_plan(paths)))
     except Exception:
         paused = True
     if paused:

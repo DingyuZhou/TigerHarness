@@ -358,7 +358,8 @@ def _stop_or_pause(paths: JournalPaths, task_id: str, session_id: str,
         return True
     try:
         with ww.quiet():
-            return bool(usage_guard.why_paused(paths, now))
+            return bool(usage_guard.why_paused(
+                paths, now, ww.own_plan(paths)))
     except Exception:
         return True
 

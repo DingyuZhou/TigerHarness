@@ -767,6 +767,14 @@ that vendor ([vendors.md](vendors.md)). A vendor whose tool does not say how
 far its plan is used pauses nothing: `drive-timer status` says so, and the team
 gets one line about it.
 
+**A teammate on another vendor** (`vendor:` on one persona in the roster) has
+that vendor's plan, checked against the same lines. Each plan pauses only the
+sessions on its own vendor, and `journal usage` and `drive-timer status` show
+each. The team's own pause stays in `journal/.usage-pause.json`; the other's is
+in a file with its name, such as `journal/.usage-pause-chatgpt.json`, and the
+mark of its refused claim in `journal/.billing-refused-chatgpt`. Both go once
+nobody in the roster is on that vendor.
+
 **A failed reading never stops work.** A pause already begun goes on for up
 to an hour after the last good reading, or until the limit it names has
 reset, so that a dropped network does not start every drive at 95%. After

@@ -1748,7 +1748,7 @@ def test_the_usage_guards_line_goes_first(
     from tigerharness import usage_guard
 
     monkeypatch.setattr(usage_guard, "tell",
-                        lambda paths, team, post: post("drives pause"))
+                        lambda paths, team, post, vendor: post("drives pause"))
     df.tools_turned_off(team, ("Teleport",), 100.0)
     _check(team)
     assert slack.texts[0] == "drives pause"

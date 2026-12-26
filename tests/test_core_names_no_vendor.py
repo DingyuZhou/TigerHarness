@@ -57,10 +57,11 @@ PHRASES = {
     # Installed units keep their names.
     "drive_timer.py": ("claude-drive-",),
     "schedule.py": ("claude-schedule-",),
-    # The variable Claude Code gives its hooks, and the plan's name in the
-    # message. It is copied into teams and runs alone: splitting it costs
+    # The variable Claude Code gives its hooks, the plan's name in the
+    # message, and Claude's pause file in a team on another vendor. It is copied into teams and runs alone: splitting it costs
     # more than they do.
-    "stop_check.py": ("CLAUDE_PROJECT_DIR", "the Claude plan"),
+    "stop_check.py": ("CLAUDE_PROJECT_DIR", "the Claude plan",
+                      ".usage-pause-claude.json"),
 }
 #: The file with the list of adapters, and what may name vendors in it: the
 #: list, the default vendor, and two public names from before the list.

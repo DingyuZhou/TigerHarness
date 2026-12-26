@@ -706,7 +706,7 @@ class TestDone:
         task(team, TASK)
         take(team, sandbox_proc)
         monkeypatch.setattr(usage_guard, "why_paused",
-                            lambda paths, now: "at the line")
+                            lambda *a: "at the line")
         assert lines(done(team, sandbox_proc)[1]) == [wt.RELEASED]
         assert status(team, TASK).owner is None
 
@@ -714,7 +714,7 @@ class TestDone:
             self, team, sandbox_proc, worker_env, monkeypatch):
         from tigerharness import usage_guard
 
-        def broken(paths, now):
+        def broken(*args):
             raise usage_guard.LineError("bad line")
         task(team, TASK)
         take(team, sandbox_proc)

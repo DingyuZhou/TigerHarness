@@ -259,7 +259,7 @@ class TestLooksThatFail:
         paths = JournalPaths(team / "journal")
         _task(paths, TASK)
 
-        def broken(paths, now):
+        def broken(*args):
             raise AttributeError
         monkeypatch.setattr(usage_guard, "why_paused", broken)
         with pytest.raises(ww.LookFailed, match="cannot be judged .Attr"):
@@ -271,7 +271,7 @@ class TestLooksThatFail:
                        epoch=lambda: 1.8e9 + clock.now) == ww.WAKE
         assert clock.now == 120
 
-        def unusable(paths, now):
+        def unusable(*args):
             raise usage_guard.LineError("a line")
         monkeypatch.setattr(usage_guard, "why_paused", unusable)
         assert ww.due_now(paths, 0.0) is None
