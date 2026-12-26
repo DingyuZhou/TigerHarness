@@ -48,6 +48,11 @@ Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[too
 > credentials, the drive and Remote Control unit markers, ...) before
 > each test, so you get CI's clean
 > result without any manual `env -u ...` dance.
+> Every run also starts from the same surroundings, on your computer and
+> in CI (`tests/one_computer.py`): the programs on its own list only, an
+> empty home folder, UTC, and folders listed in reverse order of name. A
+> test that needs another program gets "not found" until it is on that
+> list.
 
 ## Code review
 
