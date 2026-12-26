@@ -6,30 +6,27 @@ deep in a long step looked crashed, and a crashed one looked busy until
 the timeout ran out. A process either exists or it does not.
 
 **Which process.** ``journal claim`` runs as a grandchild of the agent
-session driving the task (Claude Code's Bash tool runs ``bash -c``, which
+session driving the task (the agent's shell tool runs ``bash -c``, which
 runs ``tigerharness``). The shell lives for one command; the agent lives
 as long as the session. So the owner is, in this order:
 
-1. ``$CLAUDE_PID``, which Claude Code exports in its session shells,
-   when it names one of our ancestors and no other agent sits between us
-   and it (a ``codex`` session started from inside a ``claude`` one
-   inherits the variable, and the inner session is the one claiming);
-2. else the nearest ancestor that is an agent (:func:`agent_name`);
-3. else, with no agent at all (a person at a terminal), the session
+1. the nearest ancestor that is an agent's session. Which processes are,
+   each vendor's adapter says (the answer ``session``, ADR 0019), and the
+   claim does not know its vendor before it has looked, so every adapter is
+   asked about each process, the nearest first: of a session started from
+   inside another one, the inner is the one claiming, whoever's it is;
+2. else, with no agent at all (a person at a terminal), the session
    leader (``getsid(0)``): the terminal's shell, alive exactly as long as
    whoever claimed is there. A leader that is only a launcher (``uv``,
    ``sh``, ``make``, ``env``, ... in :data:`LAUNCHERS`) is skipped for
    the nearest ancestor below it that is not one; when every process up
    to the leader is a launcher, the leader it is.
 
-**Which session.** One agent process can host several sessions: the VS
-Code extension's ``claude`` lives for days, and a ``claude
-remote-control`` server runs every phone session. Claude Code exports
-``$CLAUDE_CODE_SESSION_ID`` in each session's shells, and the owner
-records it, so the same process with another session id is another
-holder. Under a Remote Control server the session id is the only thing
-that tells sessions apart, so a claim there without one is refused
-(:func:`identify` returns no owner).
+**Which session.** One agent process can host several sessions, so the
+owner also records the session's id, where the vendor gives one: the same
+process with another id is another holder. A claim that only an id could
+tell from another's, made without one, is refused (:func:`identify`
+returns no owner); the adapter says when that is so (``trouble``).
 
 An :class:`Owner` is ``pid`` + ``starttime`` + ``boot_id`` + ``pidns`` +
 ``uid`` (+ ``session_id``). A pid alone is not an identity, because the
@@ -50,8 +47,6 @@ readable ``/proc`` nobody can be identified, so ``journal claim``
 refuses rather than record a claim no other session could check.
 """
 
-# vendor words left: 12 (ADR 0019)
-
 from __future__ import annotations
 
 import enum
@@ -60,23 +55,19 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Iterator, Mapping
 
+from tigerharness import vendors
 from tigerharness._logging import ALSO_PRINTED
+
+if TYPE_CHECKING:
+    from tigerharness.vendors.answers import Adapter, Session
 
 log = logging.getLogger("tigerharness.journal.owner")
 
 #: The ``/proc`` every function reads unless given another root. Tests
 #: point ``proc_root`` at a fake tree instead.
 PROC_ROOT = Path("/proc")
-
-#: Process names that mark an agent session.
-AGENT_NAMES: frozenset[str] = frozenset({"claude", "codex"})
-
-#: Set by Claude Code in a session's shells: the session's ``claude``
-#: process, and the session's id.
-CLAUDE_PID_ENV = "CLAUDE_PID"
-SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID"
 
 #: Programs that only start another one and exit with it. Never an owner
 #: when a longer-lived process stands above them in the same session.
@@ -86,12 +77,11 @@ LAUNCHERS: frozenset[str] = frozenset({
 })
 
 # Linux names a process after the file it executed, cut to 15 bytes, so
-# the name is not always the agent's. An npm install runs the agent as
-# ``node <script>``; Claude Code's native installer keeps each release at
-# ``~/.local/share/claude/versions/<version>`` and links ``claude`` to it,
-# so a session started by the version path, not the link, is named after
-# the version (``2.1.300``). For those names only, the command line says
-# which program it is.
+# the name is not always the program's. An npm install runs an agent as
+# ``node <script>``; an installer that keeps each release in a file named
+# after its version (``.../versions/2.1.300``) and links the program's name
+# to it leaves a session started by that path named after the version. For
+# those names only, the command line says which program it is.
 _INTERPRETERS: frozenset[str] = frozenset({"node", "bun"})
 _VERSION_NAME = re.compile(r"^\d+\.\d+\.\d+")
 
@@ -150,7 +140,7 @@ class Owner:
     #: Who runs the process: a missing entry means "exited" only for our
     #: own processes, since ``hidepid`` hides other users'.
     uid: int
-    #: ``$CLAUDE_CODE_SESSION_ID`` of the claiming session, when set.
+    #: The claiming session's id, where its vendor gives one.
     session_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -273,26 +263,13 @@ def pid_namespace(proc_root: Path | None = None) -> str | None:
     return link.strip() or None
 
 
-def _argv(pid: int, proc_root: Path | None) -> list[str]:
+def argv_of(pid: int, proc_root: Path | None = None) -> list[str]:
+    """Process *pid*'s command line; [] when it cannot be read."""
     try:
         raw = (_root(proc_root) / str(pid) / "cmdline").read_bytes()
     except OSError:
         return []
     return [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
-
-
-def _agent_in_path(arg: str) -> str | None:
-    """The agent a program path names, if it names one: its file name
-    (``claude``, ``codex``, ``codex.js``), npm's ``claude-code`` package
-    folder, or the native installer's ``claude/versions/<version>``."""
-    path = PurePosixPath(arg)
-    if path.stem in AGENT_NAMES:
-        return path.stem
-    if "claude-code" in path.parts:
-        return "claude"
-    if path.parent.name == "versions" and path.parent.parent.name == "claude":
-        return "claude"
-    return None
 
 
 def script_of(argv: list[str]) -> str | None:
@@ -301,7 +278,7 @@ def script_of(argv: list[str]) -> str | None:
     none (a REPL), or when the code is inline (``-e``/``-p``).
 
     An option's value can look like a script (``node --require
-    /x/claude.js /srv/app.js`` runs ``app.js``), so the options in
+    /x/agent.js /srv/app.js`` runs ``app.js``), so the options in
     :data:`_OPTIONS_WITH_VALUE` take the next argument with them. Bun's
     ``run`` subcommand is skipped as well (``bun run <script>``).
     """
@@ -325,25 +302,55 @@ def script_of(argv: list[str]) -> str | None:
     return None
 
 
-def agent_name(stat: ProcStat, proc_root: Path | None = None) -> str | None:
-    """``"claude"`` or ``"codex"`` when the process is an agent session,
-    else None.
+def program_path(stat: ProcStat,
+                 proc_root: Path | None = None) -> PurePosixPath | None:
+    """The program behind a process name that hides it: the script of an
+    interpreter (``node``, ``bun``), the executable of a process named
+    after a version number. None for any other name, which says it itself,
+    and when the command line does not tell.
 
-    The process name decides, except for the names that hide the agent:
-    an interpreter (``node``, ``bun``), whose script is the program, and
-    a version number, whose executable path is. Only then is the command
-    line read: matching every ancestor's command line would let any
-    program with ``claude`` in an argument pass for a session.
+    Only then is the command line read: matching every ancestor's would let
+    any program with an agent's name in an argument pass for a session.
     """
-    if stat.comm in AGENT_NAMES:
-        return stat.comm
     if stat.comm in _INTERPRETERS:
-        script = script_of(_argv(stat.pid, proc_root) or [stat.comm])
-        return _agent_in_path(script) if script else None
-    if _VERSION_NAME.match(stat.comm):
-        argv = _argv(stat.pid, proc_root)
-        return _agent_in_path(argv[0]) if argv else None
+        found = script_of(argv_of(stat.pid, proc_root) or [stat.comm])
+    elif _VERSION_NAME.match(stat.comm):
+        found = next(iter(argv_of(stat.pid, proc_root)), None)
+    else:
+        found = None
+    return PurePosixPath(found) if found else None
+
+
+def _adapters() -> Iterator[Adapter]:
+    """The adapters that can tell their own sessions (the others run no
+    team yet)."""
+    for name in vendors.VENDORS:
+        adapter = vendors.adapter(name)
+        if adapter.session is not None:
+            yield adapter
+
+
+def _session_in(stat: ProcStat, env: Mapping[str, str],
+                proc_root: Path | None) -> tuple[Adapter, Session] | None:
+    """The agent session that *stat* is, and its vendor's adapter."""
+    for adapter in _adapters():
+        found = adapter.session.of(stat, env, proc_root)
+        if found is not None:
+            return adapter, found
     return None
+
+
+def agent_name(stat: ProcStat, proc_root: Path | None = None) -> str | None:
+    """The name of the vendor whose agent session the process is, by what
+    it runs; None when it is no agent."""
+    found = _session_in(stat, {}, proc_root)
+    return found[0].name if found else None
+
+
+def session_id(env: Mapping[str, str]) -> str | None:
+    """The id of the agent session whose shell has the environment *env*,
+    None when it names none."""
+    return next(filter(None, (a.session.id(env) for a in _adapters())), None)
 
 
 def _ancestors(start: int, proc_root: Path | None) -> list[ProcStat]:
@@ -362,23 +369,28 @@ def _ancestors(start: int, proc_root: Path | None) -> list[ProcStat]:
     return chain
 
 
-def _env_pid(env: Mapping[str, str]) -> int | None:
-    try:
-        pid = int(env.get(CLAUDE_PID_ENV, "").strip())
-    except ValueError:
-        return None
-    return pid if pid > 0 else None
-
-
-def _session_holder(chain: list[ProcStat], env: Mapping[str, str],
-                    proc_root: Path | None) -> ProcStat | None:
-    """The agent session among *chain*: ``$CLAUDE_PID`` or the nearest
-    agent, whichever is nearer. None when there is neither."""
-    claude_pid = _env_pid(env)
+def _session_holder(
+    chain: list[ProcStat], env: Mapping[str, str], proc_root: Path | None,
+) -> tuple[ProcStat, Adapter, Session] | None:
+    """The nearest agent session among *chain*, or None."""
     for stat in chain:
-        if stat.pid == claude_pid or agent_name(stat, proc_root):
-            return stat
+        found = _session_in(stat, env, proc_root)
+        if found is not None:
+            return stat, *found
     return None
+
+
+def claiming_vendor(
+    *, proc_root: Path | None = None, start_pid: int | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Adapter | None:
+    """The adapter of the vendor whose session makes a claim here, found as
+    :func:`identify` finds its owner; None when no agent is above us."""
+    root = _root(proc_root)
+    found = _session_holder(
+        _ancestors(os.getppid() if start_pid is None else start_pid, root),
+        os.environ if env is None else env, root)
+    return found[1] if found else None
 
 
 def _session_leader(chain: list[ProcStat], sid: int) -> ProcStat:
@@ -393,17 +405,6 @@ def _session_leader(chain: list[ProcStat], sid: int) -> ProcStat:
         if stat.comm not in LAUNCHERS:
             return stat
     return chain[leader] if leader is not None else chain[0]
-
-
-def _is_remote_control(stat: ProcStat, proc_root: Path | None) -> bool:
-    return "remote-control" in _argv(stat.pid, proc_root)
-
-
-def no_session_id(pid: int) -> str:
-    """Why a claim under the Remote Control server *pid* has no owner."""
-    return (f"pid {pid} is a Remote Control server, which hosts many "
-            f"sessions, and {SESSION_ID_ENV} is not set to tell this one "
-            f"apart")
 
 
 def identify(
@@ -432,19 +433,18 @@ def identify(
         log.warning("owner: %s; no owner", why, extra=said)
         return None, why
     env = os.environ if env is None else env
-    session = env.get(SESSION_ID_ENV, "").strip() or None
     start = os.getppid() if start_pid is None else start_pid
     chain = _ancestors(start, root)
     if not chain:
         why = f"cannot read process {start} under {root}"
         log.warning("owner: %s; no owner", why, extra=said)
         return None, why
-    holder = _session_holder(chain, env, root)
-    if holder is not None:
-        if session is None and _is_remote_control(holder, root):
-            why = no_session_id(holder.pid)
-            log.warning("owner: %s; no owner", why, extra=said)
-            return None, why
+    found = _session_holder(chain, env, root)
+    if found is not None:
+        holder, _, session = found
+        if session.trouble:
+            log.warning("owner: %s; no owner", session.trouble, extra=said)
+            return None, session.trouble
         log.info("owner: session pid %d (%s)", holder.pid, holder.comm)
     else:
         holder = _session_leader(chain, os.getsid(0) if sid is None else sid)
@@ -457,7 +457,11 @@ def identify(
         log.warning("owner: %s; no owner", why, extra=said)
         return None, why
     return Owner(pid=holder.pid, starttime=holder.starttime, boot_id=boot,
-                 pidns=ns, uid=uid, session_id=session), ""
+                 pidns=ns, uid=uid,
+                 # A session of a vendor that gives no id keeps the one its
+                 # shells were started with, another vendor's around it.
+                 session_id=(found[2].id if found else None)
+                 or session_id(env)), ""
 
 
 def current_owner(

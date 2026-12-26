@@ -8,7 +8,8 @@ step by step.
 from __future__ import annotations
 
 from tigerharness.vendors.answers import (
-    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, found, later, part,
+    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Sessions, found, later,
+    part,
 )
 
 
@@ -32,7 +33,8 @@ ADAPTER = Adapter(
                   guard_lacks=later(f"{__name__}.command", "guard_lacks")),
     ready=later(f"{__name__}.command", "ready"),
     ended=later(f"{__name__}.events", "ended"),
-    session=later(f"{__name__}.session", "session"),
+    session=Sessions(of=later(f"{__name__}.session", "session"),
+                     id=later(f"{__name__}.session", "session_id")),
     # The guard's words are Claude Code's own: nothing to translate.
     guard=GUARD_AS_IS,
     setup=later("tigerharness.init", "_scaffold_claude_dir"),
