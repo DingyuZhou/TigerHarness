@@ -2503,7 +2503,8 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         last = max(last, _seconds(pull.get("updated_at")))
     from .knock import MOVES_MIN, away, heard
 
-    minutes = away(ck, data, rec, helper, raw)
+    # Once a pull request was ready, the job is done, whatever became of it.
+    minutes = 0 if "pull" in rec else away(ck, data, rec, helper, raw)
     if minutes >= MOVES_MIN["P2"]:
         return _withdraw_away(ck, data, number, rec, helper,
                               branch(number, takes), minutes)

@@ -1765,28 +1765,32 @@ KEEP_MAX = 3
 
 
 def keep_watchers(trust: Path, spawn: Callable[[list[str]], object],
-                  ended: bool) -> None:
+                  ended: int) -> None:
     """For the process that runs beside a helper's session, outside its
     sandbox (``helper start``): start the watcher of each order in
     progress that has none, as on Linux, where the sandbox ends the one
     ``take`` starts with the command. Not one that ended by itself or was
-    asked to (its ``stop``). Once the session *ended*, ask them all to
-    end: a helper without its session answers nothing. Never raises."""
+    asked to (its ``stop``). Once the session, the process *ended*, is gone (0: it
+    runs), ask those of its leases to end: a helper without its session
+    answers nothing, but one started again meanwhile keeps its own. Never
+    raises."""
     working, started = trust.with_name("working"), 0
     try:
         for number, path in leases(working):
             stop = watch_file(working, number, "stop")
-            if ended:
-                stop_watch(working, number)
-                continue
-            if (started >= KEEP_MAX or stop.exists()
-                    or sys.platform == "darwin"):  # `take`'s goes on there
+            if not ended and (started >= KEEP_MAX or stop.exists()
+                              # `take`'s goes on there
+                              or sys.platform == "darwin"):
                 continue
             try:
                 lease = read_note(path)
             except (ValueError, RecursionError):
                 continue
             if not isinstance(lease, dict) or lease.get("finished") is True:
+                continue
+            if ended:
+                if lease.get("pid") == ended:
+                    stop_watch(working, number)
                 continue
             held = _lock(watch_file(working, number, "lock"))
             if held is None:

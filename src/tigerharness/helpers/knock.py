@@ -150,15 +150,14 @@ def away(ck: Check, data: dict[str, Any], rec: dict[str, Any], h: Known,
             ck.roll = _look(ck, data)
         entry = ck.roll.get(h.name, {})
         asked = _asked(ck, data, h.name, entry)
-        if (not entry.get("hears") or _deaf(entry) or asked is None
-                or any(_post(c).author == h.account
-                       and max(_seconds(c.get("created_at")),
-                               _seconds(c.get("updated_at")))
-                       > _seconds(asked["at"]) for c in raw)):
+        # Paused at its usage lines, only its wait answers, in its hours.
+        mute = (not entry.get("hears") or _deaf(entry)
+                or not h.inside(ck.now) and not entry["line"].startswith(
+                    "on #"))
+        if mute or asked is None:
             rec.pop("away", None)
-            if (asked is None and entry.get("hears") and not _deaf(entry)
-                    and ("at" not in entry
-                         or ck.now - _seconds(entry["at"]) >= ORDER_S)):
+            if (not mute and ("at" not in entry
+                              or ck.now - _seconds(entry["at"]) >= ORDER_S)):
                 _knock(ck, data, h.name, entry)
             return 0
     except Unknown as exc:
@@ -171,7 +170,11 @@ def away(ck: Check, data: dict[str, Any], rec: dict[str, Any], h: Known,
     if ck.now - _seconds(gone["seen"]) > GAP_S:
         gone["at"] = _stamp(ck.now)
     gone["seen"] = _stamp(ck.now)
-    return int((ck.now - _seconds(gone["at"])) // 60)
+    # What it wrote in the issue since the question is an answer too.
+    since = max([_seconds(gone["at"]), *(
+        max(_seconds(c.get("created_at")), _seconds(c.get("updated_at")))
+        for c in raw if _post(c).author == h.account)])
+    return int(max(ck.now - since, 0) // 60)
 
 
 def heard(ck: Check, h: Known) -> float:

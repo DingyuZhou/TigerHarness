@@ -4110,12 +4110,12 @@ class TestKeepWatchers:
 
     def test_it_starts_the_one_that_is_not_running(self, trust):
         started = []
-        helper.keep_watchers(trust, started.append, False)
+        helper.keep_watchers(trust, started.append, 0)
         assert started == [[helper.program_path(), "helper", "--config",
                             str(trust), "watch", "4"]]
         held = helper._lock(helper.watch_file(trust.with_name("working"), 4,
                                               "lock"))
-        helper.keep_watchers(trust, started.append, False)
+        helper.keep_watchers(trust, started.append, 0)
         held.close()
         assert len(started) == 1
 
@@ -4125,27 +4125,31 @@ class TestKeepWatchers:
         (working / "issue-6.json").write_text("{")
         helper.write_lease(working / "issue-7.json", [])
         helper.stop_watch(working, 4)
-        helper.keep_watchers(trust, started.append, False)
+        helper.keep_watchers(trust, started.append, 0)
         assert started == []
         # A few at most: a session writes the leases.
         for n in range(10, 20):
             helper.write_lease(working / f"issue-{n}.json", {"take": 1})
-        helper.keep_watchers(trust, started.append, False)
+        helper.keep_watchers(trust, started.append, 0)
         assert len(started) == helper.KEEP_MAX
 
-    def test_at_the_sessions_end_all_are_asked_to_end(self, trust):
-        helper.keep_watchers(trust, None, True)
-        assert helper.watch_file(trust.with_name("working"), 4,
-                                 "stop").exists()
+    def test_at_the_sessions_end_its_own_are_asked_to_end(self, trust):
+        """Not one of a session started again meanwhile."""
+        working = trust.with_name("working")
+        helper.write_lease(working / "issue-4.json", {"pid": 70})
+        helper.write_lease(working / "issue-5.json", {"pid": 71})
+        helper.keep_watchers(trust, None, 70)
+        assert [helper.watch_file(working, n, "stop").exists()
+                for n in (4, 5)] == [True, False]
 
     def test_on_a_mac_it_starts_none(self, trust, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")
-        helper.keep_watchers(trust, None, False)
+        helper.keep_watchers(trust, None, 0)
 
     def test_a_failure_is_said_and_stops_nothing(self, trust, caplog):
         def fails(argv):
             raise OSError("no")
-        helper.keep_watchers(trust, fails, False)
+        helper.keep_watchers(trust, fails, 0)
         assert "watcher was not started: no" in caplog.text
 
     def test_the_reader_calls_it_at_each_look(self, cfg_path, monkeypatch):
@@ -4158,8 +4162,7 @@ class TestKeepWatchers:
             sleep=lambda s: None, **kw))
         assert helper.main(["--config", str(cfg_path), "usage", "--follow",
                             "7"], env={}, out=io.StringIO()) == 0
-        assert calls == [(cfg_path, False), (cfg_path, False),
-                         (cfg_path, True)]
+        assert calls == [(cfg_path, 0), (cfg_path, 0), (cfg_path, 7)]
 
     def test_a_helper_with_it_answers_pings_on_linux(self, monkeypatch):
         monkeypatch.setattr(helper, "here_head", REAL_HERE_HEAD)
@@ -6581,7 +6584,8 @@ class TestUsageLines:
         assert kw["start_new_session"] is True
         assert kw["stdin"] == kw["stdout"] == kw["stderr"] == (
             subprocess.DEVNULL)
-        assert kw["env"] == {"HOME": str(github.real_home()), "PATH": "/bin"}
+        assert kw["env"] == {"HOME": str(github.real_home()), "PATH": "/bin",
+                             usage.BESIDE_ENV: "1"}
         # A lost network does not end its work (ADR 0016), and it says that
         # its watchers run outside its sandbox.
         assert became == [("/bin/claude", ["/bin/claude", "--permission-mode",

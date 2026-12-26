@@ -345,7 +345,10 @@ Added 2026-12-26: a closed lid, or an internet connection that is down for hours
   - Only silence the lead saw counts: when more than 45 minutes lie between two of
     its working looks (its own computer slept, GitHub was down), the helper's
     silence starts over.
-  - A comment of the helper's in the order's issue is an answer too.
+  - What the helper writes in the order's issue meanwhile starts its silence over.
+  - A helper paused at its usage lines is not asked outside its hours: only its
+    `wait` would answer. A named order whose pull request was ready stays, whatever
+    became of it.
   - A helper that lost an order this way is not kept from others for a day, as one
     that is there and answers no ping is: the knock tells when it is back.
 - **Stuck is not gone.** An order for any helper whose helper is on, but whose work

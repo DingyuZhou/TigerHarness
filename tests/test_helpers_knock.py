@@ -17,7 +17,7 @@ from tigerharness.helpers.github import (
 from tigerharness.helpers.helper import REFUSED, Post, standing
 from tests.fake_github import OPERATOR, TOKEN, Pull
 from tests.test_helpers_choose import (  # noqa: F401 - the fixtures
-    ACCOUNTS, ISSUE, ROLL, SAI, at, check, for_any, given, lead_says, path,
+    ACCOUNTS, ISSUE, ROLL, SAI, at, change, check, for_any, given, lead_says, path,
     sent_to, stamp, state, take,
 )
 from tests.test_helpers_lead import (  # noqa: F401 - the fixtures
@@ -590,6 +590,32 @@ class TestAway:
         assert len(slack.said) == 1 and "silent for four hours" in \
             slack.said[0]
 
+    def test_a_comment_then_silence_still_moves_it(self, fake, path, root,
+                                                   named):
+        """The comment only starts the silence over (review finding)."""
+        checks(fake, path, root, 20)
+        fake.comment(ISSUE, ACCOUNTS["Sai"], "Half done.")
+        fake.edited[ISSUE, len(fake.issues[ISSUE].comments)] = stamp(21)
+        assert checks(fake, path, root, 140, start=30) == []
+        assert "is offline" in check(fake, path, root, 150)[0]
+
+    def test_a_paused_helper_outside_its_hours_keeps_its_job(
+            self, fake, path, root, named):
+        """Only its wait answers then, and that sleeps (review finding)."""
+        checks(fake, path, root, 30)
+        assert lead.main(["--config", str(path), "hours", "Sai", "--zone",
+                          "UTC", "--hours", "09:00-12:30"],
+                         out=io.StringIO()) == 0
+        here(fake, minutes=0, line="paused at its usage line")
+        assert checks(fake, path, root, 230, start=40) == []
+
+    def test_a_named_order_whose_pull_request_was_ready_stays(
+            self, fake, path, root, named):
+        """Merged or closed, the job was delivered (review finding)."""
+        change(root, lambda d: d["sent"][str(ISSUE)].update(pull=60))
+        assert "offline" not in str(checks(fake, path, root, 200))
+        assert asked(fake) is None
+
     def test_one_that_cannot_answer_is_not_asked(self, fake, path, root,
                                                  named):
         here(fake, minutes=0, line=f"on #{ISSUE}", head=HERE_V1_HEAD)
@@ -600,4 +626,6 @@ def test_what_a_helper_left_never_makes_an_order_too_long():
     task_ = {"order": "x" * 19_800, "left": "sai-bot:helper/issue-5"}
     assert "went offline" not in choose._order_body(task_, "Kim", "o/p")
     task_["order"] = "x"
-    assert "went offline" in choose._order_body(task_, "Kim", "o/p")
+    task_["left"] += " kim-bot:helper/issue-5"
+    body = choose._order_body(task_, "Mia", "o/p")
+    assert "of sai-bot's fork" in body and "of kim-bot's fork" in body
