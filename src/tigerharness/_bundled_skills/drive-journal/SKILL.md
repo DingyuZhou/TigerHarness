@@ -178,7 +178,8 @@ Release with the same `--driver` you claimed with:
   try is a person's to give. The drive timer tells the Operator; on a team
   without one, you do (step 6).
 - a teammate must do a part first, as a job of their own: queue it
-  (`journal new --persona <Name>`, the brief you would give a helper), then
+  (`journal new --persona <Name> --important-if <id>`, the brief you would
+  give a helper), then
   `tigerharness journal release <id> --driver <p> --after <job-id>
   --next-action "<what to do with the result>"`. The task waits, and starts
   again once the job is done; the claim, and `progress.md`, then name the

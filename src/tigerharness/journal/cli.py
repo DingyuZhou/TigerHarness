@@ -2011,7 +2011,11 @@ def _waited_line(paths: JournalPaths, dep: str) -> str:
     except (JournalModelError, OSError) as exc:
         log.warning("claim: cannot look for the note of %s: %s", dep, exc)
         return f"{dep}: done, but its folder cannot be read now"
-    who = " ".join(persona.split()) or "nobody named"
+    # A task's file is text any session can write, and this is read as the
+    # journal's own words: one plain name, or none.
+    who = (persona if len(persona) <= 40
+           and persona.replace("-", "").replace("_", "").isalnum()
+           else "its persona")
     if note is None:
         return f"{dep} ({who}): done, with no work note; see its progress.md"
     where = note.relative_to(paths.root)

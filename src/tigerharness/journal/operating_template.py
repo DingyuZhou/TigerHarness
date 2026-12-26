@@ -56,7 +56,8 @@ show the queue and one task.
 
 `state` in `status.json` is one of:
 
-- `pending` -- not started yet. One with an `after` list is **waiting**
+- `pending` -- not started yet, or let go until a teammate's job is done
+  (`release --after`). One with an `after` list is **waiting**
   until every task it names is done (not aborted); no drive picks it.
 - `in_progress` -- claimed at least once. The sweep splits it three ways:
   - **idle**: `session_ref` is null. A session released it with work
