@@ -184,7 +184,9 @@ call to your Python program and stops the call for any answer but a clear yes,
 an answer that never comes too. Nothing outside it can say no when it does not
 load. So let the tool's **permissions** do that: a job starts with every tool
 off or on "ask", nobody is there to answer, and the plugin gives the
-permission once the guard said yes (`vendors/opencode/plugin.py`).
+permission once the guard said yes (`vendors/opencode/plugin.py`). Look for
+what else can give one: an "always allow" from an earlier chat counted in
+opencode until a setting switched it off.
 
 **Does it load hooks from the team's folder as well?** Each is a command that
 runs outside the guard, and a misled job may have written it. Turn that off if
@@ -206,7 +208,8 @@ The rules:
   elsewhere, make it absolute first. Try it, with `~/`, `..` behind a link, and
   a blank at an end too: the docs seldom say, and the guard has to judge the
   very file that your tool opens.
-- **The environment** can run something before the guard, or in its place. Take
+- **The environment** can run something before the guard, or in its place. Set
+  `SHELL` to bash, as which the guard reads a command, and take
   out `SHELL_ENV` and `LOADER_ENV` (`vendors/guard.py`), and what your tool and
   its language read.
 - **`agent_id`** can be any text, as long as only a sub-agent's call has one.

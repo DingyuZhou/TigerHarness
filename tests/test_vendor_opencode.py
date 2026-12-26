@@ -364,6 +364,19 @@ def test_a_job_starts_with_the_guard_on(tmp_path):
     assert rules[0] == {"action": "*", "resource": "*", "effect": "deny"}
     assert {rule["effect"] for rule in rules[1:]} == {"ask"}
     assert said["instructions"] == [f"{tmp_path}/AGENTS.md"]
+    # An "always allow" that a chat saved would do without the plugin's yes.
+    assert {"action": "experimental.permission.save", "resource": "*",
+            "effect": "deny"} in said["policies"]
+
+
+def test_commands_run_in_the_shell_the_guard_reads(tmp_path):
+    bash = tmp_path / "bash"
+    bash.write_text("")
+    bash.chmod(0o755)
+    env = {"SHELL": "/bin/fish", "PATH": str(tmp_path)}
+    assert job.locked(env)[0]["SHELL"] == str(bash)
+    bash.unlink()
+    assert job.locked(env)[0]["SHELL"] == "/bin/sh"
 
 
 def test_a_folder_named_like_a_variable_stays_as_it_is():

@@ -92,7 +92,10 @@ def settings(team: Path, command: str) -> str:
                         *(rule(each, "*", "ask") for each in MAY)],
         # No other provider: a hosted model, or a key, would be used.
         "policies": [rule("provider.use", "*", "deny"),
-                     rule("provider.use", "openai", "allow")],
+                     rule("provider.use", "openai", "allow"),
+                     # An "always" that a person said in a chat in this folder
+                     # would stand in for the plugin's yes.
+                     rule("experimental.permission.save", "*", "deny")],
         "instructions": [str(team / "AGENTS.md")],
         "skills": [str(team / layout.SKILLS)],
         "share": "disabled",
@@ -112,6 +115,8 @@ def locked(env: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
         "OPENCODE", "BUN_")) or name == "NODE_OPTIONS"
         or name in hook.SHELL_ENV | hook.LOADER_ENV}
     kept = {k: v for k, v in env.items() if k not in dropped}
+    # opencode runs commands in the user's shell; the guard reads them as bash.
+    kept["SHELL"] = shutil.which("bash", path=env.get("PATH")) or "/bin/sh"
     return {**kept, "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
             "OPENCODE_CONFIG_DIR": str(_empty())}, dropped
 
