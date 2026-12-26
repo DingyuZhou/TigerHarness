@@ -26,8 +26,9 @@ import time
 from pathlib import Path
 
 #: The programs a test finds on ``PATH``: what the suite uses and the
-#: usual tools of a shell script, all of them on GitHub's Ubuntu runners. A test that needs another one ("command not
-#: found", ``FileNotFoundError``) adds it here, if those runners have it
+#: usual tools of a shell script, all of them on GitHub's Ubuntu runners.
+#: A test that needs another one ("command not found",
+#: ``FileNotFoundError``) adds it here, if those runners have it
 #: (https://github.com/actions/runner-images); one that needs ``claude`` or
 #: ``codex`` brings a stand-in.
 PROGRAMS = (
@@ -86,7 +87,8 @@ def _uv_folders() -> dict[str, str]:
 
 def list_backwards() -> None:
     """Make ``os.listdir`` and ``os.scandir`` give every folder's names in
-    reverse order, in this process."""
+    reverse order, in this process. Code that wants just that order and
+    forgets to sort passes: its test has to look at the sort itself."""
     listdir, scandir = os.listdir, os.scandir
 
     def listed(*args, **kwargs):
