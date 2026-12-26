@@ -413,6 +413,8 @@ def test_a_persona_with_no_vendor_gets_the_teams_with_its_fallback(
     "personas: [\n    vendor: chatgpt\n",
     "- {name: Bo, vendor: chatgpt}\n",  # no mapping
     "personas:\n  Bo: {vendor: chatgpt}\n",  # no list
+    "x: !!int ''\npersonas:\n  - {name: Bo, vendor: chatgpt}\n",
+    "x: !!bool zz\npersonas:\n  - {name: Bo, vendor: chatgpt}\n",
 ])
 def test_a_broken_roster_that_names_a_vendor_leaves_nobody_a_tool(
         tmp_path, text):
@@ -447,7 +449,9 @@ def test_no_roster_is_as_before(tmp_path, monkeypatch):
     ("# vendor: x", False), ("  # vendor: x", False), ("a: b\t# vendor: x", False),
     ("a: b # vendor: x", False), ("a#b vendor: x", True),
     ('- {is: "a # b", vendor: x}', True), ("- {is: 'a # b', vendor: x}", True),
-    ('- {is: "a" # vendor: x', False), ("", False),
+    # In doubt, yes: a parser decides.
+    ('- {is: "a" # vendor: x', True), ("", False),
+    ("- {is: \"it's\", at: 'x # y', vendor: x}", True),
 ])
 def test_the_word_vendor_outside_a_comment(text, found):
     assert vendors._names_a_vendor(text) is found

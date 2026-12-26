@@ -202,12 +202,12 @@ class NoTool:
 def _names_a_vendor(text: str) -> bool:
     """Whether the roster *text* holds the word ``vendor:`` outside a
     comment (``default_vendor:`` is another word). Without a parser, since
-    it is asked of a roster that may not parse. A ``#`` after an open quote
-    starts no comment, so in doubt the answer is yes."""
+    it is asked of a roster that may not parse. A ``#`` after a quote may
+    be inside it and start no comment, so there the answer is yes."""
     for line in text.splitlines():
         line = " " + line.replace("\t", " ")
         code = line.partition(" #")[0]
-        if code.count('"') % 2 or code.count("'") % 2:
+        if '"' in code or "'" in code:
             code = line
         at = code.find("vendor")
         while at >= 0:
@@ -237,7 +237,7 @@ def _naming_roster(team_dir: Path | None) -> dict[str, Any] | NoTool | None:
         return None
     try:
         data = read_personas_yaml(team_dir)
-    except (ValueError, OSError, RecursionError) as exc:
+    except Exception as exc:  # a bad tag raises KeyError, IndexError, ...
         log.info("vendors: cannot use %s: %s", path, exc)
         data = None
     if data is None or not isinstance(data.get("personas") or [], list):
