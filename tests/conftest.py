@@ -410,7 +410,8 @@ def pytest_sessionstart(
 
 
 _SANDBOX_NUMBERS = itertools.count()
-#: Sandbox folders of tests that have ended, not deleted yet.
+#: Folders of tests that have ended, not deleted yet: every sandbox, and
+#: the ``tmp_path`` of each test that did not fail.
 _FINISHED_SANDBOXES: list["Path"] = []
 #: What ``shutil.rmtree`` calls, as this file found it. A stand-in a test
 #: put in (a fake ``os.scandir`` or ``os.unlink``) may still be there
@@ -428,8 +429,9 @@ _RMTREE_CALLS = tuple(
 
 
 def delete_finished_sandboxes() -> None:
-    """Delete the sandbox folders of the tests that have ended, unless a
-    stand-in is in place of something ``shutil.rmtree`` calls."""
+    """Delete the folders of the tests that have ended
+    (:data:`_FINISHED_SANDBOXES`), unless a stand-in is in place of
+    something ``shutil.rmtree`` calls."""
     if all(getattr(module, name) is found
            for module, name, found in _RMTREE_CALLS):
         while _FINISHED_SANDBOXES:
@@ -456,11 +458,11 @@ def sandbox_folder(_sandboxes: "Path") -> "Iterator[Callable[[str], Path]]":
     folder's neighbours (``init``'s search for a checkout nearby) read
     them all, for every team a test made.
 
-    The folder is deleted when the next test starts (``tmp_path``
-    stays): about twenty entries a test, 200,000 a run, which a later
-    pytest run on this computer, any run, even of one test, otherwise
-    deletes when it ends, cold, in 40 seconds or more. What cannot go
-    (a test made a folder unwritable) is left to pytest's own clean-up."""
+    The folder is deleted when the next test starts: about twenty
+    entries a test, 200,000 a run, which a later pytest run on this
+    computer, any run, even of one test, otherwise deletes when it ends,
+    cold, in 40 seconds or more. What cannot go (a test made a folder
+    unwritable) is left to pytest's own clean-up."""
     delete_finished_sandboxes()
     root = _sandboxes / str(next(_SANDBOX_NUMBERS))
     root.mkdir()
@@ -472,6 +474,33 @@ def sandbox_folder(_sandboxes: "Path") -> "Iterator[Callable[[str], Path]]":
 
     yield make
     _FINISHED_SANDBOXES.append(root)
+
+
+#: Whether no phase of a test failed so far.
+_NOT_FAILED = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item,
+) -> "Generator[None, pytest.TestReport, pytest.TestReport]":
+    """Note for :func:`tmp_path` whether the test failed."""
+    report = yield
+    item.stash[_NOT_FAILED] = (item.stash.get(_NOT_FAILED, True)
+                               and not report.failed)
+    return report
+
+
+@pytest.fixture
+def tmp_path(tmp_path: "Path", request: pytest.FixtureRequest,
+             ) -> "Iterator[Path]":
+    """pytest's own ``tmp_path``, kept only when the test failed: a run
+    left 700 MB in /tmp, and pytest keeps three. Deleted as the sandboxes
+    are, not by pytest's ``tmp_path_retention_policy``, whose ``rmtree``
+    would run into a test's stand-ins."""
+    yield tmp_path
+    if request.node.stash.get(_NOT_FAILED, False):
+        _FINISHED_SANDBOXES.append(tmp_path)
 
 
 @pytest.fixture(autouse=True)

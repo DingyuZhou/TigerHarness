@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -550,6 +551,38 @@ class TestEndedSandboxesGo:
             conftest.delete_finished_sandboxes()
         assert (ended / "a" / "file").exists()
         assert conftest._FINISHED_SANDBOXES == [ended]  # the next test's
+
+
+def test_only_a_failed_tests_tmp_path_stays(tmp_path: Path):
+    """``conftest.tmp_path``, in a pytest run of its own: a passed test's
+    folder goes, the last one's too; one that failed keeps its folder."""
+    shutil.copy(conftest.__file__, tmp_path / "conftest.py")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "test_it.py").write_text("""
+import pytest
+
+def test_red(tmp_path):
+    (tmp_path / "why").write_text("x")
+    assert False
+
+def test_green(tmp_path):
+    (tmp_path / "file").write_text("x")
+
+def test_unfit(tmp_path):
+    pytest.skip()
+
+def test_last(tmp_path):
+    (tmp_path / "file").write_text("x")
+""")
+    base = tmp_path / "base"
+    ran = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"--basetemp={base}", "test_it.py"], cwd=tmp_path,
+        capture_output=True, text=True, timeout=120)
+    assert "1 failed, 2 passed, 1 skipped" in ran.stdout, ran.stdout
+    kept = {p.name for p in base.glob("test_*") if not p.is_symlink()}
+    assert kept == {"test_red0"}
+    assert (base / "test_red0" / "why").exists()
 
 
 class TestNothingWritesTheProcessEnvironment:
