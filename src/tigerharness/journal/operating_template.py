@@ -19,8 +19,6 @@ states mean, which command changes which, and why. History (removed
 features, earlier rules) lives in the ADRs, not here.
 """
 
-# vendor words left: 4 (ADR 0019)
-
 from __future__ import annotations
 
 
@@ -92,10 +90,10 @@ abort <task-id>` closes one; tigerharness 0.6.2 can still run one.
 ## A drive
 
 A drive works one task in one session, then ends. When `tigerharness
-journal due` finds work, the team's drive timer starts drives through
-`claude -p`, each on its own task, up to the team's setting
-(`tigerharness journal parallel`, default 1); a person starts one by
-asking for the `drive-journal` skill.
+journal due` finds work, the team's drive timer starts unattended
+sessions, each on its own task, up to the team's setting (`tigerharness
+journal parallel`, default 1); a person starts one by asking for the
+`drive-journal` skill.
 
 1. **Sweep.** `tigerharness journal sweep` archives done tasks and
    classifies the rest. If nothing is idle, crashed or pending, stop:
@@ -129,8 +127,8 @@ asking for the `drive-journal` skill.
    Asked to stop (a hook, `step-done` or `claim` says so)? Finish the
    step you are on and start no other, commit what is whole, log where
    you got to, and release with work left: that makes the task `paused`,
-   or, when the Claude plan is nearly used up or the team's work hours are
-   over, leaves it for a later drive.
+   or, when the team's plan is nearly used up or its work hours are over,
+   leaves it for a later drive.
 
    Other drives may run beside you: do branch work only in your own git
    worktree, never by switching branches or stashing in a shared
@@ -186,7 +184,8 @@ Before `done`, the work gets one independent reviewer by default.
 Independent means the reviewer gets the code and the brief, not your
 conclusion, since a reviewer handed the answer tends to agree with it:
 use a helper session given the diff, or another vendor through
-`tigerharness ask codex <prompt.md>` (read-only). Releases, migrations,
+`tigerharness ask <vendor> <prompt.md>` (read-only; `tigerharness ask
+--help` names the vendors). Releases, migrations,
 and anything that touches memory, auth or money get three reviewers,
 because a miss there is expensive or hard to undo. Record each review
 with `step-done --step review --verdict pass|fail|n/a` (add `--persona
@@ -240,7 +239,7 @@ with neither `--kind` nor `--log` sends nothing.
 
 An unattended drive is only worth running on the subscription. Inside
 the drive timer, `journal claim` refuses with exit 2, leaving the task
-as it was, when the session would not run on it: `claude auth status`
+as it was, when the session would not run on it: the vendor's tool
 shows another login, an API key, profile, provider switch or Console key
 overrides it, or something cannot be checked. The refusal writes
 `journal/.billing-refused`, so the timer starts no drive for a day and

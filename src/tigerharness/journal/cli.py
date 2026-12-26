@@ -2,13 +2,12 @@
 (``list`` / ``status`` / ``due`` / ``operator-ok``), drive (``sweep`` / ``claim`` /
 ``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
 close or reopen (``abort`` / ``answer``) journal tasks, and set how many
-run at once (``parallel``) and how much of the Claude plan the team's
+run at once (``parallel``) and how much of the plan the team's
 drives may use (``usage``). ``cost`` lists what each task cost.
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
-its first action -- so a journal-aware non-Claude agent could shell
-out to the same command.
+its first action, whatever vendor's agent reads it.
 
 ``kind=workflow`` tasks and their compile verbs were removed by ADR
 0014. An older journal's workflow tasks still load: the sweep files them
@@ -16,8 +15,6 @@ as retired, ``claim``, ``step-done``, ``release`` and ``answer`` refuse
 them (a rewrite would drop the keys tigerharness 0.6.2 needs to finish
 one), and ``abort`` closes them.
 """
-
-# vendor words left: 11 (ADR 0019)
 
 from __future__ import annotations
 
@@ -74,10 +71,12 @@ from tigerharness.journal import important as _important
 from tigerharness.journal import (
     board, cost, deps, operator_words, owner as _owner, worklog,
 )
-from tigerharness import drive_timer, markers, usage_guard, work_hours
+from tigerharness import (
+    drive_timer, markers, usage_guard, vendors, work_hours,
+)
 from tigerharness._logging import ALSO_PRINTED
-from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
+from tigerharness.vendors.answers import Adapter
 
 log = logging.getLogger("tigerharness.journal.cli")
 
@@ -122,6 +121,11 @@ def _refuse_per_user_setting(args: argparse.Namespace, what: str) -> int:
           f"configs/personas.yaml). Run it in the team's folder, or pass "
           f"--journal-dir. Nothing was changed.", file=sys.stderr)
     return 2
+
+
+def _vendor(paths: JournalPaths) -> Adapter:
+    """The adapter of the vendor whose tool runs the team's work."""
+    return vendors.adapter(usage_guard.vendor_of(paths))
 
 
 def _retired_refusal(status: Status, verb: str) -> str:
@@ -274,7 +278,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     print()
     print(
         "The team's drive timer picks it up if one is installed; or open "
-        "Claude Code here and ask it to work the journal (the "
+        f"{_vendor(paths).title} here and ask it to work the journal (the "
         "`drive-journal` skill)."
     )
     return 0
@@ -1614,13 +1618,15 @@ def cmd_claim(args: argparse.Namespace) -> int:
     # from systemd's ExecCondition it sees only the unit's environment and
     # the settings files it knows to read. Claude Code exports the ``env``
     # block of every settings file it loads into the session, so the claim,
-    # which runs inside it, sees what the drive really has. Outside the unit
-    # a person started the session and chose how it bills, so nothing is
-    # checked.
+    # which runs inside it, sees what the drive really has. Who pays is
+    # asked of the vendor whose session claims, else of the team's. Outside
+    # the unit a person started the session and chose how it bills, so
+    # nothing is checked.
     alone = markers.by_itself()
     if alone:
         unit = os.environ[alone]
-        billing = billing_check(Path.cwd())
+        billing = (_owner.claiming_vendor() or _vendor(paths)).billing(
+            Path.cwd())
         if billing:
             from tigerharness.journal import due
 
@@ -2070,7 +2076,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
 
 
 def _usage_pause(paths: JournalPaths) -> str:
-    """Why this session should let go of its task until the Claude plan has
+    """Why this session should let go of its task until the plan has
     room again, or the team's work hours begin
     (:mod:`tigerharness.usage_guard`), or "". Only a drive or a
     worker is asked to: a session a person opened is theirs."""
@@ -2090,8 +2096,8 @@ def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
         why = ("it is outside this team's work hours, and its unattended "
                "work waits until they begin again"
                if usage_guard.off_hours(paths) else
-               "the Claude plan is nearly used up, and drives pause until "
-               "it has room again")
+               f"the {usage_guard._plan(usage_guard.vendor_of(paths))} is "
+               f"nearly used up, and drives pause until it has room again")
         print(f"STOP: {why}. Finish the step you are on and "
               f"start no other; log where you got to in progress.md; then "
               f"run `tigerharness journal release {status.id} --driver <you> "
@@ -3218,10 +3224,11 @@ def cmd_usage(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     # At a line, a reading a minute old is asked again: a limit reset early
-    # shows here within two minutes (Claude Code keeps its own answer about
-    # one), and in the file the team's next check reads.
+    # shows here within two minutes (the vendor's tool may keep its own
+    # answer about one), and in the file the team's next check reads.
     reading = usage_guard.read(caller_says_why=True,  # its error is a line
-                               lines=lines)
+                               lines=lines,
+                               vendor=usage_guard.vendor_of(paths))
     for line in usage_guard.status_lines(reading, paths=paths):
         print(line)
     return 0
@@ -3330,10 +3337,11 @@ def cmd_cost(args: argparse.Namespace) -> int:
         print(f"- {row}")
     print(f"In all: about ${sum(usd for usd, _ in rows):.2f} for {len(rows)} "
           f"task{'' if len(rows) == 1 else 's'}, at API prices: a measure of "
-          f"the work, not a bill, nor a share of a Claude plan.")
+          f"the work, not a bill, nor a share of your plan.")
     if without:
         print(f"{without} more finished with no count: aborted unstarted, "
-              f"worked before tasks were counted, or not by Claude Code.")
+              f"worked before tasks were counted, or by a session whose use "
+              f"cannot be read.")
     return 0
 
 
@@ -3533,7 +3541,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Read-only check for the drive timer: would a drive claim a "
             "task now? Exit 0 yes; 10 no, or work is due but every drive "
-            "slot on this computer is in use or the Claude plan is used to "
+            "slot on this computer is in use or the team's plan is used to "
             "one of the team's usage lines (the only code the drive unit "
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
@@ -3553,14 +3561,14 @@ def build_parser() -> argparse.ArgumentParser:
             "task at its claim cap never counts. Exit codes: 0 work is due; 10 "
             "nothing is due, or work is due but every drive slot on this "
             "computer is in use (`tigerharness drive-timer limit` shows "
-            "them), or the Claude plan's 5-hour or weekly limit is used to "
+            "them), or the plan's 5-hour or weekly limit is used to "
             "the team's line for it (`tigerharness journal usage` shows how "
             "far, and the lines), or it is outside the team's work hours "
             "(`tigerharness journal hours`); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
-            "bill the API (an API key, apiKeyHelper, a cloud-provider "
-            "switch, or a Console key in .claude.json) or a settings file "
+            "bill the API (an API key, a setting that fetches one, or a "
+            "cloud provider's switch) or a settings file "
             "could not be checked; the drive limit file, the drive slots, "
             "a usage line (journal/usage-lines.json or the computer's), "
             "the work hours (journal/work-hours.json) or "
@@ -3904,9 +3912,9 @@ def build_parser() -> argparse.ArgumentParser:
     us = sub.add_parser(
         "usage",
         help=("show or set this team's own usage lines: how much of the "
-              "Claude plan's 5-hour and weekly limits its drives may use"),
+              "plan's 5-hour and weekly limits its drives may use"),
         description=(
-            "This team's usage lines. When the Claude plan's 5-hour limit "
+            "This team's usage lines. When the plan's 5-hour limit "
             "is used to the 5-hour line or past it, or its weekly limit to "
             "the weekly line, no new drive of this team starts, its running "
             "drives stop at their next safe point, and work goes on by "
@@ -3963,9 +3971,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "What each task worked on lately has cost since it began, the "
             "costliest first: money at API prices, the model's turns (its "
-            "helpers' included) and how long sessions worked on it. Counted from Claude Code's own "
-            "transcripts at each release. It is a measure of the work, not "
-            "a bill: a team on a Claude plan pays the plan."
+            "helpers' included) and how long sessions worked on it. Counted "
+            "from the sessions' own records at each release. It is a measure "
+            "of the work, not a bill: a team on a plan pays the plan."
         ),
     )
     co.add_argument("--days", type=int, default=7, metavar="N",

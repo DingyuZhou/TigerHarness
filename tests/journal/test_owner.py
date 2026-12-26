@@ -568,3 +568,96 @@ def test_real_proc_owner_is_alive_and_this_process_is_not_it():
     assert me.pid != os.getpid()
     assert is_alive(me, real) is ALIVE
     assert read_stat(os.getpid(), real).ppid == os.getppid()
+
+
+# ---------------------------------------------------------------------------
+# Claims and the vendors (ADR 0019): the record is the one older versions
+# read and write, and each vendor's session holds its own claim.
+# ---------------------------------------------------------------------------
+
+#: What a claim made before the adapters recorded, for a Claude session with
+#: an id, a Codex one inside it, and a Codex one alone.
+RECORDED = {
+    "claude": {"pid": 100, "starttime": 5, "boot_id": BOOT_ID,
+               "pidns": PIDNS, "uid": os.getuid(), "session_id": "s-1"},
+    "inner codex": {"pid": 150, "starttime": 9, "boot_id": BOOT_ID,
+                    "pidns": PIDNS, "uid": os.getuid(), "session_id": "s-1"},
+    "codex": {"pid": 160, "starttime": 7, "boot_id": BOOT_ID,
+              "pidns": PIDNS, "uid": os.getuid()},
+}
+IN_CLAUDE = {"CLAUDE_PID": "100", "CLAUDE_CODE_SESSION_ID": "s-1"}
+
+
+@pytest.fixture
+def three(proc) -> dict[str, tuple[int, dict[str, str]]]:
+    """Those three sessions: the shell each claims from, and its
+    environment."""
+    proc.add(1, "systemd", ppid=0)
+    proc.add(100, "claude", ppid=1, starttime=5)
+    proc.add(200, "bash", ppid=100)
+    proc.add(150, "codex", ppid=200, starttime=9)
+    proc.add(201, "bash", ppid=150)
+    proc.add(160, "codex", ppid=1, starttime=7)
+    proc.add(202, "bash", ppid=160)
+    return {"claude": (200, IN_CLAUDE), "inner codex": (201, IN_CLAUDE),
+            "codex": (202, NO_ENV)}
+
+
+@pytest.mark.parametrize("who", RECORDED)
+def test_a_claim_is_recorded_as_it_always_was(proc, three, who):
+    """Byte for byte: a landing or an undo in the middle of a task leaves
+    its session the holder."""
+    start, env = three[who]
+    me = current_owner(proc_root=proc.root, start_pid=start, env=env)
+    assert me.to_dict() == RECORDED[who]
+    assert Owner.from_dict(RECORDED[who]) == me
+
+
+@pytest.mark.parametrize("who, vendor", [
+    ("claude", "claude"), ("inner codex", "chatgpt"), ("codex", "chatgpt")])
+def test_the_vendor_that_claims(proc, three, who, vendor):
+    start, env = three[who]
+    assert owner.claiming_vendor(proc_root=proc.root, start_pid=start,
+                                 env=env).name == vendor
+
+
+def test_no_vendor_claims_from_a_terminal(proc):
+    proc.add(200, "bash", ppid=1)
+    assert owner.claiming_vendor(proc_root=proc.root, start_pid=200,
+                                 env=NO_ENV) is None
+
+
+def test_an_inner_sessions_claim_ends_with_it_not_with_the_outer(proc, three):
+    inner = Owner.from_dict(RECORDED["inner codex"])
+    outer = Owner.from_dict(RECORDED["claude"])
+    assert (is_alive(inner, proc.root), is_alive(outer, proc.root)) == (
+        ALIVE, ALIVE)
+    proc.kill(150)
+    assert (is_alive(inner, proc.root), is_alive(outer, proc.root)) == (
+        DEAD, ALIVE)
+
+
+def test_codex_remote_control_has_no_owner(proc):
+    """One process, many sessions, and no id to tell them apart."""
+    proc.add(100, "codex", ppid=1, argv=["codex", "remote-control"])
+    proc.add(200, "bash", ppid=100)
+    got, why = identify(proc_root=proc.root, start_pid=200, env=NO_ENV)
+    assert got is None and "nothing tells this one apart" in why
+
+
+def test_the_session_id_an_environment_names():
+    assert owner.session_id(IN_CLAUDE) == "s-1"
+    assert owner.session_id({"CLAUDE_CODE_SESSION_ID": " "}) is None
+
+
+def test_a_vendor_that_knows_no_session_of_its_own_is_passed_over(
+        proc, three, monkeypatch):
+    from dataclasses import replace as but
+
+    from tigerharness import vendors
+
+    real = vendors.adapter
+    monkeypatch.setattr(vendors, "adapter", lambda name: (
+        but(real(name), session=None) if name == "chatgpt" else real(name)))
+    assert owner.claiming_vendor(proc_root=proc.root, start_pid=201,
+                                 env=IN_CLAUDE).name == "claude"

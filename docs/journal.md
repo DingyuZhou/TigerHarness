@@ -430,8 +430,8 @@ team's stop check, `.claude/hooks/stop-check.py`, after every tool call
 that worked (a `PostToolUse` hook); once the task its session claimed has
 been asked to stop, the check tells the session so, and its helper
 sessions too. A command already running, such as a test suite, is heard
-out first. `claim` and `step-done` say the same, for a Codex session,
-which runs no hooks. A journal the check cannot read after every call
+out first. `claim` and `step-done` say the same, for a Codex session:
+Codex has hooks too, but `init` writes it none yet. A journal the check cannot read after every call
 tells the session that it could not read the journal, and to tell the
 Operator: one whose `active/` cannot be listed, holds more than 1,000
 entries, or more than 4 MiB of task files to read before a stop for the
@@ -620,23 +620,24 @@ done note:
 Cost: about $6.10 at API prices, not a bill; 59 model turns in 22 min.
 ```
 
-- **Not a bill, nor a share of your plan.** A team on a Claude plan pays
+- **Not a bill, nor a share of your plan.** A team on a plan pays
   the plan. How much of it one task used cannot be measured: your own
   sessions and other tasks draw on the same plan. The dollars are what the
   same work would cost at Anthropic's API prices, so that tasks can be
   compared.
-- **Counted from Claude Code's own transcripts**
+- **Counted by the AI vendor's adapter** ([vendors.md](vendors.md)), for Claude
+  from Claude Code's own transcripts
   (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`): what the
   session that claimed the task, and its helpers, used between the claim
   and the release, the same for a drive, a worker and a chat. In a chat,
   whatever else you talked about meanwhile counts too. Not counted:
-  `tigerharness ask` (a session of its own), a session of another vendor,
+  `tigerharness ask` (a session of its own), a Codex session,
   what is said after the release, and a worker's turns between two tasks.
   A release keeps the count in the task's `cost.json`, since Claude Code
   deletes old transcripts; a claim that ended without one (a crash, an
   abort) is counted from the transcripts while they last. "At least" says
   that a part could not be counted.
-- **Prices** are a table in `tigerharness/journal/cost.py`. A model that is
+- **Prices** are a table in the adapter, `vendors/claude/cost.py`. A model that is
   not in it is named in the cost ("without claude-..."), until its row is
   added.
 - **It never stops a release.** When a cost cannot be counted, the log says
