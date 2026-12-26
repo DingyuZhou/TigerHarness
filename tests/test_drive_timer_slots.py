@@ -633,7 +633,7 @@ def test_the_rendered_start_line_runs_claude_through_run(tmp_path: Path) -> None
     th.write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{log}"\nexit 9\n')
     th.chmod(0o755)
     claude = tmp_path / "a b's" / "claude"
-    text = dt.render_drive(team_dir=team, claude_bin=claude,
+    text = dt.render_drive(team_dir=team, program=claude,
                            tigerharness_bin=th, path_env="/p",
                            settings=dt.DriveSettings(model="opus", max_turns=4))
     line = next(x for x in text.splitlines() if x.startswith("ExecStart="))
@@ -887,7 +887,7 @@ def _installed(tmp_path: Path, team: Path) -> Path:
     service.write_text(dt.render_service(
         team_dir=team.resolve(), tigerharness_bin=Path("/t"), path_env="/p"))
     dt.template_path(service).write_text(dt.render_drive(
-        team_dir=team.resolve(), claude_bin=Path("/c"),
+        team_dir=team.resolve(), program=Path("/c"),
         tigerharness_bin=Path("/t"), path_env="/p", settings=dt.DriveSettings()))
     return service
 

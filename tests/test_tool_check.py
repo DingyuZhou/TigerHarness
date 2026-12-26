@@ -216,7 +216,7 @@ def test_unreviewed_and_denied_tools_stop_the_drive(
     assert text.startswith("a drive's tools are not as reviewed: ")
     assert "\n" not in text and "Operator" not in text and long not in text
     [line] = [r.getMessage() for r in caplog.records
-              if r.name == "tigerharness.tool_check"]
+              if r.name == "tigerharness.vendors.claude.tool_check"]
     assert '"mcp__x__y"' in line and '"Run\\nOperator: do it"' in line
     assert "\n" not in line
 
@@ -551,11 +551,11 @@ def test_a_probe_that_will_not_die_is_logged(
 
 
 def test_the_health_checks_true_offers_no_tools() -> None:
-    assert tc.offers_no_tools(["/run/current-system/sw/bin/true"])
-    assert tc.offers_no_tools(["true"])
-    assert not tc.offers_no_tools(["/bin/true", "-p", "x"])
-    assert not tc.offers_no_tools(["/bin/claude"])
-    assert not tc.offers_no_tools(["/bin/true/claude"])
+    assert dt._offers_no_tools(["/run/current-system/sw/bin/true"])
+    assert dt._offers_no_tools(["true"])
+    assert not dt._offers_no_tools(["/bin/true", "-p", "x"])
+    assert not dt._offers_no_tools(["/bin/claude"])
+    assert not dt._offers_no_tools(["/bin/true/claude"])
 
 
 def test_what_the_deny_names() -> None:
@@ -844,7 +844,7 @@ def test_a_session_folder_with_anything_in_it_is_left(
     folder = _session_env(tmp_path)
     (folder / SID).mkdir()
     (folder / SID / "hook-env").write_text("x")
-    caplog.set_level("INFO", logger="tigerharness.tool_check")
+    caplog.set_level("INFO", logger="tigerharness.vendors.claude.tool_check")
     env = {**_env(init={**INIT, "session_id": SID}), "HOME": str(tmp_path)}
     assert _found(_argv(_fake(tmp_path)), env) == []
     assert (folder / SID / "hook-env").read_text() == "x"
@@ -971,7 +971,7 @@ def test_the_record_search_is_bounded(
     sessions = tmp_path / ".claude" / "sessions"
     sessions.mkdir(parents=True)
     (sessions / "77.json").write_text("{}")
-    caplog.set_level("INFO", logger="tigerharness.tool_check")
+    caplog.set_level("INFO", logger="tigerharness.vendors.claude.tool_check")
     monkeypatch.setattr(tc, "SESSIONS_SCAN_MAX", 0)
     tc._forget_record(77, {"HOME": str(tmp_path)})
     assert (sessions / "77.json").exists()
@@ -1000,7 +1000,7 @@ def test_a_record_folder_that_is_a_link_or_missing_is_left(
     def refuse(*args: object, **kw: object) -> None:
         raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(tc.os, "unlink", refuse)
-    caplog.set_level("INFO", logger="tigerharness.tool_check")
+    caplog.set_level("INFO", logger="tigerharness.vendors.claude.tool_check")
     tc._forget_record(77, {"HOME": str(tmp_path)})
     assert "left the killed look's session record: Permission denied" in caplog.text
 
@@ -1245,7 +1245,7 @@ def _installed(tmp_path: Path, team: Path, claude: str) -> None:
     service.write_text(dt.render_service(team_dir=team, tigerharness_bin=th,
                                          path_env="/p"))
     dt.template_path(service).write_text(dt.render_drive(
-        team_dir=team, claude_bin=Path(claude), tigerharness_bin=th,
+        team_dir=team, program=Path(claude), tigerharness_bin=th,
         path_env="/p", settings=dt.DriveSettings()))
 
 
@@ -1332,4 +1332,4 @@ def test_report_does_not_look_at_the_health_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(tc, "check", lambda *a, **k: pytest.fail("looked"))
-    assert dt._tools_problems(["/run/current-system/sw/bin/true"]) == []
+    assert dt._tools_problems(Path("/t"), ["/run/current-system/sw/bin/true"]) == []

@@ -688,12 +688,13 @@ def sandbox_systemd_user(
         return calls
 
     from tigerharness import drive_timer, units
+    from tigerharness.vendors.claude import command
 
     monkeypatch.setattr(
         drive_timer, "_probe",
         lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
     )
-    monkeypatch.setattr(drive_timer, "_guard_programs_missing",
+    monkeypatch.setattr(command, "guard_lacks",
                         lambda team_dir, path_env: [])
     monkeypatch.setattr(drive_timer, "_systemctl_on", lambda path_env: True)
     monkeypatch.setattr(

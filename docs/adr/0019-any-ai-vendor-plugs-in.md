@@ -91,9 +91,10 @@ until they have moved (the end of step B).
 | Answer | What it says | Required |
 |---|---|---|
 | `find` | is the program here, and which version | yes |
-| `command` | the command line and environment of one unattended job, guard on it | yes |
+| `command` | the command line and environment of one unattended job, guard on it; and the way back, from an installed unit to its settings | yes |
 | `ready` | what the files and the command show that stops a job from starting now (the guard is not in force) | yes |
 | `look` | the tools the job is offered, by starting it for a moment: an unknown one is turned off or stops it | where needed |
+| `new_tool` | whether a name is that of a tool nobody has reviewed; goes with `look` | where needed |
 | `billing` | which login pays; "cannot tell" means no | yes |
 | `ended` | done, failed, stopped, or out of plan, and the closing words | yes |
 | `session` | which process and session hold a claim | yes |
@@ -165,7 +166,10 @@ commands and open worker sessions name files by their old path.
 - **A file that a unit, a hook or an open session starts by its path** (the
   checks, the worker's hooks) leaves a small file at the old path that runs the
   new one. It stays until a release whose upgrade notes say it is gone, and no
-  sooner than two minor versions after the move.
+  sooner than two minor versions after the move. The commands `init` and the
+  timer write name the old path for as long as an undo could take the new file
+  away: a hook whose file is gone blocks every call of the sessions that have
+  it.
 - **An old import path** (`tigerharness.billing`, say) leaves a small module
   that hands out the same module object, for as long, however the file is loaded
   (some hooks load the file beside them by its path). `_moved.text` writes such

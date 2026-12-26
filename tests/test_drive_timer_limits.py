@@ -28,7 +28,7 @@ def test_a_drive_has_its_limits(tmp_path: Path) -> None:
     """Each limit once, in [Service], beside the four-hour cap; no swap,
     or a runaway fills the swap first."""
     text = dt.render_drive(
-        team_dir=tmp_path / "Shohoku", claude_bin=Path("/c/claude"),
+        team_dir=tmp_path / "Shohoku", program=Path("/c/claude"),
         tigerharness_bin=Path("/v/bin/tigerharness"), path_env="/p",
         settings=dt.DriveSettings())
     lines = _service_lines(text)
@@ -161,7 +161,7 @@ def test_a_check_its_limit_stopped_says_its_own_size(
     _cgroup(tmp_path, monkeypatch, limit=str(512 * 2**20))
     team = _team(tmp_path)
     _write_units(dt.rc.default_unit_dir() / SERVICE, team_dir=team,
-                 claude_bin=Path("/c"), tigerharness_bin=Path("/t"))
+                 program=Path("/c"), tigerharness_bin=Path("/t"))
     slack = FakeSlack()
     res = dt.report(team, env={**OOM, "TIGERHARNESS_DRIVE_UNIT": SERVICE},
                     notifier=lambda: slack)
@@ -326,7 +326,7 @@ def test_a_check_that_reached_its_process_limit_says_its_own(
     _cgroup(tmp_path, monkeypatch, oom="0", pids_hit="1", pids_max="64")
     team = _team(tmp_path)
     _write_units(dt.rc.default_unit_dir() / SERVICE, team_dir=team,
-                 claude_bin=Path("/c"), tigerharness_bin=Path("/t"))
+                 program=Path("/c"), tigerharness_bin=Path("/t"))
     slack = FakeSlack()
     dt.report(team, env={"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
                          "EXIT_STATUS": "1", "TIGERHARNESS_DRIVE_UNIT": SERVICE},

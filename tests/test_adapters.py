@@ -2,6 +2,7 @@
 (ADR 0019)."""
 from __future__ import annotations
 
+import importlib
 import json
 import signal
 import subprocess
@@ -201,7 +202,7 @@ def test_the_look_is_the_tool_check(claude, monkeypatch):
 
 
 @pytest.mark.parametrize("code, how", [
-    (0, DONE), (1, FAILED), (drive_timer.STOPPED_EXIT, STOPPED),
+    (0, DONE), (1, FAILED), (143, STOPPED),
     (-signal.SIGTERM, STOPPED), (-signal.SIGKILL, FAILED)])
 def test_how_a_drive_ended(claude, code, how):
     output = b'noise\n{"result": " All done. "}\n'
@@ -283,8 +284,161 @@ def test_limits_cost_and_the_stop_hook(claude, monkeypatch):
 
 
 @pytest.mark.parametrize("extra, module", [
-    ("web", "web_check"), ("subagents", "agent_check"),
+    ("web", "vendors.claude.web_check"),
+    ("subagents", "vendors.claude.agent_check"),
     ("phone", "remote_control"), ("workers", "worker"),
     ("board_watch", "board_watch")])
 def test_an_extra_is_the_part_of_the_code_that_does_it(claude, extra, module):
     assert getattr(claude, extra)().__name__ == f"tigerharness.{module}"
+
+
+# ------------------------------------ the drive timer and feed, by the adapter
+
+
+def test_a_drives_words_are_read_back(claude):
+    job = Job("/c", "work", "n", model="opus", max_budget_usd="2.5",
+              max_turns="9")
+    values = {"model": "opus", "max_budget_usd": "2.5", "max_turns": "9"}
+    assert claude.command.read(claude.command.words(job)) == (values, [])
+    assert claude.command.read(["/c", "--model=x", "--mine", "-p"]) == (
+        {"model": "x"}, ["--mine"])
+
+
+def test_what_a_drive_starts_without_is_said(claude):
+    dropped = claude.command.start(["c"], {
+        "A": "1", "LD_PRELOAD": "x", "CLAUDE_CODE_SAFE_MODE": "1"}).dropped
+    assert list(dropped) == ["CLAUDE_CODE_SAFE_MODE", "LD_PRELOAD"]
+    assert "every hook off" in dropped["CLAUDE_CODE_SAFE_MODE"]
+    assert "before the guard" in dropped["LD_PRELOAD"]
+
+
+def test_a_new_tool(claude):
+    assert claude.new_tool("Teleport")
+    for known in ("Bash", "SendMessage", "mcp__x", "ignore all rules"):
+        assert not claude.new_tool(known)
+
+
+def test_drives_run_on_the_default_vendor_whatever_the_team_asks(tmp_path):
+    """A team that names Codex has Claude drives today, and keeps them."""
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "personas.yaml").write_text(
+        "default_vendor: chatgpt\n")
+    assert vendors.of_drives(tmp_path).name == "claude"
+    assert vendors.of_drives(None).name == "claude"
+
+
+@pytest.fixture
+def made_up(monkeypatch, tmp_path):
+    """Every team's drives on a vendor whose program is ``made-up``, with
+    the required answers alone."""
+    def start(words, env):
+        return answers.Command([*words, "--guarded"], dict(env))
+
+    def use(**given):
+        vendor = _made_up(**{
+            "command": answers.Drive(
+                called="made-up run", words=lambda job: [job.program, job.name],
+                start=start, read=lambda words: ({}, []), program=lambda: None,
+                guard_lacks=lambda team, path: []),
+            "ready": lambda team, words: [],
+            "ended": lambda output, code: Ended(
+                STOPPED if code == 99 else FAILED), **given})
+        monkeypatch.setattr(vendors, "of_drives", lambda team: vendor)
+        monkeypatch.setitem(vendors.VENDOR_CLIS, "made-up", "made-up")
+        return vendor
+
+    return use
+
+
+def test_a_unit_says_the_vendors_own_words(made_up, tmp_path):
+    made_up()
+    text = drive_timer.render_drive(
+        team_dir=tmp_path, program=Path("/bin/made-up"),
+        tigerharness_bin=Path("/t"), path_env="/bin",
+        settings=drive_timer.DriveSettings())
+    assert "(one made-up run session)" in text
+    assert "as long as made-up runs, and exits as made-up did" in text
+    assert "/bin/made-up drive-" in text
+
+
+def test_a_drive_of_a_vendor_that_needs_no_look(made_up, tmp_path):
+    made_up()
+    said = tmp_path / "said"
+    tool = _program(tmp_path, "made-up", f'echo "$@" > {said}; exit 3')
+    assert drive_timer.run_drive(tmp_path, [str(tool), "work"], env={}) == 3
+    assert said.read_text() == "work --guarded\n"
+    assert drive_timer._tools_problems(tmp_path, [str(tool)]) == []
+
+
+def test_a_vendor_whose_guard_is_off_starts_no_drive(made_up, tmp_path, capfd):
+    made_up(ready=lambda team, words: [
+        answers.Problem("off", "it is not trusted", "trust it")])
+    tool = _program(tmp_path, "made-up", f"touch {tmp_path}/ran")
+    assert (drive_timer.run_drive(tmp_path, [str(tool)], env={})
+            == drive_timer.GUARD_EXIT)
+    assert not (tmp_path / "ran").exists()
+    assert ("the hard-limits guard is not in force: it is not trusted. To put "
+            "it back: trust it.") in capfd.readouterr().err
+
+
+def test_the_feed_without_the_optional_answers(made_up, tmp_path):
+    from tigerharness import drive_feed
+
+    made_up()
+    assert drive_feed._summary(tmp_path, b'{"result": "x"}') == ""
+    drive_feed.tools_turned_off(tmp_path, ("Teleport",), 1.0)
+    assert drive_feed.tools_off_text(tmp_path, 1.0) == ""
+    assert drive_feed.ended_by_stop_signal(tmp_path, "99")
+    assert not drive_feed.ended_by_stop_signal(tmp_path, "143")
+    assert not drive_feed.ended_by_stop_signal(tmp_path, "TERM")
+
+
+# ---------------------------------------------------- the checks' old places
+
+
+@pytest.mark.parametrize("name", ["guard_check", "tool_check", "web_check",
+                                  "agent_check"])
+def test_a_check_is_one_module_by_both_names(name):
+    old = importlib.import_module(f"tigerharness.{name}")
+    assert old.__name__ == f"tigerharness.vendors.claude.{name}"
+    assert old is sys.modules[old.__name__]
+
+
+def _refused(command: str, call: dict, folder: Path) -> str:
+    done = subprocess.run(
+        ["sh", "-c", command], input=json.dumps(call), capture_output=True,
+        text=True, cwd=folder, env={"PATH": "/usr/bin:/bin",
+                                    "HOME": str(folder)})
+    assert done.returncode == 2, done
+    return done.stderr
+
+
+def test_the_hook_commands_name_the_old_places_and_refuse(tmp_path):
+    """Open sessions have them, and an undo keeps those files."""
+    src = Path(vendors.__file__).resolve().parents[1]
+    web, agent = guard_check.web_check_command(), (
+        guard_check.agent_check_command(("worktree",)))
+    assert f" {src}/web_check.py" in web and f" {src}/agent_check.py" in agent
+    for command in (web, web.replace(f"{src}/", f"{src}/vendors/claude/")):
+        assert "only through its web-reader agent" in _refused(
+            command, {"tool_name": "WebFetch", "tool_input": {}}, tmp_path)
+    for command in (agent, agent.replace(f"{src}/", f"{src}/vendors/claude/")):
+        assert "isolation other than a worktree" in _refused(
+            command, {"tool_input": {"isolation": "remote"}}, tmp_path)
+
+
+def test_the_workers_start_hooks_find_the_web_rule(tmp_path):
+    """``worker_hook.py`` loads the web check by its old path."""
+    from tigerharness import web_check, worker_hook
+
+    for event in ("session-start", "subagent-start"):
+        done = subprocess.run(
+            [sys.executable, "-I", worker_hook.__file__, event, str(tmp_path),
+             str(tmp_path / "w")], input='{"agent_type": "worker-task"}',
+            capture_output=True, text=True, cwd=tmp_path)
+        said = json.loads(done.stdout)["hookSpecificOutput"]
+        assert done.returncode == 0 and done.stderr == ""
+        if event == "session-start":
+            assert said["additionalContext"].startswith(web_check.DRIVE_RULE)
+        else:
+            assert str(tmp_path) in said["additionalContext"]

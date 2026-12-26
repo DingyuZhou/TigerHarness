@@ -170,7 +170,7 @@ def test_bold_is_slacks(text: str, shown: str) -> None:
     ('{"result": "a\u2028b"}'.encode(), "a\u2028b"),
 ])
 def test_summary(output: bytes, summary: str) -> None:
-    assert df._summary(output) == summary
+    assert df._summary(Path("/t"), output) == summary
 
 
 @pytest.mark.parametrize("seconds, shown", [
@@ -1537,13 +1537,13 @@ def test_at_most_one_drives_worth_at_once(
 ) -> None:
     from tigerharness import tool_check as tc
 
-    names = tuple(f"New{chr(ord('A') + i)}" for i in range(tc.OFF_MAX + 2))
+    names = tuple(f"New{chr(ord('A') + i)}" for i in range(df.TOOLS_TOLD_AT_ONCE + 2))
     df.tools_turned_off(team, names, 100.0)
     _check(team)
     _check(team)
     said = [t.split("reviewed: ")[1].split(". ")[0].split(", ")
             for t in slack.texts]
-    assert [len(names) for names in said] == [tc.OFF_MAX, 2]
+    assert [len(names) for names in said] == [df.TOOLS_TOLD_AT_ONCE, 2]
     assert sorted(sum(said, [])) == sorted(names)
 
 
@@ -1689,9 +1689,9 @@ def test_status_lists_the_tools_turned_off_this_week(
     assert text.endswith(", Toolf and 5 more: nobody has reviewed them, so "
                          "each drive turns them off")
 
-    def broken(paths: JournalPaths, now: float) -> dict:
+    def broken(*args: object) -> dict:
         raise OSError("boom")
-    monkeypatch.setattr(df, "_still_off", broken)
+    monkeypatch.setattr(df, "_tool_names", broken)
     assert df.tools_off_text(team, now) == "unknown: OSError: boom"
 
 

@@ -168,6 +168,16 @@ def adapter(name: str) -> Adapter:
     return found
 
 
+def of_drives(team_dir: Path | None) -> Adapter:
+    """The adapter of the vendor that works *team_dir*'s drives: the
+    default vendor's, for every team. A team's ``default_vendor`` names who
+    is asked for a second opinion, and does not move its drives until
+    another adapter has every required answer (ADR 0019, step D): a drive
+    of a team that names one today runs on the default vendor, and goes on
+    doing so."""
+    return adapter(DEFAULT_VENDOR)
+
+
 def backend_for_vendor(vendor: str) -> str:
     """agent_sdk backend name for a (canonical or aliased) vendor name."""
     canon = normalize_vendor(vendor)

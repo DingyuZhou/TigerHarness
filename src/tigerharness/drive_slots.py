@@ -3,7 +3,7 @@
 Every team keeps its own drive units (:mod:`tigerharness.drive_timer`);
 this limit is shared by all of them, because what it protects is shared:
 the computer's memory and CPUs, and the one subscription every team draws
-on. A drive is a ``claude -p`` session started by a team's drive timer.
+on. A drive is a session started by a team's drive timer.
 Sessions someone starts by hand do not count.
 
 **The limit** is one number per user, in :func:`limit_file`
@@ -15,9 +15,9 @@ a typo must not silently pick a number.
 
 **A slot** is a lock file, ``slot-<i>.lock`` in :func:`slot_dir`
 (``~/.local/state/tigerharness/drive-slots/``). A drive holds one with
-``flock(2)`` for as long as its ``claude`` runs: ``drive-timer run``, the
-drive unit's ``ExecStart``, takes a slot (:func:`take`), runs ``claude``
-as its child, and exits with it. The kernel drops a ``flock`` when the
+``flock(2)`` for as long as its session runs: ``drive-timer run``, the
+drive unit's ``ExecStart``, takes a slot (:func:`take`), runs the
+session as its child, and exits with it. The kernel drops a ``flock`` when the
 last descriptor of the open file goes away, so a drive that crashes or
 is killed frees its slot with no clean-up step and no stale state; a
 reboot frees every slot.
