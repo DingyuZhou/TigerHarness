@@ -882,6 +882,15 @@ class TestDueButNotTaken:
             looks.look(minute)
         assert looks.posted == []
 
+    def test_another_task_has_its_own_time(self, looks):
+        looks.wait()
+        task(looks.team, TASK)
+        looks.look(0)
+        task(looks.team, TASK, state=State.DONE)
+        task(looks.team, TASK2)
+        looks.look(11)
+        assert looks.posted == []
+
     def test_nothing_due_starts_anew(self, looks, monkeypatch):
         looks.wait()
         task(looks.team, TASK)
