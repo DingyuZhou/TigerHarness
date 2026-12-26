@@ -4,6 +4,8 @@ Run:
     python -m tigerharness.agent_sdk.examples.multi_turn
 """
 
+# vendor words left: 1 (ADR 0019)
+
 from __future__ import annotations
 
 import asyncio

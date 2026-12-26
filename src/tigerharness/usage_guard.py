@@ -65,6 +65,8 @@ the team is told that nothing pauses its drives, and told again once one
 does (:func:`tell`): a Claude Code update must not switch the guard off
 unseen.
 """
+
+# vendor words left: 21 (ADR 0019)
 from __future__ import annotations
 
 import contextlib

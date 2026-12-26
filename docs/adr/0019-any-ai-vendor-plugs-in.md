@@ -62,10 +62,12 @@ gaps that must be closed before Codex works with nobody watching:
 src/tigerharness/
     vendors/
         __init__.py     the names people write, the list of adapters, today's public functions
-        adapter.py      what an adapter answers
+        answers.py      what an adapter answers
         claude/         everything that is Claude Code's
         codex/          everything that is Codex's
     shims/              one file per missing feature it fills in for
+    layout.py           where the team's files are
+    _moved.py           the small file a moved module leaves behind
     ...                 the core
 ```
 
@@ -73,9 +75,12 @@ src/tigerharness/
 its names.
 
 - **The core never imports an adapter** by name and never compares a vendor's
-  name. It calls `vendors.adapter(name)` and uses what comes back, or a shim.
+  name. It calls `vendors.adapter(name)`, and `shims.answer(adapter, feature)`
+  hands it the adapter's answer, or the feature's shim, or `None`.
 - **An adapter may import the core**, never another adapter.
-- **The list of adapters is written in `vendors/__init__.py`**, one line each.
+- **The list of adapters is written in `vendors/__init__.py`**, one entry each:
+  the name people write, its other spellings, the folder, the `agent_sdk`
+  backend and the program.
 
 ### 2. What an adapter answers
 
@@ -87,7 +92,8 @@ until they have moved (the end of step B).
 |---|---|---|
 | `find` | is the program here, and which version | yes |
 | `command` | the command line and environment of one unattended job, guard on it | yes |
-| `ready` | what stops a job from starting now (the guard is not in force, an unknown tool) | yes |
+| `ready` | what the files and the command show that stops a job from starting now (the guard is not in force) | yes |
+| `look` | the tools the job is offered, by starting it for a moment: an unknown one is turned off or stops it | where needed |
 | `billing` | which login pays; "cannot tell" means no | yes |
 | `ended` | done, failed, stopped, or out of plan, and the closing words | yes |
 | `session` | which process and session hold a claim | yes |
@@ -105,6 +111,7 @@ until they have moved (the end of step B).
 "Required" is for a vendor that runs a team. One that only gives second opinions
 needs `find`, `billing` and `ask`.
 
+The exact shape, each answer's arguments included, is `vendors/answers.py`.
 An optional answer that is left out is `None`: "not there". The core then takes
 the feature's shim from `shims/`. Where there is none (phone sessions, say), the
 team goes without, and that is said once, at install and in the vendor test. The
@@ -161,7 +168,8 @@ commands and open worker sessions name files by their old path.
   sooner than two minor versions after the move.
 - **An old import path** (`tigerharness.billing`, say) leaves a small module
   that hands out the same module object, for as long, however the file is loaded
-  (some hooks load the file beside them by its path). Only `agent_sdk`,
+  (some hooks load the file beside them by its path). `_moved.text` writes such
+  a file for any of these ways in. Only `agent_sdk`,
   `vendors` and `python -m tigerharness.slack_bridge.notify` are public API; the
   others keep working as a courtesy.
 - `init --refresh` brings a team's files to the new paths.
@@ -171,7 +179,10 @@ commands and open worker sessions name files by their old path.
 - **A test for the words.** Core code that names a vendor (`claude`,
   `anthropic`, `codex`, `openai`, `chatgpt`) outside the adapters fails.
   Comments and docstrings do not count, nor do the team layout's paths. What is
-  left is counted file by file, and a count may only go down. In the end these
+  left is counted file by file, on a line in the file itself (so that parallel
+  branches do not meet in one list), and a count may only go down. A script that
+  `init` copies into teams, and a guard file, has its count in the test: a new
+  line there would make a new version of it. In the end these
   remain: the list of adapters, the default vendor, the small files of section
   6, and `hard_limits.py`, whose rules are also about starting `claude` or
   `codex` past the guard, whoever does it.

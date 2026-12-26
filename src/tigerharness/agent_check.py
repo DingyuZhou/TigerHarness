@@ -78,6 +78,8 @@ Standard library only, run as ``python -I <this file> [--team-dir <team>]
 does.
 """
 
+# vendor words left: 2 (ADR 0019)
+
 from __future__ import annotations
 
 import json

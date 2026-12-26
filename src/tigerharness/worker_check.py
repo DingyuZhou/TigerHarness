@@ -55,6 +55,8 @@ Left until it happens (the plan's list): the windows of changed files and
 the sessions they refuse, moving stray files out, a DM for each refused
 worker, ``worker tools-reviewed``, the worker unit's limit notice.
 """
+
+# vendor words left: 2 (ADR 0019)
 from __future__ import annotations
 
 import contextlib

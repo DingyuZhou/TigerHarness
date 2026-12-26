@@ -29,6 +29,8 @@ report on tigerharness itself to the team on this computer that takes them, or
 makes it ready for a person to post.
 """
 
+# vendor words left: 6 (ADR 0019)
+
 from __future__ import annotations
 
 import sys

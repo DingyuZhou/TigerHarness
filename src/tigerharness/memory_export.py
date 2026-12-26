@@ -49,6 +49,8 @@ still exported, and the bad one is named); 2 a usage error or PyYAML
 missing.
 """
 
+# vendor words left: 2 (ADR 0019)
+
 from __future__ import annotations
 
 import argparse
@@ -63,6 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from . import layout
 from ._create_once import create_once
 
 log = logging.getLogger("tigerharness.memory_export")
@@ -823,7 +826,7 @@ def run_export(args: argparse.Namespace, *, today: str | None = None,
     # Made absolute, not resolved: a symlink on the way must stay visible
     # for the check that refuses to write through one.
     out = (Path(os.path.abspath(args.out.expanduser())) if args.out
-           else team_dir / ".claude" / "agent-memory")
+           else layout.notebooks(team_dir))
     today = today or _dt.date.today().isoformat()
     results = [
         export_persona(name, memories / name / "journal", out / name,

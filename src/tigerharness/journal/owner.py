@@ -50,6 +50,8 @@ readable ``/proc`` nobody can be identified, so ``journal claim``
 refuses rather than record a claim no other session could check.
 """
 
+# vendor words left: 12 (ADR 0019)
+
 from __future__ import annotations
 
 import enum
@@ -397,6 +399,13 @@ def _is_remote_control(stat: ProcStat, proc_root: Path | None) -> bool:
     return "remote-control" in _argv(stat.pid, proc_root)
 
 
+def no_session_id(pid: int) -> str:
+    """Why a claim under the Remote Control server *pid* has no owner."""
+    return (f"pid {pid} is a Remote Control server, which hosts many "
+            f"sessions, and {SESSION_ID_ENV} is not set to tell this one "
+            f"apart")
+
+
 def identify(
     *,
     proc_root: Path | None = None,
@@ -433,9 +442,7 @@ def identify(
     holder = _session_holder(chain, env, root)
     if holder is not None:
         if session is None and _is_remote_control(holder, root):
-            why = (f"pid {holder.pid} is a Remote Control server, which "
-                   f"hosts many sessions, and {SESSION_ID_ENV} is not set "
-                   f"to tell this one apart")
+            why = no_session_id(holder.pid)
             log.warning("owner: %s; no owner", why, extra=said)
             return None, why
         log.info("owner: session pid %d (%s)", holder.pid, holder.comm)

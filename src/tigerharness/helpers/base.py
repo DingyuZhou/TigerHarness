@@ -30,6 +30,8 @@ the commit to start from before it posts its mark, and the brief names it
   kept path the base moved it to.
 """
 
+# vendor words left: 3 (ADR 0019)
+
 from __future__ import annotations
 
 import logging

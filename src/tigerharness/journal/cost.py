@@ -26,6 +26,8 @@ and what a transcript says is the session's text, so only numbers and
 model names of a known shape are taken from either, and no text of theirs
 is ever shown.
 """
+
+# vendor words left: 17 (ADR 0019)
 from __future__ import annotations
 
 import json

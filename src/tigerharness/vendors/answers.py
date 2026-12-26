@@ -1,0 +1,324 @@
+"""What an adapter answers (ADR 0019, section 2).
+
+An adapter is one :class:`Adapter`, made in ``vendors/<name>/__init__.py``:
+one field per answer, each a function the core calls. An answer that is
+left out is ``None``: "not there". The core never reads a field of an
+optional answer itself: :func:`tigerharness.shims.answer` hands it the
+adapter's answer, or the feature's shim, or None.
+
+An answer is loaded only when somebody calls it (:func:`later`), so asking
+for an adapter costs next to nothing, and one answer that does not import
+breaks nothing else.
+
+The types here are the core's: they name no vendor, and an adapter fills
+them in.
+"""
+from __future__ import annotations
+
+import importlib
+import logging
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from tigerharness.agent_sdk import AgentConfig
+    from tigerharness.journal.owner import ProcStat
+    from tigerharness.usage_guard import Limit
+
+log = logging.getLogger("tigerharness.vendors.answers")
+
+#: How long a program may take to say its version.
+VERSION_TIMEOUT_S = 20.0
+
+
+def later(module: str, name: str) -> Callable[..., Any]:
+    """*module*'s function *name*, imported at the first call. It is looked
+    up again at each call, so a test's stand-in there is the one that
+    runs."""
+    def call(*args: Any, **kwargs: Any) -> Any:
+        return getattr(importlib.import_module(module), name)(*args, **kwargs)
+
+    call.__name__ = call.__qualname__ = name
+    call.__doc__ = f"``{module}.{name}``, imported when called."
+    return call
+
+
+def part(module: str) -> Callable[[], ModuleType]:
+    """The whole *module*, imported when asked for: how an extra is handed
+    out until it has moved into its adapter."""
+    return lambda: importlib.import_module(module)
+
+
+# ---------------------------------------------------------------- find
+
+
+@dataclass(frozen=True)
+class Found:
+    """The vendor's program: where it is, and the version it says ("" when
+    it did not say one)."""
+
+    path: str
+    version: str = ""
+
+
+def found(path: str | None) -> Found | None:
+    """The answer to ``find`` for the program at *path*, None for none."""
+    if path is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [path, "--version"], capture_output=True, encoding="utf-8",
+            errors="replace", stdin=subprocess.DEVNULL,
+            timeout=VERSION_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("vendors: %s did not say its version: %s", path,
+                    type(exc).__name__)
+        return Found(path)
+    words = proc.stdout.split()
+    return Found(path, next((w for w in words if w[0].isdigit()), ""))
+
+
+# ---------------------------------------------------------------- a drive
+
+
+@dataclass(frozen=True)
+class Job:
+    """One unattended job, as the drive timer wants it. An empty limit is
+    none."""
+
+    program: str
+    prompt: str
+    name: str
+    model: str = ""
+    max_budget_usd: str = ""
+    max_turns: str = ""
+
+
+@dataclass(frozen=True)
+class Command:
+    """What is started: the command line, with the guard on it, and the
+    whole environment."""
+
+    argv: list[str]
+    env: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Drive:
+    """The answer ``command``, in two halves, because the first is written
+    into a unit file and the second is made when the job starts.
+
+    *words(job)* is the program and its options, without the guard: a unit
+    file holds them, and one written by an older version still starts.
+    *start(words, env)* is what runs: those words with the guard on, and
+    *env* without what could switch it off."""
+
+    words: Callable[[Job], list[str]]
+    start: Callable[[Sequence[str], Mapping[str, str]], Command]
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One reason a drive must not start: *key* names its kind (the
+    Operator's note is sent once a day per set of kinds), *what* says it
+    and *fix* how to put it back. *detail* says how an entry differs from
+    the shipped one (``entry-changed`` only)."""
+
+    key: str
+    what: str
+    fix: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class Look:
+    """What the answer ``look`` decided. No *problems*: start *argv*, the
+    drive's command with the tools in *off* denied (none: as it was
+    given). Otherwise the drive does not start."""
+
+    argv: list[str]
+    problems: list[Problem] = field(default_factory=list)
+    off: tuple[str, ...] = ()
+
+
+class CannotStart(Exception):
+    """The drive's program cannot be started at all (*cause*): the drive
+    is refused as its own start would be (127 or 126), not as a guard
+    problem."""
+
+    def __init__(self, cause: OSError | subprocess.SubprocessError):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+class Bill(Protocol):
+    """The answer to ``billing``. False when the session would run on the
+    subscription; true when it would not, or when that cannot be told."""
+
+    def __bool__(self) -> bool: ...
+    def items(self) -> list[str]:
+        """Each reason, for a log line; never a key's value."""
+    def describe(self) -> str:
+        """The same, in sentences for a person."""
+
+
+#: How a job ended (:attr:`Ended.how`).
+DONE, FAILED, STOPPED, OUT_OF_PLAN = "done", "failed", "stopped", "out-of-plan"
+
+
+@dataclass(frozen=True)
+class Ended:
+    """How a job ended, one of the four words above, and its closing words
+    ("" when it left none)."""
+
+    how: str
+    words: str = ""
+
+
+@dataclass(frozen=True)
+class Event:
+    """One thing a running job did, for a person: *kind* is a word of the
+    adapter's (``end`` is the closing summary)."""
+
+    kind: str
+    text: str
+
+
+# ---------------------------------------------------------------- the rest
+
+
+@dataclass(frozen=True)
+class Session:
+    """A session found in a process: its id (None when the vendor gives
+    none), and *trouble*, why a claim made there cannot be told from
+    another's ("" when it can)."""
+
+    id: str | None = None
+    trouble: str = ""
+
+
+@dataclass(frozen=True)
+class HookAnswer:
+    """What a hook leaves behind for the program that called it."""
+
+    code: int = 0
+    out: str = ""
+    err: str = ""
+
+
+@dataclass(frozen=True)
+class Guard:
+    """The answer ``guard``: a translator, never a judge (section 3).
+
+    *call* turns the vendor's hook call into the guard's words, the tool
+    call as ``hard_limits.py`` reads it; it raises for one it cannot read,
+    and that is a "no". *answer* turns the guard's own answer into the
+    vendor's; an "ask" where the vendor has none is a "no"."""
+
+    call: Callable[[dict[str, Any]], dict[str, Any]]
+    answer: Callable[[HookAnswer], HookAnswer]
+
+
+def _same(value: Any) -> Any:
+    return value
+
+
+#: For the vendor whose hook calls the guard's words were taken from.
+GUARD_AS_IS = Guard(call=_same, answer=_same)
+
+
+@dataclass(frozen=True)
+class Helper:
+    """The answer ``helper``: a session on a helper computer. *command* is
+    its command line with the helper's own options; *sandbox* the settings
+    that keep it in its clone."""
+
+    command: Callable[[Sequence[str]], list[str]]
+    sandbox: Callable[..., dict[str, Any]]
+
+
+class AskRefused(ValueError):
+    """A prompt this vendor's tool would not take for a question; the
+    message says why, in fixed words."""
+
+
+Extra = Callable[[], ModuleType]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Adapter:
+    """One vendor's answers. ``name`` is the vendor's name in the roster,
+    ``title`` its program's name for a person."""
+
+    name: str
+    title: str
+
+    # Needed for anything, a second opinion too.
+    #: The program and its version, or None when it is not here.
+    find: Callable[[], Found | None]
+    #: ``(folder)``: which login pays for a session started there.
+    billing: Callable[..., Bill]
+
+    # Required to run a team.
+    command: Drive | None = None
+    #: ``(team, words)``: what the files and the command's words show that
+    #: stops a job from starting now. Cheap: it starts nothing.
+    ready: Callable[[Path, Sequence[str]], list[Problem]] | None = None
+    #: ``(output, exit code)``, the code negative for a signal.
+    ended: Callable[[bytes, int], Ended] | None = None
+    #: ``(process, env, proc_root)``: this vendor's session in that process,
+    #: or None. The journal asks every adapter, the nearest process first.
+    session: Callable[[ProcStat, Mapping[str, str], Path | None],
+                      Session | None] | None = None
+    guard: Guard | None = None
+    #: ``(team)``: write the vendor's own files of a new team; returns them.
+    setup: Callable[[Path], list[Path]] | None = None
+
+    # Where needed.
+    #: ``(argv, env, setup=, deadline=, total=)``: start the job's command
+    #: for a look at the tools it is offered, and stop it. For a tool that
+    #: gains tools by itself. Raises :class:`CannotStart`.
+    look: Callable[..., Look] | None = None
+    #: ``(team, session id)``: did the guard run in this session?
+    guard_seen: Callable[[Path, str], bool] | None = None
+
+    # Optional: without one the core takes the feature's shim, or goes
+    # without.
+    #: ``(prompt, write=, model=)``; raises :class:`AskRefused`.
+    ask: Callable[..., AgentConfig] | None = None
+    helper: Helper | None = None
+    #: How far the plan is used; raises when that cannot be read.
+    limits: Callable[[], tuple[Limit, ...]] | None = None
+    #: What a job's output so far says it did.
+    events: Callable[[bytes], list[Event]] | None = None
+    #: ``(session, start, end)``: what the session used in that time, as
+    #: ``journal/cost.py`` keeps it.
+    cost: Callable[[str, float, float], dict[str, Any]] | None = None
+    #: ``(hook event, team, env)``: the hook's answer that tells a session
+    #: to stop, None when there is nothing to say.
+    stop_hook: Callable[..., dict[str, Any] | None] | None = None
+    web: Extra | None = None
+    subagents: Extra | None = None
+    phone: Extra | None = None
+    workers: Extra | None = None
+    board_watch: Extra | None = None
+
+    def missing(self) -> tuple[str, ...]:
+        """The answers a vendor that runs a team must give and this one
+        does not."""
+        return tuple(n for n in REQUIRED if getattr(self, n) is None)
+
+
+#: The answers without which a vendor runs no unattended work. No shim may
+#: stand in for one.
+REQUIRED = ("find", "command", "ready", "billing", "ended", "session",
+            "guard", "setup")
+#: Asked only of a vendor that needs it: no shim either.
+WHERE_NEEDED = ("look", "guard_seen")
+#: What a team can go without, or take a shim for.
+OPTIONAL = tuple(f.name for f in fields(Adapter) if f.name not in
+                 ("name", "title", *REQUIRED, *WHERE_NEEDED))

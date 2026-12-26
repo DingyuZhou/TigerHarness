@@ -52,6 +52,8 @@ Limitations
   raise ``BackendNotImplementedError``, as in ``claude_p``.
 """
 
+# vendor words left: 30 (ADR 0019)
+
 from __future__ import annotations
 
 import asyncio

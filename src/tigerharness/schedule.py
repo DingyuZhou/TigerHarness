@@ -24,6 +24,8 @@ belongs to the team whose root is its ``WorkingDirectory``. So
 ``tigerharness units`` lists them and ``dismiss`` removes them with the
 team.
 """
+
+# vendor words left: 1 (ADR 0019)
 from __future__ import annotations
 
 import argparse

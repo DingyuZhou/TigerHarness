@@ -29,6 +29,8 @@ What reaches a session or GitHub here is fixed words and numbers: the
 reasons a reading failed are shown only by ``helper usage``, to the
 person at the computer.
 """
+
+# vendor words left: 14 (ADR 0019)
 from __future__ import annotations
 
 import logging

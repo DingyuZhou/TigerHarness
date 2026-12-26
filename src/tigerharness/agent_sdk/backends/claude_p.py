@@ -25,6 +25,8 @@ Both unsupported features raise ``BackendNotImplementedError`` so callers
 catch the limitation immediately rather than getting silent fallthrough.
 """
 
+# vendor words left: 17 (ADR 0019)
+
 from __future__ import annotations
 
 import logging

@@ -19,6 +19,8 @@ states mean, which command changes which, and why. History (removed
 features, earlier rules) lives in the ADRs, not here.
 """
 
+# vendor words left: 4 (ADR 0019)
+
 from __future__ import annotations
 
 

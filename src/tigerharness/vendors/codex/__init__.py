@@ -1,0 +1,27 @@
+"""Codex's adapter (ADR 0019): the second one. Today it says where Codex is
+and which login pays; ``tigerharness ask`` is what uses Codex. The rest
+comes with the steps that let it run a team."""
+# no logger: what it calls logs, and raises to its caller.
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from tigerharness.vendors.answers import Adapter, Bill, Found, found
+
+
+def _find() -> Found | None:
+    return found(shutil.which("codex"))
+
+
+def _billing(folder: Path) -> Bill:
+    """No login file is "cannot tell": Codex can keep its login elsewhere."""
+    from tigerharness import ask, billing
+
+    auth = ask.codex_auth_json()
+    return billing.BillingCheck(
+        sources=tuple(ask.billing_sources("chatgpt", folder)),
+        unchecked=() if auth.exists() else (f"{auth} (no login there)",))
+
+
+ADAPTER = Adapter(name="chatgpt", title="Codex", find=_find, billing=_billing)

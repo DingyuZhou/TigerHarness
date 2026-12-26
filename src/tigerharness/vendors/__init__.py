@@ -41,6 +41,10 @@ Every consumer resolves through this module (``init`` and ``ask`` for
 the vendor names, ``init``'s per-persona vendor note), so the mapping is
 defined once.
 
+Each vendor's own code is its **adapter**, one folder here
+(ADR 0019): :func:`adapter` returns what one answers, as
+:mod:`tigerharness.vendors.answers` describes it.
+
 The reader is tolerant in the same way the journal's roster readers are
 (``journal.scaffold``): a missing file or a stripped install without
 pyyaml yields the built-in default with a logged warning rather than a
@@ -49,36 +53,55 @@ a typo like ``vendor: chatgtp`` is a loud startup failure, not a silent
 fallback to the other vendor's bill.
 """
 
+# vendor words left: 21 (ADR 0019)
+
 from __future__ import annotations
 
+import importlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .answers import Adapter
 
 log = logging.getLogger("tigerharness.vendors")
 
-#: vendor name -> agent_sdk backend name.
-VENDOR_BACKENDS: dict[str, str] = {
-    "claude": "claude_p",
-    "chatgpt": "codex_exec",
+
+@dataclass(frozen=True)
+class Vendor:
+    """One line of :data:`VENDORS`: the *folder* of its adapter here, its
+    *backend* in the agent_sdk, its program (*cli*), and the other
+    spellings people may write. A backend's name is one too, so
+    ``--backend codex_exec`` and ``vendor: codex_exec`` mean the same
+    thing as ``chatgpt``."""
+
+    folder: str
+    backend: str
+    cli: str
+    aliases: tuple[str, ...] = ()
+
+
+#: The adapters there are, by the vendor's name in the roster. Written
+#: here, never found by listing a folder or read from a setting: an
+#: adapter runs with the user's rights, beside the guard (ADR 0019,
+#: section 4).
+VENDORS: dict[str, Vendor] = {
+    "claude": Vendor("claude", backend="claude_p", cli="claude", aliases=(
+        "anthropic", "claude-code", "claude_code", "claude_p")),
+    "chatgpt": Vendor("codex", backend="codex_exec", cli="codex", aliases=(
+        "openai", "codex", "codex_exec", "codex-exec")),
 }
 
-#: Accepted spellings, folded to the canonical vendor name. Backend names
-#: are accepted too so ``--backend codex_exec`` and ``vendor: codex_exec``
-#: mean the same thing as ``chatgpt``.
+#: vendor name -> agent_sdk backend name.
+VENDOR_BACKENDS: dict[str, str] = {
+    name: v.backend for name, v in VENDORS.items()}
+
+#: Accepted spellings, folded to the canonical vendor name.
 _VENDOR_ALIASES: dict[str, str] = {
-    "claude": "claude",
-    "anthropic": "claude",
-    "claude-code": "claude",
-    "claude_code": "claude",
-    "claude_p": "claude",
-    "chatgpt": "chatgpt",
-    "openai": "chatgpt",
-    "codex": "chatgpt",
-    "codex_exec": "chatgpt",
-    "codex-exec": "chatgpt",
-}
+    spelling: name for name, v in VENDORS.items()
+    for spelling in (name, *v.aliases)}
 
 DEFAULT_VENDOR = "claude"
 CLAUDE_BACKEND = VENDOR_BACKENDS["claude"]
@@ -89,9 +112,7 @@ _INHERIT = frozenset({"", "default", "inherit", "team"})
 
 #: The vendor CLI executable per vendor (for install hints / PATH checks).
 VENDOR_CLIS: dict[str, str] = {
-    "claude": "claude",
-    "chatgpt": "codex",
-}
+    name: v.cli for name, v in VENDORS.items()}
 
 
 @dataclass(frozen=True)
@@ -135,6 +156,16 @@ def normalize_vendor(raw: object, *, where: str = "vendor") -> str | None:
             f"(aliases: {', '.join(sorted(_VENDOR_ALIASES))})."
         )
     return vendor
+
+
+def adapter(name: str) -> Adapter:
+    """The adapter of the vendor *name* (any accepted spelling; a blank
+    one is the default vendor's). ``ValueError`` for an unknown one. Loads
+    that vendor's folder and no other."""
+    vendor = VENDORS[normalize_vendor(name) or DEFAULT_VENDOR]
+    module = importlib.import_module(f"{__name__}.{vendor.folder}")
+    found: Adapter = module.ADAPTER
+    return found
 
 
 def backend_for_vendor(vendor: str) -> str:

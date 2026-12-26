@@ -26,6 +26,7 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 NO_LOGGER_BY_AUDIT = {
     "tigerharness",                       # package __init__ (metadata only)
     "tigerharness._logging",              # the bootstrap itself
+    "tigerharness._moved",                # a stand-in at an old path: raises
     "tigerharness.agent_sdk",             # re-exports
     "tigerharness.agent_sdk.errors",      # exception hierarchy
     "tigerharness.agent_sdk.types",       # dataclass/Protocol surface
@@ -45,12 +46,19 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.journal.models",        # dataclasses + (de)serialization
     "tigerharness.journal.operating_template",  # template text constant
     "tigerharness.journal.paths",         # pure path resolution
+    "tigerharness.layout",                # the team folder's paths
     "tigerharness.markers",               # two names and a read of them
+    "tigerharness.shims",                 # hands out an answer or raises
     "tigerharness.shipped",               # a reader: its errors raise to callers
     "tigerharness.slack_bridge",          # re-exports
     "tigerharness.stop_check",            # a per-tool-call hook: stays tiny
     "tigerharness.wait_loop",             # the naps only: its callers log
 }
+
+#: The same for a file of an adapter (``vendors/<name>/``), said in the
+#: file itself: the adapters fill up in parallel branches, which would all
+#: meet in the list above.
+SAYS_WHY_NOT = "\n# no logger: "
 
 
 def _dotted(py: Path) -> str:
@@ -88,7 +96,10 @@ def test_every_module_logs_or_is_allowlisted() -> None:
                 f"{mod} is allowlisted (B) but attaches a logger -- "
                 "move it to (A): delete its allowlist row"
             )
-        elif not has:
+        elif has:
+            assert SAYS_WHY_NOT not in text, f"{mod}: take the line out"
+        elif not (mod.startswith("tigerharness.vendors.")
+                  and SAYS_WHY_NOT in text):
             missing.append(mod)
     assert not missing, (
         "modules without their named logger and not allowlisted: "

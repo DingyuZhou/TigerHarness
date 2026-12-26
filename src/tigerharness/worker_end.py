@@ -85,6 +85,8 @@ each of its processes is younger than every take, and one forked after
 the listing lives on; Akagi, T4c review, M1): a known gap, left until one
 happens in a worker (``knowledge/workers-plan.md`` 3.6 in the team folder).
 """
+
+# vendor words left: 5 (ADR 0019)
 from __future__ import annotations
 
 import contextlib

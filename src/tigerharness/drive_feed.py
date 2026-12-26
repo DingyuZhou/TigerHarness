@@ -48,6 +48,8 @@ refuses or does not answer is logged and gone; only a drive's first
 message is tried again, with the next update, and a line about the board,
 from the usage guard or about a task out of tries, at the next check.
 """
+
+# vendor words left: 1 (ADR 0019)
 from __future__ import annotations
 
 import contextlib

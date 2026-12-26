@@ -10,6 +10,8 @@ refuses while that line is missing or names another folder
 notes in its own place, named after the clone's path.
 """
 
+# vendor words left: 12 (ADR 0019)
+
 from __future__ import annotations
 
 import base64

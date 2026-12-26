@@ -66,6 +66,8 @@ returned no answer; 2 a usage error (a claude prompt that starts with
 ``/`` too); 3 the billing refusal.
 """
 
+# vendor words left: 40 (ADR 0019)
+
 from __future__ import annotations
 
 import argparse
@@ -176,6 +178,37 @@ def billing_sources(vendor: str, cwd: Path) -> list[str]:
         return billing.billing_check(team_dir=cwd).items()
     return [f"environment: {name}" for name in CODEX_API_KEY_ENV_VARS
             if os.environ.get(name)] + codex_auth_sources(codex_auth_json())
+
+
+def _mode(write: bool) -> str:
+    return WRITE_MODE if write else READ_ONLY_MODE
+
+
+def slash_refusal(prompt: str) -> str:
+    """Why *prompt* is not sent to claude, "" when it is. ``claude -p``
+    may take a leading ``/`` for a command (a known name is one, ``/*`` or
+    a path is text); with every command off it says "isn't available",
+    which would pass for an answer. Every leading ``/`` is refused, so a
+    command a later claude adds is covered too. Fixed words: the prompt is
+    often somebody else's text."""
+    if not prompt.startswith("/"):
+        return ""
+    return ("the prompt starts with '/', which claude may take for a "
+            "command (and runs none here); start it with the question")
+
+
+def locked_extra(write: bool) -> dict[str, Any]:
+    """The backend's options for a claude call that may edit (*write*) or
+    only read. The tools go through ``cli_args``, not
+    ``AgentConfig.builtin_tools``: the backend adds ``--allowedTools`` for
+    those, which approves every tool it names."""
+    tools = CLAUDE_WRITE_TOOLS if write else CLAUDE_READ_ONLY_TOOLS
+    extra: dict[str, Any] = {
+        "permission_mode": _mode(write),
+        "cli_args": {**CLAUDE_ISOLATION_ARGS, "tools": ",".join(tools)}}
+    if not write:
+        extra["disallowed_tools"] = list(READ_ONLY_DISALLOWED_TOOLS)
+    return extra
 
 
 def _read_prompt(source: str, stdin: IO[str]) -> str:
@@ -296,15 +329,9 @@ def main(
     if not prompt.strip():
         print("ask: the prompt is empty", file=sys.stderr)
         return EXIT_USAGE
-    if vendor == "claude" and prompt.startswith("/"):
-        # claude -p may take it for a command (a known name is one, `/*`
-        # or a path is text); with every command off it says "isn't
-        # available", which would pass for an answer. Every leading `/` is
-        # refused, so a command a later claude adds is covered too. Fixed
-        # words: the prompt is often somebody else's text.
-        print("ask: the prompt starts with '/', which claude may take for a "
-              "command (and runs none here); start it with the question",
-              file=sys.stderr)
+    refusal = slash_refusal(prompt) if vendor == "claude" else ""
+    if refusal:
+        print(f"ask: {refusal}", file=sys.stderr)
         return EXIT_USAGE
 
     sources = billing_sources(vendor, cwd)
@@ -317,15 +344,8 @@ def main(
         )
         return EXIT_BILLING
 
-    mode = WRITE_MODE if args.write else READ_ONLY_MODE
-    extra: dict[str, Any] = {"permission_mode": mode}
-    if vendor == "claude":
-        # Through cli_args, not AgentConfig.builtin_tools: the backend adds
-        # --allowedTools for those, which approves every tool it names.
-        tools = CLAUDE_WRITE_TOOLS if args.write else CLAUDE_READ_ONLY_TOOLS
-        extra["cli_args"] = {**CLAUDE_ISOLATION_ARGS, "tools": ",".join(tools)}
-        if not args.write:
-            extra["disallowed_tools"] = list(READ_ONLY_DISALLOWED_TOOLS)
+    extra = (locked_extra(args.write) if vendor == "claude"
+             else {"permission_mode": _mode(args.write)})
     cfg = AgentConfig(name="ask", model=args.model, extra=extra)
     factory = backend_factory or _default_factory
     label = "may edit files" if args.write else "read-only"

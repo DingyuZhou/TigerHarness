@@ -34,6 +34,8 @@ opened, ``EMFILE``, ``EIO``) are :class:`Unknown`: nothing is handed out,
 and nobody is told a tool was offered. The home folder is the passwd
 entry's, never ``$HOME``, which any command sets.
 """
+
+# vendor words left: 3 (ADR 0019)
 from __future__ import annotations
 
 import contextlib

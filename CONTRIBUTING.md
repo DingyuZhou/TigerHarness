@@ -76,8 +76,13 @@ src/tigerharness/
     board_watch.py           The SessionStart board watch init copies into each team (standard library only)
     stop_check.py            The PostToolUse stop check init copies into each team (standard library only)
     ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
-    vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
-                             per-persona vendor resolution from configs/personas.yaml
+    vendors/                 AI vendors (ADR 0019): the list of adapters, and which
+                             vendor a persona is on (configs/personas.yaml)
+        answers.py           What an adapter answers
+        claude/, codex/      One vendor's own code each; nothing else imports them
+    shims/                   Fill in for a feature a vendor's tool lacks
+    layout.py                Where a team's persona files, notebooks and skills are
+    _moved.py                The small file a moved module leaves at its old path
     memory_export.py         `tigerharness memory export`: 0.6.x tiger-memory stores ->
                              native agent-memory notebooks
     _create_once.py          Write a file only if it is not there yet
@@ -121,6 +126,8 @@ tests/
     test_release_workflow.py The release and CI workflows (pins, the PyPI gate)
     test_board_watch.py      The board watch
     test_vendors.py          Vendor / policy resolution tests
+    test_adapters.py         What each adapter answers, and the shims
+    test_core_names_no_vendor.py  The core names no vendor and imports no adapter
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
     test_docs_refs_guard.py  Docs cross-reference guard
@@ -202,11 +209,13 @@ persona's notebook, which is why it is gitignored and removed here.
 5. Write a module README in `docs/<module>.md` and route it from
    `docs/INDEX.md` (`tests/test_docs_refs_guard.py` fails until you do).
 6. Run `uv run pytest -n auto --cov=tigerharness --cov-report=term-missing` and verify coverage.
-7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
-   (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
-   `src/tigerharness/agent_sdk/backends/`; everything else (`ask`,
-   `init`'s vendor menu and per-persona vendor note) resolves through
-   that module.
+7. A new **AI vendor** is one entry in `VENDORS`
+   (`src/tigerharness/vendors/__init__.py`) and a folder beside it, its
+   adapter, with its backend under `src/tigerharness/agent_sdk/backends/`.
+   A guide comes later: [docs/vendors.md](docs/vendors.md).
+8. Code that names a vendor goes into its adapter. `# vendor words left: N`
+   in a core file counts what is still to move; it only goes down
+   (`tests/test_core_names_no_vendor.py`).
 
 ## Adding a custom persona
 
