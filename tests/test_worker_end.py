@@ -1558,7 +1558,7 @@ class TestSignalsHeldBack:
         code = SIGNALLED_IN_BETWEEN.format(sig=int(sig))
         # The child imports the package this test runs on (a mutant's copy
         # too), not whatever its own path finds.
-        package = Path(we.__file__).resolve().parents[1]
+        package = Path(we.__file__).resolve().parents[3]
         done = subprocess.run([sys.executable, "-I", "-c", code, str(marker),
                                str(package)],
                               capture_output=True, text=True, timeout=60)
