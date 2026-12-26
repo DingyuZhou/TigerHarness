@@ -149,6 +149,27 @@ once.
   `tigerharness journal parallel` gains nothing. For the same reason
   `tigerharness ask codex` waits, up to 5 minutes, for a job that runs. A chat you
   open yourself is not counted.
+- **Which model a job uses, and how long it thinks:** Codex's default model, at
+  that model's own effort; its sub-agents run on the same one unless the job picks
+  another. What your `~/.codex/config.toml` says counts in your chats and in
+  `tigerharness ask codex`, not in jobs. To choose another model for the team's
+  jobs:
+
+  ```bash
+  cd ~/teams/tigers
+  codex debug models | grep -o '"slug":"[^"]*"\|"default_reasoning_level":"[^"]*"'  # each model, then its effort
+  tigerharness drive-timer install --model gpt-6.2-sol
+  ```
+
+  `--model none` goes back to the default. TigerHarness has no setting for the
+  effort: take a model whose own one suits the work. On 2026-12-26 the list
+  said `medium` for `gpt-6.2-sol` and `low` for the default model,
+  `gpt-6.3-astra`.
+- **On a small plan** a few long jobs use up the 5-hour limit. Give a task one
+  small thing to do, and ask it to write down what it has as it goes. A job that
+  the limit stops goes on by itself after the reset, but it has used one of the
+  task's 5 tries. `tigerharness journal new --prd <file> --max-sessions 10` gives
+  a task more of them.
 - **`--max-turns` and `--max-budget-usd`** of `drive-timer install` do nothing:
   Codex has no such limits.
 - **After an update of TigerHarness,** and on a new clone of the team's folder:

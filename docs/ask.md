@@ -44,9 +44,10 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   since without it a `connectors` setting brings the apps back. Its tools
   are then local ones only: its shell, patch and image-viewer tools inside
   its sandbox, its goal tools and a clock, and sub-agents that have the
-  same (measured on Codex 0.154). No flag turns them back on: when a
-  review should check a web page, fetch it yourself and put the text in
-  the prompt. Not covered: an MCP server named in your Codex config
+  same (measured on Codex 0.154; on 0.180 three readers for MCP servers come
+  with them, which find nothing while you have set up none). No flag turns
+  the apps or the web back on: when a review should check a web page, fetch
+  it yourself and put the text in the prompt. Not covered: an MCP server named in your Codex config
   (`~/.codex/config.toml`) or in a trusted folder's `.codex/config.toml`
   still starts and offers its tools, so name none there for a reviewer;
   and a Codex plugin your account syncs can carry an MCP server too.
