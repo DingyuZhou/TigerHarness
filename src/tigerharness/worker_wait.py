@@ -31,6 +31,23 @@ could wake it again (2026-12-25). A turn ends 1 to 4 seconds after it
 starts the wait (measured over 47 waits), so the end comes as a turn of its
 own.
 
+**Old code.** A wait lives through each update of tigerharness, and what it
+loads after one no longer fits what it loaded before: on 2026-12-26 every
+look of three waits failed from a landing on, each read as "nothing due",
+beside a waiting task. So each look first compares the package's files with
+those the wait started on (:class:`Code`): once they differ, and have stood
+still for :data:`SETTLE_S` (an update writes them one after another), the
+wait ends with "Still nothing due: start the wait again.", and the next one
+loads the new code. Nothing is handed out meanwhile.
+
+**A look that fails** is not "nothing due" either: after :data:`FAILS_MAX`
+in a row the wait ends the same way, and the team's log channel hears it,
+once a day (:func:`_failing`). When a wait of the team ended so within the
+last :data:`WAIT_MINUTES`, a new start did not help: this one goes on
+looking to its time, so a fault that lasts costs no turn every few minutes.
+The refusals above (a usage line or work hours file that cannot be used
+among them) are answers, not failures.
+
 **The session** is found from this process's own parents
 (:func:`tigerharness.worker_session.find`), never from ``CLAUDE_PID``: run
 from anywhere but a session of the team's worker server, the wait refuses
@@ -110,6 +127,14 @@ log = logging.getLogger("tigerharness.worker_wait")
 WAIT_MINUTES = 90
 #: How long after its start a wait ends at the earliest, in seconds.
 HOLD_S = 20.0
+#: How long the package's files must stand still after a change before the
+#: wait ends for it, in seconds, and how many looks in a row may fail.
+SETTLE_S = 10.0
+FAILS_MAX = 3
+#: The keys of the team's record of notes (:func:`tigerharness.worker._told`):
+#: when a wait last ended for failed looks, and when the channel was told.
+ENDED_KEY = "wait-failing-ended"
+SAID_KEY = "wait-failing-said"
 #: Exit codes: the session is gone; refused (its line says what to do);
 #: news for the session (a task due, or the time is up); refused for good.
 GONE = 0
@@ -194,7 +219,51 @@ def belt_problems(names: Iterable[str], *,
     return found
 
 
+# ---------------------------------------------------------------- the code
+
+
+def code_files(root: Path | None = None) -> frozenset[tuple[str, int, int, int]]:
+    """Each Python file of the package (at *root*, for tests) with what
+    changes when an update writes it (inode, size, time of its last write).
+    Empty when they cannot be listed, as in the middle of an update."""
+    found = []
+    try:
+        for folder, _, names in os.walk(root or Path(__file__).parent):
+            for name in names:
+                if name.endswith(".py"):
+                    path = os.path.join(folder, name)
+                    st = os.stat(path)
+                    found.append((path, st.st_ino, st.st_size, st.st_mtime_ns))
+    except OSError:  # one went while they were listed
+        return frozenset()
+    return frozenset(found)
+
+
+class Code:
+    """The package's files as they were when this process started, against
+    those on disk now (*files* is for tests)."""
+
+    def __init__(self, files: Callable[[], frozenset] = code_files) -> None:
+        self._files = files
+        self._start = self._last = files()
+
+    def changed(self) -> bool | None:
+        """False while the files are those of the start; None when they
+        are not, but changed since the last call too (or cannot be listed):
+        an update may be half done; True once they stand still."""
+        now, last = self._files(), self._last
+        self._last = now
+        if now == self._start:
+            return False
+        return True if now and now == last else None
+
+
 # ---------------------------------------------------------------- the look
+
+
+class LookFailed(Exception):
+    """A look that broke, not one that found nothing; its text is fixed
+    words and an exception's type."""
 
 
 @contextlib.contextmanager
@@ -232,13 +301,24 @@ def due_task(paths: JournalPaths, now: float, *,
     """The id of the task due for a worker now, but those in *skip*, or
     None (module docstring). *paused* is
     :func:`tigerharness.usage_guard.why_paused` unless given. Never
-    raises."""
+    raises: a look that broke (:func:`due_now`) is logged, and None."""
+    try:
+        return due_now(paths, now, paused=paused, skip=skip)
+    except LookFailed as exc:
+        log.warning("worker wait: %s; nothing is handed out", exc)
+        return None
+
+
+def due_now(paths: JournalPaths, now: float, *,
+            paused: Callable[[JournalPaths, float], str] | None = None,
+            skip: frozenset[str] = frozenset()) -> str | None:
+    """:func:`due_task`, but raising :class:`LookFailed` when the journal
+    cannot be read or the usage lines cannot be judged."""
     try:
         result = read_journal(paths)
-    except Exception as exc:  # a journal that cannot be read: nothing due
-        log.warning("worker wait: the journal cannot be read: %s",
-                    type(exc).__name__)
-        return None
+    except Exception as exc:
+        raise LookFailed(f"the journal cannot be read "
+                         f"({type(exc).__name__})") from None
     if result.malformed:
         log.info("worker wait: %d task entries cannot be read; nothing is "
                  "handed out", len(result.malformed))
@@ -264,11 +344,14 @@ def due_task(paths: JournalPaths, now: float, *,
     try:
         with quiet():
             why = (paused or usage_guard.why_paused)(paths, now)
-    except Exception as exc:  # a line that cannot be used (LineError), or
-        # anything else: the lines cannot be judged, so nothing is due
-        log.warning("worker wait: the usage lines cannot be judged (%s); "
-                    "nothing is handed out", type(exc).__name__)
+    except usage_guard.LineError:  # a refusal, as for drives
+        log.warning("worker wait: a usage line or the work hours cannot be "
+                    "used (`tigerharness journal usage` says why); nothing "
+                    "is handed out")
         return None
+    except Exception as exc:
+        raise LookFailed(f"the usage lines cannot be judged "
+                         f"({type(exc).__name__})") from None
     if why:
         log.info("worker wait: at the usage line, or outside the work hours; "
                  "nothing is handed out")
@@ -358,6 +441,37 @@ def write_lease(team_dir: Path, session: ws.Session, session_id: str,
     return True
 
 
+# --------------------------------------------------------- looks that fail
+
+
+def _failing(team_dir: Path, home: Path | None, now: float,
+             channel: worker.Notifier | None) -> bool:
+    """:data:`FAILS_MAX` looks in a row failed: tell the team's log channel,
+    unless it was told in the last day, and answer whether the wait ends
+    now (module docstring): not when one of the team ended so lately, nor
+    when that cannot be recorded (else each wait would end so)."""
+    home = home or ws.passwd_home()
+    told = worker._told(team_dir, home, now)
+    end = now - told.get(ENDED_KEY, 0.0) >= WAIT_MINUTES * 60
+    said = now - told.get(SAID_KEY, 0.0) < worker.TOLD_AGAIN_S
+    if not said and worker.post_log(
+            team_dir, f"The looks of a waiting worker of {team_dir.name} for "
+            f"work fail, so it takes no task. It starts its wait afresh by "
+            f"itself, which helps when tigerharness was just updated. If "
+            f"tasks stay untaken, tigerharness's log says what fails "
+            f"(\"worker wait: a look failed\").", channel):
+        told[SAID_KEY] = now
+    if end:
+        told[ENDED_KEY] = now
+    try:
+        worker._keep_told(team_dir, home, told)
+    except (OSError, worker._Refused) as exc:
+        log.warning("worker wait: that its looks fail cannot be recorded "
+                    "(%s); it goes on looking", worker._said(exc))
+        return False
+    return end
+
+
 # ---------------------------------------------------------------- the wait
 
 
@@ -371,18 +485,23 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
          held_back: Callable[[], str] | None = None,
          reviewed: Mapping[str, str] | None = None,
          deny: tuple[str, ...] | None = None,
+         code: Code | None = None,
+         channel: worker.Notifier | None = None,
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep,
          epoch: Callable[[], float] = time.time) -> int:
     """Wait for a task for *session* of the team at *team_dir*, with the
     seat belt on *tools* (``--tools``; None when not given); see the module
     docstring. *alive*, *look*, *holds* and *held_back* are for tests
-    (default: the session's process, :func:`due_task` and :func:`holding`
+    (default: the session's process, :func:`due_now` and :func:`holding`
     on the team's journal, and
-    :func:`tigerharness.worker_session.held_back`), as are *reviewed* and *deny* (the belt's lists)."""
+    :func:`tigerharness.worker_session.held_back`), as are *reviewed* and
+    *deny* (the belt's lists) and *channel* (the team's log channel). *code*
+    is the package as this process loaded it."""
     paths = JournalPaths(team_dir / "journal")
     alive = alive or (lambda: ws.alive(session))
-    look = look or (lambda: due_task(paths, epoch(), skip=skip))
+    look = look or (lambda: due_now(paths, epoch(), skip=skip))
+    code = code or Code()
     holds = holds or (lambda: holding(paths, session))
     held_back = held_back or (lambda: ws.held_back(team_dir, home=home))
     start = clock()
@@ -457,7 +576,37 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
         # would wipe the time `take` gave it (the four hours)
         write_lease(team_dir, session, session_id, epoch())
 
+    fails = 0
+
     def found() -> float | wait_loop.Ended:
+        nonlocal fails
+        if not why:  # one refused for good takes no turn before its time
+            changed = code.changed()
+            if changed is None:
+                return SETTLE_S
+            if changed:
+                log.info("worker wait: tigerharness's code changed since this "
+                         "wait started; it ends, so that the next one loads "
+                         "the new code")
+                print(STILL, file=out)
+                return wait_loop.Ended(WAKE)
+        try:
+            got = one_look()
+        except Exception as exc:
+            fails += 1
+            log.warning("worker wait: a look failed, %d in a row (%s); "
+                        "nothing is handed out", fails,
+                        exc if isinstance(exc, LookFailed)
+                        else type(exc).__name__)
+            if fails == FAILS_MAX and _failing(team_dir, home, epoch(),
+                                               channel):
+                print(STILL, file=out)
+                return wait_loop.Ended(WAKE)
+            return wait_loop.NAP_S
+        fails = 0
+        return got
+
+    def one_look() -> float | wait_loop.Ended:
         nonlocal unsure
         if unsure:
             try:
@@ -507,12 +656,12 @@ def wait(team_dir: Path, session: ws.Session, *, tools: str | None,
               if done_for else STILL, file=out)
         return FOR_GOOD if done_for else WAKE
 
-    code = wait_loop.run(found, alive=alive, end=start + minutes * 60,
-                         at_end=at_end, clock=clock, sleep=sleep)
-    if code is None:
+    ended = wait_loop.run(found, alive=alive, end=start + minutes * 60,
+                          at_end=at_end, clock=clock, sleep=sleep)
+    if ended is None:
         log.info("worker wait: its session is gone")
         return GONE
-    return code
+    return ended
 
 
 def main(team_dir: Path, tools: str | None, *,
@@ -546,6 +695,7 @@ def _main(team_dir: Path, tools: str | None, skip: Iterable[str],
           env: Mapping[str, str] | None, out: TextIO,
           clock: Callable[[], float], sleep: Callable[[float], None]) -> int:
     """Find this command's session, then :func:`wait`."""
+    loaded = Code()  # first: systemd's answer can take seconds
     env = os.environ if env is None else env
     team_dir = team_dir.resolve()
     try:
@@ -570,5 +720,5 @@ def _main(team_dir: Path, tools: str | None, skip: Iterable[str],
         assert code is not None  # alive() never says no
         return code
     return wait(team_dir, session, tools=tools, out=out,
-                skip=frozenset(skip),
+                skip=frozenset(skip), code=loaded,
                 session_id=_owner.session_id(env) or "")

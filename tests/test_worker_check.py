@@ -19,6 +19,7 @@ from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness import worker_check as wc
 from tigerharness import worker_session as ws
+from tigerharness import worker_wait as ww
 from tigerharness.journal.models import State
 
 from tests.test_worker_take import TASK, TASK2, task, team  # noqa: F401
@@ -838,6 +839,71 @@ class TestIdle:
         looks.look(0)
         looks.look(11)
         assert len(looks.posted) == 1
+
+
+class TestDueButNotTaken:
+    """A wait that runs and takes nothing (2026-12-26: on the code from
+    before an update), beside a due task."""
+
+    looks = TestIdle.looks
+
+    def test_it_is_said_once_after_ten_minutes(self, looks, caplog):
+        looks.wait()
+        task(looks.team, TASK)
+        looks.look(0)
+        looks.look(9)
+        assert looks.posted == [] and warnings(caplog) == []
+        looks.look(11)
+        looks.look(30)
+        assert looks.posted == [
+            "A task of team has been ready for 11 minutes, and a worker with "
+            "nothing to do does not take it. In the app, in team-worker, "
+            "close each chat whose last line is \"Waiting for work.\", and "
+            "open a new one for each: send work."]
+        (said,) = warnings(caplog)
+        assert f"task {TASK} has been due for 11 minutes" in said
+        assert f"(pid {S1})" in said and looks.sent == []
+
+    def test_a_post_that_did_not_go_is_tried_again(self, looks):
+        looks.wait()
+        task(looks.team, TASK)
+        looks.look(0)
+        looks.goes = False
+        looks.look(11)
+        looks.goes = True
+        looks.look(22)
+        looks.look(33)
+        assert len(looks.posted) == 2
+
+    def test_workers_that_all_work_leave_a_task_waiting(self, looks):
+        looks.holds(TASK)
+        task(looks.team, TASK2)
+        for minute in (0, 20, 40):
+            looks.look(minute)
+        assert looks.posted == []
+
+    def test_nothing_due_starts_anew(self, looks, monkeypatch):
+        looks.wait()
+        task(looks.team, TASK)
+        looks.look(0)
+        with monkeypatch.context() as m:  # the usage pause, say
+            m.setattr(ww, "due_task", lambda paths, now, skip: None)
+            looks.look(8)
+        looks.look(15)
+        assert looks.posted == []
+        looks.look(26)
+        assert len(looks.posted) == 1
+
+    def test_a_record_with_another_shape_is_not_believed(self, looks):
+        looks.wait()
+        task(looks.team, TASK)
+        looks.look(0)
+        home = ws.passwd_home()
+        record = wc.read_record(looks.team, home)
+        assert record.due == (TASK, 1e9, False)
+        record.due = ("a task's text", 1e9, False)
+        wc._keep_record(looks.team, home, record)
+        assert wc.read_record(looks.team, home).due is None
 
 
 # ----------------------------------------------- a restart `install` makes

@@ -1479,6 +1479,24 @@ def _send(text: str, notifier: Notifier | None,
     return True
 
 
+def post_log(team_dir: Path, text: str,
+             channel: Notifier | None = None) -> bool:
+    """Post *text* in the team's log channel (*channel* is for tests);
+    False when it did not go. A team with no channel has the log."""
+    try:
+        if channel is None:
+            from .slack_bridge.notify import SlackNotifier
+
+            backend = SlackNotifier.for_log_channel(team_dir)
+        else:
+            backend = channel()
+    except Exception as exc:  # not its repr, which can hold the .env
+        log.warning("worker: the log channel cannot be found: %s",
+                    type(exc).__name__)
+        return False
+    return backend is None or _send(text, lambda: backend)
+
+
 def _clear_told(team_dir: Path, home: Path) -> None:
     with contextlib.suppress(OSError, _Refused):
         with _state(team_dir, home, make=False) as folder:
