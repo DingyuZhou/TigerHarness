@@ -177,8 +177,8 @@ commands and open worker sessions name files by their old path.
   that hands out the same module object, for as long, however the file is loaded
   (some hooks load the file beside them by its path). `_moved.text` writes such
   a file for any of these ways in. A guard file that is only ever imported
-  (`billing.py`) leaves a few lines that need no helper, so that nothing
-  unguarded stands between a caller and the check. Only `agent_sdk`,
+  (`billing.py`) leaves a few lines that do without `_moved.py`, which is
+  not guarded. Only `agent_sdk`,
   `vendors` and `python -m tigerharness.slack_bridge.notify` are public API; the
   others keep working as a courtesy.
 - `init --refresh` brings a team's files to the new paths.

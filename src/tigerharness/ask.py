@@ -26,7 +26,8 @@ refuses, before starting anything, when the vendor's CLI would bill the
 API instead. For Codex: ``OPENAI_API_KEY`` or ``CODEX_API_KEY`` set, or
 an API-key login saved in ``$CODEX_HOME/auth.json`` (``~/.codex`` by
 default). For Claude: any of the sources ``vendors/claude/billing.py``
-finds, ``claude auth status`` included. The refusal names where the key is and never prints its value.
+finds, ``claude auth status`` included. The refusal names where the key
+is and never prints its value.
 
 Exit codes: 0 an answer was printed; 1 the CLI failed, timed out, or
 returned no answer; 2 a usage error (a claude prompt that starts with

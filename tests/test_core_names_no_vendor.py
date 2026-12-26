@@ -46,8 +46,7 @@ LINE = re.compile(r"^# vendor words left: (\d+) \(ADR 0019\)$", re.M)
 #: message. Splitting a file that must run alone costs more than they do.
 KEPT_HERE = {"hard_limits.py": 18, "board_watch.py": 16, "stop_check.py": 2}
 #: A guard file that moved, and is only ever imported: its small file is
-#: this text, not ``_moved.py``'s, so that no file outside the guarded ones
-#: stands between a caller and the check.
+#: this text, not ``_moved.py``'s, which is not a guarded file.
 IMPORTED_ONLY = {"billing.py": '''\
 """Moved to ``vendors/claude/billing.py`` (ADR 0019, section 6)."""
 import sys
