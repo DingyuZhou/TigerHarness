@@ -310,6 +310,9 @@ class Feed:
         try:
             self._note()
             self._thread.start()
+            # Loads the code that reads the ending now: the drive may run
+            # for hours, and an update can change the files meanwhile.
+            _summary(self._team_dir, b"")
         except Exception as exc:
             log.warning("drive feed: could not start: %r", exc)
 
@@ -479,8 +482,8 @@ def _record_path(paths: "JournalPaths", task: str) -> Path:
 
 def _record(paths: "JournalPaths", task: str,
             env: Mapping[str, str]) -> dict[str, Any]:
-    """What :class:`Feed` left of the drive that just ended; empty when no
-    its session ran (no slot was free, say) or the team has no feed. A
+    """What :class:`Feed` left of the drive that just ended; empty when
+    no session of its ran (no slot was free, say) or the team has no feed. A
     record of another run is an earlier drive's, left when the computer
     went down."""
     record = _read(_record_path(paths, task))

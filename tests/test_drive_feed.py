@@ -485,6 +485,19 @@ def test_the_processes_end_while_a_post_hangs(
     assert df.JOIN_S + df.ENDED_S < 30
 
 
+def test_the_code_that_reads_the_ending_is_loaded_at_the_start(
+        team: Path, slack: Slack, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An update that lands while a drive runs changes the files under it:
+    code first loaded at the end would be another version's."""
+    feed, _ = _feed(team, slack)
+    name = "tigerharness.vendors.claude.events"
+    monkeypatch.delitem(sys.modules, name)
+    feed.start()
+    loaded = name in sys.modules
+    feed.finish()
+    assert loaded
+
+
 def test_no_thread_to_be_had(team: Path, paths: JournalPaths, slack: Slack,
                              caplog: pytest.LogCaptureFixture,
                              monkeypatch: pytest.MonkeyPatch) -> None:
