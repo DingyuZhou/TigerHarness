@@ -1349,7 +1349,8 @@ can keep the Operator's note from being sent (a blanked token in
 determined session. An interactive session still runs the team's copy with
 the first `python3` on its `PATH`, which a file in `~/.local/bin` can
 replace. Managed settings that are not files here (a device-management
-profile, an organization's admin console) and Codex (which runs no hooks)
+profile, an organization's admin console) and Codex sessions (where
+TigerHarness does not set the guard up yet, [ADR 0019](adr/0019-any-ai-vendor-plugs-in.md))
 are not looked at, and the report's second look reads the drive's unit file, not a
 systemd drop-in (`run` itself sees the command as started).
 
