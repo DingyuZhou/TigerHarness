@@ -106,9 +106,10 @@ plants in a settings file
 ([what no guard in the session survives](drive-timer.md#the-guard-check)).
 The guard's module docstring (`src/tigerharness/hard_limits.py`) lists
 exactly what it reads and what it does not.
-Codex sessions run without the guard: Codex has hooks of its own, but
-TigerHarness does not set the guard up there yet
-([ADR 0019](adr/0019-any-ai-vendor-plugs-in.md)). And whatever your user can do, a
+A Codex session that you open yourself runs without the guard: TigerHarness
+does not set it up there yet. Only the sessions that `tigerharness vendor test
+codex` starts have it, and what it does not see is in
+[vendors.md](vendors.md#the-test). And whatever your user can do, a
 session can: read your keys and logins, add a unit or a shell startup line
 that runs later, change the team's files that later sessions read.
 TigerHarness has no sandbox of its own. So:

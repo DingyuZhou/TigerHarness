@@ -1625,8 +1625,8 @@ def cmd_claim(args: argparse.Namespace) -> int:
     alone = markers.by_itself()
     if alone:
         unit = os.environ[alone]
-        billing = (_owner.claiming_vendor() or _vendor(paths)).billing(
-            Path.cwd())
+        vendor = _owner.claiming_vendor() or _vendor(paths)
+        billing = vendor.billing(Path.cwd())
         if billing:
             from tigerharness.journal import due
 
@@ -1647,6 +1647,23 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
+        # A vendor whose tool can skip a hook without a word: the guard has
+        # to have seen this very command.
+        seen = shims.answer(vendor, "guard_seen")
+        if seen is not None and not seen(paths.root.parent, os.environ):
+            log.warning("claim refused: %s inside %s: the guard was not "
+                        "seen in this %s session", args.task_id, unit,
+                        vendor.title, extra=ALSO_PRINTED)
+            print(
+                f"error: claim refused: this session runs by itself, and "
+                f"nothing shows that the hard-limits guard looks at its "
+                f"calls ({vendor.title} skips a hook that it was not told "
+                f"to trust, without a word; or the guard could not write "
+                f"to ~/.config/tigerharness/guard-seen). Nothing was "
+                f"claimed. Stop here, and say so: a person has to look. "
+                f"`tigerharness vendor test {vendor.name}` shows whether "
+                f"the guard works.", file=sys.stderr)
+            return 1
     me, why = _owner.identify(caller_says_why=True)
     if me is None:
         log.warning("claim refused: %s: no owner identity (%s)",

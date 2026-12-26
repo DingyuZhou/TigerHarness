@@ -1309,6 +1309,13 @@ turns the command line's guard off as well, measured), and without
 user manager that sets `LD_LIBRARY_PATH` or `TZDIR` gets a line for each
 in every drive.
 
+**A guard that breaks stops the call.** In a drive and a worker the guard's
+hook has `"onFailure": "block"`: when its program crashes, is killed or cannot
+start, the tool call does not run (measured on 2.1.346; without it, the call
+ran). So a guard that is broken for every call stops the drive at its first
+one: it claims no task. Reinstall TigerHarness, or undo its last update. An error inside the guard that it catches itself still
+lets that one call through, as in every session.
+
 **What no guard in the session survives.** A session that sets out to get
 past the guard can do it with a line in a settings file the drive reads:
 a loader variable the `env` above leaves out, such as

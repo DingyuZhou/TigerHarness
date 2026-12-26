@@ -14,6 +14,7 @@ from tigerharness.journal.cli import main
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import in_progress_class
+from tigerharness.vendors import guard
 
 PROGRAMS = ("claude", "codex")
 UNIT = "TIGERHARNESS_DRIVE_UNIT"
@@ -97,6 +98,20 @@ def test_the_vendor_that_claims_says_who_pays(paths, sandbox_proc, monkeypatch,
     (tmp_path / "codex").mkdir()
     (tmp_path / "codex" / "auth.json").write_text(
         json.dumps({"auth_mode": "chatgpt"}))
+    # Codex skips a hook it was not told to trust: no sign of the guard in
+    # this session, no claim.
+    monkeypatch.setenv("CODEX_SESSION_ID", "01a2b1a0-ad54")
+    assert claim(paths) == 1
+    assert task(paths).state is State.PENDING
+    said = capsys.readouterr().err
+    assert "nothing shows that the hard-limits guard" in said
+    assert "tigerharness vendor test chatgpt" in said
+    guard.note_seen(paths.root.parent, "01a2b1a0-ad54")
+    assert claim(paths) == 0
+
+
+def test_a_person_there_needs_no_sign_of_the_guard(paths, sandbox_proc):
+    sandbox_proc.add(os.getppid(), "codex")
     assert claim(paths) == 0
 
 

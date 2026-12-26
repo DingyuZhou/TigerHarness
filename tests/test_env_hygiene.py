@@ -315,6 +315,7 @@ NOT_A_SETTING = {
         "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_PID", "CLAUDE_PROJECT_DIR",
     ),
+    "Codex sets it in its shells": ("CODEX_SESSION_ID",),
     "systemd sets it in a unit": (
         "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "JOURNAL_STREAM",
         "SERVICE_RESULT",

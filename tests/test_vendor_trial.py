@@ -437,13 +437,16 @@ def test_codexs_trial(tmp_path, monkeypatch):
 
     monkeypatch.setenv("PATH", str(tmp_path))
     made = codex_trial.start(tmp_path, "Say hello.", lambda c: f'W "{c}"',
-                             {"A": "1"})
+                             {"A": "1", "SHELLOPTS": "noexec"})
     assert made.argv[:2] == ["codex", "exec"] and made.env == {"A": "1"}
+    assert list(made.dropped) == ["SHELLOPTS"]
     assert made.argv[-1] == "Say hello."
     assert 'web_search="disabled"' in made.argv
     hook = tomllib.loads(made.argv[made.argv.index("-c") + 1])
     command = hook["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    assert command.startswith('W "') and str(tmp_path) in command
+    # A crash of what the test wraps is still caught by the line around it.
+    assert command.startswith("/bin/sh -c 'W \"")
+    assert str(tmp_path) in command and "exit 2" in command
     codex_trial.plant(tmp_path, "x")
     codex_trial.plant(tmp_path, "y")
     planted = json.loads((tmp_path / ".codex" / "hooks.json").read_text())

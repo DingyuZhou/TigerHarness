@@ -213,10 +213,12 @@ DRIVE_ENV_VARS = (
 #: dev shell, they would turn every ``ask codex`` test into that refusal.
 #: ``CODEX_HOME`` moves the ``auth.json`` that check also reads; ambient,
 #: it would point the check at the host's real Codex login.
+#: ``CODEX_SESSION_ID`` is the session a claim asks the guard's mark of.
 ASK_ENV_VARS = (
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
     "CODEX_HOME",
+    "CODEX_SESSION_ID",
 )
 
 #: Families matched by prefix, unset whatever the suffix: Claude Code turns
