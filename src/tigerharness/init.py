@@ -2608,8 +2608,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Create a persona inside a tigerharness team folder.",
     )
     runs = " or ".join(
-        f"{v} (runs `{vendors.adapter(v).ask.runs}`)"
-        for v in _vendor_choices())
+        f"{v} (runs `{a.ask.runs if a.ask else vendors.VENDOR_CLIS[v]}`)"
+        for v in _vendor_choices() for a in [vendors.adapter(v)])
     parser.add_argument("--persona", help="Persona name (skips the prompt).")
     parser.add_argument("--team", help="Team name (skips the team picker).")
     parser.add_argument(

@@ -8,8 +8,8 @@ step by step.
 from __future__ import annotations
 
 from tigerharness.vendors.answers import (
-    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Sessions, Setup, found,
-    later, part,
+    GUARD_AS_IS, Adapter, Ask, Drive, Found, Helper, Sessions, Setup, Trial,
+    found, later, part,
 )
 
 
@@ -44,6 +44,10 @@ ADAPTER = Adapter(
                 hears_stop=later(f"{__name__}.setup", "hears_stop"),
                 agent_note=later(f"{__name__}.setup", "agent_note"),
                 leftovers=later(f"{__name__}.setup", "leftovers")),
+    trial=Trial(uses="two short jobs of under a minute, some 250,000 "
+                     "tokens in all, most of them cached",
+                start=later(f"{__name__}.trial", "start"),
+                plant=later(f"{__name__}.trial", "plant")),
     look=later(f"{__name__}.tool_check", "check"),
     new_tool=later(f"{__name__}.tool_check", "is_new"),
     # guard_seen: not needed. Claude Code skips no hook in silence, and the

@@ -74,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "ask":
         from .ask import main as ask_main
         return ask_main(rest)
+    elif cmd == "vendor":
+        from .vendor_trial import main as vendor_main
+        return vendor_main(rest)
     elif cmd == "notify":
         from .slack_bridge.notify import main as notify_main
         return notify_main(rest)
@@ -115,6 +118,7 @@ def _usage() -> None:
     print("  units              Every timer and service that works in a team's folder")
     print("  schedule           Tasks that repeat: queue the same brief every week, say")
     print("  ask                One prompt to another vendor's AI; answer on stdout")
+    print("  vendor             The AI vendors, and a test of what one's tool can do")
     print("  notify             A Slack message or file: a DM, or --log to the team's channel")
     print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")
     print("  helper             Work on the project from another computer, through GitHub")
