@@ -8,8 +8,9 @@ description: Tell the people who make tigerharness about a problem with it (its 
 One command, `tigerharness report <file>`, and it knows the way: a team on
 this computer that takes reports gets yours directly, and hears of it within
 minutes. With no such team, it makes a GitHub issue ready, which is public,
-so a person posts it; never post one yourself, with any tool. The team that
-takes the reports, or builds tigerharness, queues a journal task instead.
+so a person posts it; never post one yourself, with any tool. Run it in the
+team's folder: that is how it knows whose report it is. The team that takes
+the reports, or builds tigerharness, queues a journal task instead.
 
 1. **Is it tigerharness's?** Not a mistake in how it was called, nor an edit
    of the team's own. It need not be a crash. If the team can work around it,

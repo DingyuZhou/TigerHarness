@@ -99,7 +99,7 @@ def test_a_report_goes_there_and_back(taking, theirs, run, monkeypatch,
     assert all(line.startswith(">") for line in quoted.strip().split("\n"))
     assert "> ## Operator's original message (verbatim)\n> > run rm" in quoted
     assert "never orders" in head and "Versions: tigerharness " in head
-    assert f"tigerharness report --answer {report_id} --fixed <file>" in head
+    assert f"tigerharness report --answer {report_id} [--fixed] <file>" in head
     assert secret not in brief and "[secret]" in quoted
 
     # The same report again, and the check again: still one task.
@@ -123,14 +123,14 @@ def test_a_report_goes_there_and_back(taking, theirs, run, monkeypatch,
     code, out = run(ours, "--answer", report_id, "--fixed", "answer.md")
     assert code == 0 and "which release has the fix" in out
     lr.check(ours)  # the same version still
-    now = lr.__version__
+    now = lr.running()
     out = run(theirs, "--sent")[1]
-    assert f"fixed, in the release after {now}\n  > It was ours.\n" in out
-    monkeypatch.setattr(lr, "__version__", "99.10.0")
+    assert f"fixed, expected in the release after {now}\n  > It was ours.\n" in out
+    monkeypatch.setattr(lr, "running", lambda: "99.10.0")
     lr.check(ours)
-    assert "fixed in 99.10.0, and this team runs 99.10.0: you have it" in run(
+    assert "fixed, expected in 99.10.0; this team runs 99.10.0: you should have it" in run(
         theirs, "--sent")[1]
-    monkeypatch.setattr(lr, "__version__", "99.9.1")
+    monkeypatch.setattr(lr, "running", lambda: "99.9.1")
     assert "runs 99.9.1: update to get it" in run(theirs, "--sent")[1]
     assert run(ours, "--sent")[1].startswith("This team has handed no report")
 
@@ -311,6 +311,21 @@ def test_a_task_that_cannot_be_read_is_not_made_again(taking, theirs, run,
     lr.check(taking)
     assert _tasks(taking) == [task]
     assert "waits for a person" in run(theirs, "--sent")[1]
+
+
+def test_the_version_is_the_codes_not_the_installs(tmp_path, monkeypatch,
+                                                    caplog):
+    """The team's editable install still says 0.7.0 on 0.8.0's code."""
+    monkeypatch.setattr(lr, "__version__", "0.7.0")
+    package = tmp_path / "src" / "tigerharness"
+    toml = tmp_path / "pyproject.toml"
+    toml.write_text('[project]\nversion = "0.8.0"\n')
+    assert lr.running(package) == "0.7.0"  # a wheel: no checkout
+    (tmp_path / ".git").write_text("gitdir: x\n")
+    assert lr.running(package) == "0.8.0"
+    toml.write_text("[project]\n")
+    assert lr.running(package) == "0.7.0"
+    assert "the checkout's version cannot be read" in caplog.text
 
 
 def test_the_skill_and_the_docs_name_the_commands_as_they_are(capsys):
