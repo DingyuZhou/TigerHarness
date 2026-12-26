@@ -495,7 +495,8 @@ def pytest_runtest_makereport(
 def tmp_path(tmp_path: "Path", request: pytest.FixtureRequest,
              ) -> "Iterator[Path]":
     """pytest's own ``tmp_path``, kept only when the test failed: a run
-    left 700 MB in /tmp, and pytest keeps three. Deleted as the sandboxes
+    left 700 MB in /tmp, and pytest keeps three. (One that fails only
+    while its fixtures end loses it: it is not known here yet.) Deleted as the sandboxes
     are, not by pytest's ``tmp_path_retention_policy``, whose ``rmtree``
     would run into a test's stand-ins."""
     yield tmp_path
