@@ -164,7 +164,7 @@ def test_nothing_to_open_for_a_day_after_a_billing_refusal(world):  # noqa: F811
     marker.write_text("{}")
     lines = status(world)[1]
     assert lines[1].startswith("No worker takes a task now: a claim was "
-                               "refused for billing")
+                               "refused in the last day, for billing or ")
     assert lines[-1] == HALTED
     assert ww.due_now(paths, time.time()) is None
     old = time.time() - due.REFUSAL_TTL_S - 60

@@ -121,9 +121,9 @@ def main(team_dir: Path, *, out: TextIO | None = None,
     now = time.time()
     refused = ww._billing_refused(paths, now)
     if refused:
-        say("No worker takes a task now: a claim was refused for billing in "
-            "the last day (`tigerharness journal due` says why, once a task "
-            "is ready).")
+        say("No worker takes a task now: a claim was refused in the last day, "
+            "for billing or because the guard was not seen (`tigerharness "
+            "journal due` says which, once a task is ready).")
     try:
         with ww.quiet():
             paused = bool(usage_guard.why_paused(paths, now))
