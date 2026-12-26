@@ -28,9 +28,13 @@ agent file, `.claude/agents/<Name>.md`, and keeps its own notebook in
 **Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,
 and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open
 the notes the index links when they bear on the work. The default
-persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in
-the machine-local `.claude/settings.local.json`, points Claude Code's
-auto memory at that persona's notebook.
+persona's `MEMORY.md` is already in context in Claude Code
+(`autoMemoryDirectory`, in the machine-local
+`.claude/settings.local.json`, points at it); in any other tool, read it.
+
+**A line of this file that is `@` and a path** stands for that file, which
+is part of these rules. Claude Code has loaded it; in any other tool, read
+it now.
 
 Each persona keeps its own notebook. The auto memory loaded at session
 start belongs to the default persona: when you are someone else, read it
