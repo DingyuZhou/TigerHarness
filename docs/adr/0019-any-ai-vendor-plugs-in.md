@@ -96,13 +96,13 @@ until they have moved (the end of step B).
 | `ready` | what the files and the command show that stops a job from starting now (the guard is not in force) | yes |
 | `look` | the tools the job is offered, by starting it for a moment: an unknown one is turned off or stops it | where needed |
 | `new_tool` | whether a name is that of a tool nobody has reviewed; goes with `look` | where needed |
-| `billing` | which login pays; "cannot tell" means no | yes |
+| `billing` | which login pays; "cannot tell" means no. (`ask` may bring a check of its own for one question) | yes |
 | `ended` | done, failed, stopped, or out of plan, and the closing words | yes |
 | `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
 | `guard` | the vendor's hook call in the guard's words, and the answer back | yes |
 | `guard_seen` | proof, at the claim, that the guard ran in this session; asked only of a vendor that can skip a hook in silence | where needed |
 | `setup` | the files `init` writes for this vendor (hooks, settings) | yes |
-| `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`), and who pays for it, where that is another check than `billing` | optional |
+| `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
 | `helper` | the command line and sandbox of a session on a helper computer | optional |
 | `limits` | how much of the plan is used | optional |
 | `events` | what a running job is doing | optional |
