@@ -48,6 +48,7 @@ from .journal.paths import JournalPaths
 
 log = logging.getLogger("tigerharness.schedule")
 
+#: Not a vendor's: installed units have this name, on any vendor.
 UNIT_PREFIX = "claude-schedule-"
 #: Begins the name part of each task's id, so that a run finds the last one.
 SLUG_PREFIX = "repeat-"

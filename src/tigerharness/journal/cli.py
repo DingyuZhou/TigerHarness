@@ -976,14 +976,14 @@ def _write_status_atomic(paths: JournalPaths, status: Status) -> None:
 
 
 def _note_done_by(paths: JournalPaths, status: Status) -> None:
-    """Leave the name of this Claude Code session beside a task it is about
+    """Leave the name of this agent session beside a task it is about
     to mark done, so that its own board watch does not wake it to check it
     (:mod:`tigerharness.board_watch`). Beside, not in status.json: a key
     there would make every done task unreadable to an older tigerharness.
     Outside a session there is no name to leave, and one left by a release
     that failed goes. Best effort: without it, the session is woken."""
     path = paths.done_by(status.id)
-    session = os.environ.get(_owner.SESSION_ID_ENV, "").strip()
+    session = _owner.session_id(os.environ)
     try:
         if session:
             _write_atomic(path, json.dumps({

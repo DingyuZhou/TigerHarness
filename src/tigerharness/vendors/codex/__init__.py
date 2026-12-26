@@ -1,13 +1,16 @@
-"""Codex's adapter (ADR 0019): the second one. Today it says where Codex is
-and which login pays; ``tigerharness ask`` is what uses Codex. The rest
-comes with the steps that let it run a team."""
+"""Codex's adapter (ADR 0019): the second one. Today it says where Codex is,
+which login pays, and which process is its session (a person may have Codex
+work a task); ``tigerharness ask`` uses it too. The rest comes with the steps
+that let it run a team."""
 # no logger: what it calls logs, and raises to its caller.
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
-from tigerharness.vendors.answers import Adapter, Bill, Found, found
+from tigerharness.vendors.answers import (
+    Adapter, Bill, Found, Sessions, found, later,
+)
 
 
 def _find() -> Found | None:
@@ -25,4 +28,11 @@ def _billing(folder: Path, *, auth: bool = True) -> Bill:
         unchecked=() if auth.exists() else (f"{auth} (no login there)",))
 
 
-ADAPTER = Adapter(name="chatgpt", title="Codex", find=_find, billing=_billing)
+ADAPTER = Adapter(
+    name="chatgpt",
+    title="Codex",
+    find=_find,
+    billing=_billing,
+    session=Sessions(of=later(f"{__name__}.session", "session"),
+                     id=later(f"{__name__}.session", "session_id")),
+)

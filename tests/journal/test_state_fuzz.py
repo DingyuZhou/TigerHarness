@@ -345,7 +345,7 @@ class World:
         # The shell the command runs in, a child of the session.
         self.proc.add(os.getppid(), "bash", ppid=s.pid or 1)
         self.proc.set_pidns(s.ns)
-        env = {owner.SESSION_ID_ENV: s.sid} if s.sid else {}
+        env = {"CLAUDE_CODE_SESSION_ID": s.sid} if s.sid else {}
         if s.unit:
             env[drive_timer.INSIDE_ENV] = s.unit
         argv = ["--journal-dir", str((paths or self.paths).root),

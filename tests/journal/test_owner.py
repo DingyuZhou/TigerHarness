@@ -116,10 +116,11 @@ class TestPidNamespace:
 # ---------------------------------------------------------------------------
 
 class TestAgentName:
-    @pytest.mark.parametrize("comm", ["claude", "codex"])
-    def test_by_name(self, proc, comm):
+    @pytest.mark.parametrize("comm, vendor", [("claude", "claude"),
+                                              ("codex", "chatgpt")])
+    def test_by_name(self, proc, comm, vendor):
         proc.add(10, comm)
-        assert agent_name(read_stat(10, proc.root), proc.root) == comm
+        assert agent_name(read_stat(10, proc.root), proc.root) == vendor
 
     @pytest.mark.parametrize("comm", ["bash", "python3", "uv", "systemd"])
     def test_other_programs_are_not_agents(self, proc, comm):
@@ -135,7 +136,7 @@ class TestAgentName:
         (["node", "/home/u/.npm-global/bin/claude"], "claude"),
         # npm install of Codex
         (["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"],
-         "codex"),
+         "chatgpt"),
         # interpreter options before the script
         (["node", "--max-old-space-size=8192", "--no-warnings",
           "/x/@anthropic-ai/claude-code/cli.js"], "claude"),

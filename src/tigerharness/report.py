@@ -18,7 +18,6 @@ team here hands its report over directly, with no link and no person
 (:mod:`tigerharness.local_reports`). ``--github`` makes the link all the same.
 """
 
-# vendor words left: 2 (ADR 0019)
 from __future__ import annotations
 
 import argparse
@@ -31,7 +30,7 @@ import urllib.parse
 from collections import Counter
 from pathlib import Path
 
-from . import local_reports
+from . import local_reports, vendors
 from ._version import describe
 from .helpers.github import TOKEN_HEADS, clean, leaks
 from .helpers.lead import COMMON_USERS, _user_name
@@ -57,7 +56,7 @@ SECRET_MIN = 8
 #: What the name of an environment variable that holds a secret contains.
 SECRET_NAMES = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL")
 #: User names that are words of a report on tigerharness.
-NO_USERS = {"claude", "codex", "tigerharness", "dev"}
+NO_USERS = {"tigerharness", "dev", *vendors.VENDOR_CLIS.values()}
 #: Values of a ``.env`` file that are words of a report, and no secret.
 PLAIN = {"localhost", "production", "development"}
 ENV_FILES = ("configs/.env", ".env", ".env.local")

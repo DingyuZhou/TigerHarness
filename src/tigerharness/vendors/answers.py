@@ -202,6 +202,20 @@ class Session:
 
 
 @dataclass(frozen=True)
+class Sessions:
+    """The answer ``session``, in two halves.
+
+    *of(process, env, proc_root)* is this vendor's session in that process,
+    or None. The journal asks every adapter, the nearest process first, so
+    it answers for its own program alone. *id(env)* is the id of the
+    session whose shell has the environment *env*, for a caller that needs
+    no process; None when it names none."""
+
+    of: Callable[[ProcStat, Mapping[str, str], Path | None], Session | None]
+    id: Callable[[Mapping[str, str]], str | None]
+
+
+@dataclass(frozen=True)
 class HookAnswer:
     """What a hook leaves behind for the program that called it."""
 
@@ -272,10 +286,7 @@ class Adapter:
     ready: Callable[[Path, Sequence[str]], list[Problem]] | None = None
     #: ``(output, exit code)``, the code negative for a signal.
     ended: Callable[[bytes, int], Ended] | None = None
-    #: ``(process, env, proc_root)``: this vendor's session in that process,
-    #: or None. The journal asks every adapter, the nearest process first.
-    session: Callable[[ProcStat, Mapping[str, str], Path | None],
-                      Session | None] | None = None
+    session: Sessions | None = None
     guard: Guard | None = None
     #: ``(team)``: write the vendor's own files of a new team; returns them.
     setup: Callable[[Path], list[Path]] | None = None
@@ -297,8 +308,10 @@ class Adapter:
     limits: Callable[[], tuple[Limit, ...]] | None = None
     #: What a job's output so far says it did.
     events: Callable[[bytes], list[Event]] | None = None
-    #: ``(session, start, end)``: what the session used in that time, as
-    #: ``journal/cost.py`` keeps it.
+    #: ``(session, start, end)``: what the session and its helpers used in
+    #: that time, as ``journal/cost.py`` keeps it: ``to`` (the last turn's
+    #: time), ``turns``, ``usd``, ``unpriced`` (models with no known price)
+    #: and ``partial``. No ``turns`` for a session it does not know.
     cost: Callable[[str, float, float], dict[str, Any]] | None = None
     #: ``(hook event, team, env)``: the hook's answer that tells a session
     #: to stop, None when there is nothing to say.
