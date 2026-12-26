@@ -164,7 +164,8 @@ def test_the_team_may_stand_behind_a_link(team):
 
 
 def test_the_tools_that_change_nothing(team):
-    for tool in ("collaborationspawn_agent", "clocksleep", "get_goal"):
+    for tool in ("collaborationspawn_agent", "clocksleep", "get_goal",
+                 "spawn_agent", "multi_agent_v1wait_agent"):
         assert ask(team, tool, message="x") == HookAnswer()
     assert ask(team, "view_image", path="/x/a.png") == HookAnswer()
 
@@ -358,6 +359,18 @@ def test_a_mark_that_cannot_be_left_stops_no_call(team, caplog):
     hook.marks().write_text("a file")
     assert ask(team, "Bash", command="ls") == HookAnswer()
     assert "no mark for this session" in caplog.text
+
+
+def test_a_mark_half_written_is_tried_again(team, monkeypatch, caplog):
+    def full(folder):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(hook, "_forget_old", full)
+        assert ask(team, "Bash", command="ls") == HookAnswer()
+    assert "could not be written" in caplog.text
+    assert not hook.seen(team, SESSION)
+    assert ask(team, "Bash", command="ls") == HookAnswer()
+    assert hook.seen(team, SESSION)
 
 
 # ------------------------------------------------- what stops a job

@@ -81,6 +81,9 @@ HARMLESS = frozenset({
     *("collaboration" + tool for tool in (
         "spawn_agent", "wait_agent", "list_agents", "send_message",
         "followup_task", "interrupt_agent")),
+    # The same of some models (gpt-5.6-luna).
+    "spawn_agent", *("multi_agent_v1" + tool for tool in (
+        "send_input", "wait_agent", "resume_agent", "close_agent")),
 })
 
 _BEGIN, _END = "*** Begin Patch", "*** End Patch"
@@ -129,7 +132,8 @@ def _command(given: dict[str, Any]) -> str:
     if _BEGIN in command and ("apply_patch" in command
                               or "applypatch" in command):
         raise CannotRead("a patch goes through the apply_patch tool itself, "
-                         "not through the shell")
+                         "not through the shell (looking for these words in "
+                         "a file? leave the stars out)")
     return f"cd -\n{command}"
 
 

@@ -15,6 +15,7 @@ that somebody took out on purpose.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -160,14 +161,20 @@ def note_seen(team: Path, session: object) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError as exc:
-        if path.is_file():  # its earlier calls left it
+        if seen(team, session):  # its earlier calls left it
             return
         log.warning("guard: no mark for this session in %s: %s", path.parent,
                     type(exc).__name__)
         return
-    with open(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write(os.path.realpath(team))
-    _forget_old(path.parent)
+    try:
+        with open(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write(os.path.realpath(team))
+        _forget_old(path.parent)
+    except OSError as exc:  # a full disk: the next call tries again
+        log.warning("guard: the mark for this session could not be written: "
+                    "%s", type(exc).__name__)
+        with contextlib.suppress(OSError):
+            os.unlink(path)
 
 
 def _forget_old(folder: Path) -> None:
