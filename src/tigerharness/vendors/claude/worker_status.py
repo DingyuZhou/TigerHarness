@@ -138,7 +138,7 @@ def main(team_dir: Path, *, out: TextIO | None = None,
     waiting = [s for s in found.active if not s.task]
     useless = 0
     say(f"Worker chats: {len(found.live)}.")
-    for seen in found.live:
+    for seen in sorted(found.live, key=lambda s: s.pid):  # the same everywhere
         session = sessions[seen.pid]
         name = chat_id(seen.pid, root)
         if seen.task:
