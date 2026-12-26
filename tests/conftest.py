@@ -40,11 +40,25 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests import one_computer
 from tigerharness.guard_check import ROUTE_ENV, START_ENV
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
     from pathlib import Path
+
+# Before anything below notes the functions of ``os`` as it finds them.
+one_computer.list_backwards()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Every run sees the same computer (:mod:`tests.one_computer`), before
+    a test file is read. An xdist worker starts with what the process that
+    starts it has."""
+    if not hasattr(config, "workerinput"):
+        top = one_computer.plain_start()
+        config.add_cleanup(lambda: shutil.rmtree(top, ignore_errors=True))
+
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
