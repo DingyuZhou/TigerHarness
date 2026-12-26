@@ -92,7 +92,7 @@ until they have moved (the end of step B).
 | Answer | What it says | Required |
 |---|---|---|
 | `find` | is the program here, and which version | yes |
-| `command` | the command line and environment of one unattended job, guard on it; and the way back, from an installed unit to its settings | yes |
+| `command` | the command line and environment of one unattended job of a team, guard on it; and the way back, from an installed unit to its settings | yes |
 | `ready` | what the files and the command show that stops a job from starting now (the guard is not in force) | yes |
 | `look` | the tools the job is offered, by starting it for a moment: an unknown one is turned off or stops it | where needed |
 | `new_tool` | whether a name is that of a tool nobody has reviewed; goes with `look` | where needed |
@@ -115,6 +115,8 @@ until they have moved (the end of step B).
 needs `find`, `billing` and `ask`.
 
 The exact shape, each answer's arguments included, is `vendors/answers.py`.
+`login` says which file two jobs must not use at once (section 9), and
+`capped` that the cap on jobs a day counts while `limits` cannot be read.
 Two fields are words, not answers: the plan's name ("the Claude plan"), and what
 `tigerharness ask --help` says of the vendor (in `ask`). An optional answer that
 is left out is `None`: "not there". The core then takes
@@ -228,7 +230,7 @@ tool (Claude's drives and workers have `"onFailure": "block"`).
 The guard objected to a call when its hook's answer is not the one the
 adapter gives for "nothing to say" (some tools want a yes in words).
 `vendor_trial.refusal(adapter)` answers whether the installed version passed;
-the first drives of a vendor that can skip the guard (step D) ask it.
+`ready` of a vendor that can skip the guard asks it, and starts no session itself.
 
 It runs when a vendor is added and when its program's version changes. For a
 vendor that can skip or ignore the guard, no drive starts on a version that has
@@ -239,7 +241,10 @@ not passed. Claude keeps its checks before each drive.
 Unattended work runs on a subscription, never on a pay-per-use key, unless the
 Operator says so. An adapter that cannot tell which login pays answers no. When
 two jobs must not share one login file (Codex's documentation says so), the
-adapter runs one job at a time on it.
+adapter names the file (`login`) and the core runs one job at a time on it:
+the drive, the vendor test and `ask` take the same turn (`one_login.py`).
+"Cannot tell" includes bought credits: Codex goes on with them when the plan is
+used up, so an account that has some does not drive.
 
 ## The order
 
@@ -250,7 +255,7 @@ Each step is small and live by itself.
 | A | This page, and [the picture](../vendors.md) | done |
 | B | **Claude leaves the core.** First the package, the adapter's shape, the place for shims and the tests of section 7; then, side by side, the plan's limits and `ask`, the drives and their checks, and the journal; then `init` and the hooks, the helpers, the guard's files; the workers and phone sessions last | next |
 | C | **The vendor test and the way in,** once two or three moves have held: the command, a small example adapter to copy, and a page "Add an AI vendor" from start to pull request | done |
-| D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | gaps 1 to 4: done |
+| D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | gaps 1 to 6: done |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape | |
 
 ## Considered and left

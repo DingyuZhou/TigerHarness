@@ -107,8 +107,10 @@ plants in a settings file
 The guard's module docstring (`src/tigerharness/hard_limits.py`) lists
 exactly what it reads and what it does not.
 A Codex session that you open yourself runs without the guard: TigerHarness
-does not set it up there yet. Only the sessions that `tigerharness vendor test
-codex` starts have it, and what it does not see is in
+does not set it up there yet. A Codex drive has the guard, and
+Codex's own sandbox is off in it (the journal could not see the job from
+inside): you trust it as you trust a Claude drive, with the guard as the only
+stop in the session. What the guard does not see there is in
 [vendors.md](vendors.md#the-test). And whatever your user can do, a
 session can: read your keys and logins, add a unit or a shell startup line
 that runs later, change the team's files that later sessions read.
