@@ -303,6 +303,24 @@ def test_a_helpers_session(claude, monkeypatch):
     assert claude.helper.sandbox(1) == {"sandbox": (1,)}
 
 
+def test_what_a_helpers_clone_holds(claude, tmp_path):
+    """The names said twice agree, and the old path hands out the same
+    module."""
+    from tigerharness.helpers import sandbox as at_the_old_path
+    from tigerharness.vendors.claude import sandbox, session
+
+    assert at_the_old_path is sandbox
+    helper = claude.helper
+    assert tmp_path / helper.settings == sandbox.settings_path(tmp_path)
+    assert f"/{helper.settings}" in helper.ignored
+    assert helper.session_env == (session.PID_ENV, session.ID_ENV)
+    assert helper.kept(tmp_path)[:2] == [
+        tmp_path / ".local/share/claude", tmp_path / ".claude/settings.json"]
+    assert tmp_path / ".claude/skills" in helper.kept(tmp_path)
+    assert helper.worktree({}) == '`worktree.baseRef` "head"'
+    assert helper.worktree({"worktree": {"baseRef": "head"}}) == ""
+
+
 def test_limits_cost_and_the_stop_hook(claude, monkeypatch, sandbox_usage):
     from tigerharness import stop_check
 

@@ -10,8 +10,6 @@ refuses while that line is missing or names another folder
 notes in its own place, named after the clone's path.
 """
 
-# vendor words left: 12 (ADR 0019)
-
 from __future__ import annotations
 
 import base64
@@ -31,14 +29,13 @@ from typing import Any, Callable
 
 from . import github
 from .github import SetupError
-from .helper import LEASE_S, pid_alive
+from .helper import LEASE_S, PID_ENV, SESSION_ENV, pid_alive
+from .tool import HELPER, TITLE, settings_path
 
 log = logging.getLogger(__name__)
 
-#: The clone's own settings, which git does not track.
-SETTINGS = Path(".claude") / "settings.local.json"
-#: The setting that moves Claude Code's auto memory.
-SETTING = "autoMemoryDirectory"
+#: The setting that moves the tool's own memory.
+SETTING = HELPER.memory
 
 
 def data_home() -> Path:
@@ -79,12 +76,12 @@ def _within(inner: Path, outer: Path) -> bool:
 
 
 def chosen_folder(raw: str, clone: Path, config_dir: Path,
-                  claude: Path, kept: tuple[Path, ...] = ()) -> Path:
+                  tool_dir: Path, kept: tuple[Path, ...] = ()) -> Path:
     """*raw* as the notebook: a full path, or one that starts with ``~/``,
     its links resolved. :class:`SetupError` for one inside, or holding,
     the clone (git treats an ignored file as disposable), the trust file's
-    folder (the notes stay apart from who may give orders), Claude Code's
-    own folder *claude* (``after`` would put its files back) or one of
+    folder (the notes stay apart from who may give orders), the tool's
+    own folder *tool_dir* (``after`` would put its files back) or one of
     *kept*, the folders the sandbox keeps from a session's writes (it may
     write the notebook)."""
     path = Path(raw).expanduser()
@@ -98,7 +95,7 @@ def chosen_folder(raw: str, clone: Path, config_dir: Path,
     real = path.resolve()
     for other, what in ((clone.resolve(), "the clone"),
                         (config_dir.resolve(), "the trust file's folder"),
-                        (claude.resolve(), "Claude Code's own folder"),
+                        (tool_dir.resolve(), f"{TITLE}'s own folder"),
                         *((k.resolve(), "a folder the sandbox keeps from "
                            "a session's writes") for k in kept)):
         if _within(real, other) or _within(other, real):
@@ -122,15 +119,8 @@ def chosen_folder(raw: str, clone: Path, config_dir: Path,
     return real
 
 
-def claude_place(claude: Path, clone: Path) -> Path:
-    """Claude Code's own place for the auto memory of *clone*, named after
-    its path."""
-    return claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-",
-                                        str(clone)) / "memory"
-
-
 def note_files(old: Path) -> list[Path]:
-    """The note files in *old*, Claude Code's own place: its files, not
+    """The note files in *old*, the tool's own place: its files, not
     its links or folders. A missing *old* holds none."""
     try:
         entries = sorted(old.iterdir())
@@ -150,10 +140,6 @@ def copy_notes(old: Path, new: Path) -> list[str]:
         shutil.copy2(entry, new / entry.name)
         copied.append(entry.name)
     return copied
-
-
-def settings_path(clone: Path) -> Path:
-    return clone / SETTINGS
 
 
 def read_settings(path: Path) -> dict[str, Any]:
@@ -179,7 +165,7 @@ def read_settings(path: Path) -> dict[str, Any]:
 
 
 def write_setting(path: Path, folder: Path) -> Any:
-    """Name *folder* as Claude Code's memory in the local settings at
+    """Name *folder* as the tool's memory in the local settings at
     *path*, keeping all else there: aside first, then put in place, with
     the old file's mode. Returns the value it had."""
     data = read_settings(path)
@@ -218,7 +204,7 @@ def setting_problem(notebook: str, clone: Path) -> str:
     if not same:
         # Not the value itself: the session reads what is printed.
         return (f"{path} names another folder than the notebook {notebook} "
-                f"as Claude Code's memory")
+                f"as {TITLE}'s memory")
     return ""
 
 
@@ -226,7 +212,7 @@ def setup_hint(problem: str) -> str:
     """What ``wait`` and ``notebook before`` print when the notebook is
     not set up in this clone."""
     return (f"The notebook is not set up in this clone: {problem}. Without "
-            f"it, Claude Code keeps this clone's notes elsewhere. Run "
+            f"it, {TITLE} keeps this clone's notes elsewhere. Run "
             f"`tigerharness helper setup` again here, with the same --repo, "
             f"--name and --trust: it keeps the trust file's notebook "
             f"(ADR 0017). Nothing else was done.")
@@ -866,13 +852,13 @@ def before(working: Path, lock: Path, folder: str, issue: int,
     copy stays."""
     pid, session = mine
     if pid <= 0 or not session:
-        missing = "process (CLAUDE_PID)" if pid <= 0 else \
-            "session id (CLAUDE_CODE_SESSION_ID)"
-        raise Refusal(f"Claude Code gave no {missing}: a copy that names no "
+        missing = f"process ({PID_ENV})" if pid <= 0 else \
+            f"session id ({SESSION_ENV})"
+        raise Refusal(f"{TITLE} gave no {missing}: a copy that names no "
                       f"holder could not be told from one another session "
                       f"holds. Nothing was saved.")
     if not set(session) <= SESSION_CHARS or len(session) > 64:
-        raise Refusal("Claude Code gave a session id of an unknown shape: "
+        raise Refusal(f"{TITLE} gave a session id of an unknown shape: "
                       "its copy could not be read back. Nothing was saved.")
     if not 0 < issue <= MAX_ISSUE:
         raise Refusal(f"#{issue} is no issue. Nothing was saved.")

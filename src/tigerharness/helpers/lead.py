@@ -39,7 +39,6 @@ with the orders it looked at least recently. Standard library only, and
 no import of the drive timer: it is tested on a Mac too.
 """
 
-# vendor words left: 3 (ADR 0019)
 from __future__ import annotations
 
 import argparse
@@ -73,7 +72,8 @@ from .github import (
     is_repo, leaks, mark, same_name, too_long_at,
 )
 from .helper import PRIORITIES, REFUSED, UNKNOWN, _post, branch, standing
-from .sort import Sorter, claude_sorter, next_sort
+from .sort import Sorter, model_sorter, next_sort
+from .tool import PROGRAM
 
 log = logging.getLogger("tigerharness.helpers.lead")
 
@@ -2706,7 +2706,7 @@ def _parser() -> argparse.ArgumentParser:
                                     "issue from outside the team")
     p.add_argument("issue", type=int)
     p.add_argument("--model", default=None,
-                   help="the model (default: claude's own)")
+                   help=f"the model (default: {PROGRAM}'s own)")
     p = sub.add_parser("close", help="thank the author of an issue from "
                                      "outside the team sorted \"close\", "
                                      "say why in a fixed line for its kind, "
@@ -2792,7 +2792,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
          ask: Callable[[str], str] = input, journal: Journal = _board,
          notify: Notify | None = None,
          clock: Callable[[], float] = time.time,
-         sorter: Callable[[Path, str | None], Sorter] = claude_sorter,
+         sorter: Callable[[Path, str | None], Sorter] = model_sorter,
          ) -> int:
     try:
         args = _parser().parse_args(argv)

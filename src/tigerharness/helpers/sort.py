@@ -25,7 +25,6 @@ writes the task. Only issues opened after the first check that sorts
 are sorted: older ones are the Operator's, as before.
 """
 
-# vendor words left: 6 (ADR 0019)
 from __future__ import annotations
 
 import asyncio
@@ -40,6 +39,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from .github import GitHub, Gone, SetupError, Unknown, clean, leaks
+from .tool import BACKEND, HELPER, PROGRAM, TOOL
 
 log = logging.getLogger("tigerharness.helpers.sort")
 
@@ -85,7 +85,7 @@ REASONS = {
     "other": "it is not something this project's issues are for.",
 }
 
-#: The sorter's whole system prompt: it replaces Claude Code's own.
+#: The sorter's whole system prompt: it replaces the tool's own.
 RULES = f"""\
 You sort one GitHub issue for the maintainers of an open-source project.
 You have no tools. You answer with exactly these five lines and nothing
@@ -190,50 +190,40 @@ class SortError(Exception):
     """The sorter gave no answer: it failed, timed out, or was refused."""
 
 
-#: The sorter's flags beyond its system prompt and its turn: no tools at
-#: all, no settings files (not even the user's: their skills and plugins
-#: do not load), no MCP servers.
-SORTER_ARGS = {"tools": "", "setting-sources": "", "strict-mcp-config": None}
-
-
-def claude_sorter(team_dir: Path, model: str | None = None,
-                  timeout: float = SORT_S,
-                  factory: Callable[..., Any] | None = None) -> Sorter:
-    """A sorter that runs ``claude -p`` with :data:`SORTER_ARGS`, in an
-    empty folder, in plan mode, for one turn; refused when it would bill
-    the API. *factory* makes the backend, as ``agent_sdk.get_backend``
-    does."""
-    from .. import billing
-    from ..agent_sdk import AgentConfig, AgentSDKError, get_backend
+def model_sorter(team_dir: Path, model: str | None = None,
+                 timeout: float = SORT_S,
+                 factory: Callable[..., Any] | None = None) -> Sorter:
+    """A sorter that runs the vendor's tool as its adapter's ``sorter``
+    says, with no tools, in an empty folder, for one turn; refused when it
+    would bill the API. *factory* makes the backend, as
+    ``agent_sdk.get_backend`` does."""
+    from ..agent_sdk import AgentSDKError, get_backend
     from ..ask import _run, cost_line
 
     make = factory or get_backend
 
     def run(rules: str, prompt: str) -> str:
-        sources = billing.billing_check(team_dir=team_dir).items()
+        sources = TOOL.billing(team_dir).items()
         if sources:
-            raise SortError("refused: a claude session here would bill the "
+            raise SortError(f"refused: a {PROGRAM} session here would bill the "
                             "API, not the subscription. Found: "
                             + "; ".join(sources))
-        cfg = AgentConfig(name="sorter", model=model, instructions=rules,
-                          max_turns=1, extra={
-                              "permission_mode": "plan",
-                              "cli_args": dict(SORTER_ARGS)})
+        cfg = HELPER.sorter(rules, model)
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="th-sort-") as empty:
             try:
-                backend = make("claude_p", cwd=empty)
+                backend = make(BACKEND, cwd=empty)
                 result, errors = asyncio.run(asyncio.wait_for(
                     _run(backend, cfg, prompt), timeout))
             except asyncio.TimeoutError:
                 raise SortError(f"no answer within {timeout:g} s") from None
             except (AgentSDKError, OSError, ValueError) as exc:
-                raise SortError(f"claude could not run: {exc}") from None
+                raise SortError(f"{PROGRAM} could not run: {exc}") from None
         log.info("helpers sort: %s", cost_line(
-            "claude", "no tools", time.monotonic() - started, result))
+            PROGRAM, "no tools", time.monotonic() - started, result))
         answer = result.final_output
         if result.stop_reason != "end_turn" or not isinstance(answer, str):
-            raise SortError(f"claude stopped ({result.stop_reason}): "
+            raise SortError(f"{PROGRAM} stopped ({result.stop_reason}): "
                             + ("; ".join(errors) or "no answer"))
         return answer
     return run
