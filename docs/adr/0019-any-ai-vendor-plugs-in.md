@@ -109,7 +109,8 @@ until they have moved (the end of step B).
 | `events` | what a running job is doing | optional |
 | `cost` | a session's tokens, and their price | optional |
 | `stop_hook` | tells a running session to stop | optional |
-| `web`, `subagents`, `phone`, `workers`, `board_watch` | the extras | optional |
+| `phone`, `workers` | the servers that hold sessions open: their command, whose a unit is, the check's duties | optional |
+| `web`, `subagents`, `board_watch` | the other extras | optional |
 
 "Required" is for a vendor that runs a team. One that only gives second opinions
 needs `find`, `billing` and `ask`.
@@ -122,6 +123,12 @@ the feature's shim from `shims/`. Where there is none (phone sessions, say), the
 team goes without, and that is said once, at install and in the vendor test. The
 list is in [vendors.md](../vendors.md). A required answer has no shim: nothing
 may stand in for the guard unless it truly stops the call.
+
+What a team *installs* is its own vendor's to say (`vendors.of_drives`). Whose a
+running process or an installed unit is, the core asks every adapter that has
+the extra (`vendors.having`): a team that changed its vendor may still have the
+old one's server, and `dismiss`, the limit on tasks worked at once and
+`remove` have to find it.
 
 An adapter wraps the vendor's `agent_sdk` backend; it does not write it a second
 time.

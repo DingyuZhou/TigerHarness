@@ -11,6 +11,7 @@ import pytest
 from tests.conftest import guard_team
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.cli import main as cli_main
 from tigerharness.vendors.claude import command
 
@@ -79,7 +80,7 @@ class Probe:
 
 @pytest.fixture
 def linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
 
 
 def _install(tmp_path: Path, team: Path, run: Recorder | None = None,
@@ -812,14 +813,14 @@ def test_install_from_inside_the_drive_is_allowed(
 
 
 def test_install_refuses_non_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: False)
+    monkeypatch.setattr(sd, "_is_linux", lambda: False)
     res = dt.install(_team(tmp_path), runner=Recorder())
     assert not res.ok and "systemd user units (Linux)" in res.messages[0]
 
 
 def test_install_without_systemctl(tmp_path: Path, linux: None,
                                    monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    monkeypatch.setattr(sd, "_have_systemctl", lambda: False)
     res = dt.install(_team(tmp_path))
     assert not res.ok and "systemctl not found" in res.messages[0]
 
@@ -870,7 +871,7 @@ def test_install_name_collision_and_force(tmp_path: Path, linux: None) -> None:
     res = _install(tmp_path, team, run)
     assert not res.ok and "already drives" in res.messages[0] and run.calls == []
     res = _install(tmp_path, team, run, force=True)
-    assert res.ok and rc.read_working_directory(units / SERVICE) == team.resolve()
+    assert res.ok and sd.read_working_directory(units / SERVICE) == team.resolve()
     # The other team's settings are not carried over.
     assert dt.current_settings(team, units) == dt.DriveSettings()
 
@@ -1203,7 +1204,7 @@ def test_install_defaults_from_environment(
     monkeypatch.setattr(rc, "find_claude", lambda: claude)
     monkeypatch.delenv("USER", raising=False)
     res = dt.install(team, linger_dir=tmp_path)
-    assert res.ok and res.unit_path.parent == rc.default_unit_dir()
+    assert res.ok and res.unit_path.parent == sd.default_unit_dir()
     assert sandbox_systemd_user == [["daemon-reload"], ["enable", "--now", TIMER],
                                     ["start", WATCHER]]
     assert any(f"linger is off for {Path.home().name}" in m for m in res.messages)
@@ -1287,7 +1288,7 @@ def test_remove_nothing(tmp_path: Path) -> None:
 
 def test_remove_defaults(tmp_path: Path, sandbox_systemd_user: list[list[str]]) -> None:
     team = _team(tmp_path)
-    (rc.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
+    (sd.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
     assert dt.remove(team).changed
     assert sandbox_systemd_user[-1] == ["daemon-reload"]
 
@@ -1439,7 +1440,7 @@ def test_status_survives_systemctl_and_settings_trouble(tmp_path: Path) -> None:
 
 def test_status_defaults(tmp_path: Path, sandbox_systemd_user: list[list[str]]) -> None:
     team = _team(tmp_path)
-    (rc.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
+    (sd.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
     res = dt.status(team)
     assert res.ok and sandbox_systemd_user[0][:2] == ["show", TIMER]
     assert not any(m.startswith("last note") for m in res.messages)
@@ -1522,7 +1523,7 @@ def _systemd_says(monkeypatch: pytest.MonkeyPatch, job: str,
     def systemctl(args, timeout):
         asked.append([*args, timeout])
         return subprocess.CompletedProcess(args, code, f"{job}\n", "")
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     return asked
 
 
@@ -1565,7 +1566,7 @@ def test_report_tells_when_systemd_cannot_be_asked(
 ) -> None:
     def systemctl(args, timeout):
         raise error
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     assert _told(_team(tmp_path), EXITED_143)
 
 
@@ -1604,12 +1605,12 @@ def test_stop_drive_waits_longer_than_systemd_gives_a_drive(
     sandbox_systemd_user, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     waits: list[float] = []
-    record = rc._systemctl
+    record = sd._systemctl
 
     def systemctl(args, timeout):
         waits.append(timeout)
         return record(args)
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     assert dt.stop_drive(DRIVE_UNIT) == ""
     assert sandbox_systemd_user == [["stop", DRIVE_UNIT],
                                     ["reset-failed", DRIVE_UNIT]]
@@ -1724,7 +1725,7 @@ def test_report_of_a_drive_refused_for_its_command(
     """L1: the report looks at the drive's installed command too, so a
     drive refused for --safe-mode is never told as "nothing wrong now"."""
     team = guard_team(_team(tmp_path))
-    template = _write_units(rc.default_unit_dir() / SERVICE,
+    template = _write_units(sd.default_unit_dir() / SERVICE,
                             team_dir=team.resolve(), program=_claude(tmp_path),
                             tigerharness_bin=_th(tmp_path))
     template.write_text("\n".join(
@@ -2097,7 +2098,7 @@ def _installed_unit(tmp_path: Path, team: Path) -> Path:
     """The team's service in the sandboxed unit folder, as install writes
     it; returns the tigerharness its gate runs."""
     th = _th(tmp_path)
-    _write_units(rc.default_unit_dir() / SERVICE, team_dir=team.resolve(),
+    _write_units(sd.default_unit_dir() / SERVICE, team_dir=team.resolve(),
                  program=_claude(tmp_path), tigerharness_bin=th)
     return th
 
@@ -2167,12 +2168,12 @@ def test_report_gate_unknown_without_a_readable_unit(
 ) -> None:
     team = _team(tmp_path)
     if unit is not None:
-        (rc.default_unit_dir() / SERVICE).write_text("[Service]\n" + unit)
+        (sd.default_unit_dir() / SERVICE).write_text("[Service]\n" + unit)
     slack = FakeSlack()
     res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
     assert "(gate:unknown)" in res.messages[0]
     assert ("which tigerharness the gate runs cannot be read from "
-            f"{rc.default_unit_dir() / SERVICE}") in slack.sent[0]
+            f"{sd.default_unit_dir() / SERVICE}") in slack.sent[0]
 
 
 @pytest.mark.parametrize("work", [True, False])
@@ -2391,18 +2392,18 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
                      "--claude", "/c/claude", "--tigerharness", str(th),
                      "--model", "opus", "--interval", "12"]) == 0
     out, err = capsys.readouterr()
-    assert out.startswith(f"# {rc.default_unit_dir() / TEMPLATE}\n{dt.STAMP_PREFIX}")
+    assert out.startswith(f"# {sd.default_unit_dir() / TEMPLATE}\n{dt.STAMP_PREFIX}")
     # Each unit once, a blank line between them, none after the last.
     for name in (TEMPLATE, SERVICE, TIMER, WATCHER):
-        assert out.count(f"# {rc.default_unit_dir() / name}\n") == 1
-    assert f"\n\n# {rc.default_unit_dir() / SERVICE}\n" in out
-    assert f"\n\n# {rc.default_unit_dir() / TIMER}\n" in out
-    assert f"\n\n# {rc.default_unit_dir() / WATCHER}\n" in out
+        assert out.count(f"# {sd.default_unit_dir() / name}\n") == 1
+    assert f"\n\n# {sd.default_unit_dir() / SERVICE}\n" in out
+    assert f"\n\n# {sd.default_unit_dir() / TIMER}\n" in out
+    assert f"\n\n# {sd.default_unit_dir() / WATCHER}\n" in out
     assert out.endswith(f"PathChanged={team.resolve()}/journal/active\n")
     assert "--model opus" in out and "OnUnitInactiveSec=12min" in out
     assert f"{th.parent}\"" in out
     assert "# settings: model opus" in err
-    assert not (rc.default_unit_dir() / SERVICE).exists()
+    assert not (sd.default_unit_dir() / SERVICE).exists()
 
 
 def test_cli_show_finds_the_team_venv(tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -2458,7 +2459,7 @@ def test_cli_install_force_drops_hand_added_flags(
     base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
             "--tigerharness", str(_th(tmp_path))]
     assert dt.main([*base, "--max-turns", "5"]) == 0
-    service = rc.default_unit_dir() / TEMPLATE
+    service = sd.default_unit_dir() / TEMPLATE
     service.write_text(service.read_text().replace("--max-turns 5", "--max-turns 5 --verbose"))
     capsys.readouterr()
     assert dt.main(base) == 1
@@ -2485,7 +2486,7 @@ def test_cli_show_prints_what_a_reinstall_writes(
     capsys.readouterr()
     assert dt.main(["show", "--team-dir", str(team)]) == 0
     out = capsys.readouterr().out
-    installed = (rc.default_unit_dir() / SERVICE).read_text()
+    installed = (sd.default_unit_dir() / SERVICE).read_text()
     assert installed in out and "/elsewhere" not in out
 
 
@@ -2509,13 +2510,13 @@ def test_cli_install_sets_and_keeps_drives_off(
     base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
             "--tigerharness", str(_th(tmp_path))]
     assert dt.main([*base, "--drives", "off"]) == 0
-    assert "--drives off" in (rc.default_unit_dir() / SERVICE).read_text()
+    assert "--drives off" in (sd.default_unit_dir() / SERVICE).read_text()
     assert dt.main([*base, "--max-turns", "5"]) == 0
     assert dt.current_settings(team) == dt.DriveSettings(max_turns=5,
                                                           drives=dt.OFF)
     assert dt.main([*base, "--drives", "backup"]) == 0
     assert dt.current_settings(team).drives == dt.BACKUP
-    assert "--drives" not in (rc.default_unit_dir() / SERVICE).read_text()
+    assert "--drives" not in (sd.default_unit_dir() / SERVICE).read_text()
     capsys.readouterr()
     with pytest.raises(SystemExit):
         dt.main([*base, "--drives", "on"])
@@ -2533,7 +2534,7 @@ def test_cli_install_without_the_template_names_the_remedy(
     base = ["--team-dir", str(team), "--claude", str(_claude(tmp_path)),
             "--tigerharness", str(_th(tmp_path))]
     assert dt.main(["install", *base]) == 0
-    template = rc.default_unit_dir() / TEMPLATE
+    template = sd.default_unit_dir() / TEMPLATE
     template.unlink()
     capsys.readouterr()
     assert dt.main(["install", *base, *extra]) == 2
@@ -2557,7 +2558,7 @@ def test_cli_install_failure_goes_to_stderr(
 def test_cli_remove_status_report(tmp_path: Path, capsys: pytest.CaptureFixture[str],
                                   monkeypatch: pytest.MonkeyPatch) -> None:
     team = _team(tmp_path)
-    (rc.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
+    (sd.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
     assert cli_main(["dt", "status", "--team-dir", str(team)]) == 0
     assert "settings:" in capsys.readouterr().out
     monkeypatch.chdir(tmp_path)

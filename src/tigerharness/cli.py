@@ -31,7 +31,9 @@ makes it ready for a person to post.
 
 from __future__ import annotations
 
+import argparse
 import sys
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,11 +59,9 @@ def main(argv: list[str] | None = None) -> int:
         from .journal.cli import main as journal_main
         return journal_main(rest)
     elif cmd in ("remote-control", "remote_control", "rc"):
-        from .remote_control import main as rc_main
-        return rc_main(rest)
+        return _extra("phone", "phone sessions", cmd, rest)
     elif cmd == "worker":
-        from .worker import main as worker_main
-        return worker_main(rest)
+        return _extra("workers", "workers", cmd, rest)
     elif cmd in ("drive-timer", "drive_timer", "dt"):
         from .drive_timer import main as dt_main
         return dt_main(rest)
@@ -103,6 +103,35 @@ def main(argv: list[str] | None = None) -> int:
         print(f"unknown command: {cmd}", file=sys.stderr)
         _usage()
         return 2
+
+
+def _team_of(argv: list[str]) -> Path:
+    """The team a command with *argv* is for: ``--team-dir``, or the folder
+    it starts in; from inside the team (a worker's folder), its root."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--team-dir", nargs="?")
+    folder = Path(parser.parse_known_args(argv)[0].team_dir or ".").absolute()
+    return next((above for above in (folder, *folder.parents)
+                 if (above / "configs" / "personas.yaml").is_file()), folder)
+
+
+def _extra(answer: str, words: str, cmd: str, argv: list[str]) -> int:
+    """Hand *argv* to the *answer* of the team's vendor (ADR 0019): only
+    some have it. One left installed from when the team was on another
+    vendor still answers, or nothing could remove it."""
+    from . import systemd, vendors
+
+    team = _team_of(argv)
+    adapter = vendors.of_drives(team)
+    found = getattr(adapter, answer) or next(
+        (server for server in vendors.having(answer)
+         if server.owned(team, systemd.default_unit_dir())), None)
+    if found is None:
+        print(f"tigerharness {cmd}: {adapter.title} has no {words}, and "
+              f"{team} runs on it", file=sys.stderr)
+        return 1
+    code: int = found.main(argv)
+    return code
 
 
 def _usage() -> None:

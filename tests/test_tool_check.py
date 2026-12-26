@@ -25,7 +25,7 @@ from tests.conftest import SHIM_TOOLS, claude_shim, guard_team
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
 from tigerharness import guard_check as gc
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness import tool_check as tc
 
 FAKE = r"""
@@ -1241,7 +1241,7 @@ def _installed(tmp_path: Path, team: Path, claude: str) -> None:
     th.parent.mkdir(parents=True)
     th.write_text("#!/bin/sh\n")
     th.chmod(0o755)
-    service = rc.default_unit_dir() / dt.service_name(team)
+    service = sd.default_unit_dir() / dt.service_name(team)
     service.write_text(dt.render_service(team_dir=team, tigerharness_bin=th,
                                          path_env="/p"))
     dt.template_path(service).write_text(dt.render_drive(

@@ -131,7 +131,7 @@ TUNING_ENV_VARS = (
 #: ``TIGERHARNESS_WORKER_UNIT`` does the same for a team's worker server
 #: (``tigerharness.worker``). ``VIRTUAL_ENV``
 #: (set by ``uv run`` and any activated venv) is dropped from the PATH that
-#: ``remote_control.service_path`` bakes into a unit. ``CLAUDE_PID`` and
+#: ``sd.service_path`` bakes into a unit. ``CLAUDE_PID`` and
 #: ``CLAUDE_CODE_SESSION_ID`` name the session's ``claude`` process and the
 #: session itself in every Claude Code shell; ``journal.owner`` records
 #: them in a claim's owner, so ambient they would make a claim's owner
@@ -651,7 +651,7 @@ def sandbox_systemd_user(
     so it is covered too.
 
     The ``tigerharness`` on this process's PATH (the checkout's own venv,
-    under ``uv run``) is hidden as well: ``remote_control.team_bin_dir``
+    under ``uv run``) is hidden as well: ``sd.team_bin_dir``
     would otherwise bake it into every unit a test writes, and a test's
     result would depend on how the suite was started. Tests of that lookup
     pass ``which=``.
@@ -681,11 +681,11 @@ def sandbox_systemd_user(
     import subprocess
     import sys
 
-    from tigerharness import remote_control
+    from tigerharness import systemd as sd
 
     calls: list[list[str]] = []
     sandbox = sandbox_folder("systemd-user")
-    real_unit_dir = remote_control.default_unit_dir
+    real_unit_dir = sd.default_unit_dir
 
     from pathlib import Path
 
@@ -701,10 +701,10 @@ def sandbox_systemd_user(
             ["systemctl", "--user", *args], 0, "", ""
         )
 
-    monkeypatch.setattr(remote_control, "default_unit_dir", _unit_dir)
-    monkeypatch.setattr(remote_control, "_systemctl", _record)
-    monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
-    monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
+    monkeypatch.setattr(sd, "default_unit_dir", _unit_dir)
+    monkeypatch.setattr(sd, "_systemctl", _record)
+    monkeypatch.setattr(sd, "_have_systemctl", lambda: True)
+    monkeypatch.setattr(sd, "_which_tigerharness", lambda: None)
     if not sys.platform.startswith("linux"):
         return calls
 

@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness import remote_control, worker
+import tigerharness
+from tigerharness import worker
+from tigerharness import systemd as sd
 from tigerharness import worker_session as ws
 from tigerharness import worker_stop as stop
 
@@ -17,6 +19,8 @@ from tests.test_worker_check import S1, S2, START, World, world  # noqa: F401
 from tests.test_worker_take import team  # noqa: F401
 
 HOOK = 4900
+
+SRC = Path(tigerharness.__file__).resolve().parent
 
 
 @pytest.fixture
@@ -29,7 +33,7 @@ def ended(world: World, sandbox_worker_home: Path,  # noqa: F811
     world.proc.add(HOOK, "python3", ppid=S1, starttime=START + 50,
                    unit=world.unit)
     monkeypatch.setattr(ws.os, "getpid", lambda: HOOK)
-    monkeypatch.setattr(remote_control, "_systemctl",
+    monkeypatch.setattr(sd, "_systemctl",
                         lambda *a, **k: world.runner(*a, **k))
 
     def turn(text: str | None = None, **event) -> dict | None:
@@ -100,7 +104,7 @@ def test_the_command_never_keeps_a_turn_going_by_breaking(team, tmp_path):  # no
     """Exit 2 would: ``python`` gives it for a file that is gone (an undone
     update under a running server)."""
     command = worker.stop_command(team)
-    assert str(Path(stop.__file__)) in command
+    assert str(SRC / "worker_stop.py") in command
     for text in (command, command.replace("worker_stop.py", "gone.py")):
         done = subprocess.run(["sh", "-c", text], input="{}", text=True,
                               capture_output=True, cwd=tmp_path)

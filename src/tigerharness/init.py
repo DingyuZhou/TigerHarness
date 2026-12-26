@@ -30,7 +30,7 @@ Non-interactive use::
     tigerharness init --persona scout --team tigers --no-slack
 """
 
-# vendor words left: 44 (ADR 0019)
+# vendor words left: 43 (ADR 0019)
 from __future__ import annotations
 
 import logging
@@ -60,7 +60,7 @@ from .vendors import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
-    from . import drive_timer, remote_control
+    from . import drive_timer, systemd
     from .vendors.answers import Memory, Setup
 
 log = logging.getLogger("tigerharness.init")
@@ -2273,11 +2273,17 @@ def _maybe_install_remote_control(
     An explicit flag wins; ``--yes`` means install; otherwise ask, with
     yes as the default. A failure is reported and never fails ``init``:
     the team exists either way, and ``tigerharness remote-control
-    install`` can be re-run.
+    install`` can be re-run. A team whose vendor has no phone sessions is
+    told so, once.
     """
-    from . import remote_control
-
     wanted = args.remote_control
+    vendor = vendors.of_drives(team_dir)
+    phone = vendor.phone
+    if phone is None:
+        if wanted is not False:
+            print(f"\nNo Remote Control server: {vendor.title} has no phone "
+                  f"sessions.")
+        return
     if wanted is None:
         if args.yes:
             wanted = True
@@ -2285,7 +2291,7 @@ def _maybe_install_remote_control(
             try:
                 wanted = _prompt_yes_no(
                     "\nRun an always-on Remote Control server for this team "
-                    "(open sessions here from the Claude app)?",
+                    f"(open sessions here from {phone.app})?",
                     default=True,
                 )
             except (EOFError, KeyboardInterrupt):
@@ -2297,7 +2303,7 @@ def _maybe_install_remote_control(
             f"--team-dir {shlex.quote(str(team_dir))}`."
         )
         return
-    result = remote_control.install(team_dir)
+    result = phone.install(team_dir)
     print()
     for line in result.messages:
         print(("  " if result.ok else "  warning: ") + line)
@@ -2362,14 +2368,13 @@ def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
     return drive_timer.install(team_dir, start=False, refresh=True)
 
 
-def _refresh_remote_control(team_dir: Path) -> remote_control.Result | None:
+def _refresh_remote_control(team_dir: Path) -> systemd.Result | None:
     """``--refresh``: bring the Remote Control unit this team already owns
     to the current render (its limits), with ``daemon-reload`` only: a
     restart would end every phone session of the team. Never installs one.
-    None when the team has none (:func:`remote_control.refresh`)."""
-    from . import remote_control
-
-    return remote_control.refresh(team_dir)
+    None when the team has none (the adapter's ``phone.refresh``)."""
+    done = (phone.refresh(team_dir) for phone in vendors.having("phone"))
+    return next((result for result in done if result is not None), None)
 
 
 #: ``configs/.env`` keys nothing reads since ADR 0014: the autodrive
@@ -2469,7 +2474,7 @@ def _bridge_leftover_notes(
     bridge served every team of one root), its ``.env`` keys, and any
     ``slack-bridge-*.service`` unit whose config resolves into that
     parent. Read-only, like every leftover note."""
-    from . import remote_control
+    from . import systemd
     from .dismiss import bridge_units_of_root
 
     notes: list[str] = []
@@ -2492,7 +2497,7 @@ def _bridge_leftover_notes(
         notes.append(f"note: configs/.env still sets {', '.join(bridge_keys)}; "
                      f"only the retired Slack bridge read them. Delete those "
                      f"lines.{revoke}")
-    for unit in bridge_units_of_root(root, remote_control.default_unit_dir(home)):
+    for unit in bridge_units_of_root(root, systemd.default_unit_dir(home)):
         notes.append(f"note: {unit} runs the retired Slack bridge for "
                      f"{root}, which this tigerharness no longer has. Stop, "
                      f"disable and remove it ({_MIGRATION_DOC}).")
@@ -2507,7 +2512,7 @@ def _memory_leftover_notes(team_dir: Path, *,
     the doctor's systemd user units for this team, and each
     ``personas/<Name>/prompt.md`` an agent file has replaced. Read-only,
     like every leftover note: names, never values."""
-    from . import remote_control
+    from . import systemd
     from .dismiss import memory_doctor_units_of
 
     notes: list[str] = []
@@ -2525,7 +2530,7 @@ def _memory_leftover_notes(team_dir: Path, *,
         notes.append("note: configs/tiger-memory.defaults.yaml is left "
                      "over; only tiger-memory read it. Delete it.")
     notes += team_setup(team_dir).leftovers(team_dir)
-    unit_dir = remote_control.default_unit_dir(home)
+    unit_dir = systemd.default_unit_dir(home)
     doctor = memory_doctor_units_of(team_dir, unit_dir)
     if doctor:
         notes.append(

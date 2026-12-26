@@ -30,7 +30,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.lock import (
@@ -77,6 +77,9 @@ from tigerharness import (
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 from tigerharness.vendors.answers import Adapter
+
+if TYPE_CHECKING:  # pragma: no cover
+    from tigerharness.vendors.answers import Workers
 
 log = logging.getLogger("tigerharness.journal.cli")
 
@@ -1717,21 +1720,20 @@ PROC = Path("/proc")
 def _in_a_worker(me: _owner.Owner) -> bool:
     """Whether a claim for *me* comes from a worker: the worker marker
     set, or this process or *me*'s (the session's) in a worker unit's
-    control group (:data:`tigerharness.worker.UNIT_PREFIX`, a
-    ``.service``): the marker is a
+    control group (a ``.service`` whose name starts as an adapter's
+    ``workers.prefix``): the marker is a
     variable a command can unset (``env -u``: Sakuragi, T4b attack 1), a
     control group is not. Only ever tightens."""
     if os.environ.get(markers.WORKER_ENV):
         return True
-    from tigerharness.worker import UNIT_PREFIX
-
+    prefixes = tuple(w.prefix for w in vendors.having("workers"))
     for pid in ("self", str(me.pid)):
         try:
             with open(PROC / pid / "cgroup", "rb") as handle:
                 text = handle.read(65536).decode("utf-8", "replace")
         except OSError:
             continue
-        if any(part.startswith(UNIT_PREFIX) and part.endswith(".service")
+        if any(part.startswith(prefixes) and part.endswith(".service")
                for line in text.splitlines() for part in line.split("/")):
             return True
     return False
@@ -2659,21 +2661,20 @@ def _drive_of(paths: JournalPaths, status: Status) -> str | None:
     return unit if unit and _owner.runs_in_unit(owner, unit) else None
 
 
-def _worker_of(paths: JournalPaths, status: Status) -> Path | None:
-    """The team root when the session working *status* runs in the team's
-    worker server (its unit, :func:`tigerharness.worker.unit_name`), else
-    None: a worker's session is ended through ``worker end``
-    (:mod:`tigerharness.worker_end`), which checks again that it is one of
-    the server's sessions."""
-    from tigerharness import worker
-
+def _worker_of(paths: JournalPaths,
+               status: Status) -> tuple[Path, Workers] | None:
+    """The team root, and the adapter's answer ``workers``, when the session
+    working *status* runs in the team's worker server (its unit), else
+    None: a worker's session is ended through that answer's ``end``, which
+    checks again that it is one of the server's sessions."""
     owner = status.owner
     assert owner is not None  # attended, so claimed
     team = _team_root_of(paths)
     if team is None:
         return None
     team = team.resolve()
-    return team if _owner.runs_in_unit(owner, worker.unit_name(team)) else None
+    return next(((team, workers) for workers in vendors.having("workers")
+                 if _owner.runs_in_unit(owner, workers.unit(team))), None)
 
 
 def _end_session(paths: JournalPaths, status: Status) -> str:
@@ -2700,11 +2701,10 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
                 "itself. Finish the step you are on, log where you got to, "
                 "and release it: that pauses it")
     unit = _drive_of(paths, status)
-    team = None if unit else _worker_of(paths, status)
-    if team is not None:
-        from tigerharness import worker_end
-
-        why = worker_end.end(team, owner)
+    found = None if unit else _worker_of(paths, status)
+    if found is not None:
+        team, workers = found
+        why = workers.end(team, owner)
         if _owner.is_alive(owner) is not _owner.Liveness.DEAD:
             why = why or f"it still runs ({_owner.describe(owner)})"
             log.warning("stop --now: %s: %s", status.id, why,
@@ -2712,7 +2712,7 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
             return (f"its worker session could not be ended: {why}. The "
                     f"stop stays asked for: the task is paused as soon as "
                     f"that session ends, and nothing else takes it. "
-                    f"{worker_end.way_out(why, status.id)}")
+                    f"{workers.way_out(why, status.id)}")
         log.info("stop --now: ended the worker session that worked on %s",
                  status.id)
         return ""

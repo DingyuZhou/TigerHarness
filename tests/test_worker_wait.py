@@ -1075,10 +1075,10 @@ class TestTheSession:
 
     def test_main_finds_its_own_session_whatever_claude_pid_says(
             self, team, sandbox_proc, monkeypatch):
-        from tigerharness import remote_control
+        from tigerharness import systemd as sd
 
         tree(sandbox_proc, team)
-        monkeypatch.setattr(remote_control, "_systemctl", systemd())
+        monkeypatch.setattr(sd, "_systemctl", systemd())
         monkeypatch.setattr(ws.os, "getpid", lambda: ME)
         got = []
         monkeypatch.setattr(ww, "wait", lambda team_dir, who, **k: got.append(who) or 0)
@@ -1089,14 +1089,14 @@ class TestTheSession:
 
     def test_a_systemd_that_does_not_answer_is_no_refusal(
             self, team, sandbox_proc, monkeypatch):
-        from tigerharness import remote_control
+        from tigerharness import systemd as sd
 
         def slow(args, timeout=0):
             raise subprocess.TimeoutExpired(args, timeout)
         tree(sandbox_proc, team)
         with pytest.raises(ws.Unknown):
             ws.main_pid("x.service", slow)
-        monkeypatch.setattr(remote_control, "_systemctl", slow)
+        monkeypatch.setattr(sd, "_systemctl", slow)
         monkeypatch.setattr(ws.os, "getpid", lambda: ME)
         monkeypatch.setattr(ww, "wait", lambda *a, **k: pytest.fail("waited"))
         clock = Clock()

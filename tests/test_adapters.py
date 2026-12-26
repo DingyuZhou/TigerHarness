@@ -347,10 +347,16 @@ def test_limits_cost_and_the_stop_hook(claude, monkeypatch, sandbox_usage):
 @pytest.mark.parametrize("extra, module", [
     ("web", "vendors.claude.web_check"),
     ("subagents", "vendors.claude.agent_check"),
-    ("phone", "remote_control"), ("workers", "worker"),
     ("board_watch", "vendors.claude.board_watch")])
 def test_an_extra_is_the_part_of_the_code_that_does_it(claude, extra, module):
     assert getattr(claude, extra)().__name__ == f"tigerharness.{module}"
+
+
+def test_the_workers_prefix_is_their_units(claude, tmp_path):
+    from tigerharness import worker
+
+    assert claude.workers.prefix == worker.UNIT_PREFIX
+    assert claude.workers.unit(tmp_path).startswith(claude.workers.prefix)
 
 
 # ------------------------------------ the drive timer and feed, by the adapter

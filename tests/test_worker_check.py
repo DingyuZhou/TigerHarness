@@ -16,7 +16,7 @@ import pytest
 
 from tigerharness import drive_feed, worker
 from tigerharness import drive_timer as dt
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness import worker_check as wc
 from tigerharness import worker_session as ws
 from tigerharness import worker_wait as ww
@@ -110,7 +110,7 @@ def world(team: Path, sandbox_proc) -> World:  # noqa: F811
 
 def warnings(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records
-            if r.name == "tigerharness.worker_check"
+            if r.name == "tigerharness.vendors.claude.worker_check"
             and r.levelno >= logging.WARNING]
 
 
@@ -280,7 +280,7 @@ class TestBackupDrives:
         task(world.team, TASK)
         world.session()
         world.wait()
-        monkeypatch.setattr(rc, "_systemctl", show())
+        monkeypatch.setattr(sd, "_systemctl", show())
         started = Started()
         assert dt.dispatch(world.team, runner=started) == 0
         assert started.units == []
@@ -340,7 +340,7 @@ class Started:
 
 
 def dt_units(team: Path) -> None:
-    unit_dir = rc.default_unit_dir()
+    unit_dir = sd.default_unit_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
     service = unit_dir / dt.service_name(team)
     service.write_text(dt.render_service(
@@ -622,7 +622,7 @@ class TestSettingsFile:
         assert oct(path.stat().st_mode & 0o777) == "0o600"
 
     def test_no_copy_writes_nothing(self, world, sandbox_worker_home, caplog):
-        caplog.set_level(logging.INFO, "tigerharness.worker_check")
+        caplog.set_level(logging.INFO, "tigerharness.vendors.claude.worker_check")
         path = settings(sandbox_worker_home, world.team)
         path.with_name(worker.PREPARED).unlink()
         path.write_text("edited")
@@ -645,7 +645,7 @@ class TestSettingsFile:
 class TestWorkerFolder:
     def test_a_rule_change_renews_claude_md_and_holds_no_worker_back(
             self, world, sandbox_worker_home, caplog):
-        caplog.set_level(logging.INFO, "tigerharness.worker_check")
+        caplog.set_level(logging.INFO, "tigerharness.vendors.claude.worker_check")
         session = world.session()
         world.wait()
         lessons = world.team / "knowledge" / "team-lessons.md"
@@ -706,7 +706,7 @@ class TestWorkerFolder:
     def test_without_prepare_s_copies_nothing_is_written(
             self, world, sandbox_worker_home, caplog):
         import shutil
-        caplog.set_level(logging.INFO, "tigerharness.worker_check")
+        caplog.set_level(logging.INFO, "tigerharness.vendors.claude.worker_check")
         shutil.rmtree(worker.config_dir(world.team, sandbox_worker_home)
                       / worker.COPIES)
         render = worker.worker_dir(world.team) / "CLAUDE.md"
@@ -1055,10 +1055,10 @@ class TestInstall:
     def install(self, world, tmp_path, monkeypatch, runner=None):
         claude = tmp_path / "claude"
         claude.write_text("#!/bin/sh\n")
-        monkeypatch.setattr(worker.rc, "_is_linux", lambda: True)
+        monkeypatch.setattr(sd, "_is_linux", lambda: True)
         monkeypatch.setattr(worker, "_tigerharness_bin",
                             lambda team: Path("/opt/th/bin/tigerharness"))
-        unit = worker.rc.default_unit_dir() / world.unit
+        unit = sd.default_unit_dir() / world.unit
         unit.parent.mkdir(parents=True, exist_ok=True)
         unit.write_text("[Service]\nWorkingDirectory="
                         f"-{world.team / '.worker'}\n")
