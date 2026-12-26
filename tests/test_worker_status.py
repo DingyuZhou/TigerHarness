@@ -79,6 +79,15 @@ def test_never_more_than_the_limit(world):  # noqa: F811
         "one that has no task.")
 
 
+def test_drives_that_fill_the_limit(world):  # noqa: F811
+    board.write_parallel(JournalPaths(world.team / "journal"), 1)
+    task(world.team, TASK, state=State.IN_PROGRESS, owner=world.proc.add(
+        900, "claude", unit="claude-drive-team@t.service"))
+    task(world.team, TASK2)
+    assert status(world)[1][-1] == (
+        "Open none now: as many tasks are worked as the limit allows.")
+
+
 def test_a_refused_and_a_stuck_one_take_no_place(world, sandbox_worker_home):  # noqa: F811
     refused, stuck = world.session(S1), world.session(S2)
     world.session(S3)

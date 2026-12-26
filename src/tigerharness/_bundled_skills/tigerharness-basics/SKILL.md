@@ -216,7 +216,9 @@ so and open nothing), then `create_session` there with the first message
 it says `Waiting for work.` or takes a task. If it says `Stopped: ...` or
 nothing, tell the Operator what it said and open no other.
 
-**Close** one when little work is left, or when it is stuck, with
+**Close** one when little work is left, or when it is stuck (but keep one
+open: an idle one costs almost nothing, and with none open the drive timer
+starts drives instead), with
 `archive_session`: only one that `worker status`, run just before, shows
 with no task, and none the Operator is writing in. Its id there and in the
 app's list are the same after the first `_` (`cse_...`, `session_...`). A

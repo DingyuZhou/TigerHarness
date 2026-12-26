@@ -164,6 +164,8 @@ def main(team_dir: Path, *, out: TextIO | None = None,
         say("Open none: as many are open as the limit allows"
             + (f", and {-room} more: close one that has no task." if room < 0
                else "."))
+    elif working >= most:
+        say("Open none now: as many tasks are worked as the limit allows.")
     elif ready > spare and not (paused or found.held_back):
         say(f"Work waits: open {min(room, ready - spare)} more.")
     else:

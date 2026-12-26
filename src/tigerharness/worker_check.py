@@ -41,7 +41,8 @@ runs and serves the team's own worker folder:
   outside the work hours, or at the team's limit) and none is open, the
   main session opens one: the check leaves a note (:data:`NOTE`) that the
   board watch of a session the Operator opened hears of and takes away.
-  Only when no session took it for :data:`TAKEN_S` does one DM say what to
+  Only when no session took it for :data:`TAKEN_S`, or one did and no
+  worker is open :data:`OPENED_S` after it was asked, does one DM say what to
   open. When the open ones take no task, one DM says why. Each once per
   outage, the outage ending when a worker is seen open again. No DM when the
   worker server does not run: ``prepare`` tells its own troubles, and a
@@ -115,10 +116,12 @@ DUE_S = 600.0
 
 #: The note to the main session that no worker is open, in the board
 #: watch's folder of the journal, and how long a session's watch has to take
-#: it, in seconds (it looks every 30) before the Operator is told instead.
+#: it, in seconds (it looks every 30), and one that took it has to open a
+#: worker, before the Operator is told instead.
 NOTE_FOLDER = ".board-watch"
 NOTE = "worker-wanted.json"
 TAKEN_S = 120.0
+OPENED_S = 900.0
 
 #: The reasons of the "what to open" DM, as kept in the look record.
 NONE_OPEN = "none-open"
@@ -632,9 +635,7 @@ def _check(team_dir: Path, proc_root: Path | None,
     _say_due(team_dir, found, record, boot, now(), channel)
     if found.open:
         record.told = []
-        if record.asked:
-            _take_back(team_dir)
-            record.asked = 0.0
+        _unask(team_dir, record)
     elif found.runs:
         _tell(team_dir, found, record, notifier, now)
     record.boot_id = boot
@@ -779,6 +780,13 @@ def _take_back(team_dir: Path) -> bool:
     return True
 
 
+def _unask(team_dir: Path, record: Record) -> None:
+    """No worker is wanted any more: take the note back, if one was left."""
+    if record.asked:
+        _take_back(team_dir)
+        record.asked = 0.0
+
+
 def _main_opens(team_dir: Path, record: Record, waiting: int,
                 now: float) -> bool:
     """Whether the main session is left to open a worker (module
@@ -792,12 +800,12 @@ def _main_opens(team_dir: Path, record: Record, waiting: int,
         return True
     if 0 <= now - record.asked < TAKEN_S:
         return True
-    if _take_back(team_dir):
-        record.asked = 0.0  # asks anew should the DM not go
-        log.info("worker check: no session took the note that a worker is "
-                 "wanted; the Operator is told")
-        return False
-    return True  # a session took it: asked once in this outage
+    if not _take_back(team_dir) and 0 <= now - record.asked < OPENED_S:
+        return True  # a session took it, and has time to open one
+    record.asked = 0.0  # asks anew should the DM not go
+    log.info("worker check: the main session was asked for a worker and none "
+             "is open; the Operator is told")
+    return False
 
 
 def _tell(team_dir: Path, found: Look, record: Record,
@@ -808,7 +816,8 @@ def _tell(team_dir: Path, found: Look, record: Record,
         return  # each wait tells it (worker.tell_binary)
     at = now()
     waiting = _waiting(team_dir, at)
-    if not waiting:
+    if not waiting:  # the need is over: the next one asks anew
+        _unask(team_dir, record)
         return
     # Held back, a new chat would take no task either: it loads the same
     # folder.

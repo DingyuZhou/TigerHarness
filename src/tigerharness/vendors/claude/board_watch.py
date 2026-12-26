@@ -42,8 +42,8 @@ place, and an update reaches a session as the watch's own words.
 And it wakes a session when no worker of the team is open while work
 waits: the drive check leaves a note, :data:`WORKER_NOTE`, in the watch's
 folder, and the first session to read it takes it away and opens a worker
-(the update says how, and what to do where it cannot). A note no session
-took by the check's next look becomes a DM to the Operator instead
+(the update says how, and what to do where it cannot). When no session
+took it, or no worker opens, the check tells the Operator instead
 (``tigerharness.worker_check``).
 
 It runs only where a person is: a session Claude Code marks attended

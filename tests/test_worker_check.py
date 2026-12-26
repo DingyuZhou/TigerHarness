@@ -406,8 +406,7 @@ class TestWhatToOpen:
 
     def test_a_main_session_that_takes_the_note_spares_the_dm(self, world):
         """The board watch of the Operator's chat takes the note, so it
-        opens a worker and no DM goes, however long that takes; the next
-        outage asks again."""
+        opens a worker and no DM goes; the next outage asks again."""
         task(world.team, TASK)
         world.check()
         assert json.loads(world.note().read_text()) == {"waiting": 1}
@@ -422,6 +421,32 @@ class TestWhatToOpen:
         world.stop_waiting()
         world.proc.kill(S1)
         world.check()
+        assert world.note().exists() and world.sent == []
+
+    def test_a_session_that_took_the_note_and_opened_none(self, world):
+        task(world.team, TASK)
+        world.check()
+        bw.claim_worker(world.team / "journal")
+        world.check(later=wc.OPENED_S - 1)
+        assert world.sent == []
+        world.check(later=1)
+        world.check(later=LATER)
+        world.check(later=wc.OPENED_S)
+        assert world.sent == [NONE_OPEN] and not world.note().exists()
+
+    @pytest.mark.parametrize("taken", [True, False])
+    def test_work_that_goes_away_ends_the_ask(self, world, taken):
+        """A drive took the task before the session looked: the next task
+        asks anew (Rukawa's review: it was told to nobody)."""
+        task(world.team, TASK)
+        world.check()
+        if taken:
+            bw.claim_worker(world.team / "journal")
+        task(world.team, TASK, state=State.DONE)
+        world.check(later=LATER)
+        assert not world.note().exists()
+        task(world.team, TASK2)
+        world.check(later=6 * 3600)
         assert world.note().exists() and world.sent == []
 
     def test_a_note_is_given_time_before_the_dm(self, world):

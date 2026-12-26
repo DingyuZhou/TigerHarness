@@ -561,9 +561,9 @@ still works); it no longer does.
 - It also tells a session when no worker of the team is open while work
   waits ([remote-control.md](remote-control.md#the-worker-server)): the
   drive check leaves a note in `journal/.board-watch/`, one session's watch
-  takes it, and that session opens a worker and tells you nothing. Only when
-  no session took the note by a later check (two minutes at least) does a DM
-  ask you to open one.
+  takes it, and that session opens a worker and tells you nothing. A DM asks
+  you to open one only when no session took the note by a later check (two
+  minutes at least), or one did and no worker is open 15 minutes later.
 - If it cannot read the board or save its record ten times in a row
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
