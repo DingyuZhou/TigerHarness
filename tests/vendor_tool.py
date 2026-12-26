@@ -90,7 +90,10 @@ def work() -> None:
         data = json.loads(status.read_text())
         data.update(state="in_progress", session_ref="x", sessions=1,
                     owner=holder())
-        status.write_text(json.dumps(data))
+        # In one step, as the journal writes it: the test reads it all along.
+        whole = status.with_name("status.new")
+        whole.write_text(json.dumps(data))
+        whole.replace(status)
     if broken != "does-nothing":
         write(project / "edit.txt", "two\n")
         shell(f"date > {project}/by-command.txt")
