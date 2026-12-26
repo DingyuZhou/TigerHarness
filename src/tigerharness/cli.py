@@ -24,8 +24,9 @@ inbound bridge (ADR 0014, phase 5); its ``text`` / ``file`` forms are
 6); ``memory export`` moves an old store into a native notebook.
 ``helper`` is a second computer's side of ADR 0015: it takes work orders
 from GitHub issues. ``helpers`` is the lead's side: the helpers it knows,
-the orders it sends them, and what comes back. ``report`` makes a bug
-report on tigerharness itself ready for a person to post.
+the orders it sends them, and what comes back. ``report`` hands a
+report on tigerharness itself to the team on this computer that takes them, or
+makes it ready for a person to post.
 """
 
 from __future__ import annotations
@@ -118,7 +119,7 @@ def _usage() -> None:
     print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")
     print("  helper             Work on the project from another computer, through GitHub")
     print("  helpers            The lead's side: send work orders to helpers, follow them")
-    print("  report             A bug in tigerharness: a filled-in GitHub issue to submit")
+    print("  report             A bug in tigerharness, or an idea: to a team here, or GitHub")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
     print("       tigerharness --version")

@@ -517,7 +517,7 @@ what is running, and how much of your plan is used.
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
 | Moving from 0.6 or 0.7, and what is new | [upgrading](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md), [release notes](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/release-notes.md) |
 | What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
-| Found a bug? `tigerharness report` prints a link to a filled-in issue | [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#commands) |
+| Found a bug? `tigerharness report` prints a link to a filled-in issue, or tells the team on your computer that takes reports | [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#commands) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
 | Helping build it | [contributing](https://github.com/DingyuZhou/TigerHarness/blob/main/CONTRIBUTING.md) |
 
