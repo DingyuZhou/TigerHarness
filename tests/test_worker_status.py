@@ -3,6 +3,8 @@ closes a worker. ``/proc`` is the suite's fake tree, systemd a stand-in."""
 from __future__ import annotations
 
 import io
+import os
+import time
 
 import pytest
 
@@ -10,7 +12,7 @@ from tigerharness import usage_guard, worker
 from tigerharness import worker_session as ws
 from tigerharness import worker_status as wst
 from tigerharness import worker_wait as ww
-from tigerharness.journal import board
+from tigerharness.journal import board, due
 from tigerharness.journal.models import State
 from tigerharness.journal.paths import JournalPaths
 
@@ -19,6 +21,8 @@ from tests.test_worker_take import SID, TASK, TASK2, task, team  # noqa: F401
 
 TASK3 = "20261224-010205-c-task-2a1b2c3d"
 S3 = 4300
+HALTED = ("Open none now: no worker, open or new, takes a task (the reason is "
+          "above).")
 
 
 def status(world: World, runner=None) -> tuple[int, list[str]]:  # noqa: F811
@@ -129,12 +133,46 @@ def test_nothing_to_open_while_no_worker_takes_a_task(world, monkeypatch):  # no
     (worker.worker_dir(world.team) / ".mcp.json").write_text("{}\n")
     lines = status(world)[1]
     assert lines[1].startswith("No worker takes a task now: a file in the")
-    assert lines[-1].startswith("Open none now")
+    assert lines[-1] == HALTED
 
     def broken(paths, now):
         raise RuntimeError
     monkeypatch.setattr(usage_guard, "why_paused", broken)
-    assert "the usage line, or the team's work hours" in status(world)[1][1]
+    lines = status(world)[1]
+    assert "the usage line, or the team's work hours" in lines[1]
+    assert lines[-1] == HALTED
+
+
+def test_nothing_to_open_while_an_entry_cannot_be_read(world):  # noqa: F811
+    """Ryonan's report, 2026-12-26: it said to open one, and the wait hands
+    nothing out."""
+    task(world.team, TASK)
+    assert status(world)[1][-1] == "Work waits: open 1 more."
+    folder = world.team / "journal" / "active" / TASK2
+    folder.mkdir()
+    (folder / "status.json").write_text("{")
+    lines = status(world)[1]
+    assert lines[1].startswith("1 task entries cannot be read")
+    assert lines[-1] == HALTED
+    assert ww.due_now(JournalPaths(world.team / "journal"), time.time()) is None
+
+
+def test_nothing_to_open_for_a_day_after_a_billing_refusal(world):  # noqa: F811
+    paths = JournalPaths(world.team / "journal")
+    task(world.team, TASK)
+    marker = paths.root / due.REFUSAL_MARKER
+    marker.write_text("{}")
+    lines = status(world)[1]
+    assert lines[1].startswith("No worker takes a task now: a claim was "
+                               "refused in the last day, for billing or ")
+    assert lines[-1] == HALTED
+    assert ww.due_now(paths, time.time()) is None
+    old = time.time() - due.REFUSAL_TTL_S - 60
+    os.utime(marker, (old, old))
+    lines = status(world)[1]
+    assert not any("billing" in line for line in lines)
+    assert lines[-1] == "Work waits: open 1 more."
+    assert ww.due_now(paths, time.time()) == TASK
 
 
 def test_no_server_or_no_answer(world, monkeypatch):  # noqa: F811

@@ -116,10 +116,17 @@ def main(team_dir: Path, *, out: TextIO | None = None,
         f"{working}. Ready to be taken: {ready}.")
     if result.malformed:
         say(f"{len(result.malformed)} task entries cannot be read: no worker "
-            f"takes a task until they can.")
+            f"takes a task until they can (`tigerharness journal due` names "
+            f"them).")
+    now = time.time()
+    refused = ww._billing_refused(paths, now)
+    if refused:
+        say("No worker takes a task now: a claim was refused in the last day, "
+            "for billing or because the guard was not seen (`tigerharness "
+            "journal due` says which, once a task is ready).")
     try:
         with ww.quiet():
-            paused = bool(usage_guard.why_paused(paths, time.time()))
+            paused = bool(usage_guard.why_paused(paths, now))
     except Exception:
         paused = True
     if paused:
@@ -159,6 +166,9 @@ def main(team_dir: Path, *, out: TextIO | None = None,
             say(f"- {name}: waits for work{_clock(idle.get(seen.pid))}")
         else:
             say(f"- {name}: starts, or is between two steps")
+    # What stops :func:`worker_wait.due_now` for every worker alike: each has
+    # its line above.
+    halted = bool(result.malformed or refused or paused or found.held_back)
     room = most - (len(found.live) - useless)
     spare = len(waiting)
     if room <= 0:
@@ -167,7 +177,10 @@ def main(team_dir: Path, *, out: TextIO | None = None,
                else "."))
     elif working >= most:
         say("Open none now: as many tasks are worked as the limit allows.")
-    elif ready > spare and not (paused or found.held_back):
+    elif halted:
+        say("Open none now: no worker, open or new, takes a task (the reason "
+            "is above).")
+    elif ready > spare:
         say(f"Work waits: open {min(room, ready - spare)} more.")
     else:
         say(f"Open none now: no ready task lacks a worker (there is room for "
