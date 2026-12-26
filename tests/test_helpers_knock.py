@@ -100,8 +100,8 @@ class TestStatus:
         assert out.splitlines() == [
             "Sai: last seen 16 hour(s) ago, waiting. Asked less than a "
             "minute ago, no answer yet: one takes up to 7 minutes.",
-            "Asked Sai. In 7 minutes, `tigerharness helpers status` shows "
-            "the answer."]
+            "Asked Sai. One whose computer is on now answers within 7 "
+            "minutes: `tigerharness helpers status` shows it then."]
         # A helper from before looks each minute, one of today each five.
         here(fake, minutes=5.5, answer=asked(fake))
         code, out = run(fake, path, "status", "Sai", minutes=6)

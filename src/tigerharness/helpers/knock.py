@@ -329,8 +329,8 @@ def status(ck: Check, name: str | None, ask: bool, out: TextIO,
         for h in helpers:
             print(_describe(ck, data, h, roll.get(h.name)), file=out)
         if asked:
-            print(f"Asked {', '.join(asked)}. In {ANSWER_S / 60:g} minutes, "
-                  f"`tigerharness helpers status` shows the answer.",
-                  file=out)
+            print(f"Asked {', '.join(asked)}. One whose computer is on now "
+                  f"answers within {ANSWER_S / 60:g} minutes: `tigerharness "
+                  f"helpers status` shows it then.", file=out)
         write_state(ck.root, data)
     return 0

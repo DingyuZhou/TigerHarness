@@ -452,12 +452,12 @@ These come in addition to ADR 0015's rules.
   as in ADR 0015.
 - **Calls to GitHub:** for each helper, one roll-call write a day, and one when it
   takes or returns an order. While it works an order, its watcher reads the issue
-  every five minutes (twelve reads an hour) and edits one comment per ping. Each
-  minute, one conditional read, free while nothing changed; one edit on each
+  every five minutes (twelve reads an hour) and edits one comment per ping. Every
+  five minutes, one conditional read, free while nothing changed; one edit on each
   side for a knock.
 - **Delay:**
   - When the first helper picked is around, work starts within one look of the lead's
-    check and one look of that helper: about eleven minutes, and a check more
+    check and one look of that helper: about fifteen minutes, and a check more
     (ten minutes) when the helper has to be asked first.
   - Each helper that is away when picked adds the time the lead waits for it: the
     order's waiting time, at most an hour.

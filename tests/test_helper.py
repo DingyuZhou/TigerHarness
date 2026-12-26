@@ -1888,6 +1888,15 @@ class TestKnock:
         if not paused:
             assert "\non #4 · " in fake.posted(50)[0]
 
+    def test_a_watcher_told_to_end_in_its_look_answers_no_knock(
+            self, fake, c, tmp_path, monkeypatch):
+        """The session waits by then, or said goodbye (review finding)."""
+        self.ask(fake, 2)
+        monkeypatch.setattr(helper, "_answer", lambda *a: helper.stop_watch(
+            c.working, 4) or True)
+        assert helper.watch(c, 4, tmp_path / "tool", ()) == 0
+        assert self.answers(fake) == []
+
     def test_a_clock_set_back_an_hour_stops_no_watcher(self, fake, c,
                                                        tmp_path):
         """The round ends early, and the next one answers."""

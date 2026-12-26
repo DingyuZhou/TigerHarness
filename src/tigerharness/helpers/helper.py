@@ -2104,7 +2104,7 @@ def watch(ctx: Context, number: int, tool_dir: Path,
                 log.info("helper watch: issue #%d: %s", number, exc)
             # The computer is on, whether or not the work moves. For an
             # order paused at the usage lines the session's wait says so.
-            if not _lease_paused(ctx.working, number):
+            if not (stop.exists() or _lease_paused(ctx.working, number)):
                 tag = answer_knock(ctx, f"on #{number}", tag, secrets,
                                    moved=minutes_still)
             looked = clock()
