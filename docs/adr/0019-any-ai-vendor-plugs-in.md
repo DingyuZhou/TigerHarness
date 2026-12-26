@@ -330,12 +330,14 @@ board.
      then `journal release <my task> --after <that job> --next-action "..."`.
      The caller's task goes back to pending and waits; it starts again once the
      job is done. The release writes the job's id into the caller's
-     `progress.md`, and the claim prints where the teammate's note is. The
-     caller files it with `step-done --persona <Name>`. Each return is one of
-     the task's tries, so two teammates cannot send work back and forth for
-     ever; at the last try `--after` is refused, with what to do instead. A stop
-     that was asked for wins, and `resume` puts a task that still waits back to
-     waiting. This works for any two teammates, on one vendor too.
+     `progress.md`, and the claim prints where the teammate's note is, and
+     writes it there too: in a worker one session claims and its helper works.
+     A job that was aborted cannot be waited for. The caller files the note
+     with `step-done --persona <Name>`. Each return is one of the task's tries,
+     so two teammates cannot send work back and forth for ever; at the last try
+     `--after` is refused, with what to do instead. A stop that was asked for
+     wins, and `resume` puts a task that still waits back to waiting. This
+     works for any two teammates, on one vendor too.
    - **a question**, for something that only needs reading, answered in minutes:
      `tigerharness ask <vendor>`, with the teammate's persona file in the
      prompt. When their login is in use, the question becomes a job.
@@ -397,7 +399,7 @@ Each step is small and live by itself.
 | F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | after F3 |
 | F5 | Workers: only their own tasks, and a place left for the other's | after F4 |
 | F6 | Setup: `init --refresh` for every vendor in the roster, and back | after F4 |
-| F7 | `release --after`: a task waits for a teammate's job. For any team | next |
+| F7 | `release --after`: a task waits for a teammate's job. For any team | done |
 | F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | after F6 and F7 |
 | F9 | The proof on the real tools, and a page for users | last |
 

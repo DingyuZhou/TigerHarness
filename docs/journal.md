@@ -228,6 +228,16 @@ tigerharness journal after <task-id>
 tigerharness journal after <task-id> <other-id>
 tigerharness journal after <task-id> --clear
 
+# A task at work that needs a teammate's job first: queue the job, then
+# let go of the task until the job is done. It goes back to `pending` and
+# waits; the claim that starts it again says where the job's note is, and
+# writes that into the task's progress.md. Only from the session that
+# holds the task, and not at its last try. A stop that was asked for still
+# pauses it; `journal resume` puts it back to waiting.
+tigerharness journal new --prd job.md --persona Kogure
+tigerharness journal release <task-id> --after <job-id> \
+    --next-action "<what to do with the result>"
+
 # An important task: the board takes it before the others (started tasks
 # are still finished first, and waits still hold). `journal list` shows
 # it in an IMPORTANT column (`yes`, or `copied` for a copy), the sweep as

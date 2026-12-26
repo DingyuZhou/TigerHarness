@@ -6,6 +6,9 @@ tasks at once (:mod:`tigerharness.journal.board`), creation order alone
 no longer keeps a later task from starting beside the one it builds on.
 ``journal new --after <id>`` sets it; ``journal after`` changes it on a
 pending task. A claim drops it: once a task has started, the wait is over.
+A task at work waits for another's job by going back to pending with a list
+(``journal release --after <id>``); the claim that starts it again says
+where each job's note is (:func:`note_of`).
 
 A named task is in one of these states (:func:`dep_state`):
 
@@ -30,9 +33,10 @@ a task of this journal, not the task itself, and must not close a loop
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
-from tigerharness.journal.ids import is_safe_task_id
+from tigerharness.journal.ids import is_safe_task_id, slugify
 from tigerharness.journal.models import (
     ABORTED_PREFIX,
     JournalModelError,
@@ -105,6 +109,28 @@ def dep_state(paths: JournalPaths, task_id: str,
     except (JournalModelError, OSError):
         return UNREADABLE
     return MISSING if status is None else state_of(status)
+
+
+def note_of(paths: JournalPaths, task_id: str) -> tuple[str, Path | None]:
+    """``(persona, note)`` of the finished task *task_id*: whose work it was
+    and their last work note (``release --state done --output``), wherever
+    the task's folder is now; None when it left none. The name of the file
+    says whose it is, so no note is read. Raises as :func:`load`."""
+    for _ in range(2):  # an archive may move the folder while this looks
+        status, where = load(paths, task_id), _where(paths, task_id)
+        if status is None or where is None:
+            continue
+        name = re.compile(rf"\d{{4,}}-{re.escape(slugify(status.persona or ''))}"
+                          r"-task-work\.md")
+        folder = where.parent / "worklog"
+        try:
+            notes = [n.name for n in folder.iterdir() if name.fullmatch(n.name)]
+        except FileNotFoundError:
+            continue
+        return (status.persona or "",
+                folder / max(notes, key=lambda n: int(n.split("-")[0]))
+                if notes else None)
+    return ("" if status is None else status.persona or ""), None
 
 
 def unmet(paths: JournalPaths, status: Status,
