@@ -98,9 +98,9 @@ persona are listed in one note and left alone.
 
 One note line each, and nothing written, for a persona with no prompt to
 start from and for a name that is not one word. A persona on another
-vendor (`vendor: chatgpt`) still gets its file, with a note: Claude Code
-reads the agent file, and the other vendor is reached with `tigerharness
-ask codex`. The `prompt.md` stays until you delete it.
+vendor (`vendor: chatgpt`) gets its file too, with a note: its tasks run on
+that vendor's tool, which reads the same file
+([A teammate on another vendor](drive-timer.md#a-teammate-on-another-vendor)). The `prompt.md` stays until you delete it.
 
 **`autoMemoryDirectory`.** `init` and `init --refresh` add
 `"autoMemoryDirectory": "<absolute team path>/.claude/agent-memory/<default_persona>"`

@@ -180,10 +180,10 @@ personas:
 
 A persona inherits the team's vendor when it names none.
 
-In tigerharness itself the declaration is a record, not a switch. Drives
-always run Claude, `tigerharness ask` takes the vendor as its argument, and
-`init` prints a note for a persona on another vendor. It is there for your
-own code that starts agents. The roster
+In tigerharness itself the persona's vendor says whose tool works its tasks
+([A teammate on another vendor](drive-timer.md#a-teammate-on-another-vendor));
+`tigerharness ask` takes the vendor as its argument. Your own code that starts
+agents can read it the same way. The roster
 names no model since 0.7: a persona's model is the `model:` line of its
 agent file
 ([native-personas.md](native-personas.md#which-model-a-persona-uses)),

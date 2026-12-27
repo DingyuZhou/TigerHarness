@@ -9,6 +9,9 @@ only Claude Code reads:
   copies of their files in ``.claude/hooks/``: the hard-limits guard
   (:mod:`tigerharness.hard_limits`), the board watch (``board_watch.py``
   beside this file) and the stop check (:mod:`tigerharness.stop_check`);
+- in a team with a teammate on another vendor, ``Agent(<Name>)`` for them in
+  ``permissions.deny`` of that file, and ``.claude/not-offered``, which names
+  the ones init wrote (:func:`_offer`);
 - ``autoMemoryDirectory`` in ``.claude/settings.local.json``, which loads
   the default persona's notebook.
 
@@ -24,14 +27,14 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tigerharness import layout, shipped
+from tigerharness import layout, shipped, vendors
 from tigerharness.init import (
-    _ChangedUnderUs, _install_hook_copy, _replace_file, _write_if_missing,
+    _AGENT_NAME_RE, _ChangedUnderUs, _install_hook_copy, _replace_file, _write_if_missing,
 )
 from tigerharness.vendors.answers import Refreshed
 
@@ -647,8 +650,10 @@ def refresh(team_dir: Path, shown: Callable[[Path], str]) -> Refreshed:
             "started here from now on run it before those too, which keeps "
             "them off the lead's GitHub token.")
     guard_note = _hard_limits_settings_note(team_dir, guard_settings)
+    # Last: every entry above is in by now.
+    offered = _offer(team_dir, vendors.of_roster(team_dir))
     return Refreshed(
-        changes=changes, notes=notes,
+        changes=[*changes, *offered.changes], notes=notes,
         steps=[note for note in (
             guard_note,
             *_migration_notes(migration),
@@ -658,7 +663,116 @@ def refresh(team_dir: Path, shown: Callable[[Path], str]) -> Refreshed:
             _settings_note(check_settings, "hear when the Operator asks to "
                            "stop their task", "PostToolUse",
                            STOP_CHECK_HOOK_ENTRY),
+            *offered.steps,
         ) if note])
+
+
+#: The teammates whose ``Agent(<Name>)`` in ``permissions.deny`` init wrote,
+#: one a line. Only those are ever taken out again: one that is not here was
+#: somebody's own.
+NOT_OFFERED = Path(".claude") / "not-offered"
+_NOT_OFFERED_HEAD = (
+    "# Teammates that `tigerharness init` keeps Claude Code from offering as "
+    "agents,\n# since they work on another tool (permissions.deny in "
+    "settings.json).\n")
+#: This vendor's name in the roster.
+NAME = "claude"
+
+
+def left(team_dir: Path, shown: Callable[[Path], str]) -> Refreshed:
+    """Nobody in the team works on Claude Code now: who it may offer is not
+    init's to say any more."""
+    tools = vendors.of_roster(team_dir)
+    return _offer(team_dir, None if tools is None else {})
+
+
+def _offer(team_dir: Path,
+           tools: Mapping[str, str | None] | None) -> Refreshed:
+    """Have Claude Code not offer a teammate of another vendor as an agent: a
+    session of its own, called by that name, would be Claude and not them
+    (ADR 0019, section 10, point 4). *tools* is the vendor of each persona,
+    None for one nobody knows: then what is there stays.
+    Whoever works on Claude again, or left the roster, is offered again, when
+    it was init that wrote the line. A file that cannot be used stays as it
+    is, and a step says so."""
+    if tools is None:
+        return Refreshed()
+    away = [name for name, tool in tools.items()
+            if tool not in (NAME, None) and _AGENT_NAME_RE.fullmatch(name)]
+    path, record = team_dir / SETTINGS, team_dir / NOT_OFFERED
+    if not away and not os.path.lexists(record):
+        return Refreshed()
+    try:
+        listed = _plain_text(record)
+        before = _plain_text(path)
+        ours = [name for name in (listed or "").splitlines()
+                if _AGENT_NAME_RE.fullmatch(name)]
+        data = json.loads(before or "{}")
+        permissions = data.setdefault("permissions", {})
+        deny = permissions.setdefault("deny", [])
+        if not isinstance(deny, list):
+            raise ValueError("an odd permissions.deny")
+        back = [name for name in ours if tools.get(name, NAME) == NAME]
+        rules = [rule for rule in deny
+                 if rule not in [f"Agent({name})" for name in back]]
+        new = [name for name in away if f"Agent({name})" not in rules]
+        # The record first: a line that is not in it would never go again.
+        listed = _keep_record(record, listed, sorted({*ours, *new}))
+        rules += [f"Agent({name})" for name in new]
+        if rules != deny:
+            permissions["deny"] = rules
+            if not rules:
+                del permissions["deny"]
+            if not permissions:
+                del data["permissions"]
+            _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
+                          + "\n", expected=before)
+        _keep_record(record, listed, sorted({*ours, *new} - {*back}))
+    except (OSError, ValueError, TypeError, AttributeError,
+            _ChangedUnderUs) as exc:
+        log.warning("who Claude Code offers in %s was left as it is: %s",
+                    team_dir, exc)
+        return Refreshed(steps=[
+            f"note: which teammates Claude Code offers as agents was left as "
+            f"it is ({type(exc).__name__}: {exc}). In .claude/settings.json, "
+            f"\"permissions\" -> \"deny\" should hold "
+            f"{', '.join(f'Agent({name})' for name in away) or 'no teammate'}"
+            f": they work on another tool. Put .claude/settings.json and "
+            f"{NOT_OFFERED} right, then run `tigerharness init --refresh`."])
+    changes = []
+    if new:
+        changes.append(
+            f"Claude Code no longer offers {_and_names(new)} as an agent here "
+            f"(permissions.deny in .claude/settings.json): their work runs on "
+            f"another tool.")
+    again = [name for name in back if f"Agent({name})" in deny]
+    if again:
+        changes.append(f"Took {_and_names(again)} out of permissions.deny in "
+                       f".claude/settings.json, which init had put there.")
+    return Refreshed(changes)
+
+
+def _plain_text(path: Path) -> str | None:
+    """What *path* holds, None when it is not there. ``OSError`` for a link,
+    or what is no file."""
+    if not os.path.lexists(path):
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise OSError(f"{path.name} is a link, or no file")
+    return path.read_text(encoding="utf-8")
+
+
+def _keep_record(path: Path, before: str | None,
+                 names: list[str]) -> str | None:
+    """Have the record *path*, which holds *before*, name *names*; what it
+    holds then. No names, no file."""
+    if not names:
+        path.unlink(missing_ok=True)
+        return None
+    text = _NOT_OFFERED_HEAD + "".join(f"{name}\n" for name in names)
+    if text != before:
+        _replace_file(path, text, expected=before)
+    return text
 
 
 def hears_stop(team_dir: Path) -> bool:

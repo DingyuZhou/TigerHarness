@@ -4207,10 +4207,12 @@ personas:
         assert _front(agents / "Mitsui.md")[1] == "You are Mitsui.\n"
 
         assert result.notes == [
-            "note: Mitsui runs on chatgpt (configs/personas.yaml), but its "
-            "agent file is read by Claude Code. To have chatgpt do Mitsui's "
-            "work, call it with `tigerharness ask codex <prompt.md>` and "
-            "point the prompt at .claude/agents/Mitsui.md.",
+            "note: Mitsui works on Codex (`vendor:` in configs/personas.yaml)"
+            ": the drive timer starts Mitsui's tasks there, once you ran "
+            "`tigerharness init --refresh` yourself. A session of Claude Code "
+            "cannot be Mitsui: to give Mitsui work, `tigerharness journal new "
+            "--persona Mitsui`. For a question, `tigerharness ask codex "
+            "<prompt.md>`, with .claude/agents/Mitsui.md named in the prompt.",
             "note: Rukawa has no agent file and no personas/Rukawa/prompt.md "
             "to make one from; write .claude/agents/Rukawa.md by hand.",
             "note: skipped persona 'Chuan Ying': an agent file's name may use "
@@ -4576,7 +4578,7 @@ class TestNativePersonaCli:
         assert main(["--dir", str(tmp_path), "--persona", "scout",
                      "--team", "tigers", "--yes"]) == 0
         err = capsys.readouterr().err
-        assert "note: scout runs on chatgpt (configs/personas.yaml)" in err
+        assert "note: scout works on Codex (`vendor:` in configs/personas.yaml)" in err
         assert (tmp_path / "tigers" / ".claude" / "agents" / "scout.md"
                 ).is_file()
 

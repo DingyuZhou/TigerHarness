@@ -47,7 +47,8 @@ ADAPTER = Adapter(
     setup=answers.Setup(
         **{name: later(f"{__name__}.setup", name) for name in (
             "create", "refresh", "memory", "loads", "hears_stop",
-            "agent_note", "leftovers", "trust", "persona_files")}),
+            "agent_note", "leftovers", "trust", "persona_files",
+            "left")}),
     trial=answers.Trial(
         uses="two short jobs of under a minute, some 250,000 tokens in all, "
              "most of them cached",

@@ -55,7 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import layout, markers, vendors
+from . import layout, markers, shims, vendors
 from .init import discover_teams, list_personas_in_team
 from .journal.scaffold import persona_file
 
@@ -603,11 +603,13 @@ def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
 
 
 def _vendor_files(team_dir: Path, persona: str) -> list[Path]:
-    """What the vendor's adapter wrote for *persona* alone."""
-    from .init import team_setup
+    """What the adapters of the team's vendors wrote for *persona* alone."""
+    from .init import _others, team_setup
 
-    files = team_setup(team_dir).persona_files
-    return [] if files is None else files(team_dir, persona)
+    setups = [team_setup(team_dir), *(
+        shims.answer(each, "setup") for each in _others(team_dir))]
+    return [path for setup in setups if setup.persona_files is not None
+            for path in setup.persona_files(team_dir, persona)]
 
 
 def _auto_memory_reminder(team_dir: Path, persona: str) -> str:

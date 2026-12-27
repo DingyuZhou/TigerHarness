@@ -117,9 +117,10 @@ default_persona: {persona}
 _PERSONAS_YAML_VENDOR_BLOCK = """\
 # Team default model vendor: `claude` (Claude Code) or `chatgpt` (OpenAI
 # Codex). A persona's entry may set its own `vendor:` (see the commented
-# hint on each entry). The team's own tool reads every persona's agent
-# file; for a persona on the other vendor, init says how to call that one
-# for it with `tigerharness ask`. The model is not set here: an agent file's
+# hint on each entry): the drive timer then runs that persona's tasks in that
+# vendor's tool, once you ran `tigerharness init --refresh` yourself. Without
+# the line and after another refresh, all is as before.
+# The model is not set here: an agent file's
 # `model: inherit` runs the persona on the calling session's model; to
 # pin one, edit that line in .claude/agents/<Name>.md.
 default_vendor: {vendor}
@@ -614,6 +615,22 @@ configs/.env
 # (.claude/agent-memory/) are committed; a `memory: local` agent's are not.
 .claude/settings.local.json
 .claude/agent-memory-local/
+"""
+
+#: Appended by ``init --refresh`` in a team whose roster puts a teammate on
+#: another vendor: state files that only such a team has.
+_GITIGNORE_OTHER_VENDORS = """
+# With a teammate on another AI vendor: which task of each starts next, which
+# drive ended before it began, and what was told of each vendor's trouble.
+/journal/.next-drives.json
+/journal/.failed-starts.json
+/journal/.vendor-waits.json
+"""
+#: One for each such vendor.
+_GITIGNORE_OTHER_VENDOR = """
+# The pause of that vendor's plan, and its refused claim.
+/journal/.usage-pause-{vendor}.json
+/journal/.billing-refused-{vendor}
 """
 
 # Marker printed above a block appended by ``init --refresh``, so a reader
