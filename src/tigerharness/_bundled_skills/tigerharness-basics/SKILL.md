@@ -225,7 +225,7 @@ app's list are the same after the first `_` (`cse_...`, `session_...`). A
 stuck one that holds a task is not yours to close: tell the Operator.
 
 **Restart the server** (an update asks for it) with `tigerharness worker
-restart`, in the team's folder, never a bare `systemctl --user restart`: it
+restart`, in the team's folder, never by a bare `systemctl`: it
 refuses while a worker is in the middle of a task. It closes every worker
 chat; then look, and open them again.
 
