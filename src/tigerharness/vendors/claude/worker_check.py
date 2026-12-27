@@ -626,9 +626,8 @@ def _check(team_dir: Path, proc_root: Path | None,
     unit = worker.unit_name(team_dir)
     try:
         server = ws.main_pid(unit, runner)
-    except ws.Unknown:
-        log.warning("worker check: systemd gave no answer in time; nothing "
-                    "looked at")
+    except ws.Unknown as exc:
+        log.warning("worker check: %s; nothing looked at", exc)
         return Look()
     if server > 1 and we._serves(team_dir, server, root):
         _settings_back(team_dir, home)

@@ -1870,11 +1870,18 @@ def _tigerharness_bin(team_dir: Path) -> Path | None:
     return bin_dir / "tigerharness" if bin_dir else None
 
 
+def _worker_command(team_dir: Path, word: str) -> str:
+    """The team's ``worker <word>`` command, for a message to a person:
+    whole, since a plain terminal may not find ``tigerharness``, and may be
+    in any folder."""
+    return shlex.join([str(_tigerharness_bin(team_dir) or "tigerharness"),
+                       "worker", word, "--team-dir", str(team_dir)])
+
+
 def restart_command(team_dir: Path) -> str:
     """The command that restarts the team's worker server, for a message to
-    a person: whole, since a plain terminal may not find ``tigerharness``."""
-    return shlex.join([str(_tigerharness_bin(team_dir) or "tigerharness"),
-                       "worker", "restart", "--team-dir", str(team_dir)])
+    a person."""
+    return _worker_command(team_dir, "restart")
 
 
 class Result(sd.Result):
@@ -2035,15 +2042,17 @@ def _busy(team_dir: Path, runner: Runner, home: Path | None) -> str:
             f"middle of a task ({', '.join(tasks)}). Write in each such chat: "
             f"\"finish this task, then start no new wait\"; once it has "
             f"stopped, run this again. A chat that no longer answers: "
-            f"`tigerharness worker end <task>` ends it, and the next worker "
-            f"resumes its task")
+            f"`{_worker_command(team_dir, 'end')} <task>` ends it, and the "
+            f"next worker resumes its task")
 
 
 def restart(team_dir: Path, *, unit_dir: Path | None = None,
             runner: Runner | None = None, home: Path | None = None) -> Result:
     """Restart the team's worker server, which closes every open worker
     chat: not while one is in the middle of a task, or while that cannot be
-    told (:func:`_busy`). Refused in a session that runs by itself, and from
+    told (:func:`_busy`). systemd reads the unit files anew first, so the
+    server starts from the unit on disk also after an :func:`install` that
+    could not have them read. Refused in a session that runs by itself, and from
     inside the server, whose stop would end this command halfway. A task
     taken between the look and the stop is cut off, and shows as crashed."""
     team_dir = team_dir.resolve()
@@ -2065,6 +2074,8 @@ def restart(team_dir: Path, *, unit_dir: Path | None = None,
     if busy:
         return result.fail(f"not restarted: that closes every open worker "
                            f"chat, and {busy}")
+    if not sd._run(runner, ["daemon-reload"], result):
+        return result.fail(f"{name} was not restarted: its chats go on")
     if sd._run(runner, ["restart", name], result):
         result.changed = True
         result.messages.append(f"{name} restarted; worker chats that were "
