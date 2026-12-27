@@ -23,7 +23,7 @@ from tigerharness import worker_check as wc
 from tigerharness import worker_status as wst
 from tigerharness import worker_take as wt
 from tigerharness import worker_wait as ww
-from tigerharness.journal import board, limit
+from tigerharness.journal import board, cli, limit
 from tigerharness.journal.models import State
 from tigerharness.journal.sweep import sweep
 
@@ -185,6 +185,8 @@ def test_the_timer_sees_the_places_the_workers_see(
     says(paths)
     assert due(paths) is None
     assert dispatch(team, capsys)[0] == [B]
+    cli.main(["sweep", "--journal-dir", str(paths.root), "--format", "json"])
+    assert json.loads(capsys.readouterr().out)["actionable"] == [A1]
     assert limit.places(paths, sweep(paths, read_only=True)) == (1, 1)
 
 
@@ -256,8 +258,8 @@ def test_status_says_for_whom_a_place_is_kept(world, paths,  # noqa: F811
     assert status(world)[-1] == "Work waits: open 3 more."
     says(paths)
     lines = status(world)
-    assert lines[2] == (f"A place is kept for task {B} (Made Up): it goes "
-                        f"first, and the drive timer starts it.")
+    assert lines[2] == (f"A place is kept for task {B} (Made Up), which "
+                        f"the drive timer starts.")
     assert lines[-1] == "Work waits: open 2 more."
     world.session(S1)
     world.wait(S1)
@@ -268,14 +270,31 @@ def test_status_says_for_whom_a_place_is_kept(world, paths,  # noqa: F811
         "waits takes them.")
 
 
-def test_status_of_a_team_with_one_vendor_is_as_it_was(
+def test_status_when_the_teammates_task_is_second_in_line(
         world, paths) -> None:  # noqa: F811
-    roster(paths, bo="")
+    board.write_parallel(paths, 2)
+    seed(paths, B, persona="Ada")
+    seed(paths, A1, persona="Bo")
+    seed(paths, A2)
+    says(paths)
+    lines = status(world)
+    assert lines[2].startswith(f"A place is kept for task {A1} (Made Up)")
+    assert lines[-1] == "Work waits: open 1 more."
+
+
+@pytest.mark.parametrize("bo", ["", "claude"])
+def test_status_of_a_team_with_one_vendor_is_as_it_was(
+        world, paths, sandbox_proc, bo) -> None:  # noqa: F811
+    roster(paths, bo=bo)
     seed(paths, B, A1)
     assert status(world) == [
         "Limit: 1 at once (`tigerharness journal parallel`, the Operator's "
         "to change), workers and drives together. Worked now: 0. Ready to be "
         "taken: 2.", "Worker chats: 0.", "Work waits: open 1 more."]
+    board.write_parallel(paths, 3)
+    busy(paths, A1, sandbox_proc, DRIVE, persona="Ada")
+    seed(paths, A2, A3)
+    assert status(world)[-1] == "Work waits: open 3 more."
 
 
 def test_an_odd_id_is_not_repeated(world, paths) -> None:  # noqa: F811

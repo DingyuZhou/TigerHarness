@@ -99,9 +99,26 @@ def _kept_lines(result: SweepResult, view: SweepResult,
     for name, task in sorted(kept.items()):
         task = task if ww.is_task_id(task) else "of an odd id"
         lines.append(f"A place is kept for task {task} "
-                     f"({vendors.adapter(name).title}): it goes first, and the "
-                     f"drive timer starts it.")
+                     f"({vendors.adapter(name).title}), which the drive "
+                     f"timer starts.")
     return lines
+
+
+def _places(paths: JournalPaths, result: SweepResult, view: SweepResult,
+            left: int, now: float) -> tuple[int, dict[str, str]]:
+    """How many of the workers' tasks (*view*) get one of the *left* free
+    places, in the board's order, and the tasks a place is kept for
+    meanwhile (:func:`tigerharness.next_drive.places_kept`); on a full board,
+    for whom the next one is kept."""
+    takes, kept = 0, {}
+    mine = [s.id for s in view.resumable() + view.startable()
+            if ww.is_task_id(s.id)]
+    for each in mine[:max(left, 1)]:
+        kept = next_drive.places_kept(paths, result, view, each, now)
+        if takes + len(kept) >= left:
+            break
+        takes += 1
+    return takes, kept
 
 
 def main(team_dir: Path, *, out: TextIO | None = None,
@@ -137,9 +154,8 @@ def main(team_dir: Path, *, out: TextIO | None = None,
     mine = view.resumable() + view.startable()
     ready = len(mine)
     now = time.time()
-    first = next((s.id for s in mine if ww.is_task_id(s.id)), None)
-    kept = (next_drive.places_kept(paths, result, view, first, now)
-            if first else {})
+    many_vendors = bool(vendors.others(team_dir))
+    takes, kept = _places(paths, result, view, most - working, now)
     say(f"Limit: {most} at once (`tigerharness journal parallel`, the "
         f"Operator's to change), workers and drives together. Worked now: "
         f"{working}. Ready to be taken: {ready}.")
@@ -212,9 +228,8 @@ def main(team_dir: Path, *, out: TextIO | None = None,
         say("Open none now: no worker, open or new, takes a task (the reason "
             "is above).")
     elif ready > spare:
-        more = min(room, ready - spare)
-        if view is not result:  # drives of another tool work beside them
-            more = min(more, most - working - len(kept) - spare)
+        # Beside drives of another tool, not every ready task gets a place.
+        more = min(room, (takes if many_vendors else ready) - spare)
         say(f"Work waits: open {more} more." if more > 0 else
             "Open none now: the places that are left are kept, or a worker "
             "that waits takes them.")

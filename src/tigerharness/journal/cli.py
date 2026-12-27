@@ -851,6 +851,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print(f"warning: {exc} Working one task at a time until it is "
               f"fixed.", file=sys.stderr)
     offered, not_mine = _for_this_session(paths, result)
+    if result.tools:  # the drive timer picks by the same places
+        from . import limit
+
+        offered = limit.as_claimed(offered)
     actionable = offered.actionable(parallel)
     waits = vendor_waits.by_task(paths, result.resumable() + result.pending,
                                  result.tools, now)
