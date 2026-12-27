@@ -37,6 +37,11 @@ Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[too
 > second one deletes the first one's coverage files, which then fails
 > at, say, 36% with every test passing.
 
+> **Memory:** each process of a run, and what it starts, may take 1.5 GB
+> (`tests/conftest.py`, `cap_memory`), so a test that loops for ever fails
+> with a `MemoryError` and not the computer. In code that keeps running
+> through a `MemoryError`, xdist names the test its worker crashed in.
+
 > **Trap:** plain `uv run pytest` does NOT enforce the floor -- the
 > gate only fires with `--cov` (second command above). A green plain
 > run proves tests pass, not that coverage holds. CI runs the gated
