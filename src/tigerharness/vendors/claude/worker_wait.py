@@ -12,7 +12,11 @@ waiting, paused, blocked, parked and at-the-cap tasks never) but not the
 computer's drive slots. Workers and drives together work at most as many
 tasks as ``journal parallel`` says (:mod:`tigerharness.journal.limit`): at
 that limit the wait names no task, says so once (:data:`FULL`) and goes on
-waiting. Nothing is due while a task entry cannot be read (the queue is
+waiting. In a team with a teammate on another vendor only the tasks that a
+worker's tool may claim are due (:func:`for_workers`), and a place that is
+free is left for a task of another vendor that goes first on the board and
+that the drive timer's last check named
+(:func:`tigerharness.next_drive.places_kept`; ADR 0019, section 10). Nothing is due while a task entry cannot be read (the queue is
 not trusted, as for drives), for a day after a claim was refused for
 billing (``journal/.billing-refused``), outside the team's work hours
 (:mod:`tigerharness.work_hours`), or while the Claude plan is used to one of
@@ -116,14 +120,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Mapping, TextIO
 
-from tigerharness import usage_guard, wait_loop
+from tigerharness import next_drive, usage_guard, wait_loop
 from tigerharness.journal import board
 from tigerharness.journal import due as _due
 from tigerharness.journal import limit as _limit
 from tigerharness.journal import owner as _owner
 from tigerharness.journal.models import Status
 from tigerharness.journal.paths import JournalPaths
-from tigerharness.journal.sweep import sweep
+from tigerharness.journal.sweep import SweepResult, sweep
 
 from . import worker
 from . import worker_session as ws
@@ -143,6 +147,8 @@ FAILS_MAX = 3
 #: when a wait last ended for failed looks, and when the channel was told.
 ENDED_KEY = "wait-failing-ended"
 SAID_KEY = "wait-failing-said"
+#: The vendor whose tool a worker runs on.
+VENDOR = "claude"
 #: Exit codes: the session is gone; refused (its line says what to do);
 #: news for the session (a task due, or the time is up); refused for good.
 GONE = 0
@@ -310,6 +316,13 @@ def read_journal(paths: JournalPaths):
         return sweep(paths, read_only=True)
 
 
+def for_workers(result: SweepResult) -> SweepResult:
+    """*result* with only the tasks a worker may claim to start or resume:
+    all of them in a team with one vendor."""
+    with quiet():
+        return result.for_session(VENDOR)
+
+
 def due_task(paths: JournalPaths, now: float, *,
              paused: Callable[[JournalPaths, float], str] | None = None,
              skip: frozenset[str] = frozenset()) -> str | None:
@@ -333,6 +346,7 @@ def due_now(paths: JournalPaths, now: float, *,
     *at_limit* is called when only the limit keeps a task from being due."""
     try:
         result = read_journal(paths)
+        view = for_workers(result)
     except Exception as exc:
         raise LookFailed(f"the journal cannot be read "
                          f"({type(exc).__name__})") from None
@@ -343,7 +357,7 @@ def due_now(paths: JournalPaths, now: float, *,
     # Left out of each list before choosing: a skipped task, or one without
     # a task id's shape, that is resumable must not hide the pending ones
     # (Sakuragi, attacks 2 and 3).
-    resumable, startable = result.resumable(), result.startable()
+    resumable, startable = view.resumable(), view.startable()
     odd = sum(not is_task_id(s.id) for s in (*resumable, *startable))
     if odd:
         log.warning("worker wait: %d due task(s) have no task id's shape",
@@ -375,14 +389,20 @@ def due_now(paths: JournalPaths, now: float, *,
                  "nothing is handed out")
         return None
     try:
-        full = _limit.full(paths, result)
+        most, left = _limit.places(paths, result)
     except board.BoardError:
         raise LookFailed("the team's limit cannot be read (`tigerharness "
                          "journal parallel` says why)") from None
-    if full:
+    if not left:
         log.info("worker wait: workers and drives work as many tasks as the "
-                 "team's limit of %d; nothing is handed out", full)
+                 "team's limit of %d; nothing is handed out", most)
         at_limit()
+        return None
+    kept = next_drive.places_kept(paths, result, view, tasks[0].id, now)
+    if len(kept) >= left:
+        log.info("worker wait: %d free place(s), kept for older tasks that "
+                 "the drive timer starts on another vendor's tool (%s); "
+                 "nothing is handed out", left, ", ".join(sorted(kept)))
         return None
     return tasks[0].id
 
@@ -391,7 +411,7 @@ def own_plan(paths: JournalPaths) -> str | None:
     """Whose plan and refused claims hold a worker back: Claude's, in the
     words of :mod:`tigerharness.usage_guard`."""
     with quiet():
-        return usage_guard.other(paths, "claude")
+        return usage_guard.other(paths, VENDOR)
 
 
 def _billing_refused(paths: JournalPaths, now: float) -> bool:

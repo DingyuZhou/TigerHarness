@@ -182,9 +182,9 @@ def _driver(team_dir: Path) -> list[str]:
 
 def _still_due(paths: JournalPaths, task_id: str) -> bool:
     """Whether the wait would name *task_id* again: it is resumable or
-    startable by the journal's rules."""
+    startable by the journal's rules, and a worker may claim it."""
     try:
-        result = ww.read_journal(paths)
+        result = ww.for_workers(ww.read_journal(paths))
     except Exception:
         return False
     return any(s.id == task_id for s in (*result.resumable(),

@@ -12,6 +12,7 @@ claim refused: the limit is on what runs with nobody watching.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from . import board
@@ -58,9 +59,25 @@ def worked(result: SweepResult, proc_root: Path | None = None) -> list[str]:
     return found
 
 
-def full(paths: JournalPaths, result: SweepResult) -> int:
-    """The team's limit when workers and drives work that many tasks (or
-    more) already, else 0. Raises :class:`~tigerharness.journal.board.BoardError`
-    when the setting cannot be used."""
+def as_claimed(result: SweepResult) -> SweepResult:
+    """*result* with only those busy tasks that count for the claim
+    (:func:`worked`). In a team with more than one vendor the drive timer
+    picks by it: a worker leaves a place for a task that only the timer
+    starts, so both must see the same places."""
+    counted = set(worked(result))
+    return replace(result, in_progress_busy=[
+        s for s in result.in_progress_busy if s.id in counted])
+
+
+def places(paths: JournalPaths, result: SweepResult) -> tuple[int, int]:
+    """The team's limit, and how many more tasks workers and drives may
+    work now. Raises :class:`~tigerharness.journal.board.BoardError` when the
+    setting cannot be used."""
     limit = board.read_parallel(paths)[0]
-    return limit if len(worked(result)) >= limit else 0
+    return limit, max(limit - len(worked(result)), 0)
+
+
+def full(paths: JournalPaths, result: SweepResult) -> int:
+    """The team's limit when no place is left (:func:`places`), else 0."""
+    limit, left = places(paths, result)
+    return 0 if left else limit
