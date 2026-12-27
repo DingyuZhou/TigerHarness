@@ -736,6 +736,7 @@ def sandbox_systemd_user(
     monkeypatch.setattr(command, "guard_lacks",
                         lambda team_dir, path_env: [])
     monkeypatch.setattr(drive_timer, "_systemctl_on", lambda path_env: True)
+    monkeypatch.setattr(drive_timer, "_has_terminal", lambda: False)
     monkeypatch.setattr(
         units, "_journalctl",
         lambda args: subprocess.CompletedProcess(args, 0, "", ""))

@@ -33,6 +33,15 @@ RULES = (
     "journal step-done`, or claiming your task again, tells you whether you "
     "were asked to stop.")
 
+#: Claude Code's short names for a model, which Codex does not know. (Its full
+#: ids hold "claude".)
+_CLAUDES = frozenset({"opus", "sonnet", "haiku", "fable", "opusplan", "best"})
+
+
+def takes(model: str) -> bool:
+    name = model.lower().partition("[")[0]  # "opus[1m]"
+    return name not in _CLAUDES and "claude" not in name
+
 
 def program() -> Path | None:
     found = shutil.which("codex")

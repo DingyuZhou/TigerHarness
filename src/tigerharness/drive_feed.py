@@ -284,12 +284,13 @@ class Feed:
 
     def __init__(self, team_dir: Path, task: str, slack: "SlackNotifier", *,
                  invocation: str = "", every: float = EVERY_S,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 adapter: "Adapter | None" = None) -> None:
         from .journal.paths import JournalPaths
 
         self._paths = JournalPaths(root=team_dir / "journal")
         self._team, self._task, self._slack = team_dir.name, task, slack
-        self._team_dir = team_dir
+        self._adapter = adapter or vendors.of_drives(team_dir)
         self._every, self._clock = every, clock
         status = _status(self._paths, task)
         self._title = status.title if status else task
@@ -312,7 +313,7 @@ class Feed:
             self._thread.start()
             # Loads the code that reads the ending now: the drive may run
             # for hours, and an update can change the files meanwhile.
-            _summary(self._team_dir, b"")
+            _summary(self._adapter, b"")
         except Exception as exc:
             log.warning("drive feed: could not start: %r", exc)
 
@@ -321,7 +322,7 @@ class Feed:
         log, and leave its summary for :func:`unit_ended`. Never raises."""
         self._stop.set()
         try:
-            self._note(summary=_summary(self._team_dir,
+            self._note(summary=_summary(self._adapter,
                                         self._copy_output()))
             if self._thread.ident is not None:  # it started
                 self._thread.join(JOIN_S)
@@ -379,19 +380,21 @@ class Feed:
             self._seen = text
 
 
-def _summary(team_dir: Path, output: bytes) -> str:
-    """The closing summary in a drive's *output*, as the vendor's adapter
+def _summary(adapter: "Adapter", output: bytes) -> str:
+    """The closing summary in a drive's *output*, as its vendor's *adapter*
     reads it (its answer ``events``); "" when there is none, or the vendor
     has no such answer."""
-    events = shims.answer(vendors.of_drives(team_dir), "events")
+    events = shims.answer(adapter, "events")
     said = [e.text for e in (events(output) if events else ())
             if e.kind == "end"]
     return said[-1] if said else ""
 
 
 def open_feed(team_dir: Path, task: str | None,
-              env: Mapping[str, str]) -> Feed | None:
-    """The feed of the drive about to start on *task*, or None: *task* is
+              env: Mapping[str, str],
+              adapter: "Adapter | None" = None) -> Feed | None:
+    """The feed of the drive about to start on *task* with the tool of
+    *adapter* (None: the team's own), or None: *task* is
     None (not a drive of the timer's), the team has no log channel, or the
     feed cannot be set up (logged)."""
     if task is None:
@@ -399,7 +402,8 @@ def open_feed(team_dir: Path, task: str | None,
     try:
         slack = _notifier(team_dir)
         return slack and Feed(team_dir, task, slack,
-                              invocation=env.get(INVOCATION_ENV, ""))
+                              invocation=env.get(INVOCATION_ENV, ""),
+                              adapter=adapter)
     except Exception as exc:
         log.warning("drive feed: off for %s: %s", task, _said(exc))
         return None
@@ -584,22 +588,29 @@ def _ending(team_dir: Path, status: "Status | None", env: Mapping[str, str],
             + (f" The task is {task}.{after}" if task else ""))
 
 
-def ended_by_stop_signal(team_dir: Path, status: str) -> bool:
-    """Whether a drive's exit *status*, as systemd says it, is how its
-    program ends when it catches a stop signal (the adapter's answer
-    ``ended`` knows)."""
-    ended = shims.answer(vendors.of_drives(team_dir), "ended")
+def ended_by_stop_signal(team_dir: Path, status: str,
+                         task: str | None = None) -> bool:
+    """Whether the exit *status* of the drive of *task*, as systemd says it,
+    is how its program ends when it catches a stop signal (the answer
+    ``ended`` of that task's adapter knows)."""
+    from .drive_timer import vendor_of_task
+
+    ended = shims.answer(vendor_of_task(team_dir, task), "ended")
     return status.isdecimal() and ended(b"", int(status)).how == STOPPED
 
 
 def _trouble(team_dir: Path, env: Mapping[str, str]) -> str:
     """Why systemd says the drive ended, unless it ended by itself."""
+    from .drive_timer import drive_task
+    from .markers import DRIVE_ENV
+
     kind, code = env.get("SERVICE_RESULT", ""), env.get("EXIT_CODE", "")
     status = env.get("EXIT_STATUS", "")
+    task = drive_task(team_dir, env.get(DRIVE_ENV, ""))
     # A stopped drive: SIGTERM ended its program, or the program caught it
     # and exited by itself, which systemd calls a failure.
     if kind in ("success", "exit-code") and (
-            code == "killed" or ended_by_stop_signal(team_dir, status)):
+            code == "killed" or ended_by_stop_signal(team_dir, status, task)):
         return "Stopped"
     if kind == "success":
         return ""
@@ -744,7 +755,10 @@ def _tell_tools_off(paths: "JournalPaths", team: str,
         _save_tool_names(paths, TOOLS_TOLD_FILE, "told", told,
                          dict.fromkeys(new, now))
         one = len(new) == 1
-        text = (f"{team}: {_drives_vendor(paths).title} offers the drives "
+        # A team has one vendor whose tool does this, or the team's own is it.
+        whose = next(v for v in _drives_vendors(paths)
+                     if v.new_tool is not None and v.new_tool(new[0]))
+        text = (f"{team}: {whose.title} offers the drives "
                 f"{'a new tool' if one else 'new tools'} nobody has "
                 f"reviewed: {', '.join(new)}. Each drive turns "
                 f"{'it' if one else 'them'} off and goes on as before, until "
@@ -779,8 +793,12 @@ def tools_off_text(team_dir: Path, now: float) -> str:
             f"{'it' if one else 'them'} off")
 
 
-def _drives_vendor(paths: "JournalPaths") -> "Adapter":
-    return vendors.of_drives(paths.root.parent)
+def _drives_vendors(paths: "JournalPaths") -> "list[Adapter]":
+    """The adapters that work the team's drives, its own first."""
+    team_dir = paths.root.parent
+    found = vendors.others(team_dir)
+    return [vendors.of_drives(team_dir),
+            *([] if isinstance(found, vendors.NoTool) else found)]
 
 
 def _tool_names(paths: "JournalPaths", record: str, key: str,
@@ -794,8 +812,9 @@ def _tool_names(paths: "JournalPaths", record: str, key: str,
     ``new_tool``), with a time no later than *now* and :data:`AHEAD_S` (NaN
     and infinity fail the bounds); none when there is no record or it
     cannot be read."""
-    new_tool = shims.answer(_drives_vendor(paths), "new_tool")
-    if new_tool is None:
+    asked = [answer for v in _drives_vendors(paths)
+             if (answer := shims.answer(v, "new_tool")) is not None]
+    if not asked:
         return {}
     try:
         folder = _feed_folder(paths, make=False)
@@ -814,7 +833,7 @@ def _tool_names(paths: "JournalPaths", record: str, key: str,
     if not isinstance(names, dict):
         return {}
     kept = {tool: float(at) for tool, at in names.items()
-            if new_tool(tool) and isinstance(at, (int, float))
+            if any(new_tool(tool) for new_tool in asked) and isinstance(at, (int, float))
             and not isinstance(at, bool) and -2.0 ** 53 < at <= now + AHEAD_S}
     return dict(sorted(kept.items(), key=lambda kv: kv[1])[-TOOLS_KEPT:])
 

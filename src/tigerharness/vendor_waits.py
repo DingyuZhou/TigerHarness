@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import usage_guard, vendors
+from . import next_drive, usage_guard, vendors
 from .journal import cost, deps, due
 from .journal.models import State, Status
 from .journal.paths import JournalPaths
@@ -61,6 +61,8 @@ WORDS = {
                  "configs/personas.yaml",
     due.NO_PROGRAM: "its tool's program was not found",
     due.UNTESTED: "this version of its tool has not passed the vendor test",
+    due.UNNAMED: "the drive timer may not start its tool before a person "
+                 "runs `tigerharness init --refresh`",
     due.UNGUARDED: "the hard-limits guard would not be in force in its tool",
     due.BILLING: "its tool is signed out, or its plan might not pay",
     due.REFUSED: "a drive's claim was refused, since its plan might not pay",
@@ -180,6 +182,7 @@ def after_check(team_dir: Path, now: float,
     next check, so one held back by its key goes out once the day is over."""
     paths = JournalPaths(root=team_dir / "journal")
     if not vendors.may_name_one(team_dir):
+        next_drive.forget(paths)
         return _forget(paths)
     found = sweep(paths, read_only=True)
     at, record = _load(paths)
@@ -190,18 +193,17 @@ def after_check(team_dir: Path, now: float,
                        if e["told"]} for name, kinds in record.items()}
         if kept != record:
             _save(paths, kept, now)
+        next_drive.forget(paths)
         return
     check = due.check(paths, team_dir, now=now)
+    try:
+        next_drive.after_check(team_dir, paths, found, check, now)
+    except Exception as exc:  # no word: the workers keep no place
+        log.warning("vendor waits: what starts next is not written: %r", exc)
     if check.by_vendor is None:
         return  # the journal or the board: a failed gate tells of it
     own = usage_guard.vendor_of(paths)
     looked = {v.name or NOBODY: v for v in check.by_vendor}
-    if looked and own not in looked:
-        # Until each drive runs on its task's vendor (ADR 0019, step F4) all
-        # run on the team's own: its trouble holds a teammate's task too.
-        mine = due.look(paths, own, [], team_dir, now, plan=False)
-        if mine.troubles:
-            looked[own] = mine
     new: Record = {}
     for name in sorted({*record, *looked}):
         kinds = _worked(record.get(name, {}), [

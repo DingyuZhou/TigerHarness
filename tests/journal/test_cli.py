@@ -2862,7 +2862,8 @@ class TestClaimBillingGuard:
 # ---------------------------------------------------------------------------
 # --driver after the drive lanes were removed (ADR 0014): it still names the
 # persona whose memory a claim/release attributes, and is only recorded by
-# sweep. No verb gates work on the owner persona's vendor.
+# sweep. What a session may claim is told by its own vendor, whoever drives
+# (tests/journal/test_whose_tool.py).
 # ---------------------------------------------------------------------------
 
 _MIXED_ROSTER = """\
@@ -2902,13 +2903,14 @@ class TestDriverWithoutLanes:
         assert rc == 0
         with_driver = json.loads(capsys.readouterr().out)
         assert with_driver.pop("driver") == "Ayako"
-        assert with_driver["actionable"] == ["t-ayako", "t-rukawa"]
+        # A Claude session's: Rukawa works on another tool.
+        assert with_driver["actionable"] == ["t-ayako"]
         rc = main(["--journal-dir", str(journal_dir), "sweep", "--format", "json"])
         assert rc == 0
         assert json.loads(capsys.readouterr().out) == with_driver
         rc = main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako"])
         out = capsys.readouterr().out
-        assert "t-rukawa  [pending]  T t-rukawa\n" in out
+        assert "t-ayako  [pending]  T t-ayako\n" in out
         assert "lane" not in out.lower() and "[mine]" not in out
 
     def test_sweep_ignores_a_malformed_vendor(self, team, journal_dir):
@@ -2918,27 +2920,20 @@ class TestDriverWithoutLanes:
         assert main(["--journal-dir", str(journal_dir), "sweep",
                      "--driver", "Ayako"]) == 0
 
-    def test_claim_takes_work_owned_on_another_vendor(
+    def test_claim_takes_work_of_another_persona(
         self, team, journal_dir, capsys,
     ):
-        paths = self._task(journal_dir, "t-rukawa", "Rukawa")
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t-rukawa",
+        paths = self._task(journal_dir, "t-akagi", "Akagi")
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t-akagi",
                    "--driver", "Ayako", "--format", "json"])
         assert rc == 0
         data = json.loads(capsys.readouterr().out)
         assert "lane" not in data
-        st = Status.from_json(paths.status_json("t-rukawa").read_text())
+        st = Status.from_json(paths.status_json("t-akagi").read_text())
         assert st.state is State.IN_PROGRESS and st.sessions == 1
         # The driver's memory trace still lands under --driver.
-        entries = list(paths.worklog("t-rukawa").glob("*-ayako-drive.md"))
+        entries = list(paths.worklog("t-akagi").glob("*-ayako-drive.md"))
         assert len(entries) == 1
-
-    def test_claim_ignores_a_malformed_vendor(self, team, journal_dir):
-        (team / "configs" / "personas.yaml").write_text(
-            "personas:\n  - name: Ayako\n    vendor: gemini\n")
-        self._task(journal_dir, "t1", "Ayako")
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--driver", "Ayako"]) == 0
 
     def test_any_lane_is_gone(self, journal_dir, capsys):
         with pytest.raises(SystemExit) as exc:

@@ -128,7 +128,9 @@ class Drive:
     here. *guard_lacks(team, path)* names the programs that the team's own
     guard hooks start and *path*, a unit's PATH, does not find: a hook
     that cannot start may let every call through. *called* is what a
-    person calls such a job."""
+    person calls such a job. *takes(model)*: is this name, from a persona's
+    file, one of this tool's models? Without it, a teammate's job on this
+    vendor runs on the tool's default."""
 
     called: str
     words: Callable[[Job], list[str]]
@@ -136,6 +138,7 @@ class Drive:
     read: Callable[[Sequence[str]], tuple[dict[str, str], list[str]]]
     program: Callable[[], Path | None]
     guard_lacks: Callable[[Path, str], list[str]]
+    takes: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True)

@@ -244,16 +244,17 @@ class SweepResult:
         within the vendor, and count the busy tasks of all (ADR 0019,
         section 10). A task no tool can take is in no vendor's."""
         teams_own = vendors.of_drives(self.team).name == name
-        return self._only(lambda tool: (
+        return self.only(lambda tool: (
             teams_own if tool is None
             else not isinstance(tool, vendors.NoTool) and tool.name == name))
 
     def of_nobody(self) -> SweepResult:
         """The same for the tasks that no tool can take."""
-        return self._only(lambda tool: isinstance(tool, vendors.NoTool))
+        return self.only(lambda tool: isinstance(tool, vendors.NoTool))
 
-    def _only(self, wanted: Callable[[Adapter | vendors.NoTool | None], bool],
-              ) -> SweepResult:
+    def only(self, wanted: Callable[[Adapter | vendors.NoTool | None], bool],
+             ) -> SweepResult:
+        """The same for the tasks whose entry in :attr:`tools` is *wanted*."""
         def its(tasks: list[Status]) -> list[Status]:
             return [s for s in tasks if wanted(self.tools.get(s.id))]
 

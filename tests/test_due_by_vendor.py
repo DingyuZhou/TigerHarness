@@ -17,7 +17,7 @@ from tigerharness import usage_guard as ug, vendor_trial, vendors
 from tigerharness.journal import cli, cost, due
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
-from tigerharness.vendors.answers import Problem
+from tigerharness.vendors.answers import DONE, Ended, Problem
 from tigerharness.vendors.billing import BillingCheck
 
 NOW = 1_800_000_000.0
@@ -47,7 +47,8 @@ def mate(sandbox_usage, made_up_vendor) -> Mate:
         plan="Made", limits=lambda: (ug.Limit("5-hour", it.used),),
         find=lambda: Found("/bin/madeup", "1") if it.found else None,
         billing=lambda *a, **k: it.bill,
-        ready=lambda team, words: list(it.problems))
+        ready=lambda team, words: list(it.problems),
+        ended=lambda output, code: Ended(DONE))
     return it
 
 
@@ -419,17 +420,13 @@ def test_the_teams_own_at_once_and_once(paths, mate, monkeypatch) -> None:
     assert told.after(NOW + 3 * DAY + 600) == []
 
 
-def test_the_teams_own_holds_a_teammates_task_too(paths, mate, monkeypatch,
-                                                  capsys) -> None:
-    """Until F4: `due` finds Bo's task free, but the drive runs on Claude."""
+def test_the_teams_own_trouble_is_not_a_teammates(paths, mate, monkeypatch,
+                                                  ) -> None:
+    """Only Bo's work waits, and his drives do not run on Claude."""
     _seed(paths, "b1", persona="Bo")
     out(monkeypatch)
     told = Told(paths)
-    said, = told.after(NOW)
-    assert "no work starts on Claude Code" in said
-    assert told.after(NOW + 2 * DAY) == []
-    out(monkeypatch, False)
-    assert told.after(NOW + 3 * DAY) == []
+    assert told.after(NOW) == told.after(NOW + 2 * DAY) == []
 
 
 def test_another_trouble_of_the_teams_own_is_not_lost(paths, mate, monkeypatch,
@@ -617,7 +614,7 @@ def test_a_failed_drives_hint_is_its_tasks_vendors(paths, mate) -> None:
     tasks(paths)
     (paths.active / "bad").mkdir()
     (paths.active / "bad" / "status.json").write_text("{")
-    names = {task: dt._vendor_of_task(team, task).name
+    names = {task: dt.vendor_of_task(team, task).name
              for task in (None, "a1", "b1", "bad", "gone")}
     assert names == {None: "claude", "a1": "claude", "b1": "made-up",
                      "bad": "claude", "gone": "claude"}
@@ -630,30 +627,3 @@ def test_a_failed_drives_hint_is_its_tasks_vendors(paths, mate) -> None:
                              dt.drive_unit_name(team, task)}, now=NOW,
                   notifier=lambda: slack, log_notifier=lambda: None)
     assert ["no login" in t for t in slack.sent] == [False, True]
-
-
-# --------------------------------------------------------------- the timer
-
-
-@pytest.mark.parametrize("claude, made_up, starts", [
-    (10, 10, ["a1", "b1"]), (10, 90, ["a1"]), (90, 10, []), (90, 90, [])])
-def test_a_drive_starts_only_when_both_tools_could(
-        paths, mate, capsys, claude, made_up, starts) -> None:
-    from tigerharness.journal import board
-
-    tasks(paths)
-    board.write_parallel(paths, 3)
-    mate.claude.out = usage_answer(claude, 10, resets_at=None)
-    mate.used = float(made_up)
-    begun = []
-
-    def runner(args, **_):
-        import subprocess
-        if args[0] == "start":
-            begun.append(dt.drive_task(paths.root.parent, args[1]))
-        return subprocess.CompletedProcess(args, 0, "", "")
-    assert dt.dispatch(paths.root.parent, runner=runner,
-                       workers_open=lambda team: 0) == 0
-    assert begun == starts
-    assert ("waiting for their vendor" in capsys.readouterr().out) is (
-        len(starts) < 2)

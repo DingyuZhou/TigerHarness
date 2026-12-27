@@ -58,7 +58,8 @@ Exit codes, chosen with the unit's gate wrapper in mind
 section 10) is asked by vendor (:class:`VendorDue`): each one's tasks are a
 queue of their own, and who pays, a refused claim, the plan's lines and, for a
 teammate's, whether its program is here, tested and guarded, hold back that
-vendor's tasks alone. ``0`` when one vendor's can start; ``10`` when all only
+vendor's tasks alone (first of all whether the timer's unit names that vendor:
+:func:`tigerharness.drive_timer.may_start`). ``0`` when one vendor's can start; ``10`` when all only
 wait; ``255`` when none can and one needs a person. The journal, the board,
 the lines, the work hours and the drive slots are everybody's, as above. What
 stops one vendor alone is told by :mod:`tigerharness.vendor_waits`.
@@ -199,8 +200,8 @@ def _refused_words(refused: Refusal, marker: str) -> str:
 
 #: What stops a vendor's tasks until a person does something, by the names
 #: that :mod:`tigerharness.vendor_waits` keeps.
-NO_TOOL, NO_PROGRAM, UNTESTED, UNGUARDED = (
-    "no-tool", "no-program", "untested", "unguarded")
+NO_TOOL, NO_PROGRAM, UNTESTED, UNGUARDED, UNNAMED = (
+    "no-tool", "no-program", "untested", "unguarded", "unnamed")
 BILLING, REFUSED, GUARD, JOBS, BROKEN = (
     "billing", "refused", "guard", "jobs", "broken")
 #: What it only waits for.
@@ -553,6 +554,17 @@ def _look(paths: JournalPaths, adapter: Adapter, found: VendorDue, cwd: Path,
           now: float, plan: bool) -> None:
     other = None if found.own else adapter.name
     cli = vendors.VENDOR_CLIS[adapter.name]
+    if other:
+        from tigerharness import drive_timer  # which loads this module
+
+        # First: until a person said so, not even its program is started.
+        if not drive_timer.may_start(paths.root.parent, adapter.name):
+            found.troubles[UNNAMED] = (
+                f"the drive timer may not start {adapter.title} yet. If you "
+                f"gave these tasks' teammate that `vendor:` in "
+                f"configs/personas.yaml, run `tigerharness init --refresh` in "
+                f"the team's folder; if you did not, take the line out")
+            return
     if other and adapter.find() is None:
         found.troubles[NO_PROGRAM] = (
             f"its program, `{cli}`, was not found. Install it, and sign in "

@@ -100,6 +100,7 @@ from .vendors.answers import NotRead
 
 if TYPE_CHECKING:
     from .journal.paths import JournalPaths
+    from .vendors.answers import Adapter
 
 log = logging.getLogger("tigerharness.usage_guard")
 
@@ -894,9 +895,8 @@ def _has_work(team_dir: Path, paths: "JournalPaths",
     """Whether a pause would hold anything back: a drive of the team runs,
     a worker holds a task (it has no drive slot, but a lease named by its
     session), or a drive would start. Not for a chat a person opened: it
-    does not pause. Yes when that cannot be told. For another *vendor* than
-    the team's own, only the tasks its tool works count. For the team's own
-    all do, as long as its drives take a teammate's tasks too."""
+    does not pause. Yes when that cannot be told. Only the tasks that the
+    tool of *vendor* works count (None: the team's own)."""
     from . import drive_timer
     from .journal import board
     from .journal.sweep import sweep
@@ -904,18 +904,24 @@ def _has_work(team_dir: Path, paths: "JournalPaths",
     try:
         running = [h for h in drive_slots.peek().held
                    if h.team == str(team_dir)]
-        if running and vendor is None:
+        if running and not vendors.may_name_one(team_dir):
             return True
         found = sweep(paths, read_only=True)
-        if vendor is not None:
-            its = {tid for tid, tool in found.tools.items()
-                   if not isinstance(tool, vendors.NoTool)
-                   and tool.name == vendor}
-            if its & {drive_timer.drive_task(team_dir, h.unit or "")
-                      for h in running}:
-                return True
-            found = replace(found.of_vendor(vendor), in_progress_busy=[
-                s for s in found.in_progress_busy if s.id in its])
+        if found.tools or vendor is not None:
+            tools = found.tools
+
+            def its(tool: "Adapter | vendors.NoTool | None") -> bool:
+                # What no tool can take now, but may be at work, is the team's.
+                return (vendor is None
+                        if tool is None or isinstance(tool, vendors.NoTool)
+                        else tool.name == vendor)
+
+            running = [h for h in running if its(tools.get(
+                drive_timer.drive_task(team_dir, h.unit or "") or ""))]
+            found = replace(found.only(its), in_progress_busy=[
+                s for s in found.in_progress_busy if its(tools.get(s.id))])
+        if running:
+            return True
         return (any(s.owner is not None and os.path.lexists(
                         paths.root / LEASES / f"{s.owner.session_id}.json")
                     for s in found.in_progress_busy)

@@ -26,6 +26,7 @@ from tests.conftest import claude_shim, guard_team, signals_blocked
 from tigerharness import drive_feed as df
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
+from tigerharness import vendors
 from tigerharness.journal.models import ABORTED_PREFIX, State
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.slack_bridge import notify
@@ -171,7 +172,7 @@ def test_bold_is_slacks(text: str, shown: str) -> None:
     ('{"result": "a\u2028b"}'.encode(), "a\u2028b"),
 ])
 def test_summary(output: bytes, summary: str) -> None:
-    assert df._summary(Path("/t"), output) == summary
+    assert df._summary(vendors.adapter("claude"), output) == summary
 
 
 @pytest.mark.parametrize("seconds, shown", [

@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 
 from tigerharness import vendors
+from tigerharness.journal import owner
 from tigerharness.journal.cli import main
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.owner import Owner
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import SweepResult, sweep
+from tigerharness.vendors import answers
 
 OLD = "2026-06-02T08:00:00Z"
 NEW = "2026-06-03T08:00:00Z"
@@ -36,7 +38,8 @@ ONE_VENDOR = [
 
 @pytest.fixture
 def board(tmp_path: Path, made_up_vendor) -> JournalPaths:
-    made_up_vendor()
+    made_up_vendor(session=answers.Sessions(
+        of=lambda *a: None, id=lambda env: None))
     (tmp_path / "configs").mkdir()
     _roster(tmp_path, MIXED)
     return JournalPaths(root=tmp_path / "journal").ensure()
@@ -126,7 +129,7 @@ def test_only_unfinished_tasks_get_a_tool(board):
 # ----------------------------------------------------------------- shown
 
 
-STILL = "For now the team's own tool still works these tasks"
+STILL = "Only a session of that tool can claim these tasks"
 
 
 @pytest.fixture
@@ -148,9 +151,12 @@ def test_list_shows_the_tool(mixed, capsys):
     assert "  - b:" not in out
 
 
-def test_sweep_shows_the_tool_and_still_offers_the_task(mixed, capsys):
+def test_sweep_offers_a_session_only_what_it_may_claim(mixed, capsys):
     out, _ = _run(mixed, capsys, "sweep")
-    assert "  - b  [pending]  Task b" in out and "  - d  [pending]" in out
+    offered, rest = out.split("Not for this session", 1)
+    assert "  - a  [pending]  Task a" in offered
+    assert "[pending]" not in offered.split("Task a")[1]
+    assert "need (a claim is refused): b, d\n" in rest
     said = out.split("Another tool than the team's own", 1)[1]
     assert STILL in said and "  - b  Made Up\n" in said
     assert "  - d  none (this persona's `vendor:`" in said
@@ -164,7 +170,66 @@ def test_the_json_names_the_vendor(mixed, capsys, command):
     assert "is none of" in data["tools"]["d"]["why"]
     assert set(data["tools"]) == {"b", "d"} and STILL in data["tools_note"]
     if command == "sweep":
-        assert data["actionable"] == ["a", "b", "d"]
+        assert data["actionable"] == ["a"]
+        assert data["not_for_this_session"] == ["b", "d"]
+
+
+def test_nothing_waits_for_a_place_that_is_another_tools(mixed, capsys):
+    (mixed.active / "a").rename(mixed.root / "a")
+    out, _ = _run(mixed, capsys, "sweep")
+    assert "Actionable" not in out and "Pending work waits" not in out
+
+
+def test_a_person_in_a_terminal_sees_all(mixed, capsys, monkeypatch):
+    monkeypatch.setattr(owner, "claiming_vendor", lambda: None)
+    data = json.loads(_run(mixed, capsys, "sweep", "--format", "json")[0])
+    assert data["actionable"] == ["a", "b", "d"]
+    assert "not_for_this_session" not in data
+
+
+# ------------------------------------------------------------- the claim
+
+
+def _claim(paths: JournalPaths, tid: str) -> int:
+    return main(["--journal-dir", str(paths.root), "claim", tid])
+
+
+@pytest.mark.parametrize("session, refused", [
+    ("claude", "bd"), ("made-up", "ad"), ("chatgpt", "abd"), (None, "")])
+def test_a_claim_is_refused_to_another_tools_session(
+        mixed, capsys, monkeypatch, session, refused):
+    monkeypatch.setattr(owner, "claiming_vendor", lambda: (
+        vendors.adapter(session) if session else None))
+    for tid in "abd":
+        before = sorted((p, p.stat().st_mtime_ns)
+                        for p in mixed.task_dir(tid).rglob("*"))
+        assert _claim(mixed, tid) == (1 if tid in refused else 0), tid
+        if tid in refused:
+            assert before == sorted((p, p.stat().st_mtime_ns)
+                                    for p in mixed.task_dir(tid).rglob("*"))
+    err = capsys.readouterr().err
+    assert ("its persona works on Made Up, and this session runs on Claude "
+            "Code. Nothing was claimed." in err) is (session == "claude")
+    assert ("no tool can take it now: this persona's `vendor:`" in err) is (
+        "d" in refused)
+
+
+def test_a_claim_held_already_stands_when_the_roster_changes(board, capsys):
+    _task(board, "a", "Ada")
+    assert _claim(board, "a") == 0
+    _roster(board.root.parent, MIXED.replace("Ada", "Ada\n    vendor: made-up"))
+    assert _claim(board, "a") == 0
+    assert "Already held" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("roster", ONE_VENDOR)
+def test_a_roster_with_nobody_on_another_vendor_refuses_nobody(
+        board, monkeypatch, roster):
+    _roster(board.root.parent, roster)
+    monkeypatch.setattr(owner, "claiming_vendor",
+                        lambda: vendors.adapter("chatgpt"))
+    _task(board, "a", "Ada")
+    assert _claim(board, "a") == 0
 
 
 def test_status_says_it_beside_the_json(mixed, capsys):

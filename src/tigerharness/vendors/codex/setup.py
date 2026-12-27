@@ -61,9 +61,6 @@ _TRUST_S = 20.0
 #: Every time limit a version of this file gave the hook; another one is the
 #: user's edit. A new :data:`guard.TIMEOUT_S` is added here, the old ones stay.
 _TIMEOUTS = (30,)
-#: Claude Code's short names for a model, which Codex does not know. (Its full
-#: ids hold "claude".)
-_CLAUDES = frozenset({"opus", "sonnet", "haiku", "fable", "opusplan", "best"})
 #: So that asking about hooks neither reads nor renews the login, which a job
 #: may be using.
 _NO_LOGIN = ("-c", 'cli_auth_credentials_store="ephemeral"')
@@ -184,8 +181,7 @@ def _model(front: dict[str, Any]) -> str | None:
     if not isinstance(said, str) or vendors._is_unset(said):
         return None
     said = _whole(said)
-    name = said.lower().partition("[")[0]  # "opus[1m]"
-    return None if name in _CLAUDES or "claude" in name else said
+    return said if command.takes(said) else None
 
 
 def _agent_text(team: Path, persona: str) -> str:

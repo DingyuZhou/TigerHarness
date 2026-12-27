@@ -301,8 +301,10 @@ tigerharness journal status <task-id>
 # When a task's persona has a `vendor:` of its own in configs/personas.yaml,
 # another than the team's, `list` (a TOOL column), `status` (a note on
 # stderr) and `sweep` name that vendor's tool, or say why no tool can take
-# the task; the JSON of `list` and `sweep` then has a `tools` key. For now
-# the team's own tool still works such a task, once both could start.
+# the task; the JSON of `list` and `sweep` then has a `tools` key. Only a
+# session of that tool can claim such a task; the drive timer starts one.
+# `sweep` offers a session only what it may claim, and names the others (JSON:
+# `not_for_this_session`); a person in a terminal is shown them all.
 # `list` and `sweep` also say, by task, why its tool cannot start it (JSON:
 # `waits_for_tool`), as the drive timer's last check found within the hour.
 
@@ -334,8 +336,10 @@ tigerharness journal due --format json
 # --driver names the persona this drive runs as (resolved through the
 # roster and its aliases; an unknown name is refused): claim writes its
 # "I drove this" worklog trace and release's done gate files the work
-# note. Any session takes any task, whatever vendor the owner persona
-# runs on. claim holds the task's lock while it reads, checks and writes,
+# note. When a persona has a `vendor:` of its own in configs/personas.yaml,
+# claim refuses a session of another vendor than the task's persona works on
+# (exit 1, nothing written); without such a line any session takes any task,
+# and a claim with no agent session above it is never refused so. claim holds the task's lock while it reads, checks and writes,
 # and records this session's process and session id as the owner; it
 # refuses a task another live (or uncheckable) session holds, succeeds
 # without change on one this session already holds, blocks one at its

@@ -447,7 +447,8 @@ def test_the_feed_without_the_optional_answers(made_up, tmp_path):
     from tigerharness import drive_feed
 
     made_up()
-    assert drive_feed._summary(tmp_path, b'{"result": "x"}') == ""
+    assert drive_feed._summary(vendors.of_drives(tmp_path),
+                               b'{"result": "x"}') == ""
     drive_feed.tools_turned_off(tmp_path, ("Teleport",), 1.0)
     assert drive_feed.tools_off_text(tmp_path, 1.0) == ""
     assert drive_feed.ended_by_stop_signal(tmp_path, "99")

@@ -225,8 +225,8 @@ For the timer to run without you logged in, run
    for the teammate's, a program that is not there, a version that has not
    passed the [vendor test](vendors.md#the-test) and a guard not in force.
    Exit 0 when one vendor's can start, 10 when all only wait, 255 when none
-   can start and one needs a person. For now a drive still runs on the team's
-   own tool, so a teammate's task starts only when both could.
+   can start and one needs a person. See
+   [A teammate on another vendor](#a-teammate-on-another-vendor).
 
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
@@ -336,6 +336,33 @@ check's count of the team's running drives cannot change under it (short
 of someone starting a drive unit by hand). One task never has two drives:
 its drive unit is named after it, systemd does not start a unit that is
 running, and the claim refuses a second session anyway.
+
+## A teammate on another vendor
+
+With `vendor: chatgpt` on one persona in `configs/personas.yaml`, that
+teammate's tasks run on Codex, and the others' on the team's own tool.
+
+- **Refresh once, yourself.** The timer starts another vendor's tool only when
+  the drive unit names it (`--also chatgpt`), and `tigerharness init --refresh`
+  or `drive-timer install` writes that when you run it in a terminal, or from a
+  chat you opened. Until then the tasks wait, and `journal due` and
+  `journal sweep` say so. A refresh that a drive, a worker or an update runs
+  names no new vendor: the roster is a file that a drive can write, and a line
+  there alone must not use another plan of yours. `drive-timer status` shows
+  which tools may be started (`teammates:`). When the last teammate leaves a
+  vendor, any refresh takes it out.
+- **The command** is that vendor's own. The model is the `model:` of the
+  teammate's agent file when it is one of that vendor's, else the tool's
+  default; `--model`, `--max-turns` and `--max-budget-usd` are for the team's
+  own vendor.
+- **Beside workers.** Open workers, and `--drives off`, hold back the drives of
+  their own vendor alone. All together stay under `journal parallel`. A vendor
+  with one login gets one drive at a time.
+- **A drive that ended at its start** (exit 77, 126 or 127) is tried again after
+  an hour, so that it does not take the others' turn at every check
+  (`journal/.failed-starts.json`).
+- `journal/.next-drives.json` says which task of each vendor the timer starts as
+  soon as there is a place. Both files are the timer's own; do not edit them.
 
 ## Several tasks at once
 
