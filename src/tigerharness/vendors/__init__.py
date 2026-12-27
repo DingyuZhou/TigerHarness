@@ -246,6 +246,12 @@ def _naming_roster(team_dir: Path | None) -> dict[str, Any] | NoTool | None:
     return data
 
 
+def may_name_one(team_dir: Path) -> bool:
+    """Whether *team_dir*'s roster may give a persona a vendor of its own:
+    False for most teams, without a parser."""
+    return _naming_roster(team_dir) is not None
+
+
 def _own_tool(roster: dict[str, Any] | NoTool | None,
               persona: str | None) -> Adapter | NoTool | None:
     """The tool *roster* gives *persona* by name; None when it names none

@@ -1110,6 +1110,8 @@ def made_up_vendor(monkeypatch: pytest.MonkeyPatch) -> "Callable[..., Any]":
     def make(**given: object) -> "answers.Adapter":
         required = {name: object() for name in answers.REQUIRED}
         required["billing"] = lambda *a, **k: billing.BillingCheck()
+        required["find"] = lambda: answers.Found("/bin/madeup", "1.0")
+        required["ready"] = lambda team, words: []
         made = answers.Adapter(name="made-up", title="Made Up",
                                **{**required, **given})
         module = ModuleType("tigerharness.vendors.madeup")

@@ -373,7 +373,12 @@ board.
    and a DM once when it holds a teammate's task for a day. `journal due` fails
    only when no vendor that has work can start; trouble of one vendor alone, the
    team's own too, is told by the report after the check, with a record per
-   vendor, so that neither hides behind the other's work.
+   vendor (`journal/.vendor-waits.json`), so that neither hides behind the
+   other's work. Each trouble is told once, and again only after a session
+   claimed a task of that vendor. The reason in `list` and `sweep` is the one
+   of the last check, in fixed words: asking every vendor who pays starts its
+   program, and a session reads what they print. `due` asks, and says it in
+   full.
 7. **A team with one vendor sees no change**: the same output, files, units and
    settings, byte for byte, held by a test for each step below.
 
@@ -399,16 +404,18 @@ Each step is small and live by itself.
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape. As built (2026-12-26): opencode, by a helper with the page, the project and the program, in 19 minutes: one folder (8 files, some 820 lines), one line, one test file, no change to the core, and every required line of the vendor test passed. The model and the login were stand-ins | done |
 | F1 | **One teammate on another vendor** (section 10). `of_persona`, and `list` and `sweep` show whose tool a task needs. Nothing is refused yet | done |
 | F2 | The plan's pause, the cap, the login and the mark of a refused claim, by vendor | done |
-| F3 | What is due, by vendor, and who hears of trouble | next |
-| F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | after F3 |
+| F3 | What is due, by vendor, and who hears of trouble | done |
+| F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | next |
 | F5 | Workers: only their own tasks, and a place left for the other's | after F4 |
 | F6 | Setup: `init --refresh` for every vendor in the roster, and back | after F4 |
 | F7 | `release --after`: a task waits for a teammate's job. For any team | done |
 | F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | after F6 and F7 |
 | F9 | The proof on the real tools, and a page for users | last |
 
-No version is released between F4 and F8: a team whose roster has a `vendor:`
-line that only made a note until now would have tasks that wait.
+No version is released between F3 and F8: a team whose roster has a `vendor:`
+line that only made a note until now would have tasks that wait. (Between F3 and
+F4 a drive still runs on the team's own tool, so a teammate's task starts only
+when both vendors could start.)
 
 ## Considered and left
 

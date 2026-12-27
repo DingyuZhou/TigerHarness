@@ -74,7 +74,8 @@ from tigerharness.journal import (
     board, cost, deps, operator_words, owner as _owner, worklog,
 )
 from tigerharness import (
-    drive_timer, markers, shims, usage_guard, vendors, work_hours,
+    drive_timer, markers, shims, usage_guard, vendor_waits, vendors,
+    work_hours,
 )
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
@@ -661,7 +662,7 @@ def _marked_id(status: Status, marks: set[str]) -> str:
 #: drive on it (ADR 0019, step F4).
 _TOOL_NOTE = ("the `vendor:` of a task's persona in configs/personas.yaml "
               "asks for it. For now the team's own tool still works these "
-              "tasks")
+              "tasks, but the timer starts one only when both could start")
 
 
 def _tool_words(tool: Adapter | vendors.NoTool) -> str:
@@ -670,16 +671,29 @@ def _tool_words(tool: Adapter | vendors.NoTool) -> str:
             else tool.title)
 
 
-def _tools_json(tools: dict[str, Adapter | vendors.NoTool]) -> dict[str, object]:
-    """The JSON's ``tools``, by task id, and what they mean; neither key
-    when every task needs the team's own tool."""
+def _tools_json(tools: dict[str, Adapter | vendors.NoTool],
+                waits: dict[str, str]) -> dict[str, object]:
+    """The JSON's ``tools``, by task id, what they mean, and why a task
+    waits for its tool; no such key when every task needs the team's own."""
     if not tools:
         return {}
     return {"tools": {
         tid: ({"vendor": None, "why": tool.why}
               if isinstance(tool, vendors.NoTool)
               else {"vendor": tool.name, "why": ""})
-        for tid, tool in tools.items()}, "tools_note": _TOOL_NOTE}
+        for tid, tool in tools.items()}, "tools_note": _TOOL_NOTE,
+        "waits_for_tool": waits}
+
+
+def _waits_lines(waits: dict[str, str]) -> None:
+    """Why tasks do not start now, for a person: a team with more than one
+    vendor alone has any (:func:`tigerharness.vendor_waits.by_task`)."""
+    if waits:
+        print()
+        print("Waiting for their tool, at the drive timer's last check "
+              "(`tigerharness journal due` looks again and says more):")
+        for tid, why in waits.items():
+            print(f"  - {tid}: {why}")
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -696,6 +710,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                **{s.id: paths.needs_input / s.id for s in parked}}
     marks = {t for t, f in folders.items() if _important.marked(f)}
     tools = other_tools(paths, rows + parked)
+    waits = vendor_waits.by_task(paths, rows, tools)
 
     if args.format == "json":
         # Status.to_dict() (not dataclasses.asdict) so each row has the
@@ -707,7 +722,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                 "needs_input": [s.to_dict() for s in parked],
                 "malformed": malformed,
                 "important": sorted(marks),
-                **_tools_json(tools),
+                **_tools_json(tools, waits),
             },
             indent=2,
         ))
@@ -758,6 +773,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         for tid, tool in tools.items():
             if isinstance(tool, vendors.NoTool):
                 print(f"  - {tid}: {_tool_words(tool)}")
+        _waits_lines(waits)
     retired = [s.id for s in rows + parked
                if s.retired and s.state is not State.DONE]
     if retired:
@@ -819,6 +835,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print(f"warning: {exc} Working one task at a time until it is "
               f"fixed.", file=sys.stderr)
     actionable = result.actionable(parallel)
+    waits = vendor_waits.by_task(paths, result.resumable() + result.pending,
+                                 result.tools, now)
 
     if args.format == "json":
         payload = {
@@ -853,7 +871,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             ],
             "provenance_unknown": result.provenance_unknown,
             "important": sorted(result.important),
-            **_tools_json(result.tools),
+            **_tools_json(result.tools, waits),
         }
         if driver:
             payload["driver"] = driver
@@ -882,6 +900,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print(f"Another tool than the team's own ({_TOOL_NOTE}):")
         for tid, tool in result.tools.items():
             print(f"  - {tid}  {_tool_words(tool)}")
+        _waits_lines(waits)
     if result.in_progress_busy:
         print()
         print("Busy (LEAVE ALONE -- a live session owns these):")
@@ -1014,6 +1033,13 @@ def cmd_due(args: argparse.Namespace) -> int:
             "slot_error": c.slot_error,
             "paused": c.paused or None,
             "usage_error": c.usage_error,
+            **({} if c.by_vendor is None else {
+                "startable": c.startable,
+                "by_vendor": [{
+                    "vendor": v.name or None, "tool": v.title,
+                    "teams_own": v.own, "tasks": v.tasks, "free": v.free,
+                    "needs_a_person": v.troubles,
+                    "paused": v.paused or None} for v in c.by_vendor]}),
         }, indent=2))
         return c.code
     problems = c.problems()
@@ -1022,14 +1048,20 @@ def cmd_due(args: argparse.Namespace) -> int:
     if c.paused:
         # No later check does while a problem (the drive limit) stands.
         then = "" if problems else " A later check starts the drive."
-        print(f"due: {', '.join(c.actionable)}, but {c.paused}.{then}")
+        none = c.by_vendor and not any(v.free for v in c.by_vendor)
+        why = "no vendor that has work can start now" if none else c.paused
+        print(f"due: {', '.join(c.actionable)}, but {why}.{then}")
     elif c.waiting_for_slot:
         assert c.slots is not None
         print(f"due: {', '.join(c.actionable)}, but waiting for a free drive "
               f"slot: {c.slots.describe()}. A later check starts the drive.")
     elif not problems:
-        print(f"due: {', '.join(c.actionable)}" if c.actionable
-              else c.nothing_due())
+        ids = c.actionable if c.by_vendor is None else c.startable
+        print(f"due: {', '.join(ids)}" if ids else c.nothing_due())
+    if c.code != due.DUE_REFUSED:  # then the problems above say it
+        for v in c.by_vendor or ():
+            if not v.free:
+                print(f"waiting: {', '.join(v.tasks)} ({v.title}): {v.why()}")
     return c.code
 
 

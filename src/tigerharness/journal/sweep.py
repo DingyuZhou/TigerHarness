@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import logging
 
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
@@ -244,11 +244,18 @@ class SweepResult:
         within the vendor, and count the busy tasks of all (ADR 0019,
         section 10). A task no tool can take is in no vendor's."""
         teams_own = vendors.of_drives(self.team).name == name
+        return self._only(lambda tool: (
+            teams_own if tool is None
+            else not isinstance(tool, vendors.NoTool) and tool.name == name))
 
+    def of_nobody(self) -> SweepResult:
+        """The same for the tasks that no tool can take."""
+        return self._only(lambda tool: isinstance(tool, vendors.NoTool))
+
+    def _only(self, wanted: Callable[[Adapter | vendors.NoTool | None], bool],
+              ) -> SweepResult:
         def its(tasks: list[Status]) -> list[Status]:
-            return [s for s in tasks if (
-                teams_own if (tool := self.tools.get(s.id)) is None
-                else not isinstance(tool, vendors.NoTool) and tool.name == name)]
+            return [s for s in tasks if wanted(self.tools.get(s.id))]
 
         return replace(self, pending=its(self.pending),
                        in_progress_idle=its(self.in_progress_idle),

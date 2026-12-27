@@ -180,6 +180,8 @@ DEFAULT_INTERVAL_MIN = 10
 QUIET_RESULTS = frozenset({"success", "exec-condition"})
 STATE_FILE = ".drive-timer.json"
 NOTE_EVERY_S = 24 * 3600
+#: What the report prints when a key's note was sent in that time.
+ALREADY = "already reported today"
 #: Install's value for "clear this setting" (``--max-turns none``).
 CLEAR = "none"
 
@@ -1605,8 +1607,12 @@ def _gate_failure(team_dir: Path, unit: str,
     tigerharness (``gate:binary`` or ``gate:unknown``). Each class has its
     own key, so one failure cannot hide another for a day, and the note
     names every reason found.
+
+    The key is "" when only what stops one vendor each made it fail, in a
+    team with more than one: :func:`_tell_vendors` tells of that, by its own
+    rules, whether the gate failed or not.
     """
-    from .journal.due import NO_GUARD, check
+    from .journal.due import DUE_NO, NO_GUARD, check
     from .journal.paths import JournalPaths
 
     journal = team_dir / "journal"
@@ -1616,12 +1622,22 @@ def _gate_failure(team_dir: Path, unit: str,
             f"`journal due` cannot read the journal at {journal}: "
             f"{due.error}.")
     billing, problems = due.billing, due.problems()
-    if not problems:
+    if due.by_vendor is not None:
+        # Whatever was seen of one vendor is not this note's to tell.
+        problems, billing = due.shared_problems(), None
+        due.refused = None
+        if not problems and due.vendors_problems():
+            return "", " ".join(due.vendors_problems())
+    elif not problems:
         # Nothing is due now, but the gate may have seen work that a drive
         # since finished, and refused over billing.
         billing = vendors.of_drives(team_dir).billing(team_dir)
         if billing:
             problems.append(billing.describe())
+    # Only with nothing to start now: else the gate itself is broken.
+    if (not problems and due.code == DUE_NO
+            and _a_vendor_cannot_work(team_dir)):
+        return "", "a vendor that a teammate works on cannot start"
     why = ("`journal due` refuses to start drives: "
            + " ".join(p.rstrip(".") + "." for p in problems))
     for key, found in (("gate:malformed", due.malformed),
@@ -1636,6 +1652,20 @@ def _gate_failure(team_dir: Path, unit: str,
         if found:
             return key, why
     return _unexplained_gate(team_dir, unit, probe or _probe)
+
+
+def _a_vendor_cannot_work(team_dir: Path) -> bool:
+    """Whether a vendor of a team with more than one is in trouble now: the
+    gate may have failed over a task that is gone since."""
+    from . import usage_guard
+    from .journal.due import look
+    from .journal.paths import JournalPaths
+
+    paths = JournalPaths(root=team_dir / "journal")
+    names = usage_guard.plans(paths)
+    return len(names) > 1 and any(
+        look(paths, name or usage_guard.vendor_of(paths), [], team_dir,
+             time.time(), plan=False).troubles for name in names)
 
 
 def _unexplained_gate(team_dir: Path, unit: str,
@@ -1886,7 +1916,9 @@ def report(
     worker duties (the workers' files, and what to open when none is): the
     adapter's ``workers.check``; and put on the board what other teams on this
     computer report, when this team takes that
-    (:func:`tigerharness.local_reports.check`); and tell the team's log
+    (:func:`tigerharness.local_reports.check`); in a team with more than one
+    vendor, tell the Operator what stops one of them alone
+    (:mod:`tigerharness.vendor_waits`); and tell the team's log
     channel, and the Operator of a task out of tries
     (:func:`tigerharness.drive_feed.unit_ended`). Only the first changes
     the result."""
@@ -1904,13 +1936,54 @@ def report(
                 usage_guard.after_check(team_dir, now)
             except Exception as exc:  # the gate says what needs a person
                 log.warning("report: the usage guard could not run: %r", exc)
+            _tell_vendors(team_dir, now, notifier, result)
             from . import local_reports
 
             for workers in vendors.having("workers"):
                 workers.check(team_dir, notifier=notifier)  # never raises
             local_reports.check(team_dir)  # never raises
+        else:
+            from . import vendor_waits
+
+            vendor_waits.drive_ended(team_dir, task, now)  # never raises
         drive_feed.unit_ended(team_dir, task, env, now)
     return result
+
+
+def _tell_vendors(team_dir: Path, now: float,
+                  notifier: Callable[[], object] | None,
+                  result: Result) -> None:
+    """Tell the Operator what stops one vendor alone
+    (:func:`tigerharness.vendor_waits.after_check`). Never raises: what
+    report does next must still happen."""
+    from . import vendor_waits
+
+    def post(text: str) -> bool:
+        nonlocal notifier
+        if notifier is None:
+            from .slack_bridge.notify import SlackNotifier
+            notifier = SlackNotifier.try_load
+        backend = notifier()
+        sent = backend is not None and bool(
+            backend.dm_text(text))  # type: ignore[attr-defined]
+        result.messages.append(
+            f"a teammate's work waits; the Operator was "
+            f"{'told' if sent else 'NOT told, the next check tries again'}: "
+            f"{text}")
+        return sent
+
+    def post_own(key: str, text: str) -> bool:
+        own = _note_locked(team_dir, key, text, now, notifier, Result(ok=True))
+        result.messages.extend(own.messages)
+        return own.ok and not any(ALREADY in m for m in own.messages)
+
+    try:
+        vendor_waits.after_check(team_dir, now, post, post_own)
+    except Exception as exc:
+        result.messages.append(
+            f"what stops one vendor alone could not be told: "
+            f"{type(exc).__name__}: {exc}")
+        log.warning("report: vendor waits: %r", exc)
 
 
 def _report_failure(
@@ -1984,6 +2057,9 @@ def _report_failure(
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`"
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
+        if not key:
+            result.messages.append(f"check failed: {why}")
+            return result
         text = (f"{team_dir.name}: no work was started, because the check "
                 f"for work failed. {why}\n{logs}")
     elif is_check:
@@ -2004,7 +2080,7 @@ def _report_failure(
         if exit_status in (str(NOT_FOUND_EXIT), str(NOT_RUNNABLE_EXIT)):
             stuck += (f" `{_cli(team_dir)}` could not be started, and "
                       f"drives fail until it can be.")
-        billing = vendors.of_drives(team_dir).billing(team_dir, auth=False)
+        billing = _vendor_of_task(team_dir, task).billing(team_dir, auth=False)
         if billing:
             stuck += f" {billing.describe()} No drive starts until that is fixed."
         title, ending = drive_feed.drive_end(team_dir, task, env, now,
@@ -2021,9 +2097,6 @@ def _report_failure(
         text += stuck
         text += f"\n{logs}"
         routine = not stuck and _goes_on(team_dir, task)
-    from .journal.lock import report_lock
-    from .journal.paths import JournalPathError, JournalPaths
-
     if not routine:
         log_notifier = None
     elif log_notifier is None:
@@ -2031,6 +2104,35 @@ def _report_failure(
             from .slack_bridge.notify import SlackNotifier
 
             return SlackNotifier.for_log_channel(team_dir)
+    return _note_locked(team_dir, key, text, now, notifier, result,
+                        log_notifier)
+
+
+def _vendor_of_task(team_dir: Path, task: str | None) -> Adapter:
+    """The adapter of *task*'s vendor; the team's own when there is no task,
+    it cannot be read, or no tool can take it."""
+    from .journal import deps
+    from .journal.models import JournalModelError
+    from .journal.paths import JournalPaths
+
+    status = None
+    if task is not None and vendors.may_name_one(team_dir):
+        try:
+            status = deps.load(JournalPaths(root=team_dir / "journal"), task)
+        except (JournalModelError, OSError) as exc:
+            log.info("report: cannot read %s: %s", task, exc)
+    tool = vendors.of_persona(team_dir, status.persona) if status else None
+    return (vendors.of_drives(team_dir)
+            if tool is None or isinstance(tool, vendors.NoTool) else tool)
+
+
+def _note_locked(team_dir: Path, key: str, text: str, now: float,
+                 notifier: Callable[[], object] | None, result: Result,
+                 log_notifier: Callable[[], object] | None = None) -> Result:
+    """:func:`_note_once` under the lock of its record."""
+    from .journal.lock import report_lock
+    from .journal.paths import JournalPathError, JournalPaths
+
     try:
         with report_lock(JournalPaths(root=team_dir / "journal")):
             return _note_once(team_dir, key, text, now, notifier, result,
@@ -2117,7 +2219,7 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     failed = ("check" if key.startswith(("gate:", "dispatch:")) else "drive"
               ) + f" failed ({key})"
     if key in sent and 0 <= now - sent[key] < NOTE_EVERY_S:
-        result.messages.append(f"{failed}; already reported today")
+        result.messages.append(f"{failed}; {ALREADY}")
         return result
     if notifier is None:
         from .slack_bridge.notify import SlackNotifier
@@ -2224,11 +2326,24 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None,
                if drive_unit_name(team_dir, s.id) is None]
     if unnamed:
         # Left out before picking, so they take no drive from the others.
-        def keep(tasks: list[Status]) -> list[Status]:
-            return [t for t in tasks if t.id not in unnamed]
-        result = replace(result, pending=keep(result.pending),
-                         in_progress_idle=keep(result.in_progress_idle),
-                         in_progress_crashed=keep(result.in_progress_crashed))
+        result = _keep(result, {s.id for s in result.resumable()
+                                + result.pending}.difference(unnamed))
+    if result.tools:
+        # Until a drive runs on its task's vendor (ADR 0019, step F4) each
+        # runs on the team's own, so both must be able to start.
+        from .journal.due import check, look
+
+        own = look(paths, vendors.of_drives(team_dir).name, [], team_dir,
+                   time.time())
+        may = set(check(paths, team_dir).startable) if own.free else set()
+        held = [s.id for s in result.resumable() + result.startable()
+                if s.id not in may]
+        if held:
+            print(f"drive-timer dispatch: waiting for their vendor "
+                  f"(`tigerharness journal due` says why), or the team's"
+                  f"{'' if own.free else ' (' + own.why() + ')'}: "
+                  f"{', '.join(held)}")
+        result = _keep(result, may)
     picks = result.picks(parallel, running)
     idle = "none started" if picks else _why_idle(result, parallel, running)
     if picks and drives == OFF:
@@ -2283,6 +2398,15 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None,
     log.info("dispatch: %s started %s, failed %s, unnamed %s", team_dir.name,
              started, failed, unnamed)
     return DISPATCH_FAILED_EXIT if failed or unnamed else 0
+
+
+def _keep(result: SweepResult, ids: set[str]) -> SweepResult:
+    """*result* with, of the tasks a drive could take, only those of *ids*."""
+    def keep(tasks: list[Status]) -> list[Status]:
+        return [t for t in tasks if t.id in ids]
+    return replace(result, pending=keep(result.pending),
+                   in_progress_idle=keep(result.in_progress_idle),
+                   in_progress_crashed=keep(result.in_progress_crashed))
 
 
 def _why_idle(result: SweepResult, parallel: int, running: set[str]) -> str:
