@@ -2053,7 +2053,7 @@ def _busy(team_dir: Path, then: str = "run this again") -> str:
             JournalPaths(team_dir / "journal"), root, unit)
     except worker_session.Unknown as exc:
         return f"{unsure} ({exc}): in a minute, {then}"
-    tasks = [h.task for h in holders if h.ppid != -1]
+    tasks = [worker_end._named(h.task) for h in holders if h.ppid != -1]
     if tasks:
         return (f"{len(tasks)} of them {'is' if len(tasks) == 1 else 'are'} "
                 f"in the middle of a task ({', '.join(tasks)}). Write in each "
@@ -2069,11 +2069,11 @@ def _busy(team_dir: Path, then: str = "run this again") -> str:
     if unread and any(stat is not None
                       and _owner.agent_name(stat, root) == "claude"
                       for stat in stats):
-        named = ", ".join(sorted({u for u in unread if u}))
+        named = ", ".join(sorted(set(unread) - {"", worker_end.PAST_CAP}))
         return (f"{unsure}: a chat is open, and the journal has an entry that "
                 f"cannot be read{f' ({named})' if named else ''}. Put its "
                 f"status.json in {team_dir / 'journal' / 'active'} right, or "
-                f"close the worker chats, then {then}")
+                f"close the worker chats once none is working, then {then}")
     return ""
 
 
@@ -2084,9 +2084,10 @@ def restart(team_dir: Path, *, unit_dir: Path | None = None,
     told (:func:`_busy`). systemd reads the unit files anew first, so the
     server starts from the unit on disk also after an :func:`install` that
     could not have them read; the look comes after that, right before the
-    stop, since a task can be taken while systemd reads. Refused in a session that runs by itself, and from
-    inside the server, whose stop would end this command halfway. A task
-    taken between the look and the stop is cut off, and shows as crashed."""
+    stop, since a task can be taken while systemd reads. Refused in a
+    session that runs by itself, and from inside the server, whose stop would
+    end this command halfway. A task taken between the look and the stop is
+    cut off, and shows as crashed."""
     team_dir = team_dir.resolve()
     runner = runner or sd._systemctl
     result = Result(ok=True)

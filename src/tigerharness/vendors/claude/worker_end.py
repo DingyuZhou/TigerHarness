@@ -645,18 +645,6 @@ def _serves(team_dir: Path, server: int, root: Path) -> bool:
     return serves == str(worker.worker_dir(team_dir))
 
 
-def _serves_either(team_dir: Path, server: int, root: Path) -> bool:
-    """:func:`_serves`, or it still serves the team's other worker folder: a
-    server not restarted since ``worker install`` moved it goes on in the
-    old one, and its chats can hold a task."""
-    try:
-        serves = os.readlink(root / str(server) / "cwd")
-    except OSError:
-        return False
-    return serves in (str(worker.new_dir(team_dir)),
-                      str(team_dir / worker.FOLDER))
-
-
 #: What :func:`end` says when it runs inside the worker server.
 INSIDE = ("this runs inside the team's worker server, and a worker ends no "
           "worker")
@@ -730,7 +718,7 @@ def end(team_dir: Path, owner: _owner.Owner, *,
         return str(exc)
     if server <= 1:
         return "the team's worker server has no main process"
-    if not _serves_either(team_dir, server, root):
+    if not ws.serves_team(team_dir, server, root):
         return NOT_SERVING
     why = _session_problem(owner, unit, server, root)
     if why:
