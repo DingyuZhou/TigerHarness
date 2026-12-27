@@ -1110,6 +1110,49 @@ class TestRestart:
         assert not result.ok and "restart" not in asked
         assert "try again in a minute" in result.messages[-1]
 
+    def test_not_when_systemd_cannot_be_asked(self, world):
+        """A failed look is not "no worker runs": one holds a task."""
+        world.session()
+        world.holds()
+
+        def fails(args):
+            if args[0] == "show":
+                return subprocess.CompletedProcess(args, 1, "", "no bus")
+            return world.runner(args)
+        result, asked = self.restart(world, fails)
+        assert not result.ok and asked == ["show"]
+        assert "systemd could not be asked" in result.messages[-1]
+        assert "try again in a minute" in result.messages[-1]
+
+    def test_the_unit_on_disk_is_what_starts(self, world):
+        """``install`` names this command after a ``daemon-reload`` that
+        failed: systemd still has the old unit then."""
+        result, asked = self.restart(world)
+        assert result.ok and asked == ["show", "daemon-reload", "restart"]
+
+        def fails(args):
+            if args[0] == "daemon-reload":
+                return subprocess.CompletedProcess(args, 1, "", "no reload")
+            return world.runner(args)
+        result, asked = self.restart(world, fails)
+        assert not result.ok and not result.changed
+        assert asked == ["show", "daemon-reload"]
+        assert "no reload" in result.messages[0]
+        assert "was not restarted" in result.messages[-1]
+
+    def test_the_end_command_it_names_works_from_any_folder(
+            self, world, monkeypatch, tmp_path):
+        monkeypatch.setattr(worker, "_tigerharness_bin",
+                            lambda team: Path("/opt/th/bin/tigerharness"))
+        world.session()
+        world.holds()
+        result, _ = self.restart(world)
+        assert (f"`/opt/th/bin/tigerharness worker end --team-dir {world.team} "
+                f"<task>` ends it") in result.messages[-1]
+        monkeypatch.chdir(tmp_path)
+        world.proc.kill(S1)
+        assert worker.main(["end", "--team-dir", str(world.team), TASK]) == 0
+
     def test_a_failed_restart_says_so(self, world):
         def fails(args):
             if args[0] == "restart":

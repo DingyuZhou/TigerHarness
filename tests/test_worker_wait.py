@@ -988,18 +988,18 @@ class TestTheSession:
             ws.find(team, start_pid=ME, runner=systemd())
 
     @pytest.mark.parametrize("main, code", [
-        ("0", 0), ("", 0), ("x1", 0), ("3000", 1), ("1", 0),
+        ("0", 0), ("", 0), ("x1", 0), ("1", 0),
         ("٣٠٠٠", 0), ("9" * 11, 0)])
     def test_no_main_process(self, team, sandbox_proc, main, code):
         tree(sandbox_proc, team)
         with pytest.raises(ws.NotAWorker):
             ws.find(team, start_pid=ME, runner=systemd(main, code))
 
-    def test_systemctl_that_cannot_run(self, team, sandbox_proc):
+    def test_no_systemctl_on_this_computer(self, team, sandbox_proc):
         tree(sandbox_proc, team)
 
         def runner(args, timeout=0):
-            raise OSError("no systemctl")
+            raise FileNotFoundError(2, "No such file", "systemctl")
         with pytest.raises(ws.NotAWorker, match="no main process"):
             ws.find(team, start_pid=ME, runner=runner)
 
@@ -1087,11 +1087,16 @@ class TestTheSession:
             assert ww.main(team, GOOD, env={}) == 0
         assert {who.pid for who in got} == {SESSION_PID}
 
+    @pytest.mark.parametrize("how", ["late", "failed", "not started"])
     def test_a_systemd_that_does_not_answer_is_no_refusal(
-            self, team, sandbox_proc, monkeypatch):
+            self, team, sandbox_proc, monkeypatch, how):
         from tigerharness import systemd as sd
 
         def slow(args, timeout=0):
+            if how == "failed":
+                return subprocess.CompletedProcess(args, 1, "", "no bus")
+            if how == "not started":
+                raise BlockingIOError(11, "fork")
             raise subprocess.TimeoutExpired(args, timeout)
         tree(sandbox_proc, team)
         with pytest.raises(ws.Unknown):

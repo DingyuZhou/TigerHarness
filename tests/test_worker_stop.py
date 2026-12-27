@@ -95,7 +95,7 @@ def test_what_cannot_be_read_lets_the_turn_end(ended, text):
 def test_a_helpers_event_and_a_session_that_is_no_worker(ended, caplog):
     assert ended.turn(agent_id="a1") is None
     assert "cannot be told" not in caplog.text
-    ended.runner = lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "")
+    ended.runner = lambda *a, **k: subprocess.CompletedProcess(a, 0, "0\n", "")
     assert ended.turn() is None
     assert "cannot be told (NotAWorker)" in caplog.text
 

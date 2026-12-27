@@ -714,8 +714,8 @@ def end(team_dir: Path, owner: _owner.Owner, *,
         return ""
     try:
         server = ws.main_pid(unit, runner)
-    except ws.Unknown:
-        return "systemd gave no answer in time"
+    except ws.Unknown as exc:
+        return str(exc)
     if server <= 1:
         return "the team's worker server has no main process"
     if not _serves(team_dir, server, root):
@@ -1010,9 +1010,8 @@ def _check(team_dir: Path, ended: Ended, proc_root: Path | None,
     root = _owner._root(proc_root)
     try:
         server = ws.main_pid(unit, runner)
-    except ws.Unknown:
-        log.warning("worker check: systemd gave no answer in time; nothing "
-                    "looked at")
+    except ws.Unknown as exc:
+        log.warning("worker check: %s; nothing looked at", exc)
         return
     if server <= 1:
         return  # no worker server runs

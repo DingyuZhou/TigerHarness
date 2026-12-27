@@ -802,7 +802,7 @@ def _main(team_dir: Path, tools: str | None, skip: Iterable[str],
         print(NOT_A_WORKER.format(why=exc), file=out)
         return REFUSED
     except ws.Unknown as exc:
-        # Cannot tell now (systemd gave no answer in time): no task, and no
+        # Cannot tell now (systemd gave no answer): no task, and no
         # "not a worker" that would stop a healthy one (Akagi, review).
         log.warning("worker wait: cannot tell whether this is a worker "
                     "(%s); nothing is handed out in this wait", exc)

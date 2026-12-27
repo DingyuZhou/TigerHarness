@@ -103,9 +103,10 @@ def _is_uuid(text: str) -> bool:
 
 
 def main_pid(unit: str, runner: sd.Runner | None = None) -> int:
-    """The unit's main process, as systemd says it; 0 when it has none
-    or the answer is not a number. Raises :class:`Unknown` when systemd
-    gives no answer in time."""
+    """The unit's main process, as systemd says it; 0 when it has none (a
+    unit that does not exist too), the answer is not a number, or this
+    computer has no ``systemctl``. Raises :class:`Unknown` when systemd
+    gives no answer in time or could not be asked: a server may run then."""
     try:
         proc = (runner or sd._systemctl)(
             ["show", "-p", "MainPID", "--value", unit])
@@ -116,8 +117,14 @@ def main_pid(unit: str, runner: sd.Runner | None = None) -> int:
     except (OSError, ValueError) as exc:
         log.warning("worker session: systemctl could not run: %s",
                     type(exc).__name__)
-        return 0
-    text = (proc.stdout or "").strip() if proc.returncode == 0 else ""
+        if isinstance(exc, FileNotFoundError):
+            return 0
+        raise Unknown("systemd could not be asked") from None
+    if proc.returncode != 0:
+        log.warning("worker session: systemctl show failed (exit %d)",
+                    proc.returncode)
+        raise Unknown("systemd could not be asked")
+    text = (proc.stdout or "").strip()
     if not (text.isascii() and text.isdigit() and len(text) <= PID_DIGITS):
         return 0
     return int(text)
@@ -191,7 +198,7 @@ def alive(session: Session, proc_root: Path | None = None) -> bool:
 class Unknown(Exception):
     """The records cannot be looked at now (a folder on the way is a link,
     not a folder, or cannot be opened or read: ``EACCES``, ``EMFILE``,
-    ``EIO``), or systemd gives no answer in time: whether a session is
+    ``EIO``), or systemd gives no answer: whether a session is
     refused, or a worker at all, is not known. A caller hands out nothing
     this time and asks again later; it never takes this for "not
     refused", nor for "refused for good" or "not a worker"."""
