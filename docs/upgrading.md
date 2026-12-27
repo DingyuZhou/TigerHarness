@@ -378,7 +378,7 @@ ones a 0.6.x team sees (any other note says what to do):
 | `.claude/agents/` holds files that match no roster persona | nothing; they stay as they are |
 | the new agent files leave out prompt paragraphs that sent the persona to the briefing (with a count per file) | review those files in step 6: a removed paragraph may have carried other guidance too, such as a first-session reading list. `prompt.md` is unchanged |
 | a prompt is one paragraph that names the briefing | its agent file is a whole copy; edit the briefing out by hand in step 6 |
-| a persona runs on another vendor | Claude Code reads its agent file; call that vendor with `tigerharness ask` |
+| a persona works on another vendor | its tasks run on that vendor's tool, started by the drive timer ([what that takes](drive-timer.md#a-teammate-on-another-vendor)); without the `vendor:` line, on the team's own |
 | `configs/personas.yaml` sets a model for the team (`default_model`) or a persona (`model:`) | nothing reads it in 0.8: delete those lines. A persona runs on the calling session's model (`model: inherit` in its agent file); to pin one, set `model:` there ([native-personas.md](native-personas.md#which-model-a-persona-uses)) |
 | `autoMemoryDirectory` names another folder, or the file cannot be parsed | fix `.claude/settings.local.json` by hand |
 | a settings file has a SessionStart hook naming tiger-memory or its sweep (`group 1 hook 2`: the position in `hooks.SessionStart`) | remove that hook and its script; other hooks in the group stay (step 3 was missed) |

@@ -103,7 +103,7 @@ until they have moved (the end of step B).
 | `session` | which process is this vendor's session, and the session's id: the journal walks up from a claim and asks every adapter about each process, the nearest first | yes |
 | `guard` | the vendor's hook call in the guard's words, one call for each thing it would do (a patch of three files is three), and the answer back | yes |
 | `guard_seen` | proof, at the claim of a session that runs by itself, that the guard ran in it (`vendors/guard.py` leaves a mark for each session; the adapter finds its own in the shell's environment); asked only of a vendor that can skip a hook in silence | where needed |
-| `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook. Two parts only where the tool needs them (added with Codex's): `persona_files`, its own file for each persona, and `trust`, the user's yes to the hook in the tool's own settings, for the sessions a person opens | yes |
+| `setup` | the files `init` writes for this vendor beside every team's (its hooks, its settings), and how a refresh brings them up to date; whether a setting of its loads a persona's notebook. Parts only where the tool needs them: `persona_files`, its own file for each persona, and `trust`, the user's yes to the hook in the tool's own settings, for the sessions a person opens (both added with Codex's); `left`, what goes once nobody in the team works on this vendor (added with section 10) | yes |
 | `trial` | how the vendor test starts the tool: a drive's own command line, with the guard's command wrapped so that the test sees each call, and where a stranger's hook could be planted | yes |
 | `backend` | its `agent_sdk` backend, which `agent_sdk` gets through the list of adapters (added at the end of step B) | for `ask` |
 | `ask` | the command line of one question, reading only or writing, with nothing else in reach (`tigerharness ask`) | optional |
@@ -371,11 +371,16 @@ board.
    go back: the denied name and the unedited sub-agent files go, tasks that wait
    are worked by the team's vendor. Between a move to another vendor and the
    refresh, that teammate's tasks wait.
+   - Only what the refresh wrote goes. The denied names it added are listed in
+     `.claude/not-offered`: a team may have denied an agent by hand, and a team
+     with one vendor must see no change. A sub-agent file carries its own stamp.
+     The guard's hook for chats stays.
    - A refresh also runs with nobody near: after an update, or in a drive. Such
      a one keeps the vendors that the units name, takes out those that left the
      roster, and adds none: it says which one waits for a person's refresh. For
      a `default_vendor:` that changed it leaves the timer as it is, and says so
-     too. A person counts as near when the command runs in a terminal, or under
+     too. Nor does it have the other tool trust the hook, which is a line in
+     the user's own settings. A person counts as near when the command runs in a terminal, or under
      an agent's session that is no drive and no worker.
 6. **When the other vendor cannot work**, its tasks wait, and nobody else takes
    them. `journal list`, `sweep` and `due` say why, by task. What only a person
@@ -420,7 +425,7 @@ Each step is small and live by itself.
 | F3 | What is due, by vendor, and who hears of trouble | done |
 | F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | done |
 | F5 | Workers: only their own tasks, and a place left for the other's | next |
-| F6 | Setup: `init --refresh` for every vendor in the roster, and back | next |
+| F6 | Setup: `init --refresh` for every vendor in the roster, and back | done |
 | F7 | `release --after`: a task waits for a teammate's job. For any team | done |
 | F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | after F6 and F7 |
 | F9 | The proof on the real tools, and a page for users | last |

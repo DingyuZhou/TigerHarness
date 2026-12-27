@@ -45,12 +45,13 @@ import shlex
 import shutil
 import sys
 import tempfile
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import layout, shims, shipped, vendors
 from ._create_once import create_once
+from .vendors.answers import Refreshed
 from .vendors import (
     DEFAULT_VENDOR,
     VENDOR_BACKENDS,
@@ -66,6 +67,8 @@ from .team_text import (
     _ENV_TEMPLATE,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
+    _GITIGNORE_OTHER_VENDOR,
+    _GITIGNORE_OTHER_VENDORS,
     _KNOWLEDGE_README,
     _PERSONAS_YAML_DEFAULT_PERSONA_LINE,
     _PERSONAS_YAML_HEADER,
@@ -78,7 +81,7 @@ from .team_text import (
 
 if TYPE_CHECKING:  # pragma: no cover
     from . import drive_timer, systemd
-    from .vendors.answers import Memory, Setup
+    from .vendors.answers import Adapter, Memory, Setup
 
 log = logging.getLogger("tigerharness.init")
 
@@ -744,7 +747,12 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     existing = path.read_text(encoding="utf-8")
     have = _gitignore_rules(existing)
     chunks: list[str] = []
-    for comments, patterns in _gitignore_groups(_GITIGNORE):
+    others = _others(team_dir)
+    shipped = "\n".join([
+        _GITIGNORE, *([_GITIGNORE_OTHER_VENDORS] if others else []),
+        *(_GITIGNORE_OTHER_VENDOR.format(vendor=each.name)
+          for each in others)])
+    for comments, patterns in _gitignore_groups(shipped):
         missing = [p for p in patterns
                    if p not in have and not _folder_covered(p, have)]
         if not missing:
@@ -1068,16 +1076,114 @@ def __getattr__(name: str) -> Any:
 def finish_setup(team_dir: Path, *, trust: bool,
                  shown: Callable[[Path], str]) -> list[str]:
     """After a persona joined: the vendor's own files for it, and the tool's
-    yes to the team's hook, for a vendor that needs either. Returns the
-    lines to print."""
+    yes to the team's hook, for a vendor that needs either; in a team with a
+    teammate on another vendor, every vendor's files. Returns the lines to
+    print."""
     setup = team_setup(team_dir)
+    others = _others(team_dir)
     done = []
-    if setup.persona_files is not None:
+    if setup.persona_files is not None or others:
         done.append(setup.refresh(team_dir, shown))
     if setup.trust is not None:
         done.append(setup.trust(team_dir, trust))
+    done += [_setup_of(each, team_dir, trust, shown) for each in others]
     return [line for each in done
             for line in (*each.changes, *each.notes, *each.steps)]
+
+
+def _others(team_dir: Path) -> list[Adapter]:
+    """The vendors of the team's teammates besides its own; none too when
+    the roster cannot be read (the board says so)."""
+    found = vendors.others(team_dir)
+    return [] if isinstance(found, vendors.NoTool) else found
+
+
+def _joined(*parts: Refreshed) -> Refreshed:
+    """What several steps did, as one."""
+    return Refreshed([line for each in parts for line in each.changes],
+                     [line for each in parts for line in each.notes],
+                     [line for each in parts for line in each.steps])
+
+
+def _setup_of(vendor: Adapter, team_dir: Path, trust: bool,
+              shown: Callable[[Path], str]) -> Refreshed:
+    """The files of a *vendor* that only teammates work on (ADR 0019, section
+    10, point 5), and its tool's yes to the hook.
+
+    That yes is a line in the user's own settings, and the roster that named
+    the vendor is a file a drive can write: so nobody near, no yes, as for
+    the drive timer. The user's no (``--no-trust``) is always kept."""
+    from . import drive_timer
+
+    setup: Setup = shims.answer(vendor, "setup")
+    done = setup.refresh(team_dir, shown)
+    # What a new team would have and a refresh does not write.
+    new = [f"Wrote {shown(path)}, for {vendor.title}."
+           for path in setup.create(team_dir)]
+    parts = [done, Refreshed(changes=new)]
+    if setup.trust is None:
+        return _joined(*parts)
+    if not trust or drive_timer._a_person_asked():
+        parts.append(setup.trust(team_dir, trust))
+    elif done.changes:
+        parts.append(Refreshed(steps=[
+            f"note: {vendor.title} was not told to trust what changed here, "
+            f"since nobody was seen to ask for this. For the chats you open "
+            f"here in {vendor.title}, run `tigerharness init --refresh` in "
+            f"the team's folder yourself."]))
+    return _joined(*parts)
+
+
+def refresh_setup(team_dir: Path, *, trust: bool,
+                  shown: Callable[[Path], str]) -> Refreshed:
+    """``--refresh``: the files, and the tool's yes, of the team's vendor and
+    of each teammate's; and what a vendor that nobody works on any more
+    leaves behind goes (the adapter's ``left``)."""
+    setup = team_setup(team_dir)
+    done = [setup.refresh(team_dir, shown)]
+    if setup.trust is not None:
+        done.append(setup.trust(team_dir, trust))
+    others = vendors.others(team_dir)
+    if isinstance(others, vendors.NoTool):  # nobody knows who left
+        return _joined(*done)
+    done += [_setup_of(each, team_dir, trust, shown) for each in others]
+    used = {vendors.of_drives(team_dir).name, *(v.name for v in others)}
+    for name in vendors.VENDORS:
+        gone = vendors.adapter(name).setup
+        if name not in used and gone is not None and gone.left is not None:
+            done.append(gone.left(team_dir, shown))
+    return _joined(*done)
+
+
+def _left_to_a_person(team_dir: Path, timer: bool) -> list[str]:
+    """What the tasks of a teammate on another vendor still wait for, after a
+    refresh: the vendor test, and a drive *timer* when the team has none."""
+    from . import vendor_trial
+
+    others = _others(team_dir)
+    if not others:
+        return []
+    tools = vendors.of_roster(team_dir) or {}
+    steps = []
+    for each in others:
+        who = ", ".join(n for n, tool in tools.items() if tool == each.name)
+        if not timer:
+            steps.append(
+                f"note: {who} works in {each.title}, where only the drive "
+                f"timer starts tasks by itself, and this team has none, so "
+                f"those tasks wait. `{_command_prefix()}tigerharness drive-timer install "
+                f"--team-dir {shlex.quote(str(team_dir))}` turns it on.")
+        program = shims.answer(each, "command").program()
+        if program is None:
+            if not timer:  # else the timer's part said so
+                steps.append(f"note: `{vendors.VENDOR_CLIS[each.name]}` was "
+                             f"not found: install {each.title} and sign in.")
+            continue
+        untested = (vendor_trial.refusal(each, str(program))
+                    if each.guard_seen is not None else "")
+        if untested:
+            steps.append(f"note: the tasks of {who} wait: {untested}.")
+    return steps
 
 
 def sync_memory(team_dir: Path) -> Memory:
@@ -1185,9 +1291,8 @@ def team_default_persona(team_dir: Path) -> str | None:
 
 def _vendor_note(team_dir: Path, persona: str,
                  data: dict | None = None) -> str:
-    """A note when *persona* runs on another vendor than the team's
-    drives: that one's tool loads its agent file, but the other is reached
-    by calling it. Empty when both are one, or its vendor cannot be read."""
+    """A note when *persona* works on another vendor than the team's: where
+    its tasks run, and how to give it work. Empty when both are one."""
     from .vendors import resolve_model_policy
 
     try:
@@ -1198,11 +1303,20 @@ def _vendor_note(team_dir: Path, persona: str,
     own = vendors.of_drives(team_dir)
     if policy.vendor == own.name:
         return ""
-    return (f"note: {persona} runs on {policy.vendor} (configs/personas.yaml), "
-            f"but its agent file is read by {own.title}. To have "
-            f"{policy.vendor} do {persona}'s work, call it with "
-            f"`tigerharness ask {policy.cli} <prompt.md>` and point the prompt at "
-            f".claude/agents/{persona}.md.")
+    tool = vendors.adapter(policy.vendor)
+    if tool.missing():
+        return (f"note: {persona} works on {tool.title} (`vendor:` in "
+                f"configs/personas.yaml), which cannot run a team's tasks "
+                f"yet, so {persona}'s tasks wait.")
+    ask = (f" For a question, `tigerharness ask {policy.cli} <prompt.md>`, "
+           f"with .claude/agents/{persona}.md named in the prompt."
+           if tool.ask is not None else "")
+    return (f"note: {persona} works on {tool.title} (`vendor:` in "
+            f"configs/personas.yaml): the drive timer starts {persona}'s "
+            f"tasks there, once you ran `tigerharness init --refresh` "
+            f"yourself. A session of {own.title} cannot be {persona}: to give "
+            f"{persona} work, `tigerharness journal new --persona "
+            f"{persona}`.{ask}")
 
 
 def roster_model_note(team_dir: Path) -> str:
@@ -2184,7 +2298,9 @@ def main(argv: list[str] | None = None) -> int:
              "file is left alone, with a note). The "
              "drive timer: its units are "
              "re-rendered with their settings kept, only if the team "
-             "already has one. Idempotent.",
+             "already has one. A teammate on another vendor (`vendor:` in "
+             "the roster): that vendor's files too, and back once the line "
+             "is gone. Idempotent.",
     )
     parser.add_argument(
         "--no-trust", action="store_true",
@@ -2231,15 +2347,12 @@ def main(argv: list[str] | None = None) -> int:
         agent_files = write_missing_agent_files(team_dir)
         auto_memory = sync_memory(team_dir)
         link = ensure_agents_skills_link(team_dir)
-        setup = team_setup(team_dir)
-        own = setup.refresh(team_dir, lambda p: _format_path(p, search_root))
-        if setup.trust is not None:
-            said = setup.trust(team_dir, not args.no_trust)
-            own = replace(own, changes=[*own.changes, *said.changes],
-                          notes=[*own.notes, *said.notes],
-                          steps=[*own.steps, *said.steps])
+        own = refresh_setup(team_dir, trust=not args.no_trust,
+                            shown=lambda p: _format_path(p, search_root))
         env_mode = make_env_private(team_dir)
         timer = _refresh_drive_timer(team_dir)
+        own = _joined(own, Refreshed(steps=_left_to_a_person(
+            team_dir, timer is not None)))
         timer_quiet = timer is None or (timer.ok and not timer.changed
                                         and not timer.messages)
         # R-11: a refresh that could not re-render the units is a failure.

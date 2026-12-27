@@ -327,6 +327,31 @@ def others(team_dir: Path | None) -> list[Adapter] | NoTool:
     return [by_name[name] for name in sorted(by_name)]
 
 
+def of_roster(team_dir: Path) -> dict[str, str | None] | None:
+    """The name of the vendor whose tool works each persona of the roster,
+    None for one that no tool can work for now. None when the roster cannot
+    be read: then nobody's is known."""
+    found = _naming_roster(team_dir)
+    if isinstance(found, NoTool):
+        return None
+    if found is None:  # nobody has one of their own: who is there?
+        try:
+            found = read_personas_yaml(team_dir)
+        except Exception as exc:  # as in _naming_roster
+            log.info("vendors: cannot use the roster of %s: %s", team_dir, exc)
+        if found is None:
+            return None
+    raw = found.get("personas")
+    names = {entry["name"].strip() for entry in
+             (raw if isinstance(raw, list) else [])
+             if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
+    own, team = not_the_teams(team_dir, names), of_drives(team_dir).name
+    found_for = {name: own.get(name) for name in sorted(names)}
+    return {name: team if tool is None else
+            None if isinstance(tool, NoTool) else tool.name
+            for name, tool in found_for.items()}
+
+
 def backend_for_vendor(vendor: str) -> str:
     """agent_sdk backend name for a (canonical or aliased) vendor name."""
     canon = normalize_vendor(vendor)

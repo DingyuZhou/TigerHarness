@@ -46,6 +46,8 @@ FOLDER = Path(".codex")
 HOOKS = FOLDER / "hooks.json"
 IGNORE = FOLDER / ".gitignore"
 AGENTS = FOLDER / "agents"
+#: This vendor's name in the roster.
+NAME = "chatgpt"
 #: The user's "leave my Codex settings alone", for the next refresh.
 NO_TRUST = FOLDER / "no-trust"
 _NO_TRUST = ("`tigerharness init` leaves your own Codex settings alone while "
@@ -207,9 +209,9 @@ def _agent_text(team: Path, persona: str) -> str:
 
 
 def _personas(team: Path) -> list[str]:
-    """The personas of the roster that have a persona file; every persona
-    file's when the roster cannot be read. (An agent file of another kind,
-    one with tools of Claude Code's, say, is none.)"""
+    """The personas of the roster that work on Codex and have a persona file;
+    every persona file's when the roster cannot be read. (An agent file of
+    another kind, one with tools of Claude Code's, say, is none.)"""
     from tigerharness import init, vendors
 
     here = [n for n in init.list_personas_in_team(team)
@@ -220,9 +222,41 @@ def _personas(team: Path) -> list[str]:
         roster = None
     if not isinstance(roster, list):
         return here
-    names = {each.get("name") for each in roster if isinstance(each, dict)
-             and isinstance(each.get("name"), str)}
-    return [n for n in here if n in names]
+    works_on = vendors.of_roster(team) or {}
+    return [n for n in here if works_on.get(n) == NAME]
+
+
+def left(team: Path, shown: Shown) -> Refreshed:
+    """Take away the sub-agent file of each teammate who works on another tool
+    than Codex: a Codex session cannot do their work. One that somebody edited
+    stays, with a note; one that ``init`` never wrote is not looked at."""
+    from tigerharness import init, vendors
+
+    team = team.resolve()
+    changes, notes = [], []
+    for name, tool in (vendors.of_roster(team) or {}).items():
+        if tool in (NAME, None) or not init._AGENT_NAME_RE.fullmatch(name):
+            continue
+        file = AGENTS / f"{name}.toml"
+        where = shown(team / file)
+        try:
+            text = _read(team, file)
+            if text is None or not text.startswith(_STAMP):
+                continue
+            if _unedited(text):
+                (team / file).unlink()
+                changes.append(f"Took {where} away: {name} does not work on "
+                               f"Codex.")
+                continue
+        except (OSError, ValueError) as exc:
+            notes.append(f"note: {where} was not looked at "
+                         f"({type(exc).__name__}: {exc}). {name} does not "
+                         f"work on Codex: delete it if it is there.")
+            continue
+        notes.append(f"Left the hand-edited {where} unchanged ({name} does "
+                     f"not work on Codex: delete it when you no longer need "
+                     f"it).")
+    return Refreshed(changes, notes)
 
 
 def persona_files(team: Path, persona: str) -> list[Path]:
@@ -259,8 +293,9 @@ def refresh(team: Path, shown: Shown) -> Refreshed:
         elif done not in ("current", "edited"):
             steps.append(f"note: {where} was left as it is ({done}). Put it "
                          f"right, then run `tigerharness init --refresh`.")
-    notes += _rules_note(team, shown)
-    return Refreshed(changes, notes, steps)
+    gone = left(team, shown)
+    notes += [*gone.notes, *_rules_note(team, shown)]
+    return Refreshed([*changes, *gone.changes], notes, steps)
 
 
 def _rules_note(team: Path, shown: Shown) -> list[str]:

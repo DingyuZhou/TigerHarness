@@ -11,9 +11,10 @@
 
 # Team default model vendor: `claude` (Claude Code) or `chatgpt` (OpenAI
 # Codex). A persona's entry may set its own `vendor:` (see the commented
-# hint on each entry). Claude Code reads every persona's agent file;
-# for a persona on chatgpt, init says how to call Codex for it with
-# `tigerharness ask codex`. The model is not set here: an agent file's
+# hint on each entry): the drive timer then runs that persona's tasks in that
+# vendor's tool, once you ran `tigerharness init --refresh` yourself. Without
+# the line and after another refresh, all is as before.
+# The model is not set here: an agent file's
 # `model: inherit` runs the persona on the calling session's model; to
 # pin one, edit that line in .claude/agents/<Name>.md.
 default_vendor: claude
