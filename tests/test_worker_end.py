@@ -482,6 +482,18 @@ class TestEnd:
         assert self.end(world, 4242, 300) == we.NOT_SERVING
         assert world.signals.opened == []
 
+    def test_it_ends_one_of_a_server_still_in_the_old_folder(self, world):
+        """``worker restart`` names this command for a server that was not
+        restarted since an ``install`` that moved its folder."""
+        self.outside(world)
+        world.other_session(4242, starttime=300)
+        cwd = world.proc.root / str(SERVER) / "cwd"
+        os.unlink(cwd)
+        assert self.end(world, 4242, 300) == we.NOT_SERVING
+        cwd.symlink_to(world.team / ".worker")
+        assert self.end(world, 4242, 300) == ""
+        assert not (world.proc.root / "4242").exists()
+
     def test_one_that_cannot_be_stopped_or_still_runs_says_so(self, world):
         self.outside(world)
         world.other_session(4242, starttime=300)

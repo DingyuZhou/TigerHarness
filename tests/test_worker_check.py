@@ -18,6 +18,7 @@ from tigerharness import drive_feed, worker
 from tigerharness import drive_timer as dt
 from tigerharness import systemd as sd
 from tigerharness import worker_check as wc
+from tigerharness import worker_end as we
 from tigerharness import worker_session as ws
 from tigerharness import worker_wait as ww
 from tigerharness.journal import board
@@ -1103,32 +1104,73 @@ class TestRestart:
         assert result.ok and result.changed and asked[-1] == "restart"
         assert "open new ones" in result.messages[-1]
 
-    def test_not_while_that_cannot_be_told(self, world):
-        def silent(args):
-            raise subprocess.TimeoutExpired(args, 1)
-        result, asked = self.restart(world, silent)
+    def test_not_while_that_cannot_be_told(self, world, monkeypatch):
+        def unlisted(*args):
+            raise ws.Unknown("Too many open files")
+        monkeypatch.setattr(we, "_list", unlisted)
+        result, asked = self.restart(world)
         assert not result.ok and "restart" not in asked
-        assert "try again in a minute" in result.messages[-1]
+        assert "(Too many open files): in a minute, run this again" in result.messages[-1]
 
-    def test_not_when_systemd_cannot_be_asked(self, world):
-        """A failed look is not "no worker runs": one holds a task."""
+    def test_not_while_a_holder_cannot_be_looked_at(self, world):
         world.session()
         world.holds()
+        (world.proc.root / str(S1) / "stat").write_text("odd")
+        result, asked = self.restart(world)
+        assert not result.ok and "restart" not in asked
+        assert "cannot be told now" in result.messages[-1]
 
-        def fails(args):
-            if args[0] == "show":
-                return subprocess.CompletedProcess(args, 1, "", "no bus")
+    @pytest.mark.parametrize("answer", ["MainPID=3000\n", "", "0\n"])
+    def test_what_systemd_calls_the_main_process_is_not_asked(
+            self, world, answer):
+        world.session()
+        world.holds()
+        result, asked = self.restart(
+            world, lambda args: subprocess.CompletedProcess(args, 0, answer, ""))
+        assert not result.ok and "restart" not in asked
+        assert f"in the middle of a task ({TASK})" in result.messages[-1]
+
+    def test_not_while_the_server_is_still_in_the_old_folder(self, world):
+        """An ``install`` that moved the folder and could not restart: the
+        unit on disk names the new one."""
+        cwd = world.proc.root / str(SERVER) / "cwd"
+        cwd.unlink()
+        cwd.symlink_to(world.team / ".worker")
+        world.session()
+        world.holds()
+        result, asked = self.restart(world)
+        assert not result.ok and "restart" not in asked
+        assert f"in the middle of a task ({TASK})" in result.messages[-1]
+
+    def test_not_over_an_entry_that_cannot_be_read_while_a_chat_is_open(
+            self, world):
+        world.session()
+        world.holds()
+        status = world.team / "journal" / "active" / TASK / "status.json"
+        status.write_text("{")
+        result, asked = self.restart(world)
+        assert not result.ok and "restart" not in asked
+        assert f"an entry that cannot be read ({TASK})" in result.messages[-1]
+        world.proc.kill(S1)  # no chat is open: nothing to cut off
+        result, asked = self.restart(world)
+        assert result.ok and asked[-1] == "restart"
+
+    def test_not_a_task_taken_while_systemd_reads_the_units(self, world):
+        world.session()
+
+        def takes(args):
+            if args[0] == "daemon-reload":
+                world.holds()
             return world.runner(args)
-        result, asked = self.restart(world, fails)
-        assert not result.ok and asked == ["show"]
-        assert "systemd could not be asked" in result.messages[-1]
-        assert "try again in a minute" in result.messages[-1]
+        result, asked = self.restart(world, takes)
+        assert not result.ok and asked == ["daemon-reload"]
+        assert f"in the middle of a task ({TASK})" in result.messages[-1]
 
     def test_the_unit_on_disk_is_what_starts(self, world):
         """``install`` names this command after a ``daemon-reload`` that
         failed: systemd still has the old unit then."""
         result, asked = self.restart(world)
-        assert result.ok and asked == ["show", "daemon-reload", "restart"]
+        assert result.ok and asked == ["daemon-reload", "restart"]
 
         def fails(args):
             if args[0] == "daemon-reload":
@@ -1136,7 +1178,7 @@ class TestRestart:
             return world.runner(args)
         result, asked = self.restart(world, fails)
         assert not result.ok and not result.changed
-        assert asked == ["show", "daemon-reload"]
+        assert asked == ["daemon-reload"]
         assert "no reload" in result.messages[0]
         assert "was not restarted" in result.messages[-1]
 
@@ -1231,7 +1273,26 @@ class TestInstall:
         assert worker.worker_dir(world.team).name == "team-worker"
 
     def test_not_while_that_cannot_be_told(self, world, tmp_path, monkeypatch):
-        def silent(args):
-            raise subprocess.TimeoutExpired(args, 1)
-        result, asked, unit = self.install(world, tmp_path, monkeypatch, silent)
-        assert not result.ok and "try again in a minute" in result.messages[-1]
+        def unlisted(*args):
+            raise ws.Unknown("Too many open files")
+        monkeypatch.setattr(we, "_list", unlisted)
+        result, asked, unit = self.install(world, tmp_path, monkeypatch)
+        assert not result.ok and asked == []
+        assert "in a minute, run this again" in result.messages[-1]
+
+    def test_not_a_task_taken_after_the_first_look(self, world, tmp_path,
+                                                   monkeypatch):
+        self.old(world)
+        world.session()
+
+        def takes(args):
+            if args[0] == "daemon-reload":
+                world.holds()
+            return world.runner(args)
+        result, asked, unit = self.install(world, tmp_path, monkeypatch, takes)
+        assert not result.ok and "restart" not in asked
+        said = result.messages[-1]
+        assert f"in the middle of a task ({TASK})" in said
+        assert (f"run `/opt/th/bin/tigerharness worker restart --team-dir "
+                f"{world.team}` from a terminal") in said
+        assert "run this again" not in said

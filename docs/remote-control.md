@@ -246,8 +246,8 @@ Claude Code update it exits and the next start looks again.
 `tigerharness worker restart --team-dir <team>` restarts the server, which
 closes its open chats: while a worker is in the middle of a task it changes
 nothing and says so (a bare `systemctl --user restart` does not look, and
-cuts the task off). It changes nothing either when systemd cannot say
-whether a worker runs. Like `remove`, it runs from a terminal or a chat you
+cuts the task off). It does not restart either when it cannot tell, as while
+a chat is open and a task's `status.json` cannot be read. Like `remove`, it runs from a terminal or a chat you
 opened. `tigerharness worker show` prints the unit; `worker remove` and `dismiss`
 remove it, from a terminal or a chat you opened (never from a drive or a
 worker).
