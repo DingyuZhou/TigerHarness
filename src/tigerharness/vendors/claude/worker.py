@@ -2034,7 +2034,9 @@ def _busy(team_dir: Path, runner: Runner, home: Path | None) -> str:
     return (f"{len(tasks)} of them {'is' if len(tasks) == 1 else 'are'} in the "
             f"middle of a task ({', '.join(tasks)}). Write in each such chat: "
             f"\"finish this task, then start no new wait\"; once it has "
-            f"stopped, run this again")
+            f"stopped, run this again. A chat that no longer answers: "
+            f"`tigerharness worker end <task>` ends it, and the next worker "
+            f"resumes its task")
 
 
 def restart(team_dir: Path, *, unit_dir: Path | None = None,
