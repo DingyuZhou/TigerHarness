@@ -55,7 +55,7 @@ def test_plain_start_drops_what_the_shell_brings(
         (mine / name).write_text("#!/bin/sh\n")
         (mine / name).chmod(0o755)
     monkeypatch.setattr(os, "environ", {
-        "PATH": str(mine), "HOME": str(tmp_path), "ONLY_MINE": "1",
+        "PATH": str(mine), "HOME": str(tmp_path), "ONLY_MINE": "1", "CI": "1",
         "PYTEST_ADDOPTS": "-x", "TIGERHARNESS_LANDING": "1"})
     top = one_computer.plain_start()
     try:

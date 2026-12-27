@@ -37,6 +37,7 @@ import os
 import resource
 import shutil
 import signal
+import traceback
 from typing import TYPE_CHECKING
 
 import pytest
@@ -74,18 +75,36 @@ def cap_memory() -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
 
 
+def memory_errors(error: BaseException) -> Iterator[MemoryError]:
+    """The ``MemoryError`` it is, or those in the group it is: pytest groups
+    the errors of a teardown in which more than one fixture failed."""
+    if isinstance(error, MemoryError):
+        yield error
+    elif isinstance(error, BaseExceptionGroup):
+        for one in error.exceptions:
+            yield from memory_errors(one)
+
+
 @contextlib.contextmanager
 def room_to_report() -> Iterator[None]:
     """A test, or its fixture, that ran into the cap is reported as failed,
     with the reason. It gets some room for that: with no memory left to
-    write the report in, pytest stops the whole run and names no test."""
+    write the report in, pytest stops the whole run and names no test. And
+    what it filled is let go: the report holds the error, the error its
+    frames, and they the list, so the next test would start with no memory
+    left (Python 3.14, 2026-12-27)."""
     try:
         yield
-    except MemoryError as error:
+    except (MemoryError, ExceptionGroup) as error:
         _, hard = resource.getrlimit(resource.RLIMIT_DATA)
-        if hard == resource.RLIM_INFINITY:
+        if hard == resource.RLIM_INFINITY:  # before anything that needs some
             resource.setrlimit(resource.RLIMIT_DATA,
                                (MEMORY_CAP + REPORT_ROOM, hard))
+        errors = list(memory_errors(error))
+        if not errors:
+            raise
+        for one in errors:
+            traceback.clear_frames(one.__traceback__)
         error.add_note(
             f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
             "(tests/conftest.py, cap_memory). Look for a loop that never "

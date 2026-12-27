@@ -63,12 +63,17 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
            "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
     env = {k: v for k, v in os.environ.items() if not k.startswith("COV_")}
     run = subprocess.run(
-        [sys.executable, "-c", low, "-m", "pytest", "-q", "-p", "no:xdist",
+        [sys.executable, "-c", low, "-m", "pytest", "-q", "-rN", "-p", "no:xdist",
          "-p", "no:cacheprovider", "-p", "tests.conftest",
          f"--rootdir={tmp_path}", str(tmp_path / "test_runaway.py")],
         cwd=Path(__file__).parent.parent, env=env, capture_output=True,
         text=True, timeout=120)
     # The third test passes before its fixture's end fails.
     assert "1 failed, 2 passed, 2 errors" in run.stdout, run.stdout + run.stderr
-    assert run.stdout.count("test_runaway.py:8: MemoryError") == 3
-    assert run.stdout.count("Look for a loop that never") == 3
+    # Each names its test and the reason. Not always the line: with no memory
+    # left, Python may not get to note where it was (3.14).
+    for name in ("_ test_a_clock_that_stands_still _",
+                 "_ ERROR at setup of test_in_a_fixture _",
+                 "_ ERROR at teardown of test_in_its_end _"):
+        assert name in run.stdout, run.stdout
+    assert run.stdout.count("Look for a loop that never") == 3, run.stdout
