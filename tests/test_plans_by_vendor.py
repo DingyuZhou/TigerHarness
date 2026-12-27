@@ -241,6 +241,12 @@ def test_a_teammates_running_task_is_work(paths, plans, sandbox_proc,
         5, False, held))
     assert ug._has_work(team, paths)
     assert not ug._has_work(team, paths, "made-up")
+    # Whose drive it is counts: Bo's alone is none of the team's own.
+    bobs = [drive_slots.Holder(2, str(team), "claude-drive-tigers@b1.service")]
+    with monkeypatch.context() as m:
+        m.setattr(drive_slots, "peek",
+                  lambda: drive_slots.Pool(5, False, bobs))
+        assert not ug._has_work(team, paths)
     held.append(drive_slots.Holder(2, str(team),
                                    "claude-drive-tigers@b1.service"))
     assert ug._has_work(team, paths, "made-up")

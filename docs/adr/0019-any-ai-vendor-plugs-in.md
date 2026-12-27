@@ -304,10 +304,11 @@ board.
      task named there in the last 20 minutes. No timer, no word, no place kept.
      The word is `journal/.next-drives.json`, one task for each vendor: the
      first that starts there once a place is free. The report after each check
-     writes it, so also when the board is full. A task whose drive ended at its
-     start (the guard, or the program could not be started) is not named, and
-     not started again, for an hour (`journal/.failed-starts.json`): else one
-     that cannot start would take the others' turn at every check.
+     writes it, so also when the board is full. A task whose drive ended before
+     it claimed it (the guard, a program that could not be started, a model the
+     tool does not know) is not named, and not started again, for an hour
+     (`journal/.failed-starts.json`): no try is counted then, so it would take
+     the others' turn at every check.
    - The timer keeps its units. `drive-timer run` looks up the task's persona;
      for another vendor than the team's it builds the command itself, from that
      adapter's `command`, instead of the unit's words. It does so only for a
@@ -372,9 +373,10 @@ board.
    refresh, that teammate's tasks wait.
    - A refresh also runs with nobody near: after an update, or in a drive. Such
      a one keeps the vendors that the units name, takes out those that left the
-     roster, and adds none: it says which one waits for a person's refresh. A
-     person is one who opened the chat above the command, or its terminal; a
-     drive, a worker and a job that a program started are not.
+     roster, and adds none: it says which one waits for a person's refresh. For
+     a `default_vendor:` that changed it leaves the timer as it is, and says so
+     too. A person counts as near when the command runs in a terminal, or under
+     an agent's session that is no drive and no worker.
 6. **When the other vendor cannot work**, its tasks wait, and nobody else takes
    them. `journal list`, `sweep` and `due` say why, by task. What only a person
    can put right (signed out, bought credits, an untested version, no program)

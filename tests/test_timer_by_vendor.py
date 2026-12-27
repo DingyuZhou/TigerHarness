@@ -255,14 +255,37 @@ def test_a_terminal(monkeypatch, there, tmp_path) -> None:
 
 def test_what_keeps_a_vendor_out_or_waiting(team, tmp_path, tool, monkeypatch,
                                             made_up_vendor) -> None:
-    tool.program.unlink()
-    said = "\n".join(install(team, tmp_path).messages)
-    assert "note: `madeup` was not found, so the tasks" in said
     made_up_vendor(command=tool.drive(guard_lacks=lambda t, p: ["python3"]))
     res = install(team, tmp_path)
     assert res.ok and "its hard-limits guard runs python3" in "\n".join(
         res.messages)
     assert dt.also_in(service(team)) == ()
+    # One that is named stays through a passing fault: no person is asked again.
+    made_up_vendor(command=tool.drive())
+    tool.program.unlink()
+    said = "\n".join(install(team, tmp_path).messages)
+    assert "note: `madeup` was not found, so the tasks" in said
+    made_up_vendor(command=tool.drive(guard_lacks=lambda t, p: ["python3"]))
+    assert "its hard-limits guard runs python3" in "\n".join(
+        install(team, tmp_path).messages)
+    assert dt.also_in(service(team)) == ("made-up",)
+
+
+def test_the_teams_own_vendor_changes_only_when_a_person_asks(
+        team, tmp_path, monkeypatch, tool) -> None:
+    file = team / "configs" / "personas.yaml"
+    file.write_text("personas:\n  - name: Ada\n")
+    assert install(team, tmp_path).ok
+    before = units(team)
+    file.write_text("default_vendor: made-up\n" + file.read_text())
+    monkeypatch.setattr(dt, "_a_person_asked", lambda: False)
+    res = init._refresh_drive_timer(team)
+    assert res.ok and not res.changed and units(team) == before
+    assert "it starts Claude Code, and configs/personas.yaml now names Made Up" in (
+        "\n".join(res.messages))
+    monkeypatch.setattr(dt, "_a_person_asked", lambda: True)
+    assert init._refresh_drive_timer(team).changed
+    assert str(tool.program) in units(team)["claude-drive-tigers@.service"]
 
 
 def test_units_that_cannot_be_read(team, tmp_path) -> None:
@@ -367,12 +390,41 @@ def test_the_oldest_task_first_whichever_vendors(team, paths, capsys) -> None:  
     for status in ("77", "126", "127"):
         ended(status)
         begun, said = dispatch(team, capsys)
-        assert begun == ["t2"] and "t1: the last drive ended at its st" in said
+        assert begun == ["t2"] and "t1: the last drive ended before it" in said
     assert "`madeup` could not be started" in slack.sent[-1]
-    ended("75")  # it only waited for its login
-    assert dispatch(team, capsys)[0] == ["t2"]
-    ended("1")  # it got going
+    (paths.root / next_drive.FAILED_FILE).unlink()
+    for status in ("75", "1"):  # it waited for its login; it got going
+        ended(status)
+        assert dispatch(team, capsys)[0] == ["t1"]
+
+
+@pytest.mark.parametrize("line", ["exit 1", "exit 0", "exit 127"])
+def test_a_tool_that_gives_up_before_the_claim_holds_up_nobody(
+        team, paths, tool, capsys, line) -> None:  # noqa: F811
+    """A `model:` the tool does not know, say: no try is counted."""
+    _seed(paths, "t1", persona="Bo", state=State.IN_PROGRESS, sessions=1)
+    _seed(paths, "t2", persona="Ada")
+    tool.does(line)
     assert dispatch(team, capsys)[0] == ["t1"]
+    drive(team, "t1", ["made-up"])
+    assert dispatch(team, capsys)[0] == ["t2"]
+
+
+def test_a_drive_that_claimed_may_go_on_at_once(team, paths, tool,  # noqa: F811
+                                                monkeypatch) -> None:
+    tasks(paths)
+    task = paths.task_dir("b1") / "status.json"
+
+    def claims(*a, **k) -> int:
+        task.write_text(json.dumps(
+            {**json.loads(task.read_text()), "sessions": 1}))
+        return 1
+    monkeypatch.setattr(dt, "_run_in_turn", claims)
+    assert drive(team, "b1", ["made-up"]) == 1
+    assert not (paths.root / next_drive.FAILED_FILE).exists()
+    monkeypatch.setattr(dt, "_run_in_turn", lambda *a: dt.NO_SLOT_EXIT)
+    assert drive(team, "b1", ["made-up"]) == dt.NO_SLOT_EXIT
+    assert not (paths.root / next_drive.FAILED_FILE).exists()
 
 
 def test_one_job_at_a_time_on_a_teammates_login(
@@ -386,6 +438,10 @@ def test_one_job_at_a_time_on_a_teammates_login(
     begun, said = dispatch(team, capsys)
     assert begun == ["c1", "c2"]
     assert "b1, b2: it works one job at a time, and a drive of Lions" in said
+    # Its drive runs and has yet to take the login: no second beside it.
+    monkeypatch.setattr(one_login, "taken", lambda a: "")
+    board.write_parallel(paths, 5)
+    assert dispatch(team, capsys, running=["b1"])[0] == ["c1", "c2"]
 
 
 def test_a_look_that_says_nothing_can_start(team, paths, capsys, monkeypatch,  # noqa: F811
@@ -546,6 +602,16 @@ def test_an_end_is_read_by_the_drives_own_tool(team, paths, monkeypatch,  # noqa
     assert feed._record["summary"] == "made-up's last words"
 
 
+def test_the_feed_of_a_drive_gets_its_own_tool(team, paths, monkeypatch,  # noqa: F811
+                                               ) -> None:
+    tasks(paths)
+    asked = []
+    monkeypatch.setattr(drive_feed, "open_feed", lambda team, task, env,
+                        adapter: asked.append((task, adapter.name)))
+    assert drive(team, "b1", ["made-up"]) == 0
+    assert asked == [("b1", "made-up")]
+
+
 def test_a_drive_that_found_the_login_taken(team, paths, tool,  # noqa: F811
                                             made_up_vendor) -> None:
     tasks(paths)
@@ -600,8 +666,7 @@ def test_the_word_while_the_board_is_full(
         failed(team, status)
         assert word(team) == {}
     assert word(team, NOW + 3600) == {"made-up": "b1"}
-    failed(team, "1")
-    assert word(team) == {"made-up": "b1"}
+    (paths.root / next_drive.FAILED_FILE).unlink()
     with monkeypatch.context() as m:
         m.setattr(drive_slots, "peek", lambda: drive_slots.Pool(
             1, False, [drive_slots.Holder(0)]))
@@ -645,18 +710,20 @@ def test_the_word_goes_with_the_other_vendors_tasks(
 def test_files_a_drive_wrote(paths, team, monkeypatch, caplog) -> None:  # noqa: F811
     for text in ("{", "[]", '{"at": true, "next": {}}', '{"at": "x"}',
                  f'{{"at": {NOW}, "next": []}}',
+                 f'{{"at": -1{"0" * 400}, "next": {{"made-up": "x"}}}}',
                  f'{{"at": {NOW}, "next": {{"made-up": 3}}}}',
                  f'{{"at": NaN, "next": {{"made-up": "x"}}}}'):
         (paths.root / next_drive.FILE).write_text(text)
         assert next_drive.named(paths, NOW) == {}, text
     (paths.root / next_drive.FAILED_FILE).write_text(json.dumps(
-        {"b1": NOW + 9, "b2": "x", "b3": NOW - 9, "b4": NOW - 9999}))
+        {"b1": NOW + 9, "b2": "x", "b3": NOW - 9, "b4": NOW - 9999,
+         "b6": -10**400}))
     assert next_drive.failed_starts(paths, NOW) == {"b3"}
 
     def timeout(*a, **k):
         raise TaskLockTimeout("held")
     monkeypatch.setattr(next_drive, "report_lock", timeout)
-    next_drive.drive_ended(team, "b5", True, NOW)
+    next_drive.never_began(team, "b5", NOW)
     assert next_drive.failed_starts(paths, NOW) == {"b3", "b5"}
     # A folder at its name cannot be deleted: said, not raised.
     (paths.root / next_drive.FILE).unlink()

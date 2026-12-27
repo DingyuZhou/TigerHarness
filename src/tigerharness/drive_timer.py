@@ -1021,6 +1021,15 @@ def _plan(
             installed = read_settings(service, timer, allow_unknown=force)
             program0, th0 = read_installed_bins(service)
             before = _written_for_another(service)
+            if before is not None and refresh and not _a_person_asked():
+                raise _LeftAlone(
+                    f"note: left the drive timer as it is: it starts "
+                    f"{before.title}, and configs/personas.yaml now names "
+                    f"{vendors.of_drives(team_dir).title} for the team, but "
+                    f"nobody was seen to ask for this. To change it, run "
+                    f"`tigerharness init --refresh` in the team's folder "
+                    f"yourself, or from a chat you opened. If the line is not "
+                    f"yours, take it out.")
             if before is not None:
                 program0 = None
         except HandEdited as exc:
@@ -1099,10 +1108,11 @@ def _also(team_dir: Path, named: Sequence[str], path_env: str,
         lacks = command.guard_lacks(team_dir, path_env)
         if lacks:
             said.append(
-                f"note: the timer may not start {each.title}: its "
+                f"note: the timer cannot start {each.title}: its "
                 f"hard-limits guard runs {', '.join(lacks)}, which the units "
                 f"cannot find or start (their PATH is {path_env}).")
-            continue
+            if each.name not in named:
+                continue  # one named stays: the look before a drive holds it
         also.append(each.name)
         cli = vendors.VENDOR_CLIS[each.name]
         if shutil.which(cli, path=path_env) is None:
@@ -1122,9 +1132,9 @@ def _also(team_dir: Path, named: Sequence[str], path_env: str,
 
 
 def _a_person_asked() -> bool:
-    """Whether somebody is there to have asked for this command: it runs in a
-    chat that a person opened, or in a terminal. Not in a drive, a worker, or
-    a job that some program started."""
+    """Whether somebody is there to have asked for this command: it runs under
+    an agent's session that is no drive and no worker (a chat, as far as can be
+    told), or in a terminal. Not in an update's own unit."""
     from .journal import limit, owner
 
     if markers.by_itself() or limit.in_own_unit("self", owner.PROC_ROOT):
@@ -2086,10 +2096,9 @@ def report(
             from . import next_drive, vendor_waits
 
             vendor_waits.drive_ended(team_dir, task, now)  # never raises
-            if env.get(EXIT_STATUS_ENV) != str(NO_SLOT_EXIT):  # it only waits
-                next_drive.drive_ended(  # never raises
-                    team_dir, task, env.get(EXIT_CODE_ENV) == "exited"
-                    and env.get(EXIT_STATUS_ENV) in AT_START, now)
+            if (task is not None and env.get(EXIT_CODE_ENV) == "exited"
+                    and env.get(EXIT_STATUS_ENV) in AT_START):
+                next_drive.never_began(team_dir, task, now)  # never raises
         drive_feed.unit_ended(team_dir, task, env, now)
     return result
 
@@ -2467,11 +2476,12 @@ def _by_vendor(team_dir: Path, result: SweepResult, running: set[str],
         again = [i for i in ids if i in failed]
         if again:
             print(f"drive-timer dispatch: waiting ({v.title}): "
-                  f"{', '.join(again)}: the last drive ended at its start, "
-                  f"less than an hour ago")
+                  f"{', '.join(again)}: the last drive ended before it "
+                  f"claimed the task, less than an hour ago")
         ids = [i for i in ids if i not in failed]
         if adapter.login is not None:
-            ids = [i for i in ids if i not in running][:1]
+            # One that runs may have yet to take the login.
+            ids = [] if running.intersection(ids) else ids[:1]
         may |= set(ids)
     return _keep(result, may)
 
@@ -2826,6 +2836,8 @@ def run_drive(
               file=sys.stderr)
         return 2
     adapter = vendors.of_drives(team_dir)
+    from . import next_drive
+
     if not _offers_no_tools(argv):
         found_for = _for_a_teammate(team_dir, unit, also)
         if isinstance(found_for, int):
@@ -2856,8 +2868,18 @@ def run_drive(
             return GUARD_EXIT
         look = (None if _offers_no_tools(argv) else
                 probe or shims.answer(adapter, "look"))
-        return _run_in_turn(team_dir, adapter, turn, unit, argv, look, env,
+        task = drive_task(team_dir, unit)
+        before = _task_of_many(team_dir, task)
+        code = _run_in_turn(team_dir, adapter, turn, unit, argv, look, env,
                             popen, kill)
+    after = _task_of_many(team_dir, task) if before else None
+    if (task and before and after and code != NO_SLOT_EXIT
+            and after.sessions == before.sessions
+            and after.session_ref == before.session_ref):
+        # The tool ended before it claimed (a model it does not know, say), so
+        # no try was counted, and the next check would start it again.
+        next_drive.never_began(team_dir, task, time.time())  # never raises
+    return code
 
 
 def _run_in_turn(

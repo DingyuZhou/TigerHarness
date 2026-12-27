@@ -9,9 +9,9 @@ each vendor it starts as soon as there is a place (:func:`after_check`), and
 :func:`named` gives that word while it is younger than :data:`FRESH_S`. No
 timer, no word.
 
-It names no task whose last drive ended at its start (:func:`drive_ended`): the
-place would stay empty. The dispatcher leaves such a task alone for
-:data:`RETRY_S` too, so that it does not take the turn of the others at every
+It names no task whose last drive ended before it claimed it
+(:func:`never_began`): the place would stay empty. The dispatcher leaves such a
+task alone for :data:`RETRY_S` too, so that it does not take the turn of the others at every
 check.
 
 A drive can write both files. What they hold is a task's id to look up on the
@@ -36,7 +36,7 @@ FILE = ".next-drives.json"
 FAILED_FILE = ".failed-starts.json"
 #: How long a word counts: two checks, as the timer runs by default.
 FRESH_S = 1200.0
-#: How long a task whose drive ended at its start is left alone.
+#: How long a task whose drive ended before it claimed it is left alone.
 RETRY_S = 3600.0
 
 
@@ -64,7 +64,10 @@ def _since(at: object, now: float) -> float | None:
     """The seconds since *at*; None when it is no time, or yet to come."""
     if isinstance(at, bool) or not isinstance(at, (int, float)):
         return None
-    return now - at if now >= at else None
+    try:
+        return now - at if now >= at else None
+    except OverflowError:  # an integer of 400 digits
+        return None
 
 
 def forget(paths: JournalPaths) -> None:
@@ -137,34 +140,35 @@ def _next(team_dir: Path, paths: JournalPaths, found: SweepResult,
 
 
 def failed_starts(paths: JournalPaths, now: float) -> set[str]:
-    """The tasks whose last drive ended at its start, less than
+    """The tasks whose last drive ended before it claimed them, less than
     :data:`RETRY_S` ago."""
     return {task for task, at in _read(paths, FAILED_FILE).items()
             if (age := _since(at, now)) is not None and age < RETRY_S}
 
 
-def drive_ended(team_dir: Path, task: str, at_start: bool, now: float) -> None:
-    """After a drive of *task* that ended *at_start*, or got further. Never
-    raises."""
+def never_began(team_dir: Path, task: str, now: float) -> None:
+    """A drive of *task* ended before it claimed it: the guard, a program that
+    cannot start, a tool that gave up. No try is counted then, so the next
+    check would start it again, before all others, for ever. Never raises."""
     try:
         if not vendors.may_name_one(team_dir) or not vendors.others(team_dir):
             return
         paths = JournalPaths(root=team_dir / "journal")
         try:
             with report_lock(paths):  # drives may end together
-                _note(paths, task, at_start, now)
+                _note(paths, task, now)
         except JournalPathError as exc:
             log.warning("next drive: noting %s without the lock: %s", task,
                         exc)
-            _note(paths, task, at_start, now)
+            _note(paths, task, now)
+        log.warning("next drive: the drive of %s ended before it claimed the "
+                    "task; the timer tries it again in an hour", task)
     except Exception as exc:
         log.warning("next drive: how the drive of %s ended is not noted: %r",
                     task, exc)
 
 
-def _note(paths: JournalPaths, task: str, at_start: bool, now: float) -> None:
+def _note(paths: JournalPaths, task: str, now: float) -> None:
     before = _read(paths, FAILED_FILE)
-    if not at_start and task not in before:
-        return
-    keep = {t: before[t] for t in failed_starts(paths, now) if t != task}
-    _write(paths, FAILED_FILE, {**keep, **({task: now} if at_start else {})})
+    _write(paths, FAILED_FILE, {
+        **{t: before[t] for t in failed_starts(paths, now)}, task: now})

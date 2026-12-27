@@ -348,8 +348,9 @@ teammate's tasks run on Codex, and the others' on the team's own tool.
   chat you opened. Until then the tasks wait, and `journal due` and
   `journal sweep` say so. A refresh that a drive, a worker or an update runs
   names no new vendor: the roster is a file that a drive can write, and a line
-  there alone must not use another plan of yours. `drive-timer status` shows
-  which tools may be started (`teammates:`). When the last teammate leaves a
+  there alone must not use another plan of yours. For the same reason it leaves
+  the timer as it is when `default_vendor:` changed, and says so.
+  `drive-timer status` shows which tools may be started (`teammates:`). When the last teammate leaves a
   vendor, any refresh takes it out.
 - **The command** is that vendor's own. The model is the `model:` of the
   teammate's agent file when it is one of that vendor's, else the tool's
@@ -358,8 +359,9 @@ teammate's tasks run on Codex, and the others' on the team's own tool.
 - **Beside workers.** Open workers, and `--drives off`, hold back the drives of
   their own vendor alone. All together stay under `journal parallel`. A vendor
   with one login gets one drive at a time.
-- **A drive that ended at its start** (exit 77, 126 or 127) is tried again after
-  an hour, so that it does not take the others' turn at every check
+- **A drive that ended before it claimed its task** (the guard, a program that
+  could not be started, a model the tool does not know) is tried again after an
+  hour, so that it does not take the others' turn at every check
   (`journal/.failed-starts.json`).
 - `journal/.next-drives.json` says which task of each vendor the timer starts as
   soon as there is a place. Both files are the timer's own; do not edit them.
