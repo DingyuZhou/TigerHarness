@@ -517,7 +517,7 @@ class TestWhatToOpen:
     def test_none_at_the_usage_line(self, world, monkeypatch):
         from tigerharness import usage_guard
         monkeypatch.setattr(usage_guard, "why_paused",
-                            lambda paths, now: "at the line")
+                            lambda *a: "at the line")
         task(world.team, TASK)
         world.check()
         assert world.sent == []

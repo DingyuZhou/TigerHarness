@@ -360,7 +360,8 @@ def due_now(paths: JournalPaths, now: float, *,
         return None
     try:
         with quiet():
-            why = (paused or usage_guard.why_paused)(paths, now)
+            why = (paused(paths, now) if paused else
+                   usage_guard.why_paused(paths, now, own_plan(paths)))
     except usage_guard.LineError:  # a refusal, as for drives
         log.warning("worker wait: a usage line or the work hours cannot be "
                     "used (`tigerharness journal usage` says why); nothing "
@@ -386,12 +387,20 @@ def due_now(paths: JournalPaths, now: float, *,
     return tasks[0].id
 
 
+def own_plan(paths: JournalPaths) -> str | None:
+    """Whose plan and refused claims hold a worker back: Claude's, in the
+    words of :mod:`tigerharness.usage_guard`."""
+    with quiet():
+        return usage_guard.other(paths, "claude")
+
+
 def _billing_refused(paths: JournalPaths, now: float) -> bool:
     """Whether ``journal due`` would refuse for a claim refused for
     billing (:func:`tigerharness.journal.due.read_refusal`'s age, read
     with ``stat`` alone: no file is opened, so a FIFO cannot hang it)."""
     try:
-        age = now - os.stat(paths.root / _due.REFUSAL_MARKER).st_mtime
+        age = now - os.stat(paths.root / usage_guard.file_of(
+            _due.REFUSAL_MARKER, own_plan(paths))).st_mtime
     except (OSError, ValueError):
         return False
     return age < _due.REFUSAL_TTL_S

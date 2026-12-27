@@ -102,7 +102,10 @@ DUE_REFUSED = 255
 STALE_AFTER_S = 6 * 3600
 
 #: Written in the journal by a claim the billing guard refused inside the
-#: drive timer; read by :func:`check`.
+#: drive timer; read by :func:`check`. The name is the one of the team's own
+#: vendor: a teammate's on another has a mark of its own
+#: (:func:`tigerharness.usage_guard.file_of`), which holds back that
+#: vendor's drives alone.
 REFUSAL_MARKER = ".billing-refused"
 #: How long the marker stops drives.
 REFUSAL_TTL_S = 24 * 3600
@@ -115,21 +118,24 @@ NO_GUARD = "nothing showed that the hard-limits guard looks at its calls"
 
 
 def record_refusal(paths: JournalPaths, found: BillingCheck,
-                   unit: str, why: str = NOT_THE_PLAN) -> None:
-    """Leave the marker :func:`check` reads: when the claim was refused,
+                   unit: str, why: str = NOT_THE_PLAN,
+                   vendor: str | None = None) -> None:
+    """Leave the marker :func:`check` reads, *vendor*'s (None: the team's
+    own, as in :mod:`tigerharness.usage_guard`): when the claim was refused,
     inside which unit, *why* (one of the two above), and the names of what
     was *found* (never a value: :meth:`BillingCheck.items` holds places and
     names only). Best effort:
     a marker that cannot be written must not hide the refusal itself, and
     a journal that does not exist is not created for it."""
-    marker = paths.root / REFUSAL_MARKER
+    marker = paths.root / usage_guard.file_of(REFUSAL_MARKER, vendor)
     if not paths.root.is_dir():
         log.warning("due: no journal at %s; the refusal is not recorded",
                     paths.root)
         return
     body = json.dumps({"refused_at": _utcnow_iso(), "unit": unit,
                        "reasons": found.items(),
-                       **({"guard": True} if why == NO_GUARD else {})},
+                       **({"guard": True} if why == NO_GUARD else {}),
+                       **({} if vendor else usage_guard.named(paths))},
                       indent=2) + "\n"
     try:
         _write_atomic(marker, body)
@@ -148,11 +154,13 @@ class Refusal(NamedTuple):
     why: str = NOT_THE_PLAN
 
 
-def read_refusal(paths: JournalPaths, now: float) -> Refusal | None:
-    """The age, reasons and why of a marker younger than :data:`REFUSAL_TTL_S`,
+def read_refusal(paths: JournalPaths, now: float,
+                 vendor: str | None = None) -> Refusal | None:
+    """The age, reasons and why of *vendor*'s marker (None: the team's own)
+    younger than :data:`REFUSAL_TTL_S`,
     or None. Its age is the file's own mtime, so a marker whose content
     cannot be read still counts (its reasons then say so)."""
-    marker = paths.root / REFUSAL_MARKER
+    marker = paths.root / usage_guard.file_of(REFUSAL_MARKER, vendor)
     try:
         age = now - marker.stat().st_mtime
     except OSError:

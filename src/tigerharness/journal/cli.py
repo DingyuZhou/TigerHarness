@@ -129,6 +129,14 @@ def _refuse_per_user_setting(args: argparse.Namespace, what: str) -> int:
     return 2
 
 
+def _my_vendor(paths: JournalPaths) -> str | None:
+    """Whose plan, pause and mark count for the session that runs this
+    command: its vendor's, when a teammate works on that one and the team
+    does not, else the team's own (None)."""
+    mine = _owner.claiming_vendor()
+    return usage_guard.other(paths, mine.name if mine else None)
+
+
 def _vendor(paths: JournalPaths) -> Adapter:
     """The adapter of the vendor whose tool runs the team's work."""
     return vendors.adapter(usage_guard.vendor_of(paths))
@@ -1682,26 +1690,29 @@ def cmd_claim(args: argparse.Namespace) -> int:
     # nothing is checked.
     alone = markers.by_itself()
     if alone:
+        from tigerharness.journal import due
+
         unit = os.environ[alone]
         vendor = _owner.claiming_vendor() or _vendor(paths)
+        other = usage_guard.other(paths, vendor.name)
+        mark = usage_guard.file_of(due.REFUSAL_MARKER, other)
+        on = f" on {vendor.title}" if other else ""
         billing = vendor.billing(Path.cwd())
         if billing:
-            from tigerharness.journal import due
-
             log.warning("claim refused: %s inside %s: %s",
                         args.task_id, unit, billing.describe(),
                         extra=ALSO_PRINTED)
             # The session ends "successfully" after this refusal, so the
             # timer would never say anything: the marker makes the next
             # gates refuse, which fails the unit and DMs the Operator.
-            due.record_refusal(paths, billing, unit)
+            due.record_refusal(paths, billing, unit, vendor=other)
             print(
                 f"error: claim refused: this session runs by itself, "
                 f"inside the drive timer or a worker server ({alone}="
                 f"{unit}). {billing.describe()} "
                 f"Fix that, or drive by hand. Until then, or for a "
-                f"day, `journal due` refuses to start drives (journal/"
-                f"{due.REFUSAL_MARKER}). See docs/drive-timer.md.",
+                f"day, `journal due` refuses to start drives{on} (journal/"
+                f"{mark}). See docs/drive-timer.md.",
                 file=sys.stderr,
             )
             return 2
@@ -1712,13 +1723,11 @@ def cmd_claim(args: argparse.Namespace) -> int:
             log.warning("claim refused: %s inside %s: the guard was not "
                         "seen in this %s session", args.task_id, unit,
                         vendor.title, extra=ALSO_PRINTED)
-            from tigerharness.journal import due
-
             # As above: loud once, not a new session every ten minutes.
             due.record_refusal(paths, BillingCheck(unchecked=(
                 f"a {vendor.title} session; `tigerharness vendor test "
                 f"{vendor.name}` shows whether the guard works",)), unit,
-                due.NO_GUARD)
+                due.NO_GUARD, other)
             print(
                 f"error: claim refused: this session runs by itself, and "
                 f"nothing shows that the hard-limits guard looks at its "
@@ -1726,8 +1735,8 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 f"to trust, without a word; or the guard could not write "
                 f"to ~/.config/tigerharness/guard-seen). Nothing was "
                 f"claimed. Stop here, and say so: a person has to look, "
-                f"and until then, or for a day, no drive starts (journal/"
-                f"{due.REFUSAL_MARKER}). "
+                f"and until then, or for a day, no drive{on} starts (journal/"
+                f"{mark}). "
                 f"`tigerharness vendor test {vendor.name}` shows whether "
                 f"the guard works.", file=sys.stderr)
             return 1
@@ -2232,29 +2241,28 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     _print_stop_notice(_paths_from_args(args), status)
 
 
-def _usage_pause(paths: JournalPaths) -> str:
-    """Why this session should let go of its task until the plan has
-    room again, or the team's work hours begin
-    (:mod:`tigerharness.usage_guard`), or "". Only a drive or a
-    worker is asked to: a session a person opened is theirs."""
-    return (usage_guard.asked_to_stop(paths)
-            if markers.by_itself() else "")
-
-
 def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
     """Tell a session working *status*, when it should stop, that it
     should: for a session that no hook told
-    (:mod:`tigerharness.stop_check`)."""
+    (:mod:`tigerharness.stop_check`). For the plan or the work hours only a
+    drive or a worker is asked to, by its own vendor's file alone
+    (:mod:`tigerharness.usage_guard`): a session a person opened is
+    theirs."""
     if status.stop_asked:
         print(_stop_notice(status))
-    elif _usage_pause(paths):
+        return
+    if not markers.by_itself():
+        return
+    vendor = _my_vendor(paths)
+    if usage_guard.asked_to_stop(paths, vendor=vendor):
         # Fixed words: any session can write the pause file, and a drive
         # takes what this prints as the journal's own words.
+        plan = usage_guard._plan(vendor or usage_guard.vendor_of(paths))
         why = ("it is outside this team's work hours, and its unattended "
                "work waits until they begin again"
-               if usage_guard.off_hours(paths) else
-               f"the {usage_guard._plan(usage_guard.vendor_of(paths))} is "
-               f"nearly used up, and drives pause until it has room again")
+               if usage_guard.off_hours(paths, vendor=vendor) else
+               f"the {plan} is nearly used up, and drives pause until it "
+               f"has room again")
         print(f"STOP: {why}. Finish the step you are on and "
               f"start no other; log where you got to in progress.md; then "
               f"run `tigerharness journal release {status.id} --driver <you> "
@@ -2512,7 +2520,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     elif (new_state is State.IN_PROGRESS and status.owner is not None
             and status.owner == _owner.current_owner()
             and markers.by_itself()
-            and usage_guard.paused_lately(paths)):
+            and usage_guard.paused_lately(paths, vendor=_my_vendor(paths))):
         # Cut short, so the claim let go of here does not count against the
         # cap: a few pauses must not block a task that nothing is wrong
         # with. Only this session's own claim was: a task nobody holds has
@@ -3454,6 +3462,8 @@ def cmd_usage(args: argparse.Namespace) -> int:
     reading = usage_guard.read(caller_says_why=True,  # its error is a line
                                lines=lines,
                                vendor=usage_guard.vendor_of(paths))
+    for other in filter(None, usage_guard.plans(paths)):
+        usage_guard.read(caller_says_why=True, lines=lines, vendor=other)
     for line in usage_guard.status_lines(reading, paths=paths):
         print(line)
     return 0

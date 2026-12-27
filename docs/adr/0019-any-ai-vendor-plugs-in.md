@@ -215,8 +215,8 @@ commands and open worker sessions name files by their old path.
   - `team_text.py`, the words of the files every team gets (`AGENTS.md`, the
     roster's comments, `.gitignore`): they tell each vendor's session what a
     thing is called in its tool. It holds text only, and the test sees to that;
-  - `stop_check.py`: the variable Claude Code gives its hooks, and the plan's
-    name. It is copied into teams as one file that imports nothing, so the
+  - `stop_check.py`: the variable Claude Code gives its hooks, the plan's
+    name, and Claude's pause file in a team on another vendor. It is copied into teams as one file that imports nothing, so the
     rules and Claude's message stay together, and another vendor's hook gets a
     file of its own with its adapter;
   - `hard_limits.py`, whose rules are also about starting `claude` or `codex`
@@ -319,9 +319,13 @@ board.
    run the task, and holds back that vendor's tasks alone. The team's usage
    lines are the same numbers for each plan. The pause file and the mark of a
    refused claim exist once per vendor; the team's own keep their names, since
-   hooks and open workers read them. A running session is asked to stop by its
-   own vendor's file alone: the stop hook looks for that one first, then for the
-   old name. Work hours (written in each file), the drive slots and a board that
+   hooks and open workers read them, and in a team with more than one vendor
+   they say whose they are. A running session is asked to stop by its own
+   vendor's file alone. Claude's stop hook reads `.usage-pause-claude.json`,
+   there when the team runs on another vendor, and the team's
+   `.usage-pause.json`, which it heeds only when that one is Claude's or does
+   not say whose it is (a team with one vendor writes it as before). The files
+   of a vendor that left the roster are deleted at the next check. Work hours (written in each file), the drive slots and a board that
    cannot be read stop everybody. The billing checks do not change.
 4. **Called by name inside a task.** A helper session is always the caller's
    vendor, so it can never be this teammate. Two ways remain:
@@ -394,8 +398,8 @@ Each step is small and live by itself.
 | D | **Codex, the second adapter:** gaps 1 to 4 (the guard), then 5 and 6 (its drives, and the shims they need), then `init` for a team with no Claude account, then a week of a real team | all but the week: done |
 | E | **The proof:** a third vendor, built by someone who reads only the page of step C. What they trip on is fixed in the page or in the adapter's shape. As built (2026-12-26): opencode, by a helper with the page, the project and the program, in 19 minutes: one folder (8 files, some 820 lines), one line, one test file, no change to the core, and every required line of the vendor test passed. The model and the login were stand-ins | done |
 | F1 | **One teammate on another vendor** (section 10). `of_persona`, and `list` and `sweep` show whose tool a task needs. Nothing is refused yet | done |
-| F2 | The plan's pause, the cap, the login and the mark of a refused claim, by vendor | next |
-| F3 | What is due, by vendor, and who hears of trouble | after F2 |
+| F2 | The plan's pause, the cap, the login and the mark of a refused claim, by vendor | done |
+| F3 | What is due, by vendor, and who hears of trouble | next |
 | F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | after F3 |
 | F5 | Workers: only their own tasks, and a place left for the other's | after F4 |
 | F6 | Setup: `init --refresh` for every vendor in the roster, and back | after F4 |

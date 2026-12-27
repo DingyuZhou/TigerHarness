@@ -38,7 +38,7 @@ def named(world: World, pid: int, name: str) -> None:  # noqa: F811
 
 @pytest.fixture(autouse=True)
 def three(world, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(usage_guard, "why_paused", lambda paths, now: "")
+    monkeypatch.setattr(usage_guard, "why_paused", lambda *a: "")
     board.write_parallel(JournalPaths(world.team / "journal"), 3)
 
 
@@ -135,11 +135,16 @@ def test_nothing_to_open_while_no_worker_takes_a_task(world, monkeypatch):  # no
     assert lines[1].startswith("No worker takes a task now: a file in the")
     assert lines[-1] == HALTED
 
-    def broken(paths, now):
+    asked = []
+
+    def broken(paths, now, vendor):
+        asked.append(vendor)
         raise RuntimeError
+    monkeypatch.setattr(ww, "own_plan", lambda paths: "own")
     monkeypatch.setattr(usage_guard, "why_paused", broken)
     lines = status(world)[1]
     assert "the usage line, or the team's work hours" in lines[1]
+    assert asked == ["own"]
     assert lines[-1] == HALTED
 
 
