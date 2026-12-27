@@ -301,8 +301,10 @@ tigerharness journal status <task-id>
 # When a task's persona has a `vendor:` of its own in configs/personas.yaml,
 # another than the team's, `list` (a TOOL column), `status` (a note on
 # stderr) and `sweep` name that vendor's tool, or say why no tool can take
-# the task; the JSON of `list` and `sweep` then has a `tools` key. It only
-# shows, for now: the team's own tool still works such a task.
+# the task; the JSON of `list` and `sweep` then has a `tools` key. For now
+# the team's own tool still works such a task, once both could start.
+# `list` and `sweep` also say, by task, why its tool cannot start it (JSON:
+# `waits_for_tool`), as the drive timer's last check found within the hour.
 
 # Put a blocked task back in the queue, once whatever blocked it is
 # cleared, or give one that is out of tries (at its claim cap) one more.
@@ -323,7 +325,9 @@ tigerharness journal sweep --format json
 # the drive limit file, a usage line, the work hours or the team's setting is broken,
 # pending work is held back by a busy task unwritten for six hours, or
 # nothing is due or pending and a task waits for one that will never be
-# done (docs/drive-timer.md).
+# done (docs/drive-timer.md). With a teammate on another vendor it asks
+# this by vendor: 0 when one's tasks can start, 255 only when none can; the
+# JSON then has `startable` and `by_vendor` too.
 tigerharness journal due
 tigerharness journal due --format json
 

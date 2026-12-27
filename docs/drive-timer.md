@@ -219,6 +219,15 @@ For the timer to run without you logged in, run
        usage line (the team's own, or the computer's) or the team's work
        hours cannot be used.
 
+   In a team where a teammate works on another AI vendor (`vendor:` on one
+   persona), each vendor's tasks are looked at apart: who pays, a refused
+   claim and the plan's lines hold back that vendor's tasks alone, and so do,
+   for the teammate's, a program that is not there, a version that has not
+   passed the [vendor test](vendors.md#the-test) and a guard not in force.
+   Exit 0 when one vendor's can start, 10 when all only wait, 255 when none
+   can start and one needs a person. For now a drive still runs on the team's
+   own tool, so a teammate's task starts only when both could.
+
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
    `ExecCondition` exit from 1 to 254 as a quiet skip, so without the wrapper
@@ -311,6 +320,15 @@ For the timer to run without you logged in, run
    `guard:flag-safe-mode`, `guard:tools-unreviewed`), not by task, so
    the refused drives of every task due send one note a day, and a new
    problem is told at once.
+
+   With a teammate on another vendor, what stops one vendor alone is told after
+   every check, whether the gate failed or passed for the others' work: at once
+   for the team's own vendor (under the same keys as above), and for a
+   teammate's once it has held a task for an hour. A plan that is used up is a
+   line in the log channel, and a DM when it has held a teammate's task for a
+   day. Each is told once, and again only after that vendor worked in between.
+   The record is `journal/.vendor-waits.json`; it goes with the last `vendor:`
+   line.
 
 Checks never overlap: systemd does not start a service that is still
 running, and the interval counts from the end of the last check. So the
