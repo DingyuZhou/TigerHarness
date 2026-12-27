@@ -460,6 +460,28 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+#: A paragraph that ``init --refresh`` puts into ``AGENTS.md`` before
+#: :data:`_AGENTS_MD_BEFORE`, in a team whose roster puts a teammate on
+#: another vendor, and takes out again when it no longer does.
+_AGENTS_MD_OTHER_VENDORS = """\
+**A teammate in another tool.** `vendor:` on an entry of
+`configs/personas.yaml` puts all of that teammate's work in that vendor's
+tool; one without it works in the team's (`default_vendor`). Nobody plays a
+teammate in a tool that is not theirs: neither you, when the Operator asks
+for them by name, nor a helper session you start. Say which tool they work
+in, and offer the two ways to reach them:
+
+- **a job**, for work that runs or changes something: `tigerharness journal
+  new --persona <Name>` (the `journal-new` skill); they start it in their
+  own tool;
+- **a question**, for something that only needs reading: `tigerharness ask
+  <their vendor>`, with their file, `.claude/agents/<Name>.md`, in the
+  prompt. A vendor that takes no questions gets a job.
+
+"""
+_AGENTS_MD_BEFORE = (
+    "Each persona keeps its own notebook. The auto memory loaded at session\n")
+
 # Charter: the team's operating manual -- mission, scope, permissions,
 # conventions, and how to use the knowledge base. Seeded with TODOs so
 # the team fills in the team-specific bits, but the structure is fixed.

@@ -570,6 +570,19 @@ def test_the_waiting_session_starts_no_helper_but_a_task_s(
         == "allow"
 
 
+def test_a_teammate_the_team_does_not_offer(team: Path, registered) -> None:
+    """Through the command a worker's settings hold (ADR 0019, section 10)."""
+    call = {"subagent_type": "Bo", "prompt": "p", "run_in_background": False}
+    who = {"agent_id": "a1", "agent_type": "worker-task"}
+    assert registered("Agent", call, **who) == "allow"
+    path = team / agent_check.SETTINGS
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"permissions": {"deny": ["Agent(Bo)"]}}))
+    assert registered("Agent", call, **who) == "deny"
+    assert registered("Agent", {**call, "subagent_type": "Ann"}, **who) \
+        == "allow"
+
+
 def test_the_refusal_of_another_helper_says_why() -> None:
     """In a worker only: a drive's session starts any helper."""
     call = json.dumps({"cwd": "/", "tool_input": {

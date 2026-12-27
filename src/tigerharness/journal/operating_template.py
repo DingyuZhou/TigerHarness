@@ -152,7 +152,8 @@ journal parallel`, default 1); a person starts one by asking for the
   session (clears `session_ref` and `owner`) and records how it stopped:
   - work left: `--next-action "<where to pick up>"`. The task stays
     `in_progress` and idle, and the next drive resumes it.
-  - waiting for a teammate's job (queued with `journal new --persona`):
+  - waiting for a teammate's job (queued with `journal new --persona`; one
+    on another vendor cannot be your helper):
     `--after <job-id> --next-action "..."`. It goes back to `pending`, and
     starts again once the job is done; the claim and `progress.md` then
     name the job's note. Not at the last try (each return is one).
