@@ -34,6 +34,7 @@ from __future__ import annotations
 import contextlib
 import itertools
 import os
+import resource
 import shutil
 import signal
 from typing import TYPE_CHECKING
@@ -51,10 +52,71 @@ if TYPE_CHECKING:
 one_computer.list_backwards()
 
 
+#: The most data memory one process of a run may take, in bytes, and what it
+#: may take on top once a test ran into that, for the report. The whole suite
+#: takes 0.3 GB a process at its peak (2026-12-27, under coverage).
+MEMORY_CAP = 1_500_000_000
+REPORT_ROOM = 200_000_000
+
+
+def cap_memory() -> None:
+    """A test that never stops filling a list fails with a ``MemoryError``
+    of its own. Without this it takes the computer's memory, until the
+    kernel kills something: with the suite started from an agent's session,
+    maybe that session (11 GB on 2026-12-26, by a fake clock that stood
+    still). What a test starts has the cap too. ``RLIMIT_DATA`` counts
+    memory a process may write to, used or not, a thread's whole stack too
+    (8 MB each); address space it may not write to yet is free. The soft
+    limit alone, so a test that needs more can raise it for itself; a lower
+    one stays."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    if soft == resource.RLIM_INFINITY or soft > MEMORY_CAP:
+        resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
+
+
+@contextlib.contextmanager
+def room_to_report() -> Iterator[None]:
+    """A test, or its fixture, that ran into the cap is reported as failed,
+    with the reason. It gets some room for that: with no memory left to
+    write the report in, pytest stops the whole run and names no test."""
+    try:
+        yield
+    except MemoryError as error:
+        _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        if hard == resource.RLIM_INFINITY:
+            resource.setrlimit(resource.RLIMIT_DATA,
+                               (MEMORY_CAP + REPORT_ROOM, hard))
+        error.add_note(
+            f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
+            "(tests/conftest.py, cap_memory). Look for a loop that never "
+            "ends (a fake clock that stands still?) before you raise it.")
+        raise
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_setup() -> Generator[None, object, object]:
+    cap_memory()  # again: the test before may have had the room
+    with room_to_report():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_call() -> Generator[None, object, object]:
+    with room_to_report():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_teardown() -> Generator[None, object, object]:
+    with room_to_report():
+        return (yield)
+
+
 def pytest_configure(config: pytest.Config) -> None:
-    """Every run sees the same computer (:mod:`tests.one_computer`), before
-    a test file is read. An xdist worker starts with what the process that
-    starts it has."""
+    """Every run has a cap on its memory, and sees the same computer
+    (:mod:`tests.one_computer`), before a test file is read. An xdist worker
+    starts with what the process that starts it has."""
+    cap_memory()
     if not hasattr(config, "workerinput"):
         top = one_computer.plain_start()
         config.add_cleanup(lambda: shutil.rmtree(top, ignore_errors=True))
