@@ -22,7 +22,7 @@ replaces the autodrive daemon
 ```bash
 tigerharness drive-timer install --team-dir <team-root>   # idempotent
 tigerharness drive-timer show    --team-dir <team-root>   # print the units, change nothing
-tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, drives, last result, last note, notify health
+tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, drives, why none can start, last result, last note, notify health
 tigerharness drive-timer remove  --team-dir <team-root>
 tigerharness drive-timer limit [N]                        # drives at once on this computer, every team
 tigerharness drive-timer usage [N]                        # the Claude plan's usage, and the percent drives pause at on this computer
@@ -351,8 +351,10 @@ step, from the login to the first task: [teammate-on-codex.md](teammate-on-codex
   names no new vendor: the roster is a file that a drive can write, and a line
   there alone must not use another plan of yours. For the same reason it leaves
   the timer as it is when `default_vendor:` changed, and says so.
-  `drive-timer status` shows which tools may be started (`teammates:`). When the last teammate leaves a
-  vendor, any refresh takes it out.
+  `drive-timer status` shows which tools may be started (`teammates:`), and why
+  one of them can start no job until you do something, such as the vendor test
+  or a login (`cannot start:`, for the team's own tool too). When the last
+  teammate leaves a vendor, any refresh takes it out.
 - **What the refresh writes in the team's folder**: what that vendor's tool
   reads (for Codex `.codex/`, with the guard's hook and a sub-agent file for the
   teammates on Codex alone: [codex-team.md](codex-team.md#the-files-codex-reads)),
