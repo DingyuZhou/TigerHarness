@@ -103,12 +103,8 @@ def places_kept(paths: JournalPaths, result: SweepResult, view: SweepResult,
     may claim (*view*, :meth:`SweepResult.for_session`). Reads no file while
     nothing goes before it."""
     mine = {s.id for s in view.resumable() + view.startable()}
-    before = []
-    for status in result.resumable() + result.startable():
-        if status.id == task:
-            break
-        if status.id not in mine:
-            before.append(status.id)
+    order = [s.id for s in result.resumable() + result.startable()]
+    before = [i for i in order[:order.index(task)] if i not in mine]
     if not before:
         return {}
     said, own = named(paths, now), usage_guard.vendor_of(paths)
