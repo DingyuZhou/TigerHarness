@@ -3,7 +3,8 @@
 A team needs one AI plan. This page sets one up on a ChatGPT plan, with
 OpenAI's Codex, from nothing to a first finished task. No Claude account and no
 Claude Code is needed. On a Claude plan, follow the [README](../README.md)
-instead.
+instead. To have just one teammate of a Claude team on Codex, see
+[teammate-on-codex.md](teammate-on-codex.md).
 
 **What is different on Codex.** A team there has no sessions on your phone, no
 workers (chats that take one task after another), no chat that wakes up when a

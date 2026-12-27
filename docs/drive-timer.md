@@ -340,7 +340,8 @@ running, and the claim refuses a second session anyway.
 ## A teammate on another vendor
 
 With `vendor: chatgpt` on one persona in `configs/personas.yaml`, that
-teammate's tasks run on Codex, and the others' on the team's own tool.
+teammate's tasks run on Codex, and the others' on the team's own tool. Step by
+step, from the login to the first task: [teammate-on-codex.md](teammate-on-codex.md).
 
 - **Refresh once, yourself.** The timer starts another vendor's tool only when
   the drive unit names it (`--also chatgpt`), and `tigerharness init --refresh`

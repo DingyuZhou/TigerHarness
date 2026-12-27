@@ -7,6 +7,8 @@ Why it is so, and the order of the work: [ADR 0019](adr/0019-any-ai-vendor-plugs
 **Today:** a team runs on Claude, or on a ChatGPT plan with Codex and no Claude
 account ([codex-team.md](codex-team.md)). The team's `default_vendor` says which.
 Either one gives the other's team second opinions ([ask.md](ask.md)).
+One teammate can work on the other one's tool, in the same team
+([teammate-on-codex.md](teammate-on-codex.md)).
 A third, [opencode](#opencode) on a ChatGPT plan, is there to try: so far it
 was tested without a real login.
 

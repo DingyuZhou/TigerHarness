@@ -436,7 +436,7 @@ Each step is small and live by itself.
 | F6 | Setup: `init --refresh` for every vendor in the roster, and back | done |
 | F7 | `release --after`: a task waits for a teammate's job. For any team | done |
 | F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | done |
-| F9 | The proof on the real tools, and a page for users | last |
+| F9 | The proof on the real tools, and [a page for users](../teammate-on-codex.md). As run (2026-12-26), in a throwaway team with one tester on Codex: a Claude job built a function from an example with a mistake in it, gave the test to the tester and let its task go; the tester's Codex job found the mistake, and one more; the builder's task went on by itself and fixed both. With the line taken out again, the tester's waiting task ran on Claude | done |
 
 No version is released between F3 and F8: a team whose roster has a `vendor:`
 line that only made a note until now would have tasks that wait.

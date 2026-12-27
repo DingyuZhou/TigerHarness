@@ -360,7 +360,7 @@ It writes `.claude/agents/<Name2>.md` and a roster entry. Add
 `aliases: [...]` to the entry to let the Operator use a nickname. The
 entry's commented `vendor:` line has that persona's tasks run on another
 vendor's tool: set it, then run `init --refresh` yourself
-([A teammate on another vendor](drive-timer.md#a-teammate-on-another-vendor)).
+([One teammate on Codex](teammate-on-codex.md)).
 The persona's model is the `model:` line of its agent file (`inherit`:
 the calling session's). To ask another vendor just one question, use
 `tigerharness ask codex` ([ask.md](ask.md)).
