@@ -2235,7 +2235,8 @@ def _report_failure(
         billing = vendor_of_task(team_dir, task).billing(team_dir, auth=False)
         if billing:
             stuck += f" {billing.describe()} No drive starts until that is fixed."
-        stuck += _model_words(team_dir, task, now)
+        if exit_status not in map(str, RESERVED_EXITS):
+            stuck += _model_words(team_dir, task, now)
         title, ending = drive_feed.drive_end(team_dir, task, env, now,
                                              later=not stuck)
         # By task, so that one task's failure never hides another's.
@@ -2762,18 +2763,25 @@ def _on_its_model(team_dir: Path, unit: str, adapter: Adapter,
                   argv: list[str]) -> list[str]:
     """*argv*, the words of the drive's *unit*, on the model that the agent
     file of its task's persona names (:func:`persona_model.of`); as they are
-    when it names none of the team's own vendor's."""
+    when it names none of the team's own vendor's, or when somebody edited
+    them: another permission mode, say, is not to be lost."""
     task = drive_task(team_dir, unit)
     status = _task_of(team_dir, task)
     if (status is None or task is None
             or drive_unit_name(team_dir, task) != unit):
         return argv
     model = persona_model.of(team_dir, adapter, status.persona)
-    command: Drive = shims.answer(adapter, "command")
-    values, unknown = command.read(argv)
-    if not model or values.get("model") == model:
+    if not model:
         return argv
-    if unknown:
+    command: Drive = shims.answer(adapter, "command")
+    values = command.read(argv)[0]
+
+    def words(**limits: str) -> list[str]:
+        return command.words(Job(
+            program=argv[0], prompt=PROMPT.replace("{task}", task),
+            name=f"drive-{sd.unit_slug(team_dir)}-{task}", **limits))
+
+    if words(**values) != argv:
         print(f"drive-timer run: the persona's model, {model}, is not used: "
               f"this unit's command was edited by hand, so it runs as it "
               f"stands. `tigerharness drive-timer install` writes it anew.",
@@ -2781,10 +2789,7 @@ def _on_its_model(team_dir: Path, unit: str, adapter: Adapter,
         return argv
     print(f"drive-timer run: on the model {model}, which the persona's agent "
           f"file names", file=sys.stderr)
-    return command.words(Job(
-        program=argv[0], prompt=PROMPT.replace("{task}", task),
-        name=f"drive-{sd.unit_slug(team_dir)}-{task}",
-        **{**values, "model": model}))
+    return words(**{**values, "model": model})
 
 
 def _for_a_teammate(team_dir: Path, unit: str, also: Collection[str],
@@ -2923,9 +2928,12 @@ def run_drive(
             and after.session_ref == before.session_ref):
         # The tool ended before it claimed (a model it does not know, say), so
         # no try was counted, and the next check would start it again.
+        model = persona_model.of(team_dir, adapter, before.persona)
         next_drive.never_began(  # never raises
-            team_dir, task, time.time(), own_model=bool(
-                persona_model.of(team_dir, adapter, before.persona)))
+            team_dir, task, time.time(), own_model=bool(model)
+            and code not in (0, *RESERVED_EXITS)
+            and shims.answer(adapter, "command").read(
+                argv)[0].get("model") == model)
     return code
 
 

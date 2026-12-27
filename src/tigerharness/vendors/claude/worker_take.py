@@ -151,13 +151,15 @@ LEFT_CLAIMED = ("a worker's helper ended without releasing it; resume from "
 NO_MODEL = ("its helper ended twice before it wrote anything, on the model "
             "{model}, which the `model:` line in the agent file of the "
             "task's persona names (.claude/agents/). If your plan does not "
-            "have that model, change the line (`inherit`: the worker's own), "
-            "then put the task back: tigerharness journal release {id}")
+            "have that model, change the line (`inherit`: the worker's own). "
+            "It may also have been busy or at its limit. Then put the task "
+            "back: tigerharness journal release {id}")
 NO_MODEL_NOTE = ("{team}: a task waits for you. Its teammate is set to the "
                  "model {model}, and the work ended twice before it began. "
                  "If your plan does not have that model, change the `model:` "
                  "line in the teammate's file in .claude/agents (`inherit` "
-                 "uses the team's usual one), then put the task back: "
+                 "uses the team's usual one). It may also have been busy or "
+                 "at its limit. Then put the task back: "
                  "tigerharness journal release {id}")
 #: For a refused session, by its reason: the wait's own last line.
 FOR_GOOD_LINES = {ws.SEAT_BELT: ww.FOR_GOOD_WORDS, ws.UNREAD: ww.FOR_GOOD_WORDS,

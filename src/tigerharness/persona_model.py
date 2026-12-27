@@ -22,6 +22,8 @@ log = logging.getLogger("tigerharness.persona_model")
 FILE_MAX = 262_144
 #: What a model's name looks like; the first letter keeps out an option.
 SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$")
+#: The longest one; a longer one, or an address, is no name to show anybody.
+NAME_MAX = 100
 
 
 def named(team_dir: Path, persona: str | None) -> str:
@@ -44,7 +46,8 @@ def named(team_dir: Path, persona: str | None) -> str:
     said = next((line.partition(":")[2] for line in front.splitlines()
                  if line.startswith("model:")), "")
     said = said.partition(" #")[0].strip().strip("'\"")
-    return "" if vendors._is_unset(said) or not SHAPE.match(said) else said
+    return ("" if vendors._is_unset(said) or not SHAPE.match(said)
+            or len(said) > NAME_MAX or "://" in said else said)
 
 
 def of(team_dir: Path, adapter: Adapter, persona: str | None) -> str:

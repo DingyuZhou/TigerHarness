@@ -277,6 +277,7 @@ def named(team: Path, persona: object) -> str:
                  if line.startswith("model:")), "")
     said = said.partition(" #")[0].strip().strip("'\"")
     if (said.lower() in ("inherit", "default", "team") or not said[:1].isalnum()
+            or len(said) > 100 or "://" in said
             or not all(c.isascii() and (c.isalnum() or c in "._:/[]-")
                        for c in said)):
         return ""

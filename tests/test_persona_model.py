@@ -79,11 +79,14 @@ def test_words_that_are_not_ours_stay(team, paths, ran, capfd) -> None:  # noqa:
     tasks(paths)
     says(team, "Ada", "opus")
     edited = [*claudes("a1"), "--verbose"]
-    drive(team, "a1", argv=edited)
-    assert "opus, is not used: this unit's command was edited" in (
-        capfd.readouterr().err)
+    plan = [w.replace("bypassPermissions", "plan") for w in claudes("a1")]
+    for argv in (edited, plan):
+        drive(team, "a1", argv=argv)
+        assert "opus, is not used: this unit's command was edited" in (
+            capfd.readouterr().err)
+    assert next_drive.failed_starts(paths, dt.time.time()) == set()
     drive(team, "gone", argv=claudes("gone"))  # no such task
-    assert ran == [edited, claudes("gone")]
+    assert ran == [edited, plan, claudes("gone")]
 
 
 def test_a_model_the_account_lacks_waits_and_says_so(
@@ -115,6 +118,18 @@ def test_a_model_the_account_lacks_waits_and_says_so(
     assert dispatch(team, capsys)[0] == ["b1"]
     monkeypatch.setattr(dt.time, "time", lambda: NOW + 3601)
     assert dispatch(team, capsys)[0] == ["a1"]
+
+
+@pytest.mark.parametrize("code", [0, dt.GUARD_EXIT, dt.SLOT_ERROR_EXIT,
+                                  dt.NOT_FOUND_EXIT])
+def test_what_is_not_the_models_fault_is_tried_at_the_next_check(
+        team, paths, ran, monkeypatch, code) -> None:  # noqa: F811
+    monkeypatch.setattr(dt, "_run_in_turn", lambda *a: code)
+    roster(paths, bo="")
+    tasks(paths)
+    says(team, "Ada", "opus")
+    assert drive(team, "a1", argv=claudes("a1")) == code
+    assert next_drive.failed_starts(paths, dt.time.time()) == set()
 
 
 # -------------------------------------------------------------- a worker
@@ -171,6 +186,8 @@ def test_both_readers_read_the_same(team) -> None:  # noqa: F811
             ("---\nmodel: 'a-1'  # why\n---\n", "a-1"),
             ("---\nmodel:\n---\n", ""), ("---\nmodel: Inherit\n---\n", ""),
             ("---\nmodel: team\n---\n", ""), ("---\nmodel: default\n---\n", ""),
+            ("---\nmodel: https://claude.example/x\n---\n", ""),
+            (f"---\nmodel: {'a' * 101}\n---\n", ""),
             ("---\nmodel: -x\n---\n", ""), ("---\nmodel: a b\n---\n", ""),
             ("---\nmodel: o/p[1m]\n---\n", "o/p[1m]"),
             ("---\nmodel: éa\n---\n", ""), ("---\n model: opus\n---\n", "")]:
