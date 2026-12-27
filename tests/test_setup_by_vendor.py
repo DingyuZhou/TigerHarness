@@ -117,6 +117,54 @@ def test_agents_md_in_the_teams_own_words(team, capsys, caplog):
     assert path.read_text() == "Ours.\n"
 
 
+@pytest.mark.parametrize("old, new", [
+    ("**A teammate in another tool.**", "**Working across AI tools.**"),
+    ("**A teammate in another tool.** `vendor:` on", "Also: `vendor:` on"),
+    ("Nobody plays a\nteammate in a tool", "Play no\nteammate in a tool"),
+])
+def test_agents_md_with_the_paragraph_reworded_gets_no_second(
+        team, capsys, old, new):
+    """Ryonan's report f91ad0d0ba16: a new heading brought the paragraph a
+    second time, and on the way back nobody was told of the first."""
+    path = team / "AGENTS.md"
+    _line(team, "chatgpt")
+    _refresh(team, capsys)
+    text = path.read_text()
+    assert old in text
+    mine = text.replace(old, new)
+    path.write_text(mine)
+    assert "who work in another tool" not in _refresh(team, capsys)
+    assert path.read_text() == mine
+    _line(team, None)
+    assert "nobody works in another one now" in _refresh(team, capsys)
+    assert path.read_text() == mine
+
+
+def test_agents_md_that_got_the_paragraph_twice(team, capsys):
+    path = team / "AGENTS.md"
+    _line(team, "chatgpt")
+    _refresh(team, capsys)
+    ours = team_text._AGENTS_MD_OTHER_VENDORS
+    mine = ours.replace("A teammate in another tool", "Across AI tools")
+    text = path.read_text()
+    twice = text.replace(ours, mine + ours)
+    path.write_text(twice)
+    assert "has two paragraphs on teammates" in _refresh(team, capsys)
+    assert path.read_text() == twice
+    _line(team, None)
+    said = _refresh(team, capsys)
+    assert "nobody works in another one now" in said
+    assert "the teammates who work in another tool" in said
+    assert path.read_text() == text.replace(ours, mine)
+
+
+def test_the_marks_are_in_the_paragraph_and_nowhere_else():
+    flat = " ".join(team_text._AGENTS_MD_OTHER_VENDORS.split())
+    for mark in team_text._AGENTS_MD_OTHER_VENDORS_MARKS:
+        assert mark in flat
+        assert mark not in " ".join(team_text._AGENTS_MD.split())
+
+
 def test_a_codex_jobs_rules_name_them_only_in_such_a_team(team):
     def rules() -> str:
         return command.start(team, ["codex", "exec", "Go"], {}).argv[-2]

@@ -62,6 +62,7 @@ from .team_text import (
     _AGENTS_MD,
     _AGENTS_MD_BEFORE,
     _AGENTS_MD_OTHER_VENDORS,
+    _AGENTS_MD_OTHER_VENDORS_MARKS,
     _AGENTS_MD_PASSAGES,
     _AGENT_BODY_TEMPLATE,
     _AGENT_FRONTMATTER,
@@ -825,7 +826,10 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
     nobody can read the roster it stays as it is."""
     there = _AGENTS_MD_OTHER_VENDORS in text
     label = "the teammates who work in another tool (ADR 0019)"
-    reworded = not there and "**A teammate in another tool.**" in text
+    # Looked for beside the shipped one too: tigerharness 0.8.0 added
+    # that one to a paragraph whose heading alone was reworded.
+    rest = " ".join(text.replace(_AGENTS_MD_OTHER_VENDORS, "", 1).split())
+    reworded = any(mark in rest for mark in _AGENTS_MD_OTHER_VENDORS_MARKS)
     if not _others(team_dir):
         tools = vendors.of_roster(team_dir) if there or reworded else None
         if not tools or None in tools.values():  # whose tool, nobody knows
@@ -834,9 +838,14 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
             result.notes.append(
                 "has a paragraph on teammates in another tool, in your own "
                 "words, and nobody works in another one now: take it out")
+        if not there:
             return text
         result.replaced.append(label)
         return text.replace(_AGENTS_MD_OTHER_VENDORS, "", 1)
+    if there and reworded:
+        result.notes.append(
+            "has two paragraphs on teammates in another tool, the shipped one "
+            "and one in your own words: take one out")
     if there or reworded:
         return text
     if _AGENTS_MD_BEFORE not in text:
