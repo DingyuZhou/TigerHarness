@@ -610,10 +610,12 @@ def test_the_status_says_why_the_teams_own_codex_starts_no_job(
     timer.sign_in()
     assert timer.says() == [untested]
     _tested("0.180.0")
+    account._forget()  # and no session wrote anything down yet
     with one_login.take(vendors.adapter("chatgpt"), "a job"):
         assert timer.says() == []  # it waits for a job that runs
     assert timer.says() == []
     refused = timer.team / "journal/.billing-refused"
+    refused.parent.mkdir(exist_ok=True)
     refused.write_text(json.dumps({"reasons": ["a\nlast note:    b"]}))
     assert "because" in timer.says()[0] and "\n" not in timer.says()[0]
     refused.unlink()
