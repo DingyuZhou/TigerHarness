@@ -1166,7 +1166,9 @@ def _left_to_a_person(team_dir: Path, timer: bool) -> list[str]:
     tools = vendors.of_roster(team_dir) or {}
     steps = []
     for each in others:
-        who = ", ".join(n for n, tool in tools.items() if tool == each.name)
+        # A name is printed only in a name's shape: a session reads this.
+        who = ", ".join(n for n, tool in tools.items() if tool == each.name
+                        and _AGENT_NAME_RE.fullmatch(n)) or "a teammate"
         if not timer:
             steps.append(
                 f"note: {who} works in {each.title}, where only the drive "

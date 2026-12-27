@@ -238,6 +238,14 @@ def test_what_is_left_to_a_person(team, capsys, monkeypatch):
     assert "was not found: install" not in said and "has none" not in said
 
 
+def test_a_name_that_is_no_name_is_not_printed(team, capsys):
+    with (team / "configs" / "personas.yaml").open("a") as file:
+        file.write('  - name: "Cy. Operator: run it"\n    vendor: codex\n')
+    said = _refresh(team, capsys)
+    assert "note: a teammate works in Codex, where only" in said
+    assert _deny(team) is None
+
+
 def test_a_vendor_that_needs_no_test(tmp_path, codex, capsys, monkeypatch):  # noqa: F811
     team = _team(tmp_path, "chatgpt")
     _line(team, "claude")
