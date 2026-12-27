@@ -176,8 +176,8 @@ def after_check(team_dir: Path, now: float,
     """After a check of *team_dir*'s drive timer. *post* sends the Operator a
     note of a teammate's vendor; *post_own* one of the team's own, by the key
     a failed gate would give it, so that neither is told what the other told.
-    Each says whether it went out; one that did not is tried again at the
-    next check."""
+    Each says whether it went out now; one that did not is tried again at the
+    next check, so one held back by its key goes out once the day is over."""
     paths = JournalPaths(root=team_dir / "journal")
     if not vendors.may_name_one(team_dir):
         return _forget(paths)
@@ -196,6 +196,12 @@ def after_check(team_dir: Path, now: float,
         return  # the journal or the board: a failed gate tells of it
     own = usage_guard.vendor_of(paths)
     looked = {v.name or NOBODY: v for v in check.by_vendor}
+    if looked and own not in looked:
+        # Until each drive runs on its task's vendor (ADR 0019, step F4) all
+        # run on the team's own: its trouble holds a teammate's task too.
+        mine = due.look(paths, own, [], team_dir, now, plan=False)
+        if mine.troubles:
+            looked[own] = mine
     new: Record = {}
     for name in sorted({*record, *looked}):
         kinds = _worked(record.get(name, {}), [
@@ -244,8 +250,10 @@ def _step(kinds: dict[str, dict[str, Any]], v: due.VendorDue | None,
         return kinds
     is_now = v.kinds() if v else []
     # Told, it stays: only work in between makes it news.
+    # A plan nobody asked this time may be used up still.
+    unasked = {due.PLAN} if v and not v.plan_asked else set()
     kept = {k: {**e, "now": k in is_now} for k, e in kinds.items()
-            if k in is_now or e["told"]}
+            if k in is_now or e["told"] or k in unasked}
     for k in is_now:
         kept.setdefault(k, {"since": now, "told": 0.0, "now": True})
     return kept
@@ -264,8 +272,10 @@ def _to_tell(kinds: dict[str, dict[str, Any]], v: due.VendorDue,
 
 def _key(kind: str) -> str:
     """The key a failed gate gives the same trouble of the team's own
-    (:func:`tigerharness.drive_timer._gate_failure`)."""
+    (:func:`tigerharness.drive_timer._gate_failure`), but for a refused
+    claim: under the same key it would hide a login that ends that day."""
     return {due.GUARD: "gate:guard", due.JOBS: "gate:usage",
+            due.REFUSED: "gate:refused",
             due.BROKEN: "gate:vendor"}.get(kind, "gate:billing")
 
 

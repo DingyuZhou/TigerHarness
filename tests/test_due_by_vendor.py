@@ -419,6 +419,53 @@ def test_the_teams_own_at_once_and_once(paths, mate, monkeypatch) -> None:
     assert told.after(NOW + 3 * DAY + 600) == []
 
 
+def test_the_teams_own_holds_a_teammates_task_too(paths, mate, monkeypatch,
+                                                  capsys) -> None:
+    """Until F4: `due` finds Bo's task free, but the drive runs on Claude."""
+    _seed(paths, "b1", persona="Bo")
+    out(monkeypatch)
+    told = Told(paths)
+    said, = told.after(NOW)
+    assert "no work starts on Claude Code" in said
+    assert told.after(NOW + 2 * DAY) == []
+    out(monkeypatch, False)
+    assert told.after(NOW + 3 * DAY) == []
+
+
+def test_another_trouble_of_the_teams_own_is_not_lost(paths, mate, monkeypatch,
+                                                      ) -> None:
+    tasks(paths)
+    now = time.time()
+    due.record_refusal(paths, SIGNED_OUT, "u")
+    told = Told(paths)
+    assert "refused its claim" in told.after(now)[0]
+    (paths.root / due.REFUSAL_MARKER).unlink()
+    out(monkeypatch)
+    assert len(told.after(now + 600)) == 1
+    # Worked in between, and out again the same day: told when the day ends.
+    claimed(paths, "a1", now + 1200)
+    _seed(paths, "a1", persona="Ada", state=State.IN_PROGRESS)
+    dt.report(paths.root.parent, env={**PASSED, "TIGERHARNESS_DRIVE_UNIT":
+                                      dt.drive_unit_name(paths.root.parent, "a1")},
+              now=now + 1300, notifier=lambda: told.slack)
+    assert told.after(now + 1800) == []
+    assert len(told.after(now + 600 + DAY)) == 1
+    assert told.after(now + 1200 + DAY) == []
+
+
+def test_nights_do_not_reset_a_used_up_plan(paths, mate, monkeypatch) -> None:
+    from tigerharness import work_hours
+
+    tasks(paths)
+    mate.used = 90.0
+    monkeypatch.setattr(work_hours, "closed", lambda p, now: (
+        ("too late", now + 1) if (now - NOW) % DAY > 16 * HOUR else None))
+    told = Told(paths)
+    sent = [t for h in range(48) for t in told.after(NOW + h * HOUR)
+            if "waited a day" in t]
+    assert len(sent) == 1
+
+
 def test_a_used_up_plan_after_a_day_once(paths, mate) -> None:
     tasks(paths)
     mate.used = 90.0
@@ -558,6 +605,10 @@ def test_a_task_gone_since_is_not_a_broken_gate(paths, mate) -> None:
     mate.bill = BillingCheck()
     assert dt._gate_failure(team, "x.service")[0] == "gate:unknown"
     tasks(paths)
+    assert dt._gate_failure(team, "x.service")[0] == "gate:unknown"
+    # Work can start, so a teammate's trouble does not hide a broken gate.
+    mate.bill = SIGNED_OUT
+    shutil.rmtree(paths.task_dir("b1"))
     assert dt._gate_failure(team, "x.service")[0] == "gate:unknown"
 
 

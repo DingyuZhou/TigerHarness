@@ -225,6 +225,9 @@ class VendorDue:
     #: Why they only wait, and for which of the two; "" when they do not.
     paused: str = ""
     waits_for: str = ""
+    #: Whether its plan was asked: not outside the work hours, nor when
+    #: something else stops it already.
+    plan_asked: bool = False
     billing: BillingCheck = field(default_factory=BillingCheck)
 
     @property
@@ -581,6 +584,7 @@ def _look(paths: JournalPaths, adapter: Adapter, found: VendorDue, cwd: Path,
     if busy:
         found.paused, found.waits_for = busy, LOGIN
     elif plan:
+        found.plan_asked = True
         try:
             found.paused = usage_guard.why_paused(paths, now, other)
         except usage_guard.LineError as exc:  # the lines were read: its cap

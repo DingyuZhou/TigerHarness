@@ -180,6 +180,8 @@ DEFAULT_INTERVAL_MIN = 10
 QUIET_RESULTS = frozenset({"success", "exec-condition"})
 STATE_FILE = ".drive-timer.json"
 NOTE_EVERY_S = 24 * 3600
+#: What the report prints when a key's note was sent in that time.
+ALREADY = "already reported today"
 #: Install's value for "clear this setting" (``--max-turns none``).
 CLEAR = "none"
 
@@ -1610,7 +1612,7 @@ def _gate_failure(team_dir: Path, unit: str,
     team with more than one: :func:`_tell_vendors` tells of that, by its own
     rules, whether the gate failed or not.
     """
-    from .journal.due import NO_GUARD, check
+    from .journal.due import DUE_NO, NO_GUARD, check
     from .journal.paths import JournalPaths
 
     journal = team_dir / "journal"
@@ -1632,7 +1634,9 @@ def _gate_failure(team_dir: Path, unit: str,
         billing = vendors.of_drives(team_dir).billing(team_dir)
         if billing:
             problems.append(billing.describe())
-    if not problems and _a_vendor_cannot_work(team_dir):
+    # Only with nothing to start now: else the gate itself is broken.
+    if (not problems and due.code == DUE_NO
+            and _a_vendor_cannot_work(team_dir)):
         return "", "a vendor that a teammate works on cannot start"
     why = ("`journal due` refuses to start drives: "
            + " ".join(p.rstrip(".") + "." for p in problems))
@@ -1971,7 +1975,7 @@ def _tell_vendors(team_dir: Path, now: float,
     def post_own(key: str, text: str) -> bool:
         own = _note_locked(team_dir, key, text, now, notifier, Result(ok=True))
         result.messages.extend(own.messages)
-        return own.ok
+        return own.ok and not any(ALREADY in m for m in own.messages)
 
     try:
         vendor_waits.after_check(team_dir, now, post, post_own)
@@ -2215,7 +2219,7 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     failed = ("check" if key.startswith(("gate:", "dispatch:")) else "drive"
               ) + f" failed ({key})"
     if key in sent and 0 <= now - sent[key] < NOTE_EVERY_S:
-        result.messages.append(f"{failed}; already reported today")
+        result.messages.append(f"{failed}; {ALREADY}")
         return result
     if notifier is None:
         from .slack_bridge.notify import SlackNotifier
@@ -2335,8 +2339,9 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None,
         held = [s.id for s in result.resumable() + result.startable()
                 if s.id not in may]
         if held:
-            print(f"drive-timer dispatch: waiting for their vendor, or the "
-                  f"team's (`tigerharness journal due` says why): "
+            print(f"drive-timer dispatch: waiting for their vendor "
+                  f"(`tigerharness journal due` says why), or the team's"
+                  f"{'' if own.free else ' (' + own.why() + ')'}: "
                   f"{', '.join(held)}")
         result = _keep(result, may)
     picks = result.picks(parallel, running)
