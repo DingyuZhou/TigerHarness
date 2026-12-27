@@ -64,8 +64,16 @@ plan of yours.
 
 **Check:** `vendor team` shows `nora` on `Codex`. At its end the refresh says what
 is left for you, if anything: the test of step 1, or `tigerharness drive-timer
-install`. The timer has to be on, since only it can start Codex.
-`tigerharness drive-timer status` then has a line `may also start Codex`.
+install`. With the timer on, `tigerharness drive-timer status` has a line `may also
+start Codex`.
+
+**Is the timer not on yet?** It has to be, since only it can start Codex. It starts
+the waiting tasks of the whole team, not only nora's, and its jobs do not ask you
+before each step: the guard refuses risky git commands and edits outside the
+team's and the project's folders, but it is a seat belt, not a wall
+([security.md](security.md)). If that is fine with you, run `tigerharness
+drive-timer install` in the team's folder. To let it work while you are logged
+out, run `sudo loginctl enable-linger $USER` once.
 
 Is the team's folder in git? Commit what the refresh changed there: the roster,
 `AGENTS.md`, `.gitignore`, `.claude/` and `.codex/`.
@@ -86,7 +94,8 @@ tigerharness journal new --persona nora --prd /tmp/look.md
 **Check:** after a few minutes `tigerharness journal list` shows the task as
 `done` (or `No active tasks`, once it is filed away), and
 `cat knowledge/questions.md` shows three questions. If not, `tigerharness journal
-sweep` says what the task waits for.
+due` says what the task waits for, and `tigerharness drive-timer status` whether
+the timer is on.
 
 **Have them test what another one builds:** say so in the brief ("then have nora
 test it"). The builder gives nora a job, lets its own task go, and picks it up
@@ -94,9 +103,10 @@ again with her findings once she is done. Nobody has to stay in a chat for that.
 
 ## What is different for this teammate
 
-- **Their tasks use the ChatGPT plan,** and stop at its limits; everybody else's
-  use the Claude plan. When one plan is used up, the other's work goes on, and
-  nobody takes over what waits.
+- **Their tasks use the ChatGPT plan,** and wait once 75% of its 5-hour or weekly
+  limit is used (or your own numbers: `tigerharness journal usage`); everybody
+  else's use the Claude plan. When one plan is at its line, the other's work goes
+  on, and nobody takes over what waits.
 - **The timer starts their tasks, one at a time.** A worker (a chat that takes one
   task after another) leaves them alone, and leaves a place free for them.
 - **They are not a helper in a chat or in a colleague's task.** A helper is
