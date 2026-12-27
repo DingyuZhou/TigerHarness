@@ -1496,7 +1496,8 @@ def status(
     team_dir: Path, *, unit_dir: Path | None = None, runner: Runner | None = None,
 ) -> Result:
     """The timer's next run, the watcher's state, the last check's result,
-    the team's setting and its drives, the drive slots, the plan's
+    why a vendor of the team can start no job, the team's setting and its
+    drives, the drive slots, the plan's
     usage, whether the status feed is on, the tools drives turned off in
     the last week, the last failure note, and the Slack notifier's
     health.
@@ -1572,6 +1573,8 @@ def status(
                 f"no drive can start. Run `tigerharness drive-timer remove "
                 f"--team-dir {team_dir}` and install again.")
         lines += _drive_lines(team_dir, runner)
+    if team_dir.is_dir():
+        lines += _cannot_start_lines(team_dir, service)
     lines += _parallel_lines(team_dir)
     lines += _slot_lines(team_dir, service)
     lines += usage_guard.status_lines(
@@ -1659,6 +1662,46 @@ def _drive_lines(team_dir: Path, runner: Runner) -> list[str]:
             f"failed:       {', '.join(failed)} (`systemctl --user status "
             f"{UNIT_PREFIX}{sd.unit_slug(team_dir)}@<task-id>` shows why; the "
             f"next check starts it again if the task is due)")
+    return lines
+
+
+def _cannot_start_lines(team_dir: Path, service: Path) -> list[str]:
+    """``status``'s line for each vendor of the team, its own and its
+    teammates', whose tool can start no job until a person does something
+    (the vendor test, a login), whether or not a task is due. From what
+    ``journal due`` asks (:func:`tigerharness.journal.due.look`), so it starts
+    no session; for the team's own vendor also the vendor test, which there
+    only the drive itself asks about."""
+    from . import usage_guard, vendor_trial
+    from .journal.due import look
+    from .journal.paths import JournalPaths
+
+    paths = JournalPaths(root=team_dir / "journal")
+    lines = []
+    for name in usage_guard.plans(paths):
+        found = look(paths, name or usage_guard.vendor_of(paths), [], team_dir,
+                     time.time(), plan=False)
+        # Not a login that another job has now: that wait ends by itself.
+        why = [found.why()] if found.troubles else []
+        adapter = vendors.adapter(found.name)
+        if found.own and adapter.guard_seen is not None:
+            try:
+                program = (None if _written_for_another(service)
+                           else read_installed_bins(service)[0])
+            except (OSError, ValueError):  # the settings line says so
+                program = None
+            untested = vendor_trial.refusal(
+                adapter, str(program) if program else None)
+            if untested:
+                why.insert(0, f"{untested}.")
+        if any(s.startswith("environment: ") for s in found.billing.sources):
+            why.append("(This names a key set in this terminal. A job gets it "
+                       "only when `systemctl --user show-environment` lists "
+                       "it.)")
+        if why:
+            lines.append(f"cannot start: no job on {found.title} starts: "
+                         # One line, whatever a refused claim's file holds.
+                         f"{' '.join(' '.join(why).split())}")
     return lines
 
 

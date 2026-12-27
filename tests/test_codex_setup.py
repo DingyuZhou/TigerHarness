@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness import dismiss, init, vendors
+from tigerharness import dismiss, init, one_login, vendors
 from tigerharness.vendors.answers import Refreshed
 from tigerharness.vendors.codex import account, command, guard, ready, setup
 
@@ -542,3 +542,144 @@ def test_an_edited_command_is_nobody_elses(tmp_path, monkeypatch):
     monkeypatch.setattr(drive_timer.sd, "read_working_directory",
                         lambda service: tmp_path)
     assert drive_timer._written_for_another(tmp_path / "x") is None
+
+
+# ------------------------------------ why no job starts, in the timer's status
+
+
+class Timer:
+    """A team with a timer, and what its status says of who cannot start."""
+
+    def __init__(self, tmp_path, monkeypatch, roster):
+        from tests.test_drive_timer import Recorder, _exe
+        from tigerharness import drive_timer
+
+        monkeypatch.setattr(drive_timer.sd, "_is_linux", lambda: True)
+        self.dt, self.run, self.at = drive_timer, Recorder(), tmp_path
+        self.th = _exe(tmp_path / "bin/tigerharness")
+        self.team = tmp_path / "crew"
+        self.roster = self.team / "configs/personas.yaml"
+        self.roster.parent.mkdir(parents=True)
+        self.roster.write_text(roster)
+        self.login = tmp_path / "login/auth.json"
+        monkeypatch.setenv("CODEX_HOME", str(self.login.parent))
+
+    def sign_in(self) -> None:
+        self.login.parent.mkdir()
+        self.login.write_text('{"tokens": {}}')
+
+    def codex(self, version: str) -> Path:
+        path = self.at / "real/codex"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\necho codex-cli {version}\n")
+        path.chmod(0o755)
+        return path
+
+    def install(self):
+        done = self.dt.install(self.team, runner=self.run, linger_dir=self.at,
+                               tigerharness_bin=self.th)
+        assert done.ok, done.messages
+        return " ".join(done.messages)
+
+    def says(self) -> list[str]:
+        found = self.dt.status(self.team, runner=self.run)
+        assert found.ok
+        return [m for m in found.messages if m.startswith("cannot start:")]
+
+
+def _tested(version, passed=True):
+    from tigerharness import vendor_trial
+
+    path = vendor_trial.record_file("chatgpt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": version, "passed": passed,
+                                "at": "x"}))
+
+
+def test_the_status_says_why_the_teams_own_codex_starts_no_job(
+        tmp_path, codex, monkeypatch, sandbox_codex):
+    timer = Timer(tmp_path, monkeypatch, "default_vendor: chatgpt\n")
+    monkeypatch.setattr(account, "_run_codex", sandbox_codex.run)
+    program = timer.codex("0.180.0")
+    monkeypatch.setattr(command, "program", lambda: program)
+    assert "no drive starts yet: Codex 0.180.0 was never" in timer.install()
+    untested = ("cannot start: no job on Codex starts: Codex 0.180.0 was never "
+                "tested here: run `tigerharness vendor test chatgpt`.")
+    [said] = timer.says()
+    assert said.startswith(untested) and "auth.json (no login there)" in said
+    timer.sign_in()
+    assert timer.says() == [untested]
+    _tested("0.180.0")
+    account._forget()  # and no session wrote anything down yet
+    with one_login.take(vendors.adapter("chatgpt"), "a job"):
+        assert timer.says() == []  # it waits for a job that runs
+    assert timer.says() == []
+    refused = timer.team / "journal/.billing-refused"
+    refused.parent.mkdir(exist_ok=True)
+    refused.write_text(json.dumps({"reasons": ["a\nlast note:    b"]}))
+    assert "because" in timer.says()[0] and "\n" not in timer.says()[0]
+    refused.unlink()
+    timer.codex("0.181.0")  # an update
+    assert "Codex 0.181.0 was never tested here" in timer.says()[0]
+    _tested("0.181.0", passed=False)
+    assert "Codex 0.181.0 did not pass the vendor test" in timer.says()[0]
+    _tested("0.181.0")
+    sandbox_codex.answers[2] = {"id": 2, "result": {"account": None}}
+    [said] = timer.says()
+    assert "codex is not signed in" in said and "never tested" not in said
+    assert "this terminal" not in said
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    [said] = timer.says()
+    assert "environment: OPENAI_API_KEY" in said and "this terminal" in said
+    assert "sk-secret" not in said
+
+
+def test_the_status_says_why_a_teammates_codex_starts_no_job(
+        tmp_path, codex, monkeypatch, sandbox_codex):
+    from tigerharness import drive_timer
+    from tigerharness.vendors.claude import remote_control
+    from tests.test_drive_timer import _exe
+
+    claude = _exe(tmp_path / "bin/claude")
+    monkeypatch.setattr(remote_control, "find_claude", lambda: claude)
+    timer = Timer(tmp_path, monkeypatch, "personas:\n  - name: Ada\n")
+    program = timer.codex("0.180.0")
+    monkeypatch.setattr(command, "program", lambda: program)
+    timer.install()
+    assert timer.says() == []
+    timer.roster.write_text("personas:\n  - name: Ada\n  - name: Bo\n"
+                            "    vendor: chatgpt\n")
+    [said] = timer.says()
+    assert "the drive timer may not start Codex yet" in said
+    monkeypatch.setattr(drive_timer, "may_start", lambda team, vendor: True)
+    monkeypatch.setattr(account, "_run_codex", sandbox_codex.run)
+    timer.sign_in()
+    sandbox_codex.answers[2] = {"id": 2, "result": {"account": None}}
+    [said] = timer.says()
+    assert said.startswith("cannot start: no job on Codex starts: Codex "
+                           "0.180.0 was never tested here")
+    assert "codex is not signed in" in said
+
+
+def test_the_status_of_a_team_whose_vendor_or_command_changed(
+        tmp_path, codex, monkeypatch):
+    """The unit's program is another vendor's, or cannot be read: the one
+    installed now is looked at, never Claude Code's version as Codex's."""
+    from tigerharness import drive_timer
+    from tigerharness.vendors.claude import remote_control
+    from tests.test_drive_timer import _exe
+
+    claude = _exe(tmp_path / "bin/claude")
+    monkeypatch.setattr(remote_control, "find_claude", lambda: claude)
+    timer = Timer(tmp_path, monkeypatch, "default_vendor: claude\n")
+    timer.install()
+    timer.roster.write_text("default_vendor: chatgpt\n")
+    program = timer.codex("0.180.0")
+    monkeypatch.setattr(command, "program", lambda: program)
+    assert "Codex 0.180.0 was never tested here" in timer.says()[0]
+
+    def broken(service):
+        raise ValueError("no closing quotation")
+
+    monkeypatch.setattr(drive_timer, "_written_for_another", broken)
+    assert "Codex 0.180.0 was never tested here" in timer.says()[0]

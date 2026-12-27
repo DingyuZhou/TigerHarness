@@ -132,6 +132,10 @@ not edited.
   another one there, and it counts wherever that teammate works.
 - **To see it for everybody:** `tigerharness vendor team`, in the team's folder.
 
+That command, and a `vendor:` or `model:` line that counts for a teammate's
+tasks, came after version 0.8.0, so until the next release install TigerHarness
+[from GitHub](codex-team.md#2-install-tigerharness).
+
 The roster names no model. What the line does depends on how the persona runs:
 
 | How the persona runs | Its model |
