@@ -9,14 +9,37 @@ from pathlib import Path
 
 from tests.conftest import MEMORY_CAP
 
-#: The nap loop of 2026-12-26, whose clock stood still, and a test after it.
+#: The nap loop of 2026-12-26, whose clock stood still, in a test and in the
+#: two ends of a fixture, and a test after them.
 RUNAWAY = """\
-def test_a_clock_that_stands_still():
+import resource
+import pytest
+
+def naps_for_ever(limit=1_500_000_000):
+    assert resource.getrlimit(resource.RLIMIT_DATA)[0] == limit
     naps, now = [], 0.0
     while now < 1:
         naps.append(1.5 * len(naps))
 
-def test_after_it():
+@pytest.fixture
+def at_setup():
+    naps_for_ever()
+
+@pytest.fixture
+def at_teardown():
+    yield
+    naps_for_ever()
+
+def test_a_clock_that_stands_still():
+    naps_for_ever(limit=400_000_000)
+
+def test_in_a_fixture(at_setup):
+    pass
+
+def test_in_its_end(at_teardown):
+    pass
+
+def test_after_them():
     pass
 """
 
@@ -31,7 +54,8 @@ def test_this_run_and_what_it_starts_are_capped() -> None:
 
 
 def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
-    """Under a lower limit of its own (which the cap leaves), to fill less."""
+    """The first under a lower limit of the run's own, which the cap leaves;
+    the others have the cap."""
     (tmp_path / "test_runaway.py").write_text(RUNAWAY)
     low = ("import os, resource, sys; "
            "_, hard = resource.getrlimit(resource.RLIMIT_DATA); "
@@ -44,6 +68,7 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
          f"--rootdir={tmp_path}", str(tmp_path / "test_runaway.py")],
         cwd=Path(__file__).parent.parent, env=env, capture_output=True,
         text=True, timeout=120)
-    assert "1 failed, 1 passed" in run.stdout, run.stdout + run.stderr
-    assert "test_runaway.py:4: MemoryError" in run.stdout
-    assert "Look for a loop that never" in run.stdout
+    # The third test passes before its fixture's end fails.
+    assert "1 failed, 2 passed, 2 errors" in run.stdout, run.stdout + run.stderr
+    assert run.stdout.count("test_runaway.py:8: MemoryError") == 3
+    assert run.stdout.count("Look for a loop that never") == 3

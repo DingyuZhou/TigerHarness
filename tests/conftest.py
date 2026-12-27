@@ -64,22 +64,23 @@ def cap_memory() -> None:
     of its own. Without this it takes the computer's memory, until the
     kernel kills something: with the suite started from an agent's session,
     maybe that session (11 GB on 2026-12-26, by a fake clock that stood
-    still). What a test starts has the cap too. ``RLIMIT_DATA`` counts what
-    is written to, not address space only set aside. The soft limit alone,
-    so a test that needs more can raise it for itself; a lower one stays."""
+    still). What a test starts has the cap too. ``RLIMIT_DATA`` counts
+    memory a process may write to, used or not, a thread's whole stack too
+    (8 MB each); address space it may not write to yet is free. The soft
+    limit alone, so a test that needs more can raise it for itself; a lower
+    one stays."""
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     if soft == resource.RLIM_INFINITY or soft > MEMORY_CAP:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
 
 
-@pytest.hookimpl(wrapper=True, trylast=True)
-def pytest_runtest_call() -> Generator[None, object, object]:
-    """Report a test that ran into the cap as failed, with the reason. It
-    gets some room first: with no memory left to write the report in, pytest
-    stops the whole run and names no test."""
-    cap_memory()
+@contextlib.contextmanager
+def room_to_report() -> Iterator[None]:
+    """A test, or its fixture, that ran into the cap is reported as failed,
+    with the reason. It gets some room for that: with no memory left to
+    write the report in, pytest stops the whole run and names no test."""
     try:
-        return (yield)
+        yield
     except MemoryError as error:
         _, hard = resource.getrlimit(resource.RLIMIT_DATA)
         if hard == resource.RLIM_INFINITY:
@@ -90,6 +91,25 @@ def pytest_runtest_call() -> Generator[None, object, object]:
             "(tests/conftest.py, cap_memory). Look for a loop that never "
             "ends (a fake clock that stands still?) before you raise it.")
         raise
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_setup() -> Generator[None, object, object]:
+    cap_memory()  # again: the test before may have had the room
+    with room_to_report():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_call() -> Generator[None, object, object]:
+    with room_to_report():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_teardown() -> Generator[None, object, object]:
+    with room_to_report():
+        return (yield)
 
 
 def pytest_configure(config: pytest.Config) -> None:
