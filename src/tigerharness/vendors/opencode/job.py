@@ -51,6 +51,10 @@ def program() -> Path | None:
     return Path(found) if found else None
 
 
+def takes(model: str) -> bool:
+    return model.startswith("openai/")  # the one provider a job may use
+
+
 def words(job: Job) -> list[str]:
     """opencode has no limit on turns or money for a run."""
     model = ["--model", job.model] if job.model else []

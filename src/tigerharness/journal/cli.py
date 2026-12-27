@@ -658,11 +658,10 @@ def _marked_id(status: Status, marks: set[str]) -> str:
     return ("[important] " if status.id in marks else "") + status.id
 
 
-#: Said wherever a task's other tool is shown, until the timer starts a
-#: drive on it (ADR 0019, step F4).
+#: Said wherever a task's other tool is shown.
 _TOOL_NOTE = ("the `vendor:` of a task's persona in configs/personas.yaml "
-              "asks for it. For now the team's own tool still works these "
-              "tasks, but the timer starts one only when both could start")
+              "asks for it. Only a session of that tool can claim these "
+              "tasks; the drive timer starts one")
 
 
 def _tool_words(tool: Adapter | vendors.NoTool) -> str:
@@ -683,6 +682,25 @@ def _tools_json(tools: dict[str, Adapter | vendors.NoTool],
               else {"vendor": tool.name, "why": ""})
         for tid, tool in tools.items()}, "tools_note": _TOOL_NOTE,
         "waits_for_tool": waits}
+
+
+def _for_this_session(paths: JournalPaths, result: SweepResult,
+                      ) -> tuple[SweepResult, list[str]]:
+    """*result* with only those tasks to start or resume that the session
+    running this command may claim (:func:`tigerharness.vendors.refusal`),
+    and the ids of the others. A person in a terminal, and a team with one
+    vendor, get them all."""
+    team_dir = paths.root.parent
+    mine = (_owner.claiming_vendor() if vendors.may_name_one(team_dir)
+            else None)
+    if mine is None:
+        return result, []
+    # Nobody on another vendor: any session is as good as the team's own.
+    view = result.of_vendor(mine.name if vendors.others(team_dir)
+                            else usage_guard.vendor_of(paths))
+    its = {s.id for s in view.resumable() + view.pending}
+    return view, [s.id for s in result.resumable() + result.startable()
+                  if s.id not in its]
 
 
 def _waits_lines(waits: dict[str, str]) -> None:
@@ -834,7 +852,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         parallel, board_error = board.DEFAULT_PARALLEL, str(exc)
         print(f"warning: {exc} Working one task at a time until it is "
               f"fixed.", file=sys.stderr)
-    actionable = result.actionable(parallel)
+    offered, not_mine = _for_this_session(paths, result)
+    actionable = offered.actionable(parallel)
     waits = vendor_waits.by_task(paths, result.resumable() + result.pending,
                                  result.tools, now)
 
@@ -872,6 +891,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             "provenance_unknown": result.provenance_unknown,
             "important": sorted(result.important),
             **_tools_json(result.tools, waits),
+            **({"not_for_this_session": not_mine} if not_mine else {}),
         }
         if driver:
             payload["driver"] = driver
@@ -890,11 +910,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Actionable (pick one of these next):")
         for s in actionable:
             print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {operator_words.printable(s.title)}")
-    elif result.pending:
+    elif offered.pending:
         print()
         print(f"Pending work waits: {len(result.in_progress_busy)} busy "
               f"task(s) fill this team's setting of {parallel} at once "
               f"(`tigerharness journal parallel` shows it).")
+    if not_mine:
+        print()
+        print(f"Not for this session, which runs on another tool than these "
+              f"tasks need (a claim is refused): {', '.join(not_mine)}")
     if result.tools:
         print()
         print(f"Another tool than the team's own ({_TOOL_NOTE}):")
@@ -1987,6 +2011,23 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
                   file=sys.stderr)
             return 1
         claim_reason = "resume" if klass == "idle" else "rescue"
+
+    # Before anything is written. No agent above the claim: a person's.
+    team_dir = paths.root.parent
+    mine = (_owner.claiming_vendor() if vendors.may_name_one(team_dir)
+            else None)
+    why = vendors.refusal(team_dir, mine, status.persona) if mine else ""
+    if why:
+        log.warning("claim refused: %s: %s", status.id, why,
+                    extra=ALSO_PRINTED)
+        print(f"error: claim refused: this session cannot work task "
+              f"{status.id}: {why}. Nothing was claimed. Leave the task: "
+              f"the drive timer starts it on the tool it needs, once that can "
+              f"work. To change which tool works that teammate's tasks, a "
+              f"person edits their `vendor:` line in configs/personas.yaml "
+              f"and runs `tigerharness init --refresh`.",
+              file=sys.stderr)
+        return 1
 
     # A task waiting for others does not start, whoever claims it: the
     # sweep never offers it, and a drive started for it (the wait was set

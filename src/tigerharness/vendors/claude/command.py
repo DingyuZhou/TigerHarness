@@ -19,6 +19,14 @@ _FLAG_FIELDS = {"--model": "model", "--max-budget-usd": "max_budget_usd",
 _KNOWN_FLAGS = frozenset({"-p", "--permission-mode", "--output-format",
                           "--name", *_FLAG_FIELDS})
 
+#: Its short names for a model. Every full id holds "claude".
+_SHORT = frozenset({"opus", "sonnet", "haiku", "fable", "opusplan", "best"})
+
+
+def takes(model: str) -> bool:
+    name = model.lower().partition("[")[0]  # "opus[1m]"
+    return name in _SHORT or "claude" in name
+
 
 def words(job: Job) -> list[str]:
     """A drive's ``claude`` command as its unit file has it: without the

@@ -296,6 +296,21 @@ def not_the_teams(team_dir: Path | None, personas: Iterable[str | None],
             if isinstance(own, NoTool) or own.name != team}
 
 
+def refusal(team_dir: Path, session: Adapter, persona: str | None) -> str:
+    """Why the vendor *session* may not work a task of *persona*, in fixed
+    words, "" when it may: in a team whose roster gives a teammate another
+    vendor, only the persona's own (ADR 0019, section 10, point 1)."""
+    tool = _own_tool(_naming_roster(team_dir), persona)
+    if isinstance(tool, NoTool):
+        return f"no tool can take it now: {tool.why}"
+    if tool is None:
+        tool = of_drives(team_dir)
+    if tool.name == session.name or not others(team_dir):
+        return ""
+    return (f"its persona works on {tool.title}, and this session "
+            f"runs on {session.title}")
+
+
 def others(team_dir: Path | None) -> list[Adapter] | NoTool:
     """The adapters of the vendors that work for one teammate or more of
     *team_dir* and are not the team's own, each once. Empty for a team with

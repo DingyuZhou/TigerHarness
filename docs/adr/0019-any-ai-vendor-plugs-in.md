@@ -301,17 +301,23 @@ board.
      older task of another vendor, so full workers never starve that teammate.
      Only the timer can start such a task, so only its check decides that: it
      writes down the task it would start, and when. A worker keeps a place for a
-     task named there in the last 20 minutes, unless that task's last drive
-     ended at its start. No timer, no word, no place kept. (The check has to run
-     for this when the board is full, too.)
+     task named there in the last 20 minutes. No timer, no word, no place kept.
+     The word is `journal/.next-drives.json`, one task for each vendor: the
+     first that starts there once a place is free. The report after each check
+     writes it, so also when the board is full. A task whose drive ended before
+     it claimed it (the guard, a program that could not be started, a model the
+     tool does not know) is not named, and not started again, for an hour
+     (`journal/.failed-starts.json`): no try is counted then, so it would take
+     the others' turn at every check.
    - The timer keeps its units. `drive-timer run` looks up the task's persona;
      for another vendor than the team's it builds the command itself, from that
      adapter's `command`, instead of the unit's words. It does so only for a
      vendor that the unit names (`--also chatgpt`), which `install` and the
-     refresh write from the roster: until then the task waits, and the board
-     says to refresh. The unit's model and limits are the team's vendor's. The
+     refresh write from the roster when a person asked for it: until then the
+     task waits, and the board says to refresh. The unit's model and limits are the team's vendor's. The
      teammate's model is the `model:` of its agent file, when it is one of that
-     vendor's; else the tool's default.
+     vendor's (the adapter's `command` says so, in `takes`); else the tool's
+     default.
    - What reads how a drive went (the report, the Slack feed, the tools that
      were turned off) asks the vendor of that drive's task.
 3. **Limits and who pays, by vendor.** Every check of the plan, the login, the
@@ -365,6 +371,12 @@ board.
    go back: the denied name and the unedited sub-agent files go, tasks that wait
    are worked by the team's vendor. Between a move to another vendor and the
    refresh, that teammate's tasks wait.
+   - A refresh also runs with nobody near: after an update, or in a drive. Such
+     a one keeps the vendors that the units name, takes out those that left the
+     roster, and adds none: it says which one waits for a person's refresh. For
+     a `default_vendor:` that changed it leaves the timer as it is, and says so
+     too. A person counts as near when the command runs in a terminal, or under
+     an agent's session that is no drive and no worker.
 6. **When the other vendor cannot work**, its tasks wait, and nobody else takes
    them. `journal list`, `sweep` and `due` say why, by task. What only a person
    can put right (signed out, bought credits, an untested version, no program)
@@ -385,8 +397,9 @@ board.
 What an agent misled by text could do with it: the roster is a file that a drive
 can write, and one line there would send work to another plan of the user's. So
 the timer's unit names the vendors it may start, and an edit alone spends
-nothing. A drive that also ran the refresh could change that: as everywhere, a
-seat belt, not a wall. It can choose only among the adapters here, and each
+nothing; nor does an edit and the next update's refresh, or a refresh that a
+drive or a worker runs (point 5). A drive that edits the unit itself could
+change that: as everywhere, a seat belt, not a wall. It can choose only among the adapters here, and each
 starts with its guard, its billing check and its test. A teammate's note is a
 text to judge like any colleague's: the caller checks a finding before it
 changes code.
@@ -405,17 +418,15 @@ Each step is small and live by itself.
 | F1 | **One teammate on another vendor** (section 10). `of_persona`, and `list` and `sweep` show whose tool a task needs. Nothing is refused yet | done |
 | F2 | The plan's pause, the cap, the login and the mark of a refused claim, by vendor | done |
 | F3 | What is due, by vendor, and who hears of trouble | done |
-| F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | next |
-| F5 | Workers: only their own tasks, and a place left for the other's | after F4 |
-| F6 | Setup: `init --refresh` for every vendor in the roster, and back | after F4 |
+| F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | done |
+| F5 | Workers: only their own tasks, and a place left for the other's | next |
+| F6 | Setup: `init --refresh` for every vendor in the roster, and back | next |
 | F7 | `release --after`: a task waits for a teammate's job. For any team | done |
 | F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | after F6 and F7 |
 | F9 | The proof on the real tools, and a page for users | last |
 
 No version is released between F3 and F8: a team whose roster has a `vendor:`
-line that only made a note until now would have tasks that wait. (Between F3 and
-F4 a drive still runs on the team's own tool, so a teammate's task starts only
-when both vendors could start.)
+line that only made a note until now would have tasks that wait.
 
 ## Considered and left
 
