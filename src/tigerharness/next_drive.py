@@ -95,6 +95,33 @@ def named(paths: JournalPaths, now: float) -> dict[str, str]:
             if isinstance(task, str)}
 
 
+def places_kept(paths: JournalPaths, result: SweepResult, view: SweepResult,
+                task: str, now: float) -> dict[str, str]:
+    """By vendor, the tasks a session leaves a free place for before it takes
+    *task*: those that go before it on the board (*result*), that the timer
+    starts next (:func:`named`), and that are not among the ones the session
+    may claim (*view*, :meth:`SweepResult.for_session`). Reads no file while
+    nothing goes before it."""
+    mine = {s.id for s in view.resumable() + view.startable()}
+    before = []
+    for status in result.resumable() + result.startable():
+        if status.id == task:
+            break
+        if status.id not in mine:
+            before.append(status.id)
+    if not before:
+        return {}
+    said, own = named(paths, now), usage_guard.vendor_of(paths)
+    kept = {}
+    for each in before:
+        tool = result.tools.get(each)
+        if not isinstance(tool, vendors.NoTool):
+            name = tool.name if tool else own
+            if said.get(name) == each:
+                kept[name] = each
+    return kept
+
+
 def after_check(team_dir: Path, paths: JournalPaths, found: SweepResult,
                 check: DueCheck, now: float) -> None:
     """Write the word for *found*, what a sweep of the board just said, and

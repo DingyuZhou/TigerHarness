@@ -2548,12 +2548,12 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None,
                                 + result.pending}.difference(unnamed))
     many_vendors = bool(result.tools)
     if many_vendors:
-        result = _by_vendor(team_dir, result, running, drives)
+        # Beside workers: what they work counts, as for the claim.
+        from .journal.limit import as_claimed, worked
+
+        result = as_claimed(_by_vendor(team_dir, result, running, drives))
     picks = result.picks(parallel, running)
     if many_vendors:
-        # Beside workers: what they work counts, or the claim is refused.
-        from .journal.limit import worked
-
         picks = picks[:max(parallel - len(running | set(worked(result))), 0)]
     idle = "none started" if picks else _why_idle(result, parallel, running)
     if many_vendors:

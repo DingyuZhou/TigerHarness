@@ -695,9 +695,7 @@ def _for_this_session(paths: JournalPaths, result: SweepResult,
             else None)
     if mine is None:
         return result, []
-    # Nobody on another vendor: any session is as good as the team's own.
-    view = result.of_vendor(mine.name if vendors.others(team_dir)
-                            else usage_guard.vendor_of(paths))
+    view = result.for_session(mine.name)
     its = {s.id for s in view.resumable() + view.pending}
     return view, [s.id for s in result.resumable() + result.startable()
                   if s.id not in its]

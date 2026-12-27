@@ -301,7 +301,11 @@ board.
      older task of another vendor, so full workers never starve that teammate.
      Only the timer can start such a task, so only its check decides that: it
      writes down the task it would start, and when. A worker keeps a place for a
-     task named there in the last 20 minutes. No timer, no word, no place kept.
+     task named there in the last 20 minutes, one for each vendor, and takes its
+     own task when more places are free than that. No timer, no word, no place
+     kept. The timer counts the places as the claim does (what workers and
+     drives work, not a task that a person's chat holds): else a worker would
+     leave a place that the timer does not see.
      The word is `journal/.next-drives.json`, one task for each vendor: the
      first that starts there once a place is free. The report after each check
      writes it, so also when the board is full. A task whose drive ended before
@@ -419,7 +423,7 @@ Each step is small and live by itself.
 | F2 | The plan's pause, the cap, the login and the mark of a refused claim, by vendor | done |
 | F3 | What is due, by vendor, and who hears of trouble | done |
 | F4 | The timer: a drive on its task's vendor, beside open workers; its unit names the vendors and finds their programs; from here on the claim refuses another vendor's session | done |
-| F5 | Workers: only their own tasks, and a place left for the other's | next |
+| F5 | Workers: only their own tasks, and a place left for the other's | done |
 | F6 | Setup: `init --refresh` for every vendor in the roster, and back | next |
 | F7 | `release --after`: a task waits for a teammate's job. For any team | done |
 | F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | after F6 and F7 |
