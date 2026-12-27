@@ -32,6 +32,7 @@ and green in CI, and nothing pointed at the cause.
 from __future__ import annotations
 
 import contextlib
+import gc
 import itertools
 import os
 import resource
@@ -114,7 +115,11 @@ def room_to_report() -> Iterator[None]:
 
 @pytest.hookimpl(wrapper=True, trylast=True)
 def pytest_runtest_setup() -> Generator[None, object, object]:
-    cap_memory()  # again: the test before may have had the room
+    if resource.getrlimit(resource.RLIMIT_DATA)[0] == MEMORY_CAP + REPORT_ROOM:
+        # The test before had the room. Out of memory, Python may leave the
+        # frame that holds the list out of the error (3.14): this finds it.
+        gc.collect()
+    cap_memory()  # again: the test before may have raised it
     with room_to_report():
         return (yield)
 
