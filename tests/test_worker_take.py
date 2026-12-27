@@ -128,7 +128,7 @@ class TestTake:
         task(team, TASK)
         code, said = take(team, sandbox_proc)
         assert code == wt.OK
-        assert lines(said) == [wt.TAKEN.format(id=TASK)]
+        assert lines(said) == [wt.TAKEN.format(id=TASK, model="")]
         held = status(team, TASK).owner
         assert (held.pid, held.starttime) == (os.getppid(), 500)
         assert "rm -rf" not in said
@@ -682,7 +682,7 @@ class TestDone:
         code, said = done(team, sandbox_proc)
         assert code == wt.OK
         assert lines(said) == [wt.SEND_BACK.format(
-            id=TASK, prompt=wt.SEND_BACK_PROMPT.format(id=TASK))]
+            id=TASK, model="", prompt=wt.SEND_BACK_PROMPT.format(id=TASK))]
         assert status(team, TASK).owner is not None
         code, said = done(team, sandbox_proc)
         assert (code, lines(said)) == (wt.OK, [wt.RELEASED])

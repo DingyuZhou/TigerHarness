@@ -373,7 +373,7 @@ class TestLeftoversAtDone:
         world.signals.before = lambda pid: claimed.append(
             status(world.team, TASK).owner)
         code, said = world.take()
-        assert lines(said) == [wt.TAKEN.format(id=TASK)]
+        assert lines(said) == [wt.TAKEN.format(id=TASK, model="")]
         assert world.signals.killed() == {5001, 6001}
         assert claimed == [None, None]
         assert status(world.team, TASK).owner.pid == world.session

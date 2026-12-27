@@ -15,7 +15,8 @@ task alone for :data:`RETRY_S` too, so that it does not take the turn of the oth
 check.
 
 A drive can write both files. What they hold is a task's id to look up on the
-board, never words to show. A team with one vendor has neither.
+board, never words to show. A team with one vendor has no word for workers, and a
+failed start only of a drive on its persona's own model.
 """
 from __future__ import annotations
 
@@ -70,8 +71,10 @@ def _since(at: object, now: float) -> float | None:
         return None
 
 
-def forget(paths: JournalPaths) -> None:
-    for name in (FILE, FAILED_FILE):
+def forget(paths: JournalPaths, now: float) -> None:
+    """Delete the word for workers, and the failed starts once each is over."""
+    over = [] if failed_starts(paths, now) else [FAILED_FILE]
+    for name in (FILE, *over):
         try:
             (paths.root / name).unlink()
         except FileNotFoundError:
@@ -169,12 +172,17 @@ def failed_starts(paths: JournalPaths, now: float) -> set[str]:
             if (age := _since(at, now)) is not None and age < RETRY_S}
 
 
-def never_began(team_dir: Path, task: str, now: float) -> None:
+def never_began(team_dir: Path, task: str, now: float,
+                own_model: bool = False) -> None:
     """A drive of *task* ended before it claimed it: the guard, a program that
     cannot start, a tool that gave up. No try is counted then, so the next
-    check would start it again, before all others, for ever. Never raises."""
+    check would start it again, before all others, for ever. In a team with one
+    vendor only when it ran on a model of its persona's own (*own_model*), which
+    the account may not have: whatever else ends a drive there ends them all.
+    Never raises."""
     try:
-        if not vendors.may_name_one(team_dir) or not vendors.others(team_dir):
+        if not own_model and (not vendors.may_name_one(team_dir)
+                              or not vendors.others(team_dir)):
             return
         paths = JournalPaths(root=team_dir / "journal")
         try:

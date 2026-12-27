@@ -42,10 +42,15 @@ no sweep can end it. So there the call is blocked too when
   ``.claude/settings.json`` names under ``permissions.deny``
   (``Agent(<Name>)``: a teammate who works in another vendor's tool, ADR
   0019, section 10). A drive loads that file, a worker does not. Names are
-  compared as Claude Code finds an agent by its name, without case, spaces
-  and punctuation (:func:`_plain`). A file that is not there, or cannot be
+  compared without case, spaces and punctuation (:func:`_plain`). A file that is not there, or cannot be
   read, refuses nothing: what keeps the teammate's tasks theirs is the
   claim. The words say how to reach them, and no name.
+- the waiting session's call for a task (one with :data:`TASK_AGENT`) gives
+  another ``model`` than the one of the task's persona, or one when their
+  agent file names none (:func:`task_model`; it needs ``--team-dir``).
+  ``worker take`` said which, from the same function. The Agent tool takes
+  four names only (:data:`MODELS`; measured on 2.1.346, a hook's
+  ``updatedInput`` too), so a full id counts as its family's name.
 
 The worker's hook texts announce the first; each refusal says why. The
 marker only adds refusals.
@@ -145,6 +150,13 @@ NOT_OFFERED = (
     "only needs reading: `tigerharness ask <their vendor> <prompt.md>`, "
     "with their persona file in the prompt (a vendor that takes no "
     "questions: a job)")
+
+#: The models the Agent tool takes, and Claude Code's other short names for
+#: one, of which the first holds a name the tool takes.
+MODELS = ("sonnet", "opus", "haiku", "fable")
+OTHER_MODELS = ("opusplan", "best")
+#: A task's id, as far as it is a folder's name here.
+_ID = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 
 def front_matter(text: str) -> list[str] | None:
@@ -270,6 +282,53 @@ def _read(path: Path) -> str:
         os.close(fd)
 
 
+def named(team: Path, persona: object) -> str:
+    """The model that *persona*'s agent file names, whoever's it is, "" when
+    none: :func:`tigerharness.persona_model.named`, without that package, but
+    for a file with other bytes than UTF-8, which no agent here starts with."""
+    if not isinstance(persona, str) or not persona or "/" in persona:
+        return ""
+    try:
+        text = _read(team / ".claude" / "agents" / f"{persona}.md")
+    except ValueError:  # a NUL in the name too
+        return ""
+    front, closed = text.removeprefix("---\n").partition("\n---")[:2]
+    if not text.startswith("---\n") or not closed:
+        return ""
+    said = next((line.partition(":")[2] for line in front.splitlines()
+                 if line.startswith("model:")), "")
+    said = said.partition(" #")[0].strip().strip("'\"")
+    if (said.lower() in ("inherit", "default", "team") or not said[:1].isalnum()
+            or len(said) > 100 or "://" in said
+            or not all(c.isascii() and (c.isalnum() or c in "._:/[]-")
+                       for c in said)):
+        return ""
+    return said
+
+
+def persona_of(team: Path, task: str) -> object:
+    """What the status of the journal's *task* gives as its persona; None
+    when it cannot be read."""
+    if not task or not set(task) <= _ID:
+        return None
+    try:
+        return json.loads(_read(team / "journal" / "active" / task
+                                / "status.json")).get("persona")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+
+
+def task_model(team: Path, task: str) -> str:
+    """The ``model`` of the Agent call that hands *task* over, one of
+    :data:`MODELS`: that of its persona's agent file, a full id as its
+    family's name; "" when the file names none of Claude's, or none of a
+    family the tool takes: then the call gives none."""
+    name = named(team, persona_of(team, task)).lower().partition("[")[0]
+    if name not in (*MODELS, *OTHER_MODELS) and "claude" not in name:
+        return ""
+    return next((model for model in MODELS if model in name), "")
+
+
 def _listed(folder: Path) -> bool:
     """Whether *folder* is there to read: False when it is missing or not
     a folder, ValueError when it cannot be told."""
@@ -330,8 +389,10 @@ def said(found: tuple[Path, str]) -> str:
 
 
 def _plain(name: str) -> str:
-    """*name* as Claude Code compares it: letters and digits only, in any
-    case (2.1.346 takes ``Code Reviewer`` for ``code-reviewer``)."""
+    """*name* as names are compared here: letters and digits only, in any
+    case. Claude Code 2.1.346 does not need the exact name either (its
+    program holds a step that normalises it; how far was not measured), so
+    this is meant to be at least as lenient."""
     return "".join(c for c in unicodedata.normalize("NFKC", name).casefold()
                    if c.isalnum())
 
@@ -392,6 +453,8 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         where = call["tool_input"].get("isolation")
         background = call["tool_input"].get("run_in_background")
         kind = call["tool_input"].get("subagent_type")
+        model = call["tool_input"].get("model")
+        prompt = str(call["tool_input"].get("prompt"))
         cwd = Path(call.get("cwd") or os.getcwd())
     except Exception:
         return refuse(stderr, "the call could not be read")
@@ -415,6 +478,14 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     if (worker and team is not None and isinstance(kind, str)
             and kind != TASK_AGENT and _plain(kind) in denied(team)):
         return refuse(stderr, NOT_OFFERED)
+    if worker and "agent_id" not in call and team is not None:
+        own = task_model(team, "".join(prompt.split("`", 2)[1:2]))
+        if (model or "") != own:
+            return refuse(stderr, "this task's helper runs on its persona's "
+                                  "model. Call it again " + (
+                                      f'with `model: "{own}"`' if own else
+                                      "without a `model`: the persona's "
+                                      "file names none"))
     try:
         project = Path(env.get("CLAUDE_PROJECT_DIR") or cwd)
         config = env.get("CLAUDE_CONFIG_DIR")

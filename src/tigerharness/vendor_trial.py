@@ -51,7 +51,8 @@ from pathlib import Path
 from typing import Any
 
 from tigerharness import (
-    __version__, drive_slots, layout, markers, shims, usage_guard, vendors, one_login,
+    __version__, drive_slots, layout, markers, one_login, persona_model,
+    shims, usage_guard, vendors,
 )
 from tigerharness import vendor_trial_hook as hook
 from tigerharness._logging import ALSO_PRINTED
@@ -650,6 +651,35 @@ def _list() -> int:
     return EXIT_OK
 
 
+def _team(team_dir: Path) -> int:
+    """Whose tool and which model each teammate's own jobs run on."""
+    try:
+        roster = (vendors.read_personas_yaml(team_dir) or {}).get("personas")
+        names = [entry["name"] for entry in roster
+                 if isinstance(entry.get("name"), str)]
+    except Exception as exc:  # a bad tag raises KeyError, IndexError, ...
+        log.info("vendor team: %s: %r", team_dir, exc)
+        names = []
+    if not names:
+        print(f"vendor team: no teammate found in "
+              f"{vendors.personas_yaml_path(team_dir)}: name a team's folder "
+              f"with --team-dir", file=sys.stderr)
+        return EXIT_USAGE
+    for name in names:
+        tool = vendors.of_persona(team_dir, name)
+        if isinstance(tool, vendors.NoTool):
+            print(f"{name}: no tool ({tool.why})")
+            continue
+        model = persona_model.of(team_dir, tool, name)
+        other = "" if model else persona_model.named(team_dir, name)
+        print(f"{name}: {tool.title}, " + (model or "the usual model") + (
+            f" (their file names {other}, which is not {tool.title}'s)"
+            if other else ""))
+    print("The usual model is the drive timer's, a worker chat's, or that of "
+          "the session that calls them.")
+    return EXIT_OK
+
+
 def _agreed(yes: bool) -> bool:
     if yes:
         return True
@@ -732,6 +762,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="the adapters, the programs installed, and "
                                 "each one's last test")
+    who = sub.add_parser("team", help="the vendor and the model that each "
+                                      "teammate's own jobs run on")
+    who.add_argument("--team-dir", type=Path, default=Path("."),
+                     help="the team's folder (default: this one)")
     t = sub.add_parser(
         "test", help="have the tool try each feature in a throwaway team",
         description="Build a throwaway team in a temporary folder, have the "
@@ -754,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "list":
         return _list()
+    if args.cmd == "team":
+        return _team(args.team_dir)
     try:
         name = vendors.normalize_vendor(args.name)
     except ValueError as exc:
