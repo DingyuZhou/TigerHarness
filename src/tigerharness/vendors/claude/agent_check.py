@@ -42,9 +42,12 @@ no sweep can end it. So there the call is blocked too when
   ``.claude/settings.json`` names under ``permissions.deny``
   (``Agent(<Name>)``: a teammate who works in another vendor's tool, ADR
   0019, section 10). A drive loads that file, a worker does not. Names are
-  compared without case, spaces and punctuation (:func:`_plain`). A file that is not there, or cannot be
-  read, refuses nothing: what keeps the teammate's tasks theirs is the
-  claim. The words say how to reach them, and no name.
+  compared without case, spaces and punctuation (:func:`_plain`), but the
+  exact name of another teammate, with an agent file of their own, is theirs
+  (:func:`offered`: ``CodeReview`` beside a denied ``Code-Review``). A file
+  that is not there, or cannot be read, refuses nothing: what keeps the
+  teammate's tasks theirs is the claim. The words say how to reach them, and
+  no name.
 - the waiting session's call for a task (one with :data:`TASK_AGENT`) gives
   another ``model`` than the one of the task's persona, or one when their
   agent file names none (:func:`task_model`; it needs ``--team-dir``).
@@ -398,15 +401,14 @@ def _plain(name: str) -> str:
 
 
 def denied(team: Path) -> set[str]:
-    """The agents that the settings of *team* name as not offered, as
-    :func:`_plain` has them; none when they cannot be read, which the log
-    says."""
+    """The agents that the settings of *team* name as not offered, as they
+    are written there; none when they cannot be read, which the log says."""
     path = team / SETTINGS
     if not os.path.lexists(path):
         return set()
     try:
         rules = json.loads(_read(path)).get("permissions", {}).get("deny", [])
-        names = {_plain(rule[len(_RULE):-1]) for rule in rules
+        names = {rule[len(_RULE):-1] for rule in rules
                  if isinstance(rule, str) and rule.startswith(_RULE)
                  and rule.endswith(")")}
     except (ValueError, AttributeError, TypeError, RecursionError) as exc:
@@ -414,7 +416,33 @@ def denied(team: Path) -> set[str]:
                     "not known, %s cannot be used (%s): put it right, then "
                     "`tigerharness init --refresh`", path, type(exc).__name__)
         return set()
-    return names - {""}
+    return {name for name in names if _plain(name)}
+
+
+def _has_own_file(team: Path, kind: str) -> bool:
+    """Whether *team* has an agent file ``<kind>.md`` that says ``name:
+    <kind>``, letter for letter: the name in it, since a disk may not tell
+    ``Bo.md`` from ``bo.md``."""
+    if "/" in kind:
+        return False
+    try:
+        text = _read(team / ".claude" / "agents" / f"{kind}.md")
+    except ValueError:  # a NUL in the name too
+        return False
+    return any(line.startswith("name:")
+               and line.partition(":")[2].strip().strip("'\"") == kind
+               for line in front_matter(text) or ())
+
+
+def offered(team: Path, kind: str) -> bool:
+    """Whether *team* offers the agent *kind*: not when its settings deny
+    that name, nor one that differs from it only in case, spaces or
+    punctuation, unless *kind* is another teammate's own name."""
+    names = denied(team)
+    if kind in names:
+        return False
+    return (_plain(kind) not in {_plain(name) for name in names}
+            or _has_own_file(team, kind))
 
 
 def refuse(stderr: TextIO, why: str) -> int:
@@ -476,7 +504,7 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
                               f"page), or do it here when it needs no "
                               f"reading of others' text")
     if (worker and team is not None and isinstance(kind, str)
-            and kind != TASK_AGENT and _plain(kind) in denied(team)):
+            and kind != TASK_AGENT and not offered(team, kind)):
         return refuse(stderr, NOT_OFFERED)
     if worker and "agent_id" not in call and team is not None:
         own = task_model(team, "".join(prompt.split("`", 2)[1:2]))

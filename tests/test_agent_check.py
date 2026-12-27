@@ -336,6 +336,37 @@ def test_a_worker_is_told_how_to_reach_a_teammate_in_another_tool(
     assert _named(tmp_path, "Bo", monkeypatch, "worktree") == (0, "")
 
 
+def test_a_teammate_whose_name_is_nearly_a_denied_one_stays_callable(
+        tmp_path: Path, monkeypatch) -> None:
+    """Ryonan's report f91ad0d0ba16: `Code-Review` moved to another tool, and
+    a worker refused `CodeReview` too."""
+    _settings(tmp_path, {"permissions": {"deny": ["Agent(Code-Review)"]}})
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir()
+
+    def file(name: str, text: str) -> None:
+        (agents / f"{name}.md").write_text(text)
+
+    def code(kind: str) -> int:
+        return _named(tmp_path, kind, monkeypatch)[0]
+
+    file("Code-Review", "---\nname: Code-Review\n---\nHi\n")
+    assert code("CodeReview") == 2  # nobody's name: it means Code-Review
+    file("CodeReview", "---\nname: CodeReview\nmodel: inherit\n---\nHi\n")
+    assert code("CodeReview") == 0
+    for kind in ("Code-Review", "code-review", "codereview", "Code Review",
+                 "./CodeReview", "CodeReview\0"):
+        assert code(kind) == 2, kind
+    file("CodeReview", "---\nname: 'CodeReview'\n---\n")
+    assert code("CodeReview") == 0
+    # A file that gives another name (or, on a disk that does not tell case
+    # apart, another's file), or none.
+    for text in ("---\nname: Code-Review\n---\n", "name: CodeReview\n",
+                 "---\nmodel: opus\n---\nname: CodeReview\n"):
+        file("CodeReview", text)
+        assert code("CodeReview") == 2, text
+
+
 def test_the_agent_of_a_workers_task_always_starts(tmp_path: Path,
                                                    monkeypatch) -> None:
     """A line there would stop every task of the team's workers."""

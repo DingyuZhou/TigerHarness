@@ -479,6 +479,13 @@ in, and offer the two ways to reach them:
   prompt. A vendor that takes no questions gets a job.
 
 """
+#: What shows, however the lines are wrapped, that a team keeps that
+#: paragraph in words of its own: any one of these, all in the shipped one.
+_AGENTS_MD_OTHER_VENDORS_MARKS = (
+    "**A teammate in another tool.**",
+    "Nobody plays a teammate in a tool that is not theirs",
+    "`tigerharness ask <their vendor>`",
+)
 _AGENTS_MD_BEFORE = (
     "Each persona keeps its own notebook. The auto memory loaded at session\n")
 
