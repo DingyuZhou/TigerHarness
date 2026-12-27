@@ -2129,6 +2129,10 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     if getattr(args, "driver", None):
         _write_driver_claim_entry(paths, status, claim_reason, args.driver)
 
+    if claim_reason == "rescue":
+        # The drive check says it only while nobody has taken the task over.
+        log.warning("claim: the session that held %s ended without releasing "
+                    "it; this one goes on from its progress.md", status.id)
     log.info("claimed %s session_ref=%s sessions=%d/%d kind=%s",
              status.id, token, status.sessions, status.max_sessions,
              status.kind)

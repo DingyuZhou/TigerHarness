@@ -243,7 +243,11 @@ started with. The server itself is `tigerharness worker serve`, which
 enters the worker's folder (never through a link) and becomes `claude
 remote-control` there: the very binary `prepare` looked at, so after a
 Claude Code update it exits and the next start looks again.
-`tigerharness worker show` prints the unit; `worker remove` and `dismiss`
+`tigerharness worker restart --team-dir <team>` restarts the server, which
+closes its open chats: while a worker is in the middle of a task it changes
+nothing and says so (a bare `systemctl --user restart` does not look, and
+cuts the task off). Like `remove`, it runs from a terminal or a chat you
+opened. `tigerharness worker show` prints the unit; `worker remove` and `dismiss`
 remove it, from a terminal or a chat you opened (never from a drive or a
 worker).
 
@@ -296,8 +300,8 @@ good: it takes no task, and says which tool it was, to close the chat and
 whom to tell. Which tools a chat is offered depends on where it was opened
 too: one opened from the web app is offered claude.ai's artifact tools,
 which the settings deny. A server reads its settings at its start, so a
-tool added to that deny works after `systemctl --user restart
-claude-worker-<team>`, which closes its open chats. That refusal
+tool added to that deny works after `tigerharness worker restart --team-dir
+<team>`, which closes its open chats. That refusal
 is kept in the account's own state folder (found from the account, not
 from `$HOME`); while the folder cannot be read, no wait hands out a task.
 A task whose refused `worker take` says to skip it is left out of the
@@ -312,8 +316,8 @@ hands it to one fresh `worker-task` helper with a drive's prompt, on the model
 of the task's teammate when their file names one
 ([which model](native-personas.md#which-model-a-persona-uses)). `take`
 hands out nothing while Claude Code has been updated under the server (one
-Slack message a day says to restart it: `systemctl --user restart
-claude-worker-<team>`), while a file in `.worker` that Claude Code loads
+Slack message a day says to restart it: `tigerharness worker restart
+--team-dir <team>`), while a file in `.worker` that Claude Code loads
 differs from what `prepare` wrote there, or is one it did not write (a
 `.claude` folder, a `CLAUDE*.md` or a `.mcp.json` in any subfolder too; it
 keeps a copy of each beside the settings, so an edit of the team lessons is

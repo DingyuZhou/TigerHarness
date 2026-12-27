@@ -1424,7 +1424,6 @@ def tell_binary(team_dir: Path, home: Path | None = None,
     it; sent anyway when the record cannot be written). Never raises."""
     team_dir = Path(team_dir)
     home = home or Path.home()
-    name = unit_name(team_dir)
     try:
         at = now()
         told = _told(team_dir, home, at)
@@ -1440,9 +1439,9 @@ def tell_binary(team_dir: Path, home: Path | None = None,
             recorded = False
         text = (f"{team_dir.name}: the workers take no task, since Claude "
                 f"Code was updated under the worker server, which still runs "
-                f"the old one. Restart it from a terminal: systemctl --user "
-                f"restart {name} (its start looks at the new one; open "
-                f"worker chats close, so open them again after).")
+                f"the old one. Restart it from a terminal: "
+                f"{restart_command(team_dir)} (its start looks at the new "
+                f"one; open worker chats close, so open them again after).")
         # From the team root, never the current folder: a worker's is its
         # own, where a session could put a `.env` of its own.
         if not _send(text, notifier, base=team_dir) and recorded:
@@ -1871,8 +1870,15 @@ def _tigerharness_bin(team_dir: Path) -> Path | None:
     return bin_dir / "tigerharness" if bin_dir else None
 
 
+def restart_command(team_dir: Path) -> str:
+    """The command that restarts the team's worker server, for a message to
+    a person: whole, since a plain terminal may not find ``tigerharness``."""
+    return shlex.join([str(_tigerharness_bin(team_dir) or "tigerharness"),
+                       "worker", "restart", "--team-dir", str(team_dir)])
+
+
 class Result(sd.Result):
-    """What :func:`install` or :func:`remove` did."""
+    """What :func:`install`, :func:`restart` or :func:`remove` did."""
 
     def fail(self, message: str) -> "Result":
         self.ok = False
@@ -1985,14 +1991,14 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
     # unit unchanged and only starts it, and a server that still runs goes on
     # as it was, in the old folder after a move.
     undone = (f"{name} is written, but its server was not restarted: run "
-              f"`systemctl --user restart {name}` from a terminal")
+              f"`{restart_command(team_dir)}` from a terminal")
     if not (sd._run(runner, ["daemon-reload"], result)
             and sd._run(runner, ["enable", name], result)):
         return result.fail(undone) if restart else result
     if inside:
         result.messages.append(
             f"{name} updated, restart deferred: this session runs under it. "
-            f"Run `systemctl --user restart {name}` from a terminal.")
+            f"Run `{restart_command(team_dir)}` from a terminal.")
     elif sd._run(runner, ["restart" if restart else "start", name], result):
         result.messages.append(
             f"{name} enabled and {'restarted' if restart else 'started'}")
@@ -2028,7 +2034,42 @@ def _busy(team_dir: Path, runner: Runner, home: Path | None) -> str:
     return (f"{len(tasks)} of them {'is' if len(tasks) == 1 else 'are'} in the "
             f"middle of a task ({', '.join(tasks)}). Write in each such chat: "
             f"\"finish this task, then start no new wait\"; once it has "
-            f"stopped, run this again")
+            f"stopped, run this again. A chat that no longer answers: "
+            f"`tigerharness worker end <task>` ends it, and the next worker "
+            f"resumes its task")
+
+
+def restart(team_dir: Path, *, unit_dir: Path | None = None,
+            runner: Runner | None = None, home: Path | None = None) -> Result:
+    """Restart the team's worker server, which closes every open worker
+    chat: not while one is in the middle of a task, or while that cannot be
+    told (:func:`_busy`). Refused in a session that runs by itself, and from
+    inside the server, whose stop would end this command halfway. A task
+    taken between the look and the stop is cut off, and shows as crashed."""
+    team_dir = team_dir.resolve()
+    runner = runner or sd._systemctl
+    result = Result(ok=True)
+    name = unit_name(team_dir)
+    refused = markers.refused("restarting the worker server")
+    if refused:
+        return result.fail(refused)
+    if name not in [u.name for u in owned_units(
+            team_dir, unit_dir or sd.default_unit_dir(home))]:
+        return result.fail(f"no worker server {name} serves "
+                           f"{worker_dir(team_dir)}: nothing to restart")
+    if _inside([name]):
+        return result.fail(f"this session runs under {name}; restarting it "
+                           f"would end this command halfway. Run restart "
+                           f"from a terminal.")
+    busy = _busy(team_dir, runner, home)
+    if busy:
+        return result.fail(f"not restarted: that closes every open worker "
+                           f"chat, and {busy}")
+    if sd._run(runner, ["restart", name], result):
+        result.changed = True
+        result.messages.append(f"{name} restarted; worker chats that were "
+                               f"open are closed: open new ones")
+    return result
 
 
 def remove(team_dir: Path, *, unit_dir: Path | None = None,
@@ -2085,6 +2126,8 @@ def main(argv: list[str] | None = None) -> int:
     for name, help_text in (
         ("install", "write, enable and start the team's worker server"),
         ("show", "print the unit install would write, change nothing"),
+        ("restart", "restart the team's worker server, but not while a "
+                    "worker is in the middle of a task"),
         ("remove", "stop, disable and delete the team's worker server"),
         ("prepare", "the server's ExecStartPre: check, then write its "
                     "settings and folder"),
@@ -2094,7 +2137,7 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--team-dir", default=".", type=Path,
                        help="the team root (default: current directory)")
-        if name != "remove":
+        if name not in ("restart", "remove"):
             p.add_argument("--claude", default=None, type=Path,
                            help="the claude binary (default: "
                                 "~/.local/bin/claude, else PATH)")
@@ -2175,6 +2218,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "install":
         result = install(team_dir, claude_bin=args.claude)
+    elif args.cmd == "restart":
+        result = restart(team_dir)
     else:
         result = remove(team_dir)
     stream = sys.stdout if result.ok else sys.stderr

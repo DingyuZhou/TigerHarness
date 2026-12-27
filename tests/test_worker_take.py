@@ -1222,7 +1222,7 @@ class TestTheBinary:
         for _ in range(2):
             code, said = take(team, sandbox_proc, notifier=Note)
             assert lines(said) == [wt.HELD_BACK.format(why=worker.BINARY_MOVED)]
-        assert len(sent) == 1 and "systemctl --user restart" in sent[0]
+        assert len(sent) == 1 and "worker restart --team-dir" in sent[0]
         assert status(team, TASK).state is State.PENDING
 
     def test_a_note_slack_does_not_take_is_tried_again(

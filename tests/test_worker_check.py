@@ -823,6 +823,33 @@ class TestLog:
         assert any(f"ended while it held task {TASK}" in w
                    for w in warnings(caplog))
 
+    @pytest.mark.parametrize("now", ["done", "idle", "taken", "unread"])
+    def test_a_session_gone_after_it_let_its_task_go(
+            self, world, caplog, monkeypatch, now):
+        """2026-12-26: a worker finished its task, waited again and was
+        closed, all between two looks: no task was lost, and none is said."""
+        world.session()
+        world.holds()
+        world.check()
+        world.proc.kill(S1)
+        if now == "done":
+            task(world.team, TASK, state=State.DONE)
+        elif now == "idle":
+            task(world.team, TASK, state=State.IN_PROGRESS)
+        elif now == "taken":
+            world.session(S2)
+            world.holds(pid=S2)
+        else:
+            def broken(paths):
+                raise OSError("no")
+            monkeypatch.setattr(ww, "read_journal", broken)
+            wc._say_changes(world.team, wc.Look(), wc.read_record(
+                world.team, ws.passwd_home()), world.proc.boot_id)
+        if now != "unread":
+            world.check()
+        assert any("ended while it held" in w for w in warnings(caplog)
+                   ) is (now == "unread")
+
     def test_a_refused_session_is_said_once(self, world, sandbox_worker_home,
                                             caplog):
         session = world.session()
@@ -1043,6 +1070,72 @@ class TestDueButNotTaken:
         record.due = ("a task's text", 1e9, False)
         wc._keep_record(looks.team, home, record)
         assert wc.read_record(looks.team, home).due is None
+
+
+class TestRestart:
+    """``worker restart``: what a person runs in place of a bare
+    ``systemctl --user restart``, which looks at nothing."""
+
+    def restart(self, world, runner=None):
+        unit = sd.default_unit_dir() / world.unit
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("[Service]\nWorkingDirectory="
+                        f"-{worker.worker_dir(world.team)}\n")
+        asked = []
+
+        def run(args):
+            asked.append(args[0])
+            return (runner or world.runner)(args)
+        return worker.restart(world.team, runner=run), asked
+
+    def test_not_while_a_worker_holds_a_task(self, world):
+        world.session()
+        world.holds()
+        result, asked = self.restart(world)
+        assert not result.ok and "restart" not in asked
+        assert result.messages[-1].startswith("not restarted: ")
+        assert f"in the middle of a task ({TASK})" in result.messages[-1]
+
+    def test_while_they_only_wait(self, world):
+        world.session()
+        world.wait()
+        result, asked = self.restart(world)
+        assert result.ok and result.changed and asked[-1] == "restart"
+        assert "open new ones" in result.messages[-1]
+
+    def test_not_while_that_cannot_be_told(self, world):
+        def silent(args):
+            raise subprocess.TimeoutExpired(args, 1)
+        result, asked = self.restart(world, silent)
+        assert not result.ok and "restart" not in asked
+        assert "try again in a minute" in result.messages[-1]
+
+    def test_a_failed_restart_says_so(self, world):
+        def fails(args):
+            if args[0] == "restart":
+                return subprocess.CompletedProcess(args, 1, "", "no such unit")
+            return world.runner(args)
+        result, _ = self.restart(world, fails)
+        assert not result.ok and not result.changed
+        assert "no such unit" in result.messages[-1]
+
+    @pytest.mark.parametrize("marker", ["TIGERHARNESS_WORKER_UNIT",
+                                        "TIGERHARNESS_DRIVE_UNIT"])
+    def test_never_by_a_drive_or_a_worker(self, world, monkeypatch, marker):
+        monkeypatch.setenv(marker, "x")
+        result, asked = self.restart(world)
+        assert not result.ok and asked == []
+        assert "restarting the worker server is for the Operator" in result.messages[-1]
+
+    def test_not_from_inside_the_server(self, world, monkeypatch):
+        monkeypatch.setattr(worker, "_inside", lambda names: names[0])
+        result, asked = self.restart(world)
+        assert not result.ok and asked == []
+        assert "Run restart from a terminal" in result.messages[-1]
+
+    def test_no_server_from_the_command_line(self, world, capsys):
+        assert worker.main(["restart", "--team-dir", str(world.team)]) == 1
+        assert "nothing to restart" in capsys.readouterr().err
 
 
 # ----------------------------------------------- a restart `install` makes

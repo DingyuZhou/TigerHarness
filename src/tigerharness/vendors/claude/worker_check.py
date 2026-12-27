@@ -437,8 +437,8 @@ def _settings_back(team_dir: Path, home: Path) -> None:
         log.error("worker check: the worker's settings file could not be "
                   "compared with its copy or put back (%s), so new worker "
                   "chats may not open. Restart the worker server from a "
-                  "terminal to write it anew: systemctl --user restart %s",
-                  worker._said(exc), worker.unit_name(team_dir))
+                  "terminal to write it anew: %s",
+                  worker._said(exc), worker.restart_command(team_dir))
         return
     log.warning("worker check: the worker's settings file differed from "
                 "what `worker prepare` wrote (edited, replaced or gone), so "
@@ -722,6 +722,25 @@ def _say_due(team_dir: Path, found: Look, record: Record, boot: str,
     record.due = (task, since, said)
 
 
+def _still_holds(team_dir: Path, seen: Seen) -> bool:
+    """Whether the journal's claim still names the gone session *seen* for
+    its task: one that finished its task and then closed left nothing (a
+    false "ended while it held": 2026-12-26). True when the journal cannot
+    be read: better one line too many than a lost task nobody hears of."""
+    from . import worker_wait as ww
+
+    try:
+        found = ww.read_journal(JournalPaths(team_dir / "journal"))
+    except Exception as exc:
+        log.warning("worker check: the journal cannot be read: %s",
+                    type(exc).__name__)
+        return True
+    return any(s.id == seen.task and s.owner is not None
+               and (s.owner.pid, s.owner.starttime) == (seen.pid, seen.starttime)
+               for s in (*found.in_progress_crashed, *found.in_progress_busy,
+                         *found.at_cap))
+
+
 def _say_changes(team_dir: Path, found: Look, record: Record,
                  boot: str) -> None:
     """Log what changed since the look before: a session gone while it
@@ -729,7 +748,8 @@ def _say_changes(team_dir: Path, found: Look, record: Record,
     live = {(s.pid, s.starttime) for s in found.live}
     if record.boot_id == boot:
         for seen in record.sessions:
-            if seen.task and (seen.pid, seen.starttime) not in live:
+            if (seen.task and (seen.pid, seen.starttime) not in live
+                    and _still_holds(team_dir, seen)):
                 log.warning(
                     "worker check: a worker session (pid %d) ended while it "
                     "held task %s; the task shows as crashed, and the next "

@@ -2084,7 +2084,7 @@ class TestClaimDriverWorklog:
         [e] = worklog.list_entries(paths, "t1")
         assert e.reason == "resume"
 
-    def test_crashed_rescue_records_rescue(self, journal_dir):
+    def test_crashed_rescue_records_rescue(self, journal_dir, caplog):
         paths = JournalPaths(root=journal_dir)
         # Attached, but the claiming process is gone.
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="dead",
@@ -2094,6 +2094,7 @@ class TestClaimDriverWorklog:
         assert rc == 0
         [e] = worklog.list_entries(paths, "t1")
         assert e.reason == "rescue"
+        assert "ended without releasing it" in caplog.text
 
     def test_worklog_write_failure_is_warned_not_fatal(
         self, journal_dir, capsys, monkeypatch,
