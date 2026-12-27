@@ -104,9 +104,9 @@ def _is_uuid(text: str) -> bool:
 
 def main_pid(unit: str, runner: sd.Runner | None = None) -> int:
     """The unit's main process, as systemd says it; 0 when it has none (a
-    unit that does not exist too), the answer is not a number, or this
-    computer has no ``systemctl``. Raises :class:`Unknown` when systemd
-    gives no answer in time or could not be asked: a server may run then."""
+    unit that does not exist too), or this computer has no ``systemctl``.
+    Raises :class:`Unknown` when systemd gives no answer in time, could not
+    be asked, or answers no number: a server may run then."""
     try:
         proc = (runner or sd._systemctl)(
             ["show", "-p", "MainPID", "--value", unit])
@@ -125,8 +125,11 @@ def main_pid(unit: str, runner: sd.Runner | None = None) -> int:
                     proc.returncode)
         raise Unknown("systemd could not be asked")
     text = (proc.stdout or "").strip()
-    if not (text.isascii() and text.isdigit() and len(text) <= PID_DIGITS):
+    if not text:
         return 0
+    if not (text.isascii() and text.isdigit() and len(text) <= PID_DIGITS):
+        log.warning("worker session: systemctl show answered no number")
+        raise Unknown("systemd's answer names no process")
     return int(text)
 
 
@@ -139,6 +142,20 @@ def _in_unit(root: Path, pid: int, unit: str) -> bool:
     except OSError:
         return False
     return any(unit in line.split("/") for line in text.splitlines())
+
+
+def serves_team(team_dir: Path, server: int, root: Path) -> bool:
+    """Whether the main process *server* serves one of the team's own worker
+    folders, the old one too: a server not restarted since ``worker install``
+    moved it goes on there, and its chats can hold a task. Two teams in
+    folders of one name share a unit name, and it serves one of them, never
+    the folder a command names."""
+    try:
+        serves = os.readlink(root / str(server) / "cwd")
+    except OSError:
+        return False
+    return serves in (str(worker.new_dir(team_dir)),
+                      str(team_dir / worker.FOLDER))
 
 
 def find(team_dir: Path, *, proc_root: Path | None = None,
@@ -158,13 +175,7 @@ def find(team_dir: Path, *, proc_root: Path | None = None,
     if server <= 1:
         raise NotAWorker(f"the team's worker server ({unit}) has no main "
                          f"process")
-    try:
-        serves = os.readlink(root / str(server) / "cwd")
-    except OSError:
-        serves = ""
-    if serves != str(worker.worker_dir(team_dir)):
-        # Two teams in folders of one name share a unit name: the server
-        # serves one of them, never the folder a command names.
+    if not serves_team(team_dir, server, root):
         raise NotAWorker(f"the team's worker server ({unit}) does not serve "
                          f"this team's worker folder")
     for stat in _owner._ancestors(start, root):

@@ -1975,7 +1975,7 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
                 f"{target.name} moves to {folder}, which closes every worker "
                 f"chat, and this session is one: run install from a terminal "
                 f"or a chat outside the worker server")
-        busy = "" if inside or not restart else _busy(team_dir, runner, home)
+        busy = "" if inside or not restart else _busy(team_dir)
         if busy:
             return result.fail(f"nothing changed: {target.name} must restart, "
                                f"which closes every open worker chat, and "
@@ -2002,6 +2002,14 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
     if not (sd._run(runner, ["daemon-reload"], result)
             and sd._run(runner, ["enable", name], result)):
         return result.fail(undone) if restart else result
+    # Again, right before the stop: a task can be taken since the first look.
+    # Install run again would only start it: the unit is the new one by now.
+    busy = "" if inside or not restart else _busy(
+        team_dir, f"run `{restart_command(team_dir)}` from a terminal")
+    if busy:
+        return result.fail(f"{name} is written, but its server was not "
+                           f"restarted: that closes every open worker chat, "
+                           f"and {busy}")
     if inside:
         result.messages.append(
             f"{name} updated, restart deferred: this session runs under it. "
@@ -2023,27 +2031,50 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
     return result
 
 
-def _busy(team_dir: Path, runner: Runner, home: Path | None) -> str:
-    """Why the team's running worker server must not be restarted now, or
-    "": a worker holds a task (by the journal's claims, as the check looks:
-    :func:`tigerharness.worker_check.look`), or that cannot be told."""
-    from . import worker_check, worker_session
+def _busy(team_dir: Path, then: str = "run this again") -> str:
+    """Why the team's worker server must not be restarted now, or "": a
+    process of its unit holds a task by the journal's claims, or that cannot
+    be told, as while a chat is open and a task's entry cannot be read. A
+    restart ends the whole unit, so the unit's processes are what is asked
+    (:mod:`tigerharness.worker_end`), never which folder the server is in (a
+    server not restarted since an :func:`install` that moved it is in the old
+    one) nor what systemd calls its main process. *then* is what the person
+    does once nothing is in the way."""
+    from tigerharness.journal import owner as _owner
+    from tigerharness.journal.paths import JournalPaths
 
+    from . import worker_end, worker_session
+
+    unit, root = unit_name(team_dir), _owner._root(None)
+    unsure = "whether one is in the middle of a task cannot be told now"
     try:
-        found = worker_check.look(team_dir, before=worker_check.Record(),
-                                  runner=runner, home=home)
+        procs = worker_end._list(root, unit)
+        holders, unread = worker_end._holders(
+            JournalPaths(team_dir / "journal"), root, unit)
     except worker_session.Unknown as exc:
-        return (f"whether one is in the middle of a task cannot be told now "
-                f"({exc}): try again in a minute")
-    tasks = [seen.task for seen in found.live if seen.task]
-    if not tasks:
-        return ""
-    return (f"{len(tasks)} of them {'is' if len(tasks) == 1 else 'are'} in the "
-            f"middle of a task ({', '.join(tasks)}). Write in each such chat: "
-            f"\"finish this task, then start no new wait\"; once it has "
-            f"stopped, run this again. A chat that no longer answers: "
-            f"`{_worker_command(team_dir, 'end')} <task>` ends it, and the "
-            f"next worker resumes its task")
+        return f"{unsure} ({exc}): in a minute, {then}"
+    tasks = [worker_end._named(h.task) for h in holders if h.ppid != -1]
+    if tasks:
+        return (f"{len(tasks)} of them {'is' if len(tasks) == 1 else 'are'} "
+                f"in the middle of a task ({', '.join(tasks)}). Write in each "
+                f"such chat: \"finish this task, then start no new wait\"; once "
+                f"it has stopped, {then}. A chat that no longer "
+                f"answers: `{_worker_command(team_dir, 'end')} <task>` ends "
+                f"it, and the next worker resumes its task")
+    if holders:
+        return (f"{unsure} (a process that holds one cannot be looked at): "
+                f"in a minute, {then}")
+    stats = [_owner.read_stat(p.pid, root) for p in procs.values()
+             if p.ppid in procs]
+    if unread and any(stat is not None
+                      and _owner.agent_name(stat, root) == "claude"
+                      for stat in stats):
+        named = ", ".join(sorted(set(unread) - {"", worker_end.PAST_CAP}))
+        return (f"{unsure}: a chat is open, and the journal has an entry that "
+                f"cannot be read{f' ({named})' if named else ''}. Put its "
+                f"status.json in {team_dir / 'journal' / 'active'} right, or "
+                f"close the worker chats once none is working, then {then}")
+    return ""
 
 
 def restart(team_dir: Path, *, unit_dir: Path | None = None,
@@ -2052,9 +2083,11 @@ def restart(team_dir: Path, *, unit_dir: Path | None = None,
     chat: not while one is in the middle of a task, or while that cannot be
     told (:func:`_busy`). systemd reads the unit files anew first, so the
     server starts from the unit on disk also after an :func:`install` that
-    could not have them read. Refused in a session that runs by itself, and from
-    inside the server, whose stop would end this command halfway. A task
-    taken between the look and the stop is cut off, and shows as crashed."""
+    could not have them read; the look comes after that, right before the
+    stop, since a task can be taken while systemd reads. Refused in a
+    session that runs by itself, and from inside the server, whose stop would
+    end this command halfway. A task taken between the look and the stop is
+    cut off, and shows as crashed."""
     team_dir = team_dir.resolve()
     runner = runner or sd._systemctl
     result = Result(ok=True)
@@ -2070,12 +2103,12 @@ def restart(team_dir: Path, *, unit_dir: Path | None = None,
         return result.fail(f"this session runs under {name}; restarting it "
                            f"would end this command halfway. Run restart "
                            f"from a terminal.")
-    busy = _busy(team_dir, runner, home)
+    if not sd._run(runner, ["daemon-reload"], result):
+        return result.fail(f"{name} was not restarted")
+    busy = _busy(team_dir)
     if busy:
         return result.fail(f"not restarted: that closes every open worker "
                            f"chat, and {busy}")
-    if not sd._run(runner, ["daemon-reload"], result):
-        return result.fail(f"{name} was not restarted")
     if sd._run(runner, ["restart", name], result):
         result.changed = True
         result.messages.append(f"{name} restarted; worker chats that were "

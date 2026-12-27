@@ -718,7 +718,7 @@ def end(team_dir: Path, owner: _owner.Owner, *,
         return str(exc)
     if server <= 1:
         return "the team's worker server has no main process"
-    if not _serves(team_dir, server, root):
+    if not ws.serves_team(team_dir, server, root):
         return NOT_SERVING
     why = _session_problem(owner, unit, server, root)
     if why:

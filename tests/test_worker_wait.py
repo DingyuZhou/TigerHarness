@@ -988,12 +988,27 @@ class TestTheSession:
             ws.find(team, start_pid=ME, runner=systemd())
 
     @pytest.mark.parametrize("main, code", [
-        ("0", 0), ("", 0), ("x1", 0), ("1", 0),
-        ("٣٠٠٠", 0), ("9" * 11, 0)])
+        ("0", 0), ("", 0), ("1", 0)])
     def test_no_main_process(self, team, sandbox_proc, main, code):
         tree(sandbox_proc, team)
         with pytest.raises(ws.NotAWorker):
             ws.find(team, start_pid=ME, runner=systemd(main, code))
+
+    @pytest.mark.parametrize("main", ["x1", "MainPID=3000", "٣٠٠٠", "9" * 11])
+    def test_an_answer_that_is_no_number_is_no_refusal(
+            self, team, sandbox_proc, main):
+        tree(sandbox_proc, team)
+        with pytest.raises(ws.Unknown, match="names no process"):
+            ws.find(team, start_pid=ME, runner=systemd(main, 0))
+
+    def test_a_server_still_in_the_old_folder(self, team, sandbox_proc):
+        """Not restarted since an ``install`` that moved it: a chat with a
+        task can still run ``worker done``."""
+        tree(sandbox_proc, team)
+        cwd = next(sandbox_proc.root.glob("*/cwd"))
+        cwd.unlink()
+        cwd.symlink_to(team / ".worker")
+        assert ws.find(team, start_pid=ME, runner=systemd()).pid == SESSION_PID
 
     def test_no_systemctl_on_this_computer(self, team, sandbox_proc):
         tree(sandbox_proc, team)
