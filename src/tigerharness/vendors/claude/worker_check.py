@@ -573,15 +573,16 @@ def what_to_open(team_dir: Path, reason: str, waiting: int,
 
 def _waiting(team_dir: Path, now: float) -> int:
     """How many tasks wait for a worker (``worker wait``'s rules: none
-    during the usage pause, while an entry cannot be read, or after a
-    claim was refused for billing)."""
+    during the usage pause, while an entry cannot be read, after a claim
+    was refused for billing, or while the free places are kept for tasks of
+    another vendor, whose own tasks never count)."""
     from . import worker_wait as ww
 
     paths = JournalPaths(team_dir / "journal")
     if ww.due_task(paths, now) is None:
         return 0
     try:
-        result = ww.read_journal(paths)
+        result = ww.for_workers(ww.read_journal(paths))
     except Exception:
         return 1  # due_task read it a moment ago
     return max(1, sum(ww.is_task_id(s.id) for s in

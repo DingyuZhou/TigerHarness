@@ -213,7 +213,11 @@ to, opens a worker when work waits and closes one when little is left, never
 more of them than `tigerharness journal parallel` says (1 unless you set
 it), and never one that works a task. `tigerharness worker status` shows it
 and you the same: the limit, each worker chat's id, the task it works or
-since when it waits, and how many more to open. As it starts, the chat gives Claude Code the title `<Team> worker`
+since when it waits, and how many more to open. In a team with a
+teammate on another AI tool (`vendor:` in `configs/personas.yaml`), workers
+take only the other teammates' tasks, and leave a free place for an older task
+of that teammate when the drive timer is about to start it; `worker status`
+names that task. As it starts, the chat gives Claude Code the title `<Team> worker`
 (else its title is its first message); a name you give it later stays.
 
 A server installed before 2026-12-25 serves `<team>/.worker` itself, shows

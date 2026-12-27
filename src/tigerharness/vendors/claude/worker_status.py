@@ -4,7 +4,8 @@ close the team's workers as the work needs (the Operator, 2026-12-26).
 Read only, in fixed words: the team's limit (``journal parallel``), how
 many tasks workers and drives work now and how many are ready, each open
 worker chat with the task it works or since when it has had none, and how
-many more may be open. A chat is named by the id the Claude app's server
+many more may be open; with a teammate on another vendor, how many ready tasks are
+not a worker's, and for whom a place is kept (:func:`_kept_lines`). A chat is named by the id the Claude app's server
 started it with (its process's ``--session-id``, never a file a drive can
 write), so that the right one is closed. Since when a worker is idle is its
 own lease's word (``journal/.workers/``), shown and trusted for nothing.
@@ -19,10 +20,11 @@ from pathlib import Path
 from typing import TextIO
 
 from tigerharness import systemd as sd
-from tigerharness import usage_guard
+from tigerharness import next_drive, usage_guard, vendors
 from tigerharness.journal import board, limit
 from tigerharness.journal import owner as _owner
 from tigerharness.journal.paths import JournalPaths
+from tigerharness.journal.sweep import SweepResult
 
 from . import worker_check as wc
 from . import worker_session as ws
@@ -81,6 +83,44 @@ def _idle_times(team_dir: Path, sessions: list[ws.Session]) -> dict[int, float]:
     return found
 
 
+def _kept_lines(result: SweepResult, view: SweepResult,
+                kept: dict[str, str]) -> list[str]:
+    """What a team with a teammate on another vendor sees besides: *view* is
+    the part of *result* that is for workers, *kept* the tasks a place is
+    kept for (:func:`tigerharness.next_drive.places_kept`)."""
+    others = (len(result.resumable()) + len(result.startable())
+              - len(view.resumable()) - len(view.startable()))
+    lines = []
+    if others:
+        lines.append(f"Ready, but not for a worker: {others}. Another AI tool "
+                     f"works them, which the drive timer starts, or none can "
+                     f"(`tigerharness journal list` says which): open no "
+                     f"worker for them.")
+    for name, task in sorted(kept.items()):
+        task = task if ww.is_task_id(task) else "of an odd id"
+        lines.append(f"A place is kept for task {task} "
+                     f"({vendors.adapter(name).title}), which the drive "
+                     f"timer starts.")
+    return lines
+
+
+def _places(paths: JournalPaths, result: SweepResult, view: SweepResult,
+            left: int, now: float) -> tuple[int, dict[str, str]]:
+    """How many of the workers' tasks (*view*) get one of the *left* free
+    places, in the board's order, and the tasks a place is kept for
+    meanwhile (:func:`tigerharness.next_drive.places_kept`); on a full board,
+    for whom the next one is kept."""
+    takes, kept = 0, {}
+    mine = [s.id for s in view.resumable() + view.startable()
+            if ww.is_task_id(s.id)]
+    for each in mine[:max(left, 1)]:
+        kept = next_drive.places_kept(paths, result, view, each, now)
+        if takes + len(kept) >= left:
+            break
+        takes += 1
+    return takes, kept
+
+
 def main(team_dir: Path, *, out: TextIO | None = None,
          proc_root: Path | None = None, runner: sd.Runner | None = None,
          home: Path | None = None) -> int:
@@ -104,21 +144,27 @@ def main(team_dir: Path, *, out: TextIO | None = None,
         found = wc.look(team_dir, before=wc.read_record(team_dir, home),
                         proc_root=proc_root, runner=runner, home=home)
         result = ww.read_journal(paths)
+        view = ww.for_workers(result)
     except Exception as exc:
         log.warning("worker status: %s", type(exc).__name__)
         say(f"Cannot tell now ({exc if isinstance(exc, ws.Unknown) else type(exc).__name__}): "
             f"try again in a minute, and open no worker meanwhile.")
         return 1
     working = len(limit.worked(result, proc_root))
-    ready = len(result.resumable()) + len(result.startable())
+    mine = view.resumable() + view.startable()
+    ready = len(mine)
+    now = time.time()
+    many_vendors = bool(vendors.others(team_dir))
+    takes, kept = _places(paths, result, view, most - working, now)
     say(f"Limit: {most} at once (`tigerharness journal parallel`, the "
         f"Operator's to change), workers and drives together. Worked now: "
         f"{working}. Ready to be taken: {ready}.")
+    for line in _kept_lines(result, view, kept):
+        say(line)
     if result.malformed:
         say(f"{len(result.malformed)} task entries cannot be read: no worker "
             f"takes a task until they can (`tigerharness journal due` names "
             f"them).")
-    now = time.time()
     refused = ww._billing_refused(paths, now)
     if refused:
         say("No worker takes a task now: a claim was refused in the last day, "
@@ -182,7 +228,11 @@ def main(team_dir: Path, *, out: TextIO | None = None,
         say("Open none now: no worker, open or new, takes a task (the reason "
             "is above).")
     elif ready > spare:
-        say(f"Work waits: open {min(room, ready - spare)} more.")
+        # Beside drives of another tool, not every ready task gets a place.
+        more = min(room, (takes if many_vendors else ready) - spare)
+        say(f"Work waits: open {more} more." if more > 0 else
+            "Open none now: the places that are left are kept, or a worker "
+            "that waits takes them.")
     else:
         say(f"Open none now: no ready task lacks a worker (there is room for "
             f"{room}).")

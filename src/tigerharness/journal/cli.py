@@ -695,9 +695,7 @@ def _for_this_session(paths: JournalPaths, result: SweepResult,
             else None)
     if mine is None:
         return result, []
-    # Nobody on another vendor: any session is as good as the team's own.
-    view = result.of_vendor(mine.name if vendors.others(team_dir)
-                            else usage_guard.vendor_of(paths))
+    view = result.for_session(mine.name)
     its = {s.id for s in view.resumable() + view.pending}
     return view, [s.id for s in result.resumable() + result.startable()
                   if s.id not in its]
@@ -853,6 +851,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print(f"warning: {exc} Working one task at a time until it is "
               f"fixed.", file=sys.stderr)
     offered, not_mine = _for_this_session(paths, result)
+    if result.tools:  # the drive timer picks by the same places
+        from . import limit
+
+        offered = limit.as_claimed(offered)
     actionable = offered.actionable(parallel)
     waits = vendor_waits.by_task(paths, result.resumable() + result.pending,
                                  result.tools, now)

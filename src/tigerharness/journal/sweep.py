@@ -248,6 +248,16 @@ class SweepResult:
             teams_own if tool is None
             else not isinstance(tool, vendors.NoTool) and tool.name == name))
 
+    def for_session(self, vendor: str) -> SweepResult:
+        """:meth:`of_vendor` with what a session of *vendor* may claim
+        (:func:`tigerharness.vendors.refusal`): this sweep itself in a team
+        with one vendor."""
+        if self.team is None or not vendors.may_name_one(self.team):
+            return self
+        # Nobody on another vendor: any session is as good as the team's own.
+        return self.of_vendor(vendor if vendors.others(self.team)
+                              else vendors.of_drives(self.team).name)
+
     def of_nobody(self) -> SweepResult:
         """The same for the tasks that no tool can take."""
         return self.only(lambda tool: isinstance(tool, vendors.NoTool))

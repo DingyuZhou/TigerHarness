@@ -454,6 +454,8 @@ def _check_by_vendor(paths: JournalPaths, result: SweepResult, parallel: int,
     own = usage_guard.vendor_of(paths)
     names = [own, *sorted({t.name for t in result.tools.values()
                            if not isinstance(t, vendors.NoTool)})]
+    from tigerharness.journal.limit import as_claimed
+
     usage_error = slot_error = None
     closed = ""
     try:
@@ -462,12 +464,13 @@ def _check_by_vendor(paths: JournalPaths, result: SweepResult, parallel: int,
     except usage_guard.LineError as exc:
         usage_error = str(exc)
     found = []
+    counted = as_claimed(result)
     for name in names:
-        tasks = result.of_vendor(name).actionable(parallel)
+        tasks = counted.of_vendor(name).actionable(parallel)
         if tasks:
             found.append(look(paths, name, tasks, cwd, now,
                               plan=not (closed or usage_error)))
-    nobodys = result.of_nobody().actionable(parallel)
+    nobodys = counted.of_nobody().actionable(parallel)
     if nobodys:
         whys = dict.fromkeys(tool.why for s in nobodys if isinstance(
             tool := result.tools[s.id], vendors.NoTool))
