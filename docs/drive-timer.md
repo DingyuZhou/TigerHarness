@@ -361,7 +361,8 @@ step, from the login to the first task: [teammate-on-codex.md](teammate-on-codex
   their name: `Agent(<Name>)` under `permissions.deny` in
   `.claude/settings.json`. In a worker, a name that differs from theirs only in
   case, spaces or punctuation is refused too, unless it is exactly another
-  teammate's (`CodeReview` beside `Code-Review`). `.claude/not-offered` lists the lines that came from
+  teammate's, with an agent file that says so (`CodeReview` beside
+  `Code-Review`). `.claude/not-offered` lists the lines that came from
   the refresh (commit both files). The tool's yes to the guard's hook, in your
   own settings, is given only when you run the refresh yourself, and never with
   `--no-trust`.

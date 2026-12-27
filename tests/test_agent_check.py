@@ -359,6 +359,10 @@ def test_a_teammate_whose_name_is_nearly_a_denied_one_stays_callable(
         assert code(kind) == 2, kind
     file("CodeReview", "---\nname: 'CodeReview'\n---\n")
     assert code("CodeReview") == 0
+    # A line written by hand in a near spelling still means Code-Review.
+    _settings(tmp_path, {"permissions": {"deny": ["Agent(code-review)"]}})
+    assert code("Code-Review") == code("CodeReview") == 2
+    _settings(tmp_path, {"permissions": {"deny": ["Agent(Code-Review)"]}})
     # A file that gives another name (or, on a disk that does not tell case
     # apart, another's file), or none.
     for text in ("---\nname: Code-Review\n---\n", "name: CodeReview\n",

@@ -147,7 +147,10 @@ def test_agents_md_that_got_the_paragraph_twice(team, capsys):
     ours = team_text._AGENTS_MD_OTHER_VENDORS
     mine = ours.replace("A teammate in another tool", "Across AI tools")
     text = path.read_text()
-    path.write_text(text.replace(ours, mine + ours))
+    twice = text.replace(ours, mine + ours)
+    path.write_text(twice)
+    assert "has two paragraphs on teammates" in _refresh(team, capsys)
+    assert path.read_text() == twice
     _line(team, None)
     said = _refresh(team, capsys)
     assert "nobody works in another one now" in said

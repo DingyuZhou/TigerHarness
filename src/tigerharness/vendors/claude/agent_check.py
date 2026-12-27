@@ -437,12 +437,15 @@ def _has_own_file(team: Path, kind: str) -> bool:
 def offered(team: Path, kind: str) -> bool:
     """Whether *team* offers the agent *kind*: not when its settings deny
     that name, nor one that differs from it only in case, spaces or
-    punctuation, unless *kind* is another teammate's own name."""
-    names = denied(team)
-    if kind in names:
-        return False
-    return (_plain(kind) not in {_plain(name) for name in names}
-            or _has_own_file(team, kind))
+    punctuation, unless *kind* is another teammate's own name: both have
+    an agent file (a line written by hand as ``Agent(code-review)`` means
+    ``Code-Review``). The files are read now, while the session knows those
+    of its start: a teammate who joined since is let through here."""
+    near = {name for name in denied(team) if _plain(name) == _plain(kind)}
+    if not near:
+        return True
+    return kind not in near and all(
+        _has_own_file(team, name) for name in (kind, *near))
 
 
 def refuse(stderr: TextIO, why: str) -> int:

@@ -842,6 +842,10 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
             return text
         result.replaced.append(label)
         return text.replace(_AGENTS_MD_OTHER_VENDORS, "", 1)
+    if there and reworded:
+        result.notes.append(
+            "has two paragraphs on teammates in another tool, the shipped one "
+            "and one in your own words: take one out")
     if there or reworded:
         return text
     if _AGENTS_MD_BEFORE not in text:
