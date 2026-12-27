@@ -1681,7 +1681,8 @@ def _cannot_start_lines(team_dir: Path, service: Path) -> list[str]:
     for name in usage_guard.plans(paths):
         found = look(paths, name or usage_guard.vendor_of(paths), [], team_dir,
                      time.time(), plan=False)
-        why = [found.why()] if found.why() else []
+        # Not a login that another job has now: that wait ends by itself.
+        why = [found.why()] if found.troubles else []
         adapter = vendors.adapter(found.name)
         if found.own and adapter.guard_seen is not None:
             try:
@@ -1699,7 +1700,8 @@ def _cannot_start_lines(team_dir: Path, service: Path) -> list[str]:
                        "it.)")
         if why:
             lines.append(f"cannot start: no job on {found.title} starts: "
-                         f"{' '.join(why)}")
+                         # One line, whatever a refused claim's file holds.
+                         f"{' '.join(' '.join(why).split())}")
     return lines
 
 

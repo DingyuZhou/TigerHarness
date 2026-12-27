@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness import dismiss, init, vendors
+from tigerharness import dismiss, init, one_login, vendors
 from tigerharness.vendors.answers import Refreshed
 from tigerharness.vendors.codex import account, command, guard, ready, setup
 
@@ -610,7 +610,13 @@ def test_the_status_says_why_the_teams_own_codex_starts_no_job(
     timer.sign_in()
     assert timer.says() == [untested]
     _tested("0.180.0")
+    with one_login.take(vendors.adapter("chatgpt"), "a job"):
+        assert timer.says() == []  # it waits for a job that runs
     assert timer.says() == []
+    refused = timer.team / "journal/.billing-refused"
+    refused.write_text(json.dumps({"reasons": ["a\nlast note:    b"]}))
+    assert "because" in timer.says()[0] and "\n" not in timer.says()[0]
+    refused.unlink()
     timer.codex("0.181.0")  # an update
     assert "Codex 0.181.0 was never tested here" in timer.says()[0]
     _tested("0.181.0", passed=False)
