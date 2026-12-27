@@ -321,7 +321,9 @@ board.
      task waits, and the board says to refresh. The unit's model and limits are the team's vendor's. The
      teammate's model is the `model:` of its agent file, when it is one of that
      vendor's (the adapter's `command` says so, in `takes`); else the tool's
-     default.
+     default. The same line counts for a teammate on the team's own vendor
+     (over the unit's `--model`), and in a worker, which gives it to the helper
+     that works the task ([native-personas.md](../native-personas.md#which-model-a-persona-uses)).
    - What reads how a drive went (the report, the Slack feed, the tools that
      were turned off) asks the vendor of that drive's task.
 3. **Limits and who pays, by vendor.** Every check of the plan, the login, the

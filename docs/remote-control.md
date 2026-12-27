@@ -308,7 +308,9 @@ claims it for that chat through `journal claim` (a worker chat holds one
 task at a time: there `journal claim` itself refuses a second one, and any
 past the team's limit, so two that take at the same moment cannot pass
 it), and
-hands it to one fresh `worker-task` helper with a drive's prompt. `take`
+hands it to one fresh `worker-task` helper with a drive's prompt, on the model
+of the task's teammate when their file names one
+([which model](native-personas.md#which-model-a-persona-uses)). `take`
 hands out nothing while Claude Code has been updated under the server (one
 Slack message a day says to restart it: `systemctl --user restart
 claude-worker-<team>`), while a file in `.worker` that Claude Code loads

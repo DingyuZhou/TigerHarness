@@ -152,7 +152,8 @@ once.
   `tigerharness journal parallel` gains nothing. For the same reason
   `tigerharness ask codex` waits, up to 5 minutes, for a job that runs. A chat you
   open yourself is not counted.
-- **Which model a job uses, and how long it thinks:** Codex's default model, at
+- **Which model a job uses, and how long it thinks:** the one that the
+  teammate's file names (`model:`), else Codex's default model, at
   that model's own effort; its sub-agents run on the same one unless the job picks
   another. What your `~/.codex/config.toml` says counts in your chats and in
   `tigerharness ask codex`, not in jobs. To choose another model for the team's
