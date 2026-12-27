@@ -403,13 +403,21 @@ class Setup:
     refuse it, None when they do not. *leftovers(team)* names what
     an older version left in the vendor's files, one line each.
 
-    The last two only where the tool needs them. *persona_files(team,
+    The last three only where the tool needs them. *persona_files(team,
     name)*: the vendor's own files for one persona, which ``refresh``
     writes and which go with the persona; with this answer, ``init`` calls
     ``refresh`` after a persona joined, too. *trust(team, wanted)*: have the
     tool accept, in the user's own settings, the hook that was written, for
     the sessions a person opens; not *wanted* (``init --no-trust``), leave
-    those settings alone, now and at each later refresh."""
+    those settings alone, now and at each later refresh. *left(team,
+    shown)*: what ``refresh`` wrote because of the teammates' vendors, once
+    nobody in the team works on this one any more: take it back, but for
+    what somebody edited. Asked at every refresh of a vendor that the roster
+    does not name, so it says nothing where nothing of its own is there.
+
+    In a team with teammates on more than one vendor (ADR 0019, section 10)
+    each one's ``refresh`` is asked, and brings in only its own teammates
+    (``vendors.of_roster``)."""
 
     create: Callable[[Path], list[Path]]
     refresh: Callable[[Path, Callable[[Path], str]], Refreshed]
@@ -420,6 +428,7 @@ class Setup:
     leftovers: Callable[[Path], list[str]]
     persona_files: Callable[[Path, str], list[Path]] | None = None
     trust: Callable[[Path, bool], Refreshed] | None = None
+    left: Callable[[Path, Callable[[Path], str]], Refreshed] | None = None
 
 
 class AskRefused(ValueError):

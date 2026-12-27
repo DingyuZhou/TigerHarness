@@ -43,7 +43,8 @@ ADAPTER = Adapter(
                 loads=later(f"{__name__}.setup", "loads"),
                 hears_stop=later(f"{__name__}.setup", "hears_stop"),
                 agent_note=later(f"{__name__}.setup", "agent_note"),
-                leftovers=later(f"{__name__}.setup", "leftovers")),
+                leftovers=later(f"{__name__}.setup", "leftovers"),
+                left=later(f"{__name__}.setup", "left")),
     trial=Trial(uses="two short jobs of under a minute, some 250,000 "
                      "tokens in all, most of them cached",
                 start=later(f"{__name__}.trial", "start"),

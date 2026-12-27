@@ -358,12 +358,12 @@ uv run tigerharness init --team <Team> --persona <Name2> --traits "<a few words>
 
 It writes `.claude/agents/<Name2>.md` and a roster entry. Add
 `aliases: [...]` to the entry to let the Operator use a nickname. The
-entry's commented `vendor:` line overrides the team default for code
-that picks a backend per persona
-([agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors)).
+entry's commented `vendor:` line has that persona's tasks run on another
+vendor's tool: set it, then run `init --refresh` yourself
+([A teammate on another vendor](drive-timer.md#a-teammate-on-another-vendor)).
 The persona's model is the `model:` line of its agent file (`inherit`:
-the calling session's). Claude drives the journal; to bring another
-vendor into a task, call it with `tigerharness ask codex` ([ask.md](ask.md)).
+the calling session's). To ask another vendor just one question, use
+`tigerharness ask codex` ([ask.md](ask.md)).
 
 **Change the default persona** in `configs/personas.yaml`, then point
 `autoMemoryDirectory` in `.claude/settings.local.json` at its notebook by
@@ -421,6 +421,9 @@ It brings shipped files current and keeps your edits:
   `.claude/agents/` already looks like that persona's; see
   [native-personas.md](native-personas.md#agent-files-from-init)), and
   `autoMemoryDirectory` if absent;
+- in a team with a teammate on another vendor, that vendor's files too, and
+  back again once the `vendor:` line is gone
+  ([what it writes](drive-timer.md#a-teammate-on-another-vendor));
 - the drive timer's units, if the team has them, settings kept; a unit
   edited by hand is named instead. A failed re-render exits 1.
 

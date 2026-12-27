@@ -352,6 +352,24 @@ teammate's tasks run on Codex, and the others' on the team's own tool.
   the timer as it is when `default_vendor:` changed, and says so.
   `drive-timer status` shows which tools may be started (`teammates:`). When the last teammate leaves a
   vendor, any refresh takes it out.
+- **What the refresh writes in the team's folder**: what that vendor's tool
+  reads (for Codex `.codex/`, with the guard's hook and a sub-agent file for the
+  teammates on Codex alone: [codex-team.md](codex-team.md#the-files-codex-reads)),
+  and the names of its state files in `.gitignore`. A Claude Code session is
+  no longer offered the teammate as an agent, since that would be Claude under
+  their name: `Agent(<Name>)` under `permissions.deny` in
+  `.claude/settings.json`. `.claude/not-offered` lists the lines that came from
+  the refresh (commit both files). The tool's yes to the guard's hook, in your
+  own settings, is given only when you run the refresh yourself, and never with
+  `--no-trust`.
+- **What is left to you** it says at its end: `tigerharness vendor test codex`
+  for a version that has not passed it here, and `drive-timer install` when the
+  team has no timer.
+- **Back again**: take the `vendor:` line out and refresh. The tasks that wait
+  go to the team's own tool, the teammate is offered as an agent again, and
+  their sub-agent file goes. A file you edited stays, with a note, and so does
+  a line you wrote into `permissions.deny` yourself. The guard's hook for
+  chats, `.codex/hooks.json`, stays too.
 - **The command** is that vendor's own. The model is the `model:` of the
   teammate's agent file when it is one of that vendor's, else the tool's
   default; `--model`, `--max-turns` and `--max-budget-usd` are for the team's
