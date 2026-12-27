@@ -2069,7 +2069,8 @@ def test_a_changed_unit_whose_restart_failed_says_what_is_left(
     assert not result.ok
     assert result.messages[-1] == (
         f"{unit.name} is written, but its server was not restarted: run "
-        f"`systemctl --user restart {unit.name}` from a terminal")
+        f"`{team}/.venv/bin/tigerharness worker restart --team-dir {team}` "
+        f"from a terminal")
 
 
 def test_install_with_linger_on_says_nothing_of_it(
