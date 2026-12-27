@@ -16,6 +16,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Look up a command, an install option, an extra or a setting (environment variable, `configs/.env` key) | [reference.md](reference.md) |
 | Stand up a **new team**, every step in full with a check per step; see the team folder's layout | [new-team-setup.md](new-team-setup.md) |
 | Set up a team on a **ChatGPT plan** (Codex), with no Claude account, and know what is different there | [codex-team.md](codex-team.md) |
+| Have **one teammate** of a team on Claude work on a ChatGPT plan (Codex), and take it back | [teammate-on-codex.md](teammate-on-codex.md) |
 | **Upgrade** to 0.8, from 0.7 (short) or from **0.6.x**, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [upgrading.md](upgrading.md) (its old name, [migrating-to-0.7.md](migrating-to-0.7.md), leads there) |
 | Read what is new in the newest release (there is no CHANGELOG; releases are on GitHub) | [release-notes.md](release-notes.md) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |

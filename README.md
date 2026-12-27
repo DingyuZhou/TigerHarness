@@ -428,6 +428,10 @@ echo "Say hello in five words." | tigerharness ask codex -
 instead of the subscription. `exit 1` with `not found on PATH`: Codex is not
 installed yet, or not on this shell's PATH.
 
+**More than opinions:** a teammate, a tester say, can do all of their work on
+Codex, in this same team: [one teammate on
+Codex](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/teammate-on-codex.md).
+
 ## When you are done
 
 Tell the person which extras are on, and then:
