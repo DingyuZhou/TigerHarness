@@ -53,7 +53,7 @@ Options for `install` and `show`:
 | Option | Default | Effect |
 |---|---|---|
 | `--interval MIN` | 10 | Minutes from the end of one check to the next. |
-| `--model M` | the CLI's own | The drive's model. `none` clears it. |
+| `--model M` | the CLI's own | The drive's model. `none` clears it. A teammate whose agent file names a model of its own has that one in their drives ([which model](native-personas.md#which-model-a-persona-uses)). |
 | `--max-budget-usd N` | none | A dollar cap per drive. `none` clears it. |
 | `--max-turns N` | none | A turn cap per drive. `none` clears it. |
 | `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. (`--claude` is for a team that runs on Claude: the flag has the name of the vendor's program.) |

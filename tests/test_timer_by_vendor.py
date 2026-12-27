@@ -20,7 +20,7 @@ from tests.test_due_by_vendor import (  # noqa: F401 - the fixtures
 )
 from tigerharness import (
     drive_feed, drive_slots, drive_timer as dt, init, markers, next_drive,
-    one_login, systemd as sd, vendor_waits, vendors,
+    one_login, persona_model, systemd as sd, vendor_waits, vendors,
 )
 from tigerharness.journal import board, due, owner
 from tigerharness.journal.lock import TaskLockTimeout
@@ -506,13 +506,13 @@ def test_a_file_that_names_no_model(team, tool) -> None:
     its = vendors.adapter("made-up")
     for text in ("model: made-2\n", "---\nmodel: made-2\n"):
         file.write_text(text)
-        assert dt._model_of(team, its, "Bo") == ""
+        assert persona_model.of(team, its, "Bo") == ""
     for persona in (None, "", "../agents/Bo", "a\0b"):
-        assert dt._model_of(team, its, persona) == ""
+        assert persona_model.of(team, its, persona) == ""
     file.write_text("---\nmodel: made-2\n---\n")
-    assert dt._model_of(team, its, "Bo") == "made-2"
+    assert persona_model.of(team, its, "Bo") == "made-2"
     plain = dataclasses.replace(its, command=tool.drive(takes=None))
-    assert dt._model_of(team, plain, "Bo") == ""
+    assert persona_model.of(team, plain, "Bo") == ""
 
 
 @pytest.mark.parametrize("vendor, yes, no", [
@@ -697,6 +697,9 @@ def test_the_word_goes_with_the_other_vendors_tasks(
     paths.task_dir("b1").rename(paths.root / "b1")
     word(team)
     assert not (paths.root / next_drive.FILE).exists()
+    # A start that failed counts for its hour, whoever's tasks are left.
+    assert next_drive.failed_starts(paths, NOW) == {"b1"}
+    next_drive.forget(paths, NOW + 3601)
     assert not (paths.root / next_drive.FAILED_FILE).exists()
     # What cannot be written is no word, and stops nothing else.
     (paths.root / "b1").rename(paths.task_dir("b1"))
@@ -728,5 +731,5 @@ def test_files_a_drive_wrote(paths, team, monkeypatch, caplog) -> None:  # noqa:
     # A folder at its name cannot be deleted: said, not raised.
     (paths.root / next_drive.FILE).unlink()
     (paths.root / next_drive.FILE).mkdir()
-    next_drive.forget(paths)
+    next_drive.forget(paths, NOW)
     assert "cannot delete .next-drives.json" in caplog.text

@@ -74,6 +74,10 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    > Use the drive-journal skill to work task `<id>`: claim it and work it
    > until it is done, blocked or needs input, then stop.
 
+   When step 3's last line names a `model`, give the call that `model` too:
+   it is the one of the task's persona. Otherwise give none. (A check
+   refuses any other.)
+
    Wait for it to return. Do no part of the task yourself: do not read its
    brief, progress or files.
 5. **Done:** `tigerharness worker done <id>` once the helper has returned
@@ -81,8 +85,8 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    lines that say so). Its last line says what next:
    - "Released: start the wait again.": step 1.
    - "Task `<id>` is still claimed by this session: hand it once more ...":
-     one fresh helper as in step 4, with exactly the prompt that line
-     gives, then step 5 again.
+     one fresh helper as in step 4, with exactly the prompt (and the
+     `model`, if any) that line gives, then step 5 again.
    - "Not done: ...": do what it says.
    - "This session still holds task `<id>`: ...", or "Not a worker:
      ...": as step 2 says for that line.

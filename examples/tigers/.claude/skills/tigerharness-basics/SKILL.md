@@ -251,10 +251,12 @@ through `autoMemoryDirectory`, which `init` sets in the machine-local
 `.claude/settings.local.json`.
 
 A persona's model is the `model:` line of its agent file, not the
-roster. `init` writes `model: inherit`: a persona called as a subagent
-runs on the model of the session that calls it. Set an alias (`sonnet`,
-`opus`, `haiku`) or a full model id there to pin one. The main session
-runs on whatever `/model` picks.
+roster. `init` writes `model: inherit`: the usual model, that of the
+session that calls the persona, of the worker or of the drive timer. Set
+an alias (`sonnet`, `opus`, `haiku`) or a full model id there to pin one,
+as a helper and for the persona's own tasks on the board. The main session
+runs on whatever `/model` picks. `tigerharness vendor team` lists the
+vendor and the model of each persona.
 
 Save what a future session needs and cannot get from the repo: the
 Operator's preferences and decisions, with the reason, and lessons that

@@ -500,6 +500,7 @@ what is running, and how much of your plan is used.
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
+| Give a teammate another model | The `model:` line in `.claude/agents/<name>.md`. [Which AI and which model each teammate uses](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md#which-model-a-persona-uses) |
 | Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6 or 0.7, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md).) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run

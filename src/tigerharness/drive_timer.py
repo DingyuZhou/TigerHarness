@@ -136,7 +136,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Collection, Mapping, Sequence
 
-from . import _version, markers, one_login, shims, vendors
+from . import _version, markers, one_login, persona_model, shims, vendors
 from ._logging import ALSO_PRINTED
 from . import systemd as sd
 from .journal.models import Status
@@ -310,9 +310,7 @@ PROC_CGROUP = Path("/proc/self/cgroup")
 #: The most the report reads of one kernel file.
 _CGROUP_READ_MAX = 4096
 
-#: How much of a persona's agent file is read for its model.
-_AGENT_FILE_MAX = 262_144
-_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$")
+_MODEL_RE = persona_model.SHAPE
 _BUDGET_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
 #: systemd's prefixes on an ``Exec*=`` executable (``-`` ignores failure).
 _EXEC_PREFIXES = "-@:+!"
@@ -2237,6 +2235,7 @@ def _report_failure(
         billing = vendor_of_task(team_dir, task).billing(team_dir, auth=False)
         if billing:
             stuck += f" {billing.describe()} No drive starts until that is fixed."
+        stuck += _model_words(team_dir, task, now)
         title, ending = drive_feed.drive_end(team_dir, task, env, now,
                                              later=not stuck)
         # By task, so that one task's failure never hides another's.
@@ -2265,11 +2264,15 @@ def _report_failure(
 def _task_of_many(team_dir: Path, task: str | None) -> Status | None:
     """*task*, in a team that may have more than one vendor; None in others,
     or when it cannot be read."""
+    return _task_of(team_dir, task) if vendors.may_name_one(team_dir) else None
+
+
+def _task_of(team_dir: Path, task: str | None) -> Status | None:
     from .journal import deps
     from .journal.models import JournalModelError
     from .journal.paths import JournalPaths
 
-    if task is None or not vendors.may_name_one(team_dir):
+    if task is None:
         return None
     try:
         return deps.load(JournalPaths(root=team_dir / "journal"), task)
@@ -2304,6 +2307,26 @@ def _note_locked(team_dir: Path, key: str, text: str, now: float,
         log.warning("report: sending without the record's lock: %s", exc)
         return _note_once(team_dir, key, text, now, notifier, result,
                           log_notifier)
+
+
+def _model_words(team_dir: Path, task: str | None, now: float) -> str:
+    """What to do when *task*'s drive ended before it claimed the task and ran
+    on a model that the persona's agent file names; "" otherwise."""
+    from . import drive_feed, next_drive
+    from .journal.paths import JournalPaths
+
+    status = _task_of(team_dir, task)
+    if status is None or task not in next_drive.failed_starts(
+            JournalPaths(root=team_dir / "journal"), now):
+        return ""
+    model = persona_model.of(team_dir, vendor_of_task(team_dir, task),
+                             status.persona)
+    return (f" It ended before it took the task. It ran on the model {model}, "
+            f"which the `model:` line of .claude/agents/"
+            f"{drive_feed._safe(status.persona, 40)}.md "
+            f"names: if your plan does not have that model, change the line "
+            f"(`inherit`: the team's usual one). The timer tries again in an "
+            f"hour.") if model else ""
 
 
 def _goes_on(team_dir: Path, task: str | None) -> bool:
@@ -2486,6 +2509,20 @@ def _by_vendor(team_dir: Path, result: SweepResult, running: set[str],
     return _keep(result, may)
 
 
+def _but_failed(paths: JournalPaths, result: SweepResult) -> SweepResult:
+    """*result* without the tasks whose last drive ended before it claimed
+    them, less than an hour ago (:func:`next_drive.failed_starts`)."""
+    from . import next_drive
+
+    failed = next_drive.failed_starts(paths, time.time())
+    ids = {s.id for s in result.resumable() + result.pending}
+    if again := sorted(ids & failed):
+        print(f"drive-timer dispatch: waiting: {', '.join(again)}: the last "
+              f"drive ended before it claimed the task, less than an hour ago")
+        return _keep(result, ids - failed)
+    return result
+
+
 def _workers_open(team_dir: Path) -> int:
     """How many workers of the team are open now, whatever its vendor."""
     return sum(w.open(team_dir) for w in vendors.having("workers"))
@@ -2552,6 +2589,8 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None,
         from .journal.limit import as_claimed, worked
 
         result = as_claimed(_by_vendor(team_dir, result, running, drives))
+    else:
+        result = _but_failed(paths, result)
     picks = result.picks(parallel, running)
     if many_vendors:
         picks = picks[:max(parallel - len(running | set(worked(result))), 0)]
@@ -2703,32 +2742,6 @@ def _wait(child: "subprocess.Popen[bytes]", parent: int,
 AT_START = frozenset(map(str, (GUARD_EXIT, NOT_RUNNABLE_EXIT, NOT_FOUND_EXIT)))
 
 
-def _model_of(team_dir: Path, adapter: Adapter, persona: str | None) -> str:
-    """The model that *persona*'s agent file names (``model:``) when it is one
-    of *adapter*'s; else "", the tool's default. Read by hand: a drive can
-    write the file, and no parser is to choke on it."""
-    from . import layout, usage_guard
-
-    takes = shims.answer(adapter, "command").takes
-    if takes is None or not persona or "/" in persona:
-        return ""
-    try:
-        text = usage_guard._read_small(
-            layout.agent_file(team_dir, persona), _AGENT_FILE_MAX,
-            follow=True).decode("utf-8", "replace")
-    except (OSError, usage_guard.LineError, ValueError) as exc:
-        log.info("run: the model of a persona cannot be read: %s", exc)
-        return ""
-    front, closed = text.removeprefix("---\n").partition("\n---")[:2]
-    if not text.startswith("---\n") or not closed:
-        return ""
-    said = next((line.partition(":")[2] for line in front.splitlines()
-                 if line.startswith("model:")), "")
-    said = said.partition(" #")[0].strip().strip("'\"")
-    return ("" if vendors._is_unset(said) or not _MODEL_RE.match(said)
-            or not takes(said) else said)
-
-
 def _teammates_words(team_dir: Path, adapter: Adapter, task: str,
                      ) -> list[str] | None:
     """The command of a drive on *task*, whose persona works on *adapter*, not
@@ -2741,7 +2754,37 @@ def _teammates_words(team_dir: Path, adapter: Adapter, task: str,
     return command.words(Job(
         program=str(program), prompt=PROMPT.replace("{task}", task),
         name=f"drive-{sd.unit_slug(team_dir)}-{task}",
-        model=_model_of(team_dir, adapter, status.persona if status else None)))
+        model=persona_model.of(team_dir, adapter,
+                               status.persona if status else None)))
+
+
+def _on_its_model(team_dir: Path, unit: str, adapter: Adapter,
+                  argv: list[str]) -> list[str]:
+    """*argv*, the words of the drive's *unit*, on the model that the agent
+    file of its task's persona names (:func:`persona_model.of`); as they are
+    when it names none of the team's own vendor's."""
+    task = drive_task(team_dir, unit)
+    status = _task_of(team_dir, task)
+    if (status is None or task is None
+            or drive_unit_name(team_dir, task) != unit):
+        return argv
+    model = persona_model.of(team_dir, adapter, status.persona)
+    command: Drive = shims.answer(adapter, "command")
+    values, unknown = command.read(argv)
+    if not model or values.get("model") == model:
+        return argv
+    if unknown:
+        print(f"drive-timer run: the persona's model, {model}, is not used: "
+              f"this unit's command was edited by hand, so it runs as it "
+              f"stands. `tigerharness drive-timer install` writes it anew.",
+              file=sys.stderr)
+        return argv
+    print(f"drive-timer run: on the model {model}, which the persona's agent "
+          f"file names", file=sys.stderr)
+    return command.words(Job(
+        program=argv[0], prompt=PROMPT.replace("{task}", task),
+        name=f"drive-{sd.unit_slug(team_dir)}-{task}",
+        **{**values, "model": model}))
 
 
 def _for_a_teammate(team_dir: Path, unit: str, also: Collection[str],
@@ -2844,6 +2887,8 @@ def run_drive(
             return found_for
         if found_for is not None:
             adapter, argv = found_for
+        else:
+            argv = _on_its_model(team_dir, unit, adapter, argv)
     # Before the slot: a drive that waits here holds nobody else's up.
     try:
         turn = one_login.take(
@@ -2869,16 +2914,18 @@ def run_drive(
         look = (None if _offers_no_tools(argv) else
                 probe or shims.answer(adapter, "look"))
         task = drive_task(team_dir, unit)
-        before = _task_of_many(team_dir, task)
+        before = _task_of(team_dir, task)
         code = _run_in_turn(team_dir, adapter, turn, unit, argv, look, env,
                             popen, kill)
-    after = _task_of_many(team_dir, task) if before else None
+    after = _task_of(team_dir, task) if before else None
     if (task and before and after and code != NO_SLOT_EXIT
             and after.sessions == before.sessions
             and after.session_ref == before.session_ref):
         # The tool ended before it claimed (a model it does not know, say), so
         # no try was counted, and the next check would start it again.
-        next_drive.never_began(team_dir, task, time.time())  # never raises
+        next_drive.never_began(  # never raises
+            team_dir, task, time.time(), own_model=bool(
+                persona_model.of(team_dir, adapter, before.persona)))
     return code
 
 

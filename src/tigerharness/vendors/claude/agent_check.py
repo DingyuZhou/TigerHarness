@@ -38,6 +38,13 @@ no sweep can end it. So there the call is blocked too when
   answers the session that called it, whole (measured on 2.1.346). The
   worker's loop calls none, and no task's report comes that way.
 
+- the waiting session's call for a task (one with :data:`TASK_AGENT`) gives
+  another ``model`` than the one of the task's persona, or one when their
+  agent file names none (:func:`task_model`; it needs ``--team-dir``).
+  ``worker take`` said which, from the same function. The Agent tool takes
+  four names only (:data:`MODELS`; measured on 2.1.346, a hook's
+  ``updatedInput`` too), so a full id counts as its family's name.
+
 The worker's hook texts announce the first; each refusal says why. The
 marker only adds refusals.
 
@@ -121,6 +128,13 @@ TEAM_FLAG = "--team-dir"
 TASK_AGENT = "worker-task"
 #: The one ``background`` line a definition may hold in a worker.
 FOREGROUND = "background: false"
+
+#: The models the Agent tool takes, and Claude Code's other short names for
+#: one, of which the first holds a name the tool takes.
+MODELS = ("sonnet", "opus", "haiku", "fable")
+OTHER_MODELS = ("opusplan", "best")
+#: A task's id, as far as it is a folder's name here.
+_ID = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 
 def front_matter(text: str) -> list[str] | None:
@@ -246,6 +260,52 @@ def _read(path: Path) -> str:
         os.close(fd)
 
 
+def named(team: Path, persona: object) -> str:
+    """The model that *persona*'s agent file names, whoever's it is, "" when
+    none: :func:`tigerharness.persona_model.named`, without that package, but
+    for a file with other bytes than UTF-8, which no agent here starts with."""
+    if not isinstance(persona, str) or not persona or "/" in persona:
+        return ""
+    try:
+        text = _read(team / ".claude" / "agents" / f"{persona}.md")
+    except ValueError:  # a NUL in the name too
+        return ""
+    front, closed = text.removeprefix("---\n").partition("\n---")[:2]
+    if not text.startswith("---\n") or not closed:
+        return ""
+    said = next((line.partition(":")[2] for line in front.splitlines()
+                 if line.startswith("model:")), "")
+    said = said.partition(" #")[0].strip().strip("'\"")
+    if (said.lower() in ("inherit", "default", "team") or not said[:1].isalnum()
+            or not all(c.isascii() and (c.isalnum() or c in "._:/[]-")
+                       for c in said)):
+        return ""
+    return said
+
+
+def persona_of(team: Path, task: str) -> object:
+    """What the status of the journal's *task* gives as its persona; None
+    when it cannot be read."""
+    if not task or not set(task) <= _ID:
+        return None
+    try:
+        return json.loads(_read(team / "journal" / "active" / task
+                                / "status.json")).get("persona")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+
+
+def task_model(team: Path, task: str) -> str:
+    """The ``model`` of the Agent call that hands *task* over, one of
+    :data:`MODELS`: that of its persona's agent file, a full id as its
+    family's name; "" when the file names none of Claude's, or none of a
+    family the tool takes: then the call gives none."""
+    name = named(team, persona_of(team, task)).lower().partition("[")[0]
+    if name not in (*MODELS, *OTHER_MODELS) and "claude" not in name:
+        return ""
+    return next((model for model in MODELS if model in name), "")
+
+
 def _listed(folder: Path) -> bool:
     """Whether *folder* is there to read: False when it is missing or not
     a folder, ValueError when it cannot be told."""
@@ -341,6 +401,8 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         where = call["tool_input"].get("isolation")
         background = call["tool_input"].get("run_in_background")
         kind = call["tool_input"].get("subagent_type")
+        model = call["tool_input"].get("model")
+        prompt = str(call["tool_input"].get("prompt"))
         cwd = Path(call.get("cwd") or os.getcwd())
     except Exception:
         return refuse(stderr, "the call could not be read")
@@ -361,6 +423,14 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
                               f"journal task (always, when it needs a web "
                               f"page), or do it here when it needs no "
                               f"reading of others' text")
+    if worker and "agent_id" not in call and team is not None:
+        own = task_model(team, "".join(prompt.split("`", 2)[1:2]))
+        if (model or "") != own:
+            return refuse(stderr, "this task's helper runs on its persona's "
+                                  "model. Call it again " + (
+                                      f'with `model: "{own}"`' if own else
+                                      "without a `model`: the persona's "
+                                      "file names none"))
     try:
         project = Path(env.get("CLAUDE_PROJECT_DIR") or cwd)
         config = env.get("CLAUDE_CONFIG_DIR")

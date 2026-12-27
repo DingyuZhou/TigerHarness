@@ -182,7 +182,7 @@ def after_check(team_dir: Path, now: float,
     next check, so one held back by its key goes out once the day is over."""
     paths = JournalPaths(root=team_dir / "journal")
     if not vendors.may_name_one(team_dir):
-        next_drive.forget(paths)
+        next_drive.forget(paths, now)
         return _forget(paths)
     found = sweep(paths, read_only=True)
     at, record = _load(paths)
@@ -193,7 +193,7 @@ def after_check(team_dir: Path, now: float,
                        if e["told"]} for name, kinds in record.items()}
         if kept != record:
             _save(paths, kept, now)
-        next_drive.forget(paths)
+        next_drive.forget(paths, now)
         return
     check = due.check(paths, team_dir, now=now)
     try:

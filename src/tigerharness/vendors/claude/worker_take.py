@@ -50,6 +50,15 @@ counter, not a model, bounds the send-backs, and none is spent under a
 stop or past the usage line: the plan's idea 3, drives that do not stop
 halfway, inside the worker.
 
+**The model** of a task's helper is that of the task's persona
+(:func:`tigerharness.vendors.claude.agent_check.task_model`, one of four fixed
+names): ``take``'s last line and the send-back name it, and the agent check
+lets no other through. A model that the account does not have ends the helper
+before it does anything. So a task on its persona's own model whose two
+helpers both ended without a word in ``progress.md`` is not released as work
+left, which would start it again: ``done`` blocks it, with what to change
+(:data:`NO_MODEL`), and tells the Operator.
+
 **Leftovers.** Both end, first, what a task left behind
 (:func:`tigerharness.worker_end.leftovers`): every process below this
 session but the session and the command itself (its chain, and its own
@@ -80,7 +89,7 @@ from tigerharness import stop_check, usage_guard
 from tigerharness.journal import owner as _owner
 from tigerharness.journal.paths import JournalPaths
 
-from . import worker
+from . import agent_check, worker
 from . import worker_end as we
 from . import worker_session as ws
 from . import worker_wait as ww
@@ -119,15 +128,17 @@ AT_LIMIT = ("Not taken: the team works as many tasks at once as its limit "
 BILLING = ("Not taken: the claim was refused for billing (the Operator is "
            "told). Start the wait again.")
 TAKEN = ("Task `{id}` is this session's now: hand it to one fresh "
-         "worker-task helper (the worker skill, step 4).")
+         "worker-task helper (the worker skill, step 4{model}).")
+#: In both, the model the helper's call must give.
+ON_MODEL = ', with `model: "{model}"` in the Agent call'
 DONE_NOT_AN_ID = "Not done: that is not a task id. Start the wait again."
 DONE_CANNOT_TELL = ("Not done: whether this session still holds task `{id}` "
                     "cannot be told now. Start the wait again: it names the "
                     "task again once it can be told.")
 RELEASED = "Released: start the wait again."
 SEND_BACK = ("Task `{id}` is still claimed by this session: hand it once more "
-             "to one fresh worker-task helper, with exactly this prompt: "
-             "{prompt}")
+             "to one fresh worker-task helper{model}, with exactly this "
+             "prompt: {prompt}")
 SEND_BACK_PROMPT = ("Use the drive-journal skill to work task `{id}`: the "
                     "helper before you ended with it still claimed. Finish it, "
                     "or release it, then stop.")
@@ -136,6 +147,18 @@ NOT_RELEASED = ("Stopped: task `{id}` could not be released. Tell the "
 #: The next action ``done`` gives a task it releases.
 LEFT_CLAIMED = ("a worker's helper ended without releasing it; resume from "
                 "progress.md")
+#: The same for a task whose helpers could not begin, and the Operator's note.
+NO_MODEL = ("its helper ended twice before it wrote anything, on the model "
+            "{model}, which the `model:` line in the agent file of the "
+            "task's persona names (.claude/agents/). If your plan does not "
+            "have that model, change the line (`inherit`: the worker's own), "
+            "then put the task back: tigerharness journal release {id}")
+NO_MODEL_NOTE = ("{team}: a task waits for you. Its teammate is set to the "
+                 "model {model}, and the work ended twice before it began. "
+                 "If your plan does not have that model, change the `model:` "
+                 "line in the teammate's file in .claude/agents (`inherit` "
+                 "uses the team's usual one), then put the task back: "
+                 "tigerharness journal release {id}")
 #: For a refused session, by its reason: the wait's own last line.
 FOR_GOOD_LINES = {ws.SEAT_BELT: ww.FOR_GOOD_WORDS, ws.UNREAD: ww.FOR_GOOD_WORDS,
                   ws.WINDOW: ww.FOR_GOOD_WINDOW}
@@ -364,6 +387,29 @@ def _stop_or_pause(paths: JournalPaths, task_id: str, session_id: str,
         return True
 
 
+def _on_model(team_dir: Path, task_id: str) -> str:
+    """:data:`ON_MODEL` for *task_id*, "" when its persona names no model."""
+    model = agent_check.task_model(team_dir, task_id)
+    return ON_MODEL.format(model=model) if model else ""
+
+
+def _never_began(team_dir: Path, paths: JournalPaths, task_id: str,
+                 record: dict | None, now: float, clock: float) -> bool:
+    """Whether *task_id* was handed over twice since it was taken (its take
+    *record*), on its persona's own model, and nothing was written into its
+    ``progress.md`` since: neither helper began."""
+    boottime = _boottime(record)
+    if (record is None or record.get("sent_back") is not True
+            or boottime is None
+            or not agent_check.task_model(team_dir, task_id)):
+        return False
+    try:
+        wrote = os.lstat(paths.task_dir(task_id) / "progress.md").st_mtime
+    except OSError:
+        return False
+    return wrote < now - (clock - boottime)
+
+
 # ---------------------------------------------------------------- take
 
 
@@ -458,7 +504,8 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
                    _owner.session_id(env) or "", now,
                    task=task_id, taken_at=taken_at)
     log.info("worker take: task %s is this session's", task_id)
-    print(TAKEN.format(id=task_id), file=out)
+    print(TAKEN.format(id=task_id, model=_on_model(team_dir, task_id)),
+          file=out)
     return OK
 
 
@@ -468,9 +515,10 @@ def take(team_dir: Path, task_id: str, *, out: TextIO,
 def done(team_dir: Path, task_id: str, *, out: TextIO,
          env: dict[str, str] | None = None,
          find: Callable[[Path], ws.Session] = ws.find,
+         notifier: worker.Notifier | None = None,
          epoch: Callable[[], float] = time.time,
-         leftovers: Callable[[Path, ws.Session], object] | None = None
-         ) -> int:
+         leftovers: Callable[[Path, ws.Session], object] | None = None,
+         clock: Callable[[], float] | None = None) -> int:
     """``worker done <task_id>`` (module docstring)."""
     env = dict(os.environ) if env is None else env
     team_dir = Path(team_dir).resolve()
@@ -502,19 +550,34 @@ def done(team_dir: Path, task_id: str, *, out: TextIO,
         log.info("worker done: task %s is released", task_id)
         print(RELEASED, file=out)
         return OK
-    if not (_stop_or_pause(paths, task_id, session_id, epoch())
+    stopped = _stop_or_pause(paths, task_id, session_id, epoch())
+    record = _take_record(team_dir, session, task_id)
+    if not (stopped
             or _sent_back_yet(team_dir, session, task_id)
             or _hands_out_nothing(team_dir, session)):
-        record = _take_record(team_dir, session, task_id)
         if _record_take(team_dir, session, task_id, True, epoch(),
                         _boottime(record), _claims(record)):
             log.info("worker done: task %s is sent back once", task_id)
-            print(SEND_BACK.format(id=task_id, prompt=SEND_BACK_PROMPT.format(
-                id=task_id)), file=out)
+            print(SEND_BACK.format(
+                id=task_id, model=_on_model(team_dir, task_id),
+                prompt=SEND_BACK_PROMPT.format(id=task_id)), file=out)
             return OK
-    log.warning("worker done: task %s was left claimed; released", task_id)
-    _journal(team_dir, ["release", task_id, *_driver(team_dir),
-                        "--next-action", LEFT_CLAIMED])
+    model = agent_check.named(team_dir, agent_check.persona_of(
+        team_dir, task_id)) if not stopped and _never_began(
+            team_dir, paths, task_id, record, epoch(),
+            (clock or we._clock)()) else ""
+    if model:
+        log.warning("worker done: no helper of task %s could begin on the "
+                    "model %s; blocked", task_id, model)
+        how = ["--state", "blocked", "--next-action",
+               NO_MODEL.format(id=task_id, model=model)]
+    else:
+        log.warning("worker done: task %s was left claimed; released", task_id)
+        how = ["--next-action", LEFT_CLAIMED]
+    if _journal(team_dir, ["release", task_id, *_driver(team_dir),
+                           *how]) == 0 and model:
+        worker._send(NO_MODEL_NOTE.format(team=team_dir.name, id=task_id,
+                                          model=model), notifier, base=team_dir)
     try:
         still = ww.holding(paths, session)
     except ws.Unknown:
