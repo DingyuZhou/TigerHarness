@@ -450,9 +450,9 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
     try:
         slack = _notifier(team_dir)
         if task is None:
-            for vendor in usage_guard.plans(paths):
-                usage_guard.tell(paths, team_dir.name,
-                                 lambda text: _post_pause(slack, text), vendor)
+            usage_guard.for_each_plan(paths, lambda vendor: usage_guard.tell(
+                paths, team_dir.name, lambda text: _post_pause(slack, text),
+                vendor))
             _tell_tools_off(paths, team_dir.name, slack, now)
         if slack is None:
             return

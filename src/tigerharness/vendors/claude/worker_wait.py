@@ -390,7 +390,8 @@ def due_now(paths: JournalPaths, now: float, *,
 def own_plan(paths: JournalPaths) -> str | None:
     """Whose plan and refused claims hold a worker back: Claude's, in the
     words of :mod:`tigerharness.usage_guard`."""
-    return usage_guard.other(paths, "claude")
+    with quiet():
+        return usage_guard.other(paths, "claude")
 
 
 def _billing_refused(paths: JournalPaths, now: float) -> bool:

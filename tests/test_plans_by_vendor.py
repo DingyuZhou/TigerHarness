@@ -273,6 +273,50 @@ def test_the_end_of_the_hours_is_written_for_each(paths, monkeypatch) -> None:
         assert not ug.asked_to_stop(paths, now + 2, vendor)
 
 
+@pytest.mark.parametrize("in_the_way", [OWN, MADE_UP])
+def test_one_vendors_trouble_leaves_the_others_check(paths, plans,
+                                                     in_the_way) -> None:
+    tasks(paths)
+    plans.set(90, 90)
+    (paths.root / in_the_way).mkdir()
+    with pytest.raises(IsADirectoryError):
+        check(paths)
+    assert files(paths) == [MADE_UP if in_the_way == OWN else OWN]
+
+
+def test_a_claude_worker_beside_a_team_on_another_vendor(paths, plans) -> None:
+    roster(paths, own="made-up", bo="claude")
+    _seed(paths, "20261226-000000-a-task-0123abcd", persona="Bo")
+    now = time.time()
+    plans.set(10, 90)
+    due.record_refusal(paths, BillingCheck(), "u")
+    assert ww.due_now(paths, now) is not None
+    due.record_refusal(paths, BillingCheck(), "u", vendor="claude")
+    assert ww.due_now(paths, now) is None
+    (paths.root / ".billing-refused-claude").unlink()
+    assert ww.due_now(paths, now) is not None
+    plans.set(90, 10)
+    assert ww.due_now(paths, now + 600) is None
+
+
+@pytest.mark.parametrize("hours", [True, False])
+def test_the_notice_gives_the_reason_of_its_own_vendors_file(
+        paths, sandbox_proc, monkeypatch, capsys, hours) -> None:
+    from tigerharness.journal.models import read_status
+
+    roster(paths, bo="chatgpt")
+    _seed(paths, "b1", persona="Bo")
+    until = time.time() + 60
+    ug._save_pause(paths, ug.Pause(True, "why", until, hours=hours), "chatgpt")
+    ug._save_pause(paths, ug.Pause(True, "why", until, hours=not hours))
+    sandbox_proc.add(os.getppid(), "codex")
+    monkeypatch.setenv(UNIT, "job.service")
+    cli._print_stop_notice(paths, read_status(paths, "b1"))
+    out = capsys.readouterr().out
+    assert ("outside this team's work hours" in out) is hours
+    assert ("the ChatGPT plan is nearly" in out) is not hours
+
+
 # ------------------------------------------------------ the refused claim
 
 
@@ -436,7 +480,8 @@ def test_status_with_lines_that_cannot_be_used(paths) -> None:
 
 @pytest.mark.parametrize("text", [
     None, "default_vendor: claude\npersonas:\n  - name: Ada\n  - name: Bo\n",
-    "personas:\n  - {name: Ada, vendor: claude}\n  - {name: Bo}\n"])
+    "personas:\n  - {name: Ada, vendor: claude}\n  - {name: Bo}\n",
+    "personas: [\n    vendor: claude\n"])  # half saved
 def test_a_team_with_one_vendor_sees_no_change(paths, plans, monkeypatch, text,
                                                ) -> None:
     """The files and the words as they were before there were others."""

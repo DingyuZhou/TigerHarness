@@ -705,8 +705,9 @@ class TestDone:
 
         task(team, TASK)
         take(team, sandbox_proc)
-        monkeypatch.setattr(usage_guard, "why_paused",
-                            lambda *a: "at the line")
+        monkeypatch.setattr(ww, "own_plan", lambda paths: "own")
+        monkeypatch.setattr(usage_guard, "why_paused", lambda paths, now, v:
+                            "at the line" if v == "own" else "")
         assert lines(done(team, sandbox_proc)[1]) == [wt.RELEASED]
         assert status(team, TASK).owner is None
 

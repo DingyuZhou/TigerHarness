@@ -496,13 +496,26 @@ def plans(paths: "JournalPaths") -> list[str | None]:
                     [each.name for each in found])]
 
 
+def for_each_plan(paths: "JournalPaths",
+                  do: Callable[[str | None], None]) -> None:
+    """*do* for each of :func:`plans`. One that fails keeps no other from
+    its turn; the first error is raised once all had theirs."""
+    failed: Exception | None = None
+    for vendor in plans(paths):
+        try:
+            do(vendor)
+        except Exception as exc:
+            failed = failed or exc
+    if failed is not None:
+        raise failed
+
+
 def named(paths: "JournalPaths") -> dict[str, str]:
     """What a file of the team's own vendor says of whose it is: nothing
     when the team has one vendor, so the file is as it always was. With
     more, the vendor: another's session must not take it for its own, nor
     must a team that moved to another vendor since."""
-    return {"vendor": vendor_of(paths)} if vendors.others(
-        paths.root.parent) else {}
+    return {"vendor": vendor_of(paths)} if len(plans(paths)) > 1 else {}
 
 
 def _plan(vendor: str) -> str:
@@ -855,7 +868,7 @@ def hours_changed(paths: "JournalPaths", now: float) -> None:
     and one to begin waits for the check."""
     from . import work_hours
 
-    for vendor in plans(paths):
+    def change(vendor: str | None) -> None:
         pause = _load_pause(paths, vendor)
         if pause.paused and pause.hours:
             closed = work_hours.closed(paths, now)
@@ -863,6 +876,8 @@ def hours_changed(paths: "JournalPaths", now: float) -> None:
                 pause, paused=bool(closed), hours=bool(closed),
                 why=closed[0] if closed else pause.why,
                 until=min(pause.until, closed[1] if closed else now)), vendor)
+
+    for_each_plan(paths, change)
 
 
 def paused_lately(paths: "JournalPaths", now: float | None = None,
@@ -955,8 +970,8 @@ def after_check(team_dir: Path, now: float) -> None:
 
     paths = JournalPaths(root=team_dir / "journal")
     _tidy(paths)
-    for vendor in plans(paths):
-        _after_check(team_dir, paths, now, vendor)
+    for_each_plan(paths, lambda vendor: _after_check(team_dir, paths, now,
+                                                     vendor))
 
 
 def _after_check(team_dir: Path, paths: "JournalPaths", now: float,
@@ -1050,7 +1065,7 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool],
     vendor = other or vendor_of(paths)
     plan = _plan(vendor)
     on = (f" on {vendors.adapter(vendor).title}"
-          if vendors.others(paths.root.parent) else "")
+          if len(plans(paths)) > 1 else "")
     cannot = (f"how far the {plan} is used cannot be read, so drives{on} do "
               f"not pause when it is nearly used up"
               + ("; at most so many start in a day instead (`tigerharness "
