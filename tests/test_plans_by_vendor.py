@@ -302,7 +302,7 @@ def test_a_claude_worker_beside_a_team_on_another_vendor(paths, plans) -> None:
 @pytest.mark.parametrize("hours", [True, False])
 def test_the_notice_gives_the_reason_of_its_own_vendors_file(
         paths, sandbox_proc, monkeypatch, capsys, hours) -> None:
-    from tigerharness.journal.models import read_status
+    from tigerharness.journal.models import Status
 
     roster(paths, bo="chatgpt")
     _seed(paths, "b1", persona="Bo")
@@ -311,7 +311,8 @@ def test_the_notice_gives_the_reason_of_its_own_vendors_file(
     ug._save_pause(paths, ug.Pause(True, "why", until, hours=not hours))
     sandbox_proc.add(os.getppid(), "codex")
     monkeypatch.setenv(UNIT, "job.service")
-    cli._print_stop_notice(paths, read_status(paths, "b1"))
+    cli._print_stop_notice(paths, Status.from_json(
+        paths.status_json("b1").read_text()))
     out = capsys.readouterr().out
     assert ("outside this team's work hours" in out) is hours
     assert ("the ChatGPT plan is nearly" in out) is not hours
