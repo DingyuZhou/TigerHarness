@@ -2075,7 +2075,7 @@ def restart(team_dir: Path, *, unit_dir: Path | None = None,
         return result.fail(f"not restarted: that closes every open worker "
                            f"chat, and {busy}")
     if not sd._run(runner, ["daemon-reload"], result):
-        return result.fail(f"{name} was not restarted: its chats go on")
+        return result.fail(f"{name} was not restarted")
     if sd._run(runner, ["restart", name], result):
         result.changed = True
         result.messages.append(f"{name} restarted; worker chats that were "

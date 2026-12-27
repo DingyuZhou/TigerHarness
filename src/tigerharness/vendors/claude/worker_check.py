@@ -322,7 +322,7 @@ def look(team_dir: Path, *, before: Record, proc_root: Path | None = None,
     """One look at the team's worker sessions (module docstring); *before*
     is the record of the look before. Raises
     :class:`tigerharness.worker_session.Unknown` when systemd gives no
-    answer in time, or the processes or the journal cannot be read."""
+    answer, or the processes or the journal cannot be read."""
     team_dir = Path(team_dir).resolve()
     home = home or ws.passwd_home()
     unit = worker.unit_name(team_dir)
