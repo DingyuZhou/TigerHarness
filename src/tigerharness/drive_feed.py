@@ -555,6 +555,9 @@ def _ending(team_dir: Path, status: "Status | None", env: Mapping[str, str],
         task = _TASK_IS[status.state.value]
         if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
             task = "aborted"
+        elif (status.state is State.PENDING and status.sessions
+                and status.after):  # `journal release --after`
+            task = "waiting for another task"
         elif status.state is State.PENDING and why and not (
                 status.stop_asked or status.after or at_claim_cap(status)):
             # Not after a clean end: a drive that starts nothing was told

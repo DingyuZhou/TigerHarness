@@ -56,8 +56,9 @@ show the queue and one task.
 
 `state` in `status.json` is one of:
 
-- `pending` -- not started yet. One with an `after` list is **waiting**
-  until every task it names is done (not aborted); no drive picks it.
+- `pending` -- not started yet, or let go by `release --after`. One with
+  an `after` list is **waiting** until every task it names is done (not
+  aborted); no drive picks it.
 - `in_progress` -- claimed at least once. The sweep splits it three ways:
   - **idle**: `session_ref` is null. A session released it with work
     left; resume it now.
@@ -151,6 +152,10 @@ journal parallel`, default 1); a person starts one by asking for the
   session (clears `session_ref` and `owner`) and records how it stopped:
   - work left: `--next-action "<where to pick up>"`. The task stays
     `in_progress` and idle, and the next drive resumes it.
+  - waiting for a teammate's job (queued with `journal new --persona`):
+    `--after <job-id> --next-action "..."`. It goes back to `pending`, and
+    starts again once the job is done; the claim and `progress.md` then
+    name the job's note. Not at the last try (each return is one).
   - done: `--state done --output <note.md>`. The note is the task
     persona's record of the work, so the gate refuses `done` without
     it. Build it from `progress.md`, `artifacts/` and the worklog rather

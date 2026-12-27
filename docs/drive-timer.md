@@ -1632,7 +1632,7 @@ To go back to tigerharness 0.6.2 and its autodrive:
        grep -l '"after":' journal/active/*/status.json
 
    lists the tasks that have an `after` list: waiting ones, and ready
-   ones not started yet (only a claim drops the list).
+   ones no session holds (a claim drops the list).
    `tigerharness journal after <id> --clear` empties each. 0.6.2 rejects
    the `after` key too.
 3. Put 0.6.2 back and restore the team files, as
