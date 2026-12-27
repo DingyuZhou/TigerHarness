@@ -107,6 +107,10 @@ def test_agents_md_in_the_teams_own_words(team, capsys, caplog):
     path.write_text(mine)
     assert "who work in another tool" not in _refresh(team, capsys)
     assert path.read_text() == mine
+    _line(team, None)
+    assert "nobody works in another one now" in _refresh(team, capsys)
+    assert path.read_text() == mine
+    _line(team, "chatgpt")
     path.write_text("Ours.\n")
     said = _refresh(team, capsys)
     assert "AGENTS.md says nothing of the teammates who work in another" in said

@@ -44,7 +44,7 @@ MIXED = (
     "job: `tigerharness journal new --persona <Name>`, then release your task "
     "with `--after <that job>`. For a question that only needs reading: "
     "`tigerharness ask <their vendor>`, with their persona file in the "
-    "prompt.")
+    "prompt (a vendor that takes no questions: a job).")
 
 #: Claude Code's short names for a model, which Codex does not know. (Its full
 #: ids hold "claude".)

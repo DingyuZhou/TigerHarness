@@ -143,7 +143,8 @@ NOT_OFFERED = (
     "journal release <your task> --driver <you> --after <that job> "
     "--next-action \"<what to do with the result>\"`. For a question that "
     "only needs reading: `tigerharness ask <their vendor> <prompt.md>`, "
-    "with their persona file in the prompt")
+    "with their persona file in the prompt (a vendor that takes no "
+    "questions: a job)")
 
 
 def front_matter(text: str) -> list[str] | None:

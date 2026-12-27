@@ -475,8 +475,8 @@ in, and offer the two ways to reach them:
   new --persona <Name>` (the `journal-new` skill); they start it in their
   own tool;
 - **a question**, for something that only needs reading: `tigerharness ask
-  <claude|codex>`, with their file, `.claude/agents/<Name>.md`, in the
-  prompt.
+  <their vendor>`, with their file, `.claude/agents/<Name>.md`, in the
+  prompt. A vendor that takes no questions gets a job.
 
 """
 _AGENTS_MD_BEFORE = (

@@ -825,15 +825,19 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
     nobody can read the roster it stays as it is."""
     there = _AGENTS_MD_OTHER_VENDORS in text
     label = "the teammates who work in another tool (ADR 0019)"
-    if there == bool(_others(team_dir)):
-        return text
-    if there:
-        tools = vendors.of_roster(team_dir)
+    reworded = not there and "**A teammate in another tool.**" in text
+    if not _others(team_dir):
+        tools = vendors.of_roster(team_dir) if there or reworded else None
         if not tools or None in tools.values():  # whose tool, nobody knows
+            return text
+        if reworded:
+            result.notes.append(
+                "has a paragraph on teammates in another tool, in your own "
+                "words, and nobody works in another one now: take it out")
             return text
         result.replaced.append(label)
         return text.replace(_AGENTS_MD_OTHER_VENDORS, "", 1)
-    if "A teammate in another tool." in text:  # in the team's own words
+    if there or reworded:
         return text
     if _AGENTS_MD_BEFORE not in text:
         log.info("refresh: %s has no place for the paragraph on teammates in "
