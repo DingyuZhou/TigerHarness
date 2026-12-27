@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from tigerharness import vendors
 from tigerharness.agent_sdk.backends.codex_exec import _toml_string
 from tigerharness.vendors.answers import Command, Job
 
@@ -32,6 +33,18 @@ RULES = (
     "`.claude/agents/<Name>.md`, first. After each step, `tigerharness "
     "journal step-done`, or claiming your task again, tells you whether you "
     "were asked to stop.")
+#: Added in a team where not everybody works on one vendor (ADR 0019,
+#: section 10, point 4).
+MIXED = (
+    " In this team some teammates work in another vendor's tool: `vendor:` "
+    "of their entry in `configs/personas.yaml` says so, or `default_vendor:` "
+    "there when the entry has none. You run in Codex (`chatgpt` there), so "
+    "only a teammate who works on Codex can be your sub-agent; any other "
+    "would be Codex under their name. Give another one's part to them as a "
+    "job: `tigerharness journal new --persona <Name>`, then release your task "
+    "with `--after <that job>`. For a question that only needs reading: "
+    "`tigerharness ask <their vendor>`, with their persona file in the "
+    "prompt.")
 
 #: Claude Code's short names for a model, which Codex does not know. (Its full
 #: ids hold "claude".)
@@ -88,8 +101,9 @@ def start(team: Path, words: Sequence[str], env: Mapping[str, str],
     kept, dropped = ready.environment(env)
     if len(words) == 1:  # the health check's
         return Command(list(words), kept, dropped)
+    rules = RULES + (MIXED if vendors.others(team) else "")
     return Command([*words[:-1], *guard.flags(team, wrap),
-                    "-c", f"developer_instructions={_toml_string(RULES)}",
+                    "-c", f"developer_instructions={_toml_string(rules)}",
                     words[-1]], kept, dropped)
 
 

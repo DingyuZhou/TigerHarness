@@ -60,6 +60,8 @@ from .vendors import (
 )
 from .team_text import (
     _AGENTS_MD,
+    _AGENTS_MD_BEFORE,
+    _AGENTS_MD_OTHER_VENDORS,
     _AGENTS_MD_PASSAGES,
     _AGENT_BODY_TEMPLATE,
     _AGENT_FRONTMATTER,
@@ -508,6 +510,8 @@ def _print_contract_notes(
     for label in agents.stale:
         print(f"note: {_format_path(agents.path, search_root)} still has "
               f"{label}, reworded, so it was not replaced; update it by hand")
+    for note in agents.notes:
+        print(f"note: {_format_path(agents.path, search_root)} {note}.")
 
 
 def _print_persona_notes(
@@ -777,6 +781,7 @@ class AgentsMdSync:
     path: Path
     replaced: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
 
 def refresh_agents_md(team_dir: Path) -> AgentsMdSync:
@@ -806,9 +811,43 @@ def refresh_agents_md(team_dir: Path) -> AgentsMdSync:
     flat = " ".join(new.split())  # however the team wrapped it
     result.stale = [label for label, _, _, marker in _AGENTS_MD_PASSAGES
                     if label not in result.replaced and marker in flat]
+    new = _teammates_in_another_tool(team_dir, new, result)
     if new != text:
         path.write_text(new, encoding="utf-8")
     return result
+
+
+def _teammates_in_another_tool(team_dir: Path, text: str,
+                               result: AgentsMdSync) -> str:
+    """*text* of the team's ``AGENTS.md`` with the paragraph on teammates
+    who work in another vendor's tool, or without it when there are none, so
+    that a team with one vendor sees no change (ADR 0019, section 10). While
+    nobody can read the roster it stays as it is."""
+    there = _AGENTS_MD_OTHER_VENDORS in text
+    label = "the teammates who work in another tool (ADR 0019)"
+    if there == bool(_others(team_dir)):
+        return text
+    if there:
+        tools = vendors.of_roster(team_dir)
+        if not tools or None in tools.values():  # whose tool, nobody knows
+            return text
+        result.replaced.append(label)
+        return text.replace(_AGENTS_MD_OTHER_VENDORS, "", 1)
+    if "A teammate in another tool." in text:  # in the team's own words
+        return text
+    if _AGENTS_MD_BEFORE not in text:
+        log.info("refresh: %s has no place for the paragraph on teammates in "
+                 "another tool", team_dir / "AGENTS.md")
+        result.notes.append(
+            "says nothing of the teammates who work in another tool, and the "
+            "place for it was reworded: add a paragraph that starts with \"**A "
+            "teammate in another tool.**\" and says to reach them with "
+            "`tigerharness journal new --persona <Name>` or `tigerharness "
+            "ask`, never to play them")
+        return text
+    result.replaced.append(label)
+    return text.replace(_AGENTS_MD_BEFORE,
+                        _AGENTS_MD_OTHER_VENDORS + _AGENTS_MD_BEFORE, 1)
 
 
 def refresh_journal_operating_md(team_dir: Path) -> str:

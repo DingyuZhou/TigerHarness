@@ -38,6 +38,15 @@ no sweep can end it. So there the call is blocked too when
   answers the session that called it, whole (measured on 2.1.346). The
   worker's loop calls none, and no task's report comes that way.
 
+- a task's helper starts an agent that the team's
+  ``.claude/settings.json`` names under ``permissions.deny``
+  (``Agent(<Name>)``: a teammate who works in another vendor's tool, ADR
+  0019, section 10). A drive loads that file, a worker does not. Names are
+  compared as Claude Code finds an agent by its name, without case, spaces
+  and punctuation (:func:`_plain`). A file that is not there, or cannot be
+  read, refuses nothing: what keeps the teammate's tasks theirs is the
+  claim. The words say how to reach them, and no name.
+
 The worker's hook texts announce the first; each refusal says why. The
 marker only adds refusals.
 
@@ -85,6 +94,7 @@ import logging
 import os
 import stat
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Iterable, TextIO
 
@@ -121,6 +131,19 @@ TEAM_FLAG = "--team-dir"
 TASK_AGENT = "worker-task"
 #: The one ``background`` line a definition may hold in a worker.
 FOREGROUND = "background: false"
+#: The team's settings, and how a rule there names an agent.
+SETTINGS = Path(".claude") / "settings.json"
+_RULE = "Agent("
+NOT_OFFERED = (
+    "the team does not offer this agent (permissions.deny in its "
+    ".claude/settings.json). For a teammate who works in another vendor's "
+    "tool: a helper here would only carry their name, whatever its type. "
+    "Give them the part as a job: `tigerharness journal new --persona "
+    "<Name> --prd <brief> --important-if <your task>`, then `tigerharness "
+    "journal release <your task> --driver <you> --after <that job> "
+    "--next-action \"<what to do with the result>\"`. For a question that "
+    "only needs reading: `tigerharness ask <their vendor> <prompt.md>`, "
+    "with their persona file in the prompt")
 
 
 def front_matter(text: str) -> list[str] | None:
@@ -305,6 +328,33 @@ def said(found: tuple[Path, str]) -> str:
             f"start its agent {where}")
 
 
+def _plain(name: str) -> str:
+    """*name* as Claude Code compares it: letters and digits only, in any
+    case (2.1.346 takes ``Code Reviewer`` for ``code-reviewer``)."""
+    return "".join(c for c in unicodedata.normalize("NFKC", name).casefold()
+                   if c.isalnum())
+
+
+def denied(team: Path) -> set[str]:
+    """The agents that the settings of *team* name as not offered, as
+    :func:`_plain` has them; none when they cannot be read, which the log
+    says."""
+    path = team / SETTINGS
+    if not os.path.lexists(path):
+        return set()
+    try:
+        rules = json.loads(_read(path)).get("permissions", {}).get("deny", [])
+        names = {_plain(rule[len(_RULE):-1]) for rule in rules
+                 if isinstance(rule, str) and rule.startswith(_RULE)
+                 and rule.endswith(")")}
+    except (ValueError, AttributeError, TypeError, RecursionError) as exc:
+        log.warning("agent check: which agents the team does not offer is "
+                    "not known, %s cannot be used (%s): put it right, then "
+                    "`tigerharness init --refresh`", path, type(exc).__name__)
+        return set()
+    return names - {""}
+
+
 def refuse(stderr: TextIO, why: str) -> int:
     log.info("agent call refused: %s", why)
     print(f"refused: {why} {_TAG}", file=stderr)
@@ -361,6 +411,9 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
                               f"journal task (always, when it needs a web "
                               f"page), or do it here when it needs no "
                               f"reading of others' text")
+    if (worker and team is not None and isinstance(kind, str)
+            and kind != TASK_AGENT and _plain(kind) in denied(team)):
+        return refuse(stderr, NOT_OFFERED)
     try:
         project = Path(env.get("CLAUDE_PROJECT_DIR") or cwd)
         config = env.get("CLAUDE_CONFIG_DIR")

@@ -366,7 +366,9 @@ board.
    and the rules of its drives say the same as the skills. Telling an unnamed
    helper "you are <Name>" is a rule in the skills, not a wall. A chat that is
    asked for this teammate says which tool they work in, and offers the job or
-   the question.
+   the question: a paragraph of `AGENTS.md`, which a refresh puts there with
+   the first such teammate and takes out with the last. opencode's jobs have no
+   rules of their own; they read that paragraph and the skills.
 5. **Setup.** `init --refresh` calls the `setup` of every vendor in the roster:
    both hooks, the agent files, the trust, the other program's folder on the
    units' PATH. It then says what is left to a person: the vendor test for a
@@ -431,7 +433,7 @@ Each step is small and live by itself.
 | F5 | Workers: only their own tasks, and a place left for the other's | done |
 | F6 | Setup: `init --refresh` for every vendor in the roster, and back | done |
 | F7 | `release --after`: a task waits for a teammate's job. For any team | done |
-| F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | after F6 and F7 |
+| F8 | Called by name: the agent that is not offered, the worker's agent check, the rules and the skills | done |
 | F9 | The proof on the real tools, and a page for users | last |
 
 No version is released between F3 and F8: a team whose roster has a `vendor:`

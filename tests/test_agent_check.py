@@ -294,3 +294,81 @@ def test_main_reads_its_own_arguments_by_default(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     assert ac.main() == 0
+
+
+# ------------------------------- an agent the team does not offer (F8)
+
+
+def _named(team: Path, kind: object, monkeypatch, *flags: str,
+           worker: bool = True, own: str | None = "a1") -> tuple[int, str]:
+    """The check of a call for the agent *kind* by a task's helper."""
+    monkeypatch.setenv("HOME", str(team / "home"))
+    call = {"tool_input": {"subagent_type": kind, "run_in_background": False},
+            "cwd": str(team), **({"agent_id": own} if own else {})}
+    err = io.StringIO()
+    code = ac.main([*(flags or ("--team-dir", str(team))), *ALLOWED],
+                   io.StringIO(json.dumps(call)), err,
+                   {ac.WORKER_ENV: "u"} if worker else {})
+    return code, err.getvalue()
+
+
+def _settings(team: Path, text: object) -> Path:
+    path = team / ac.SETTINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text if isinstance(text, str) else json.dumps(text))
+    return path
+
+
+def test_a_worker_is_told_how_to_reach_a_teammate_in_another_tool(
+        tmp_path: Path, monkeypatch) -> None:
+    _settings(tmp_path, {"permissions": {"deny": [
+        "Agent(Bo)", "Bash(rm *)", "Agent", "Agent(--)", 7, "Agent(Al_Ma)"]}})
+    for kind in ("Bo", "bo", " B-o ", "BO", "\uff22o", "al ma"):
+        assert _named(tmp_path, kind, monkeypatch) == (
+            2, f"refused: {ac.NOT_OFFERED} (drive-box A1)\n"), kind
+    assert "--after" in ac.NOT_OFFERED and "ask" in ac.NOT_OFFERED
+    for kind in ("Ann", "Bob", "general-purpose", "", "rm", "--", None, 3,
+                 ["Bo"]):
+        assert _named(tmp_path, kind, monkeypatch) == (0, ""), kind
+    # Elsewhere Claude Code reads that file itself.
+    assert _named(tmp_path, "Bo", monkeypatch, worker=False) == (0, "")
+    # An old settings file of a worker that names no team.
+    assert _named(tmp_path, "Bo", monkeypatch, "worktree") == (0, "")
+
+
+def test_the_agent_of_a_workers_task_always_starts(tmp_path: Path,
+                                                   monkeypatch) -> None:
+    """A line there would stop every task of the team's workers."""
+    _settings(tmp_path, {"permissions": {
+        "deny": [f"Agent({ac.TASK_AGENT})"]}})
+    assert _named(tmp_path, ac.TASK_AGENT, monkeypatch, own=None) == (0, "")
+
+
+@pytest.mark.parametrize("text", [
+    "{", "[]", "3", '{"permissions": []}', '{"permissions": {"deny": 1}}',
+    '{"permissions": {"deny": null}}', "[" * 100_000,
+    "x" * (ac.FILE_MAX + 1)])
+def test_settings_that_cannot_be_used_refuse_nothing(
+        tmp_path: Path, monkeypatch, caplog, text: str) -> None:
+    _settings(tmp_path, text)
+    assert _named(tmp_path, "Bo", monkeypatch) == (0, "")
+    assert "init --refresh" in caplog.text
+
+
+def test_settings_that_are_no_file_refuse_nothing(
+        tmp_path: Path, monkeypatch, caplog) -> None:
+    assert _named(tmp_path, "Bo", monkeypatch) == (0, "")
+    assert not caplog.records  # not there: nothing to say
+    path = _settings(tmp_path, "")
+    path.unlink()
+    os.mkfifo(path)
+    done: list = []
+    reader = threading.Thread(
+        target=lambda: done.append(ac.denied(tmp_path)), daemon=True)
+    reader.start()
+    reader.join(10)
+    waited = reader.is_alive()
+    if waited:  # let it go before failing
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(10)
+    assert not waited and done == [set()]

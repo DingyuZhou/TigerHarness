@@ -10,8 +10,9 @@ import pytest
 from tests.test_codex_setup import Codex, codex  # noqa: F401 - the fixture
 from tigerharness import (
     dismiss, drive_timer, init, next_drive, usage_guard, vendor_trial,
-    vendor_waits, vendors,
+    team_text, vendor_waits, vendors,
 )
+from tigerharness.agent_sdk.backends.codex_exec import _toml_string
 from tigerharness.journal import due
 from tigerharness.vendors.answers import Found
 from tigerharness.vendors.claude import guard_check, setup as claude
@@ -69,6 +70,60 @@ def _files(team: Path) -> dict[str, bytes]:
 def _deny(team: Path) -> list[str] | None:
     return json.loads((team / SETTINGS).read_text()).get(
         "permissions", {}).get("deny")
+
+
+# ------------------------------------------- what every session reads (F8)
+
+
+def test_agents_md_says_how_to_reach_them_and_forgets_it(team, capsys):
+    path = team / "AGENTS.md"
+    before = path.read_bytes()
+    assert team_text._AGENTS_MD_BEFORE in team_text._AGENTS_MD
+    _line(team, "chatgpt")
+    said = _refresh(team, capsys)
+    assert "the teammates who work in another tool" in said
+    text = path.read_text()
+    assert text.replace(team_text._AGENTS_MD_OTHER_VENDORS, "").encode() \
+        == before
+    assert text.count("**A teammate in another tool.**") == 1
+    _refresh(team, capsys)
+    assert path.read_text() == text
+    # Nobody can tell: it stays.
+    roster = team / "configs" / "personas.yaml"
+    good = roster.read_text()
+    roster.write_text("personas: [\n  vendor: chatgpt\n")
+    _refresh(team, capsys)
+    assert path.read_text() == text
+    roster.write_text(good)
+    _line(team, None)
+    _refresh(team, capsys)
+    assert path.read_bytes() == before
+
+
+def test_agents_md_in_the_teams_own_words(team, capsys, caplog):
+    path = team / "AGENTS.md"
+    _line(team, "chatgpt")
+    mine = "Ours.\n\n**A teammate in another tool.** Ask Bo in Codex.\n"
+    path.write_text(mine)
+    assert "who work in another tool" not in _refresh(team, capsys)
+    assert path.read_text() == mine
+    path.write_text("Ours.\n")
+    said = _refresh(team, capsys)
+    assert "AGENTS.md says nothing of the teammates who work in another" in said
+    assert path.read_text() == "Ours.\n"
+
+
+def test_a_codex_jobs_rules_name_them_only_in_such_a_team(team):
+    def rules() -> str:
+        return command.start(team, ["codex", "exec", "Go"], {}).argv[-2]
+
+    alone = rules()
+    assert alone == f"developer_instructions={_toml_string(command.RULES)}"
+    _line(team, "chatgpt")
+    assert rules() == ("developer_instructions="
+                       + _toml_string(command.RULES + command.MIXED))
+    _line(team, "claude")  # by name, and the team's own
+    assert rules() == alone
 
 
 # ------------------------------------------------------ one line, and back

@@ -130,6 +130,15 @@ resumes from.
   brief rather than your conclusion, or `tigerharness ask codex
   <prompt.md>` for a second vendor. Record it with `step-done --step
   review`.
+- **A teammate on another vendor** (`vendor:` of their entry in
+  `configs/personas.yaml`, else its `default_vendor:`, is not the tool you
+  run in) is never your helper: a helper runs in your tool, so it would
+  only carry their name. When the call is refused, that is why; don't start
+  an unnamed helper told to be them either. For work that runs or changes
+  something, an attack or a fix, give them a job and release with `--after`
+  (step 5). For something that only needs reading, `tigerharness ask
+  <claude|codex> <prompt.md>` with their file, `.claude/agents/<Name>.md`,
+  in the prompt; when their login is in use, make it a job.
 - **Wait for your helpers.** In a drive nobody watches, the end of your
   turn ends the session and kills any helper still at work. Run helper
   sessions (and `tigerharness ask`) in the foreground, and never end your
