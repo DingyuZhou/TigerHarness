@@ -9,8 +9,8 @@ guard, the same notebooks.
 You need a team that works already ([README](../README.md)), a paid ChatGPT plan
 and the [Codex CLI](https://github.com/openai/codex). The page uses the team
 `tigers` in `~/teams` and a new teammate `nora`: put your own names in their
-place. It came after version 0.8.0, so until the next release install
-TigerHarness [from GitHub](codex-team.md#2-install-tigerharness).
+place. It needs TigerHarness 0.9 or newer: `tigerharness --version` says which
+you have, and [the upgrade guide](upgrading.md) brings an older one up to date.
 
 (The other way round, a teammate on Claude in a team on ChatGPT, is meant to work
 the same, with `vendor: claude` and `tigerharness vendor test claude`. So far only

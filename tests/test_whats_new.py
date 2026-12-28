@@ -105,7 +105,7 @@ def test_the_upgrade_guides_table_has_every_thing() -> None:
         assert _links(row) == [thing.page]
         command = " ".join(shlex.split(thing.command)[:3])
         assert f"`{command}`" in row
-        assert ("After 0.8.0" in row) == (thing.since == "0.8.0")
+        assert ("New in 0.9" in row) == (thing.since == "0.8.0")
 
 
 def test_each_way_in_leads_to_the_list() -> None:

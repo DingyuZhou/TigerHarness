@@ -37,11 +37,10 @@ work with the team in chats only.
 
 ## 2. Install TigerHarness
 
-Teams on Codex came after version 0.8.0, so until the next release take it from
-GitHub:
+Teams on Codex need version 0.9 or newer:
 
 ```bash
-uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'
+uv tool install --force 'tigerharness[all]>=0.9'
 uv tool update-shell
 export PATH="$HOME/.local/bin:$PATH"
 ```
@@ -50,7 +49,7 @@ export PATH="$HOME/.local/bin:$PATH"
 tigerharness`)? Then give this one its own too, in place of the above: [one
 install per teams folder](reference.md#install-options), in a new folder that
 holds none of those teams (`~/codex-teams`, say; put it for `~/teams` below), with
-`uv add 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`,
+`uv add 'tigerharness[all]>=0.9'`,
 and put `uv run` before each `tigerharness` below. The command above would take
 the place of theirs wherever a session calls `tigerharness` by name.
 
@@ -214,6 +213,6 @@ team has one; a model or a limit you gave it for Claude goes. The files for Clau
 Code stay and do no harm.
 
 **A team that said `chatgpt` before:** up to version 0.8.0 its unattended work
-still ran on Claude. From this version on it is Codex's, so it waits until you
+still ran on Claude. From 0.9 on it is Codex's, so it waits until you
 did the same (the refresh, then step 4). To keep it on Claude, set
 `default_vendor: claude`.

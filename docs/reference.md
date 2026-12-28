@@ -84,7 +84,7 @@ listed. A retired skill (`journal-autodrive`, `workflow-append-steps`,
 skills call `tigerharness` by name, and this puts it on your PATH:
 
 ```bash
-uv tool install 'tigerharness[all]>=0.8'
+uv tool install 'tigerharness[all]>=0.9'
 ```
 
 That is the newest release on PyPI. For `main` as it is today, not released yet,
@@ -98,7 +98,7 @@ place, here and below. `pipx install` takes the same names.
 ```bash
 mkdir -p ~/teams && cd ~/teams
 uv init --bare --no-workspace --python '>=3.11'
-uv add 'tigerharness[all]>=0.8'
+uv add 'tigerharness[all]>=0.9'
 ```
 
 `--no-workspace` matters when a folder above has a `pyproject.toml`: without it,
@@ -108,7 +108,7 @@ With an install per folder, don't add the one-command install too: jobs find tha
 one first on their `PATH`, so every team's would call its version by name.
 
 **Into a virtual environment you already use:** `pip install
-'tigerharness[all]>=0.8'`.
+'tigerharness[all]>=0.9'`.
 
 The quotes matter in zsh, which treats `[` as a glob character.
 

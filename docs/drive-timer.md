@@ -40,7 +40,7 @@ Each check and each drive logs, as it starts, which code it runs on: the
 version, and for a git checkout (an editable install) the commit.
 
 ```text
-claude-drive-shohoku[4711]: tigerharness 0.8.0, commit 1a2b3c4d
+claude-drive-shohoku[4711]: tigerharness 0.9.0, commit 1a2b3c4d
 ```
 
 So when something goes wrong after an update, the log says which runs were on

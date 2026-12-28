@@ -425,21 +425,21 @@ order:
 # 1. Bump the version in pyproject.toml (the only place it lives:
 #    tigerharness.__version__ reads the installed metadata, and uv.lock
 #    is not tracked).
-$EDITOR pyproject.toml          # e.g. 0.8.0 -> 0.8.1
+$EDITOR pyproject.toml          # e.g. 0.9.0 -> 0.9.1
 
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only
 
 # 3. Tag the merge commit (it must be on main). The tag name must match `v*`.
-git tag -a v0.8.1 -m "v0.8.1 -- short summary"
-git push origin v0.8.1          # this one tag, never --tags
+git tag -a v0.9.1 -m "v0.9.1 -- short summary"
+git push origin v0.9.1          # this one tag, never --tags
 
 # 4. Approve the run (the Operator): Actions -> the run -> Review
 #    deployments -> pypi -> Approve. Then watch it:
 # https://github.com/DingyuZhou/TigerHarness/actions/workflows/release.yml
 
 # 5. Once green, confirm on PyPI:
-curl -fsS https://pypi.org/pypi/tigerharness/0.8.1/json >/dev/null && echo OK
+curl -fsS https://pypi.org/pypi/tigerharness/0.9.1/json >/dev/null && echo OK
 
 # 6. Publish the release notes: on GitHub, Releases -> Draft a new release ->
 #    choose the tag, and paste them in.
@@ -457,7 +457,7 @@ sed '1,/^# /d' docs/release-notes.md
 
 A release that needs team-side steps also gets them in
 [docs/upgrading.md](docs/upgrading.md). The README and the docs name an install
-from PyPI (`'tigerharness[all]>=0.8'`): when `main` tells a newcomer to use
+from PyPI (`'tigerharness[all]>=0.9'`): when `main` tells a newcomer to use
 something that release lacks, release first, and raise the number.
 
 The workflow takes ~1-2 minutes. After it lands, downstream consumers
@@ -467,10 +467,10 @@ can bump with `uv lock --upgrade-package tigerharness` (or
 ### Versioning policy
 
 SemVer, in its 0.x form: tigerharness has not reached 1.0, so the minor
-number is the one that breaks. A downstream pin of `~=0.8.0` allows only
-`0.8.x`, which is the safe pin; `~=0.8` would also take a breaking 0.9.
+number is the one that breaks. A downstream pin of `~=0.9.0` allows only
+`0.9.x`, which is the safe pin; `~=0.9` would also take a breaking 0.10.
 
-- **Patch** (`0.8.x`): bug fixes, doc improvements, and new commands,
+- **Patch** (`0.9.x`): bug fixes, doc improvements, and new commands,
   flags or sub-packages that change nothing existing.
 - **Minor** (`0.x.0`): breaking changes to the CLI surface, the
   generated team layout, `status.json`, or the roster schema. A minor

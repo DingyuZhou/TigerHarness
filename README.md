@@ -167,7 +167,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ## Step 2. Install TigerHarness
 
 ```bash
-uv tool install --force 'tigerharness[all]>=0.8'
+uv tool install --force 'tigerharness[all]>=0.9'
 uv tool update-shell
 export PATH="$HOME/.local/bin:$PATH"
 tigerharness --help
@@ -505,7 +505,7 @@ what is running, and how much of your plan is used.
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
 | Give a teammate another model | The `model:` line in `.claude/agents/<name>.md`. [Which AI and which model each teammate uses](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md#which-model-a-persona-uses) |
-| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6 or 0.7, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md).) |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. Then open new chats. ([The upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md) has more; from 0.6 or 0.7, read it first.) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run
 `git init` in the team's folder. Secrets are already ignored.
@@ -523,7 +523,7 @@ what is running, and how much of your plan is used.
 | Unattended work | [the drive timer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md) |
 | Your phone | [Remote Control](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md) |
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
-| Moving from 0.6 or 0.7, and what is new | [upgrading](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md), [release notes](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/release-notes.md) |
+| Moving from an older version, and what is new | [upgrading](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md), [release notes](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/release-notes.md) |
 | What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
 | Found a bug? `tigerharness report` prints a link to a filled-in issue, or tells the team on your computer that takes reports | [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#commands) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
