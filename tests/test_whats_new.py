@@ -157,7 +157,7 @@ def test_what_the_team_has_is_never_offered(team: Path, capsys) -> None:
     unit("claude-schedule-Sai.tidy.service", team)
     paths = JournalPaths(root=team / "journal")
     work_hours.write(paths, work_hours.Hours(work_hours.parse("22:00-07:00")))
-    board.write_parallel(paths, 1)  # one at a time, chosen
+    board.write_parallel(paths, 2)
     agent(team, "sonnet")
     (team / "configs" / "personas.yaml").write_text(
         "personas:\n  - name: Ada\n  - name: Bo\n    vendor: chatgpt\n")
@@ -167,6 +167,48 @@ def test_what_the_team_has_is_never_offered(team: Path, capsys) -> None:
     assert whats_new.main(["--team-dir", str(team)]) == 0
     assert capsys.readouterr().out == (
         f"On already: {', '.join(t.name for t in whats_new.THINGS)}.\n")
+
+
+def test_one_task_at_a_time_is_not_several(team: Path, capsys) -> None:
+    board.write_parallel(JournalPaths(root=team / "journal"), 1)
+    assert "journal parallel 2" in "\n".join(whats_new.tell(team))
+    assert whats_new.main(["--team-dir", str(team)]) == 0
+    said = capsys.readouterr().out
+    assert "journal parallel 2" in said and "On already" not in said
+
+
+def test_what_no_chat_was_told_yet_stays_new(team: Path, capsys) -> None:
+    """A refresh before the next chat opens must not take away what that
+    chat was to say; once a chat took the note, only the newest is new."""
+    paths = JournalPaths(root=team / "journal")
+    (paths.root / work_hours.FILE).write_text("{oops")
+    whats_new.tell(team)
+    rest = sorted(i for i in IDS if i != "hours")
+    assert record(team)["last"] == rest
+    work_hours.write(paths, work_hours.Hours(work_hours.parse("22:00-07:00")))
+    assert whats_new.tell(team) == []
+    assert note(team).exists()
+    assert record(team) == {"told": sorted(IDS), "last": rest}
+    assert whats_new.main(["--team-dir", str(team)]) == 0
+    assert "New with the last update" in capsys.readouterr().out
+
+    (team / "journal" / whats_new.RECORD).write_text(json.dumps(
+        {"told": rest, "last": rest}))
+    note(team).unlink()
+    whats_new.tell(team)
+    assert record(team)["last"] == []
+
+
+def test_a_note_that_could_not_be_left_is_tried_again(
+        team: Path, caplog) -> None:
+    in_the_way = team / "journal" / whats_new.NOTE_FOLDER
+    in_the_way.write_text("")
+    assert "worker install" in "\n".join(whats_new.tell(team))
+    assert "the next refresh may say it again" in caplog.text
+    in_the_way.unlink()
+    assert "worker install" in "\n".join(whats_new.tell(team))
+    assert note(team).exists() and record(team)["last"] == sorted(IDS)
+    assert whats_new.tell(team) == []
 
 
 def test_a_team_whose_ai_has_no_workers_is_not_offered_them(
