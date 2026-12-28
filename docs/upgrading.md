@@ -148,8 +148,8 @@ in the team's folder, shows the list at any time. Run it yourself if the team
 works in another tool, such as Codex, if you switched the board watch off, or if
 the refresh said it left your hand-edited one unchanged: no chat is told there.
 Run it yourself too if the team has never had a task (it has no `journal/`
-folder): a refresh lists nothing there, and no chat is told, before its first
-task.
+folder): a refresh lists nothing there, and no chat is told, until the first
+refresh after its first task.
 (0.8.0 itself has neither yet: with it, go by this table.)
 
 | What you get | Command | More |
