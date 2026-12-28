@@ -102,16 +102,18 @@ def room_to_report() -> Iterator[None]:
     write the report in, pytest stops the whole run and names no test. And
     what it filled is let go: the report holds the error, the error its
     frames, and they the list, so the next test would start with no memory
-    left (Python 3.14, 2026-12-27)."""
+    left (Python 3.14, 2026-12-27). Any error may have come after a
+    ``MemoryError``: code that wraps what it catches makes it another."""
     try:
         yield
-    except (MemoryError, ExceptionGroup) as error:
-        _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    except Exception as error:
+        soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
         if hard == resource.RLIM_INFINITY:  # before anything that needs some
             resource.setrlimit(resource.RLIMIT_DATA,
                                (MEMORY_CAP + REPORT_ROOM, hard))
         errors = list(memory_errors(error))
         if not errors:
+            resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
             raise
         for one in errors:
             traceback.clear_frames(one.__traceback__)
