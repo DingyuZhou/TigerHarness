@@ -2660,6 +2660,52 @@ def test_a_worker_note_that_cannot_be_taken_away_is_still_said(
     assert "could not be taken away" in caplog.text
 
 
+# ------------------------------------------------- something new to switch on
+
+def news_note(team: Path) -> Path:
+    folder = team / "journal" / bw.STATE_DIR
+    folder.mkdir(exist_ok=True)
+    (folder / bw.NEWS_NOTE).write_text('{"new": true}')
+    return folder / bw.NEWS_NOTE
+
+
+def test_watch_tells_one_session_what_is_new(team: Path) -> None:
+    baseline(team)
+    note = news_note(team)
+    out = io.StringIO()
+    assert bw.watch(team, session="s-1", out=out, clock=Clock(), sleep=_boom,
+                    script=Path("/x/board-watch.py")) == bw.WAKE
+    text = out.getvalue()
+    assert text.index("keep watching") < text.index("tigerharness whats-new")
+    assert "Switch on only what they choose" in text
+    assert not note.exists()
+    assert bw.claim_news(team / "journal") is False  # told once
+
+
+def test_news_that_could_not_be_printed_is_told_later(team: Path) -> None:
+    note = news_note(team)
+
+    def broken() -> None:
+        raise BrokenPipeError("the session is gone")
+    with pytest.raises(BrokenPipeError):
+        bw.claim_news(team / "journal", broken)
+    assert note.exists()
+    assert bw.claim_news(team / "journal") is True
+
+
+def test_a_news_note_that_cannot_be_taken_away_is_still_said(
+        team: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    news_note(team)
+
+    def refuse(*a, **kw):
+        raise PermissionError(13, "no")
+    monkeypatch.setattr(bw.os, "unlink", refuse)
+    with caplog.at_level(logging.INFO, logger="tigerharness.board_watch"):
+        assert bw.claim_news(team / "journal") is True
+    assert "could not be taken away" in caplog.text
+
+
 # ------------------------------------------------- Slack notices that fail
 
 LAST = "POST chat.postMessage: TimeoutError('timed out')"

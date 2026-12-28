@@ -7,10 +7,28 @@ from 0.7.0 on; an older one does not know the option.
   stopped and copied *before* you upgrade. Go to [From 0.6](#from-06).
 - **0.7.0**, which was only ever on GitHub: go to [From 0.7](#from-07). It is
   short.
+- **0.8.0 or newer:** go to [From 0.8](#from-08). It is shorter.
 - **No team yet?** This page is not for you: follow the
   [README](../README.md).
 
 What is new in 0.8: the [release notes](release-notes.md).
+
+## From 0.8
+
+Do it while no task is at work (`tigerharness journal list` shows none
+`in_progress`), and commit each team folder first if it is in git. With one
+install per teams folder, put `uv run` before each `tigerharness` command.
+
+1. **Get the newest version:** `uv tool upgrade tigerharness`; with one install
+   per teams folder, in that folder, `uv lock --upgrade-package tigerharness`
+   and `uv sync`; in a checkout of the project, `git checkout main`
+   and `git pull`, then `uv sync` in the teams folder.
+2. **Refresh each team**, and do what its notes say: `tigerharness init
+   --refresh --team-dir <team>`. If the folder is in git, commit what changed.
+3. **Open new sessions.** A chat that was open keeps the old skills and rules.
+   If you have workers (`tigerharness worker status` says so):
+   `tigerharness worker restart --team-dir <team>`.
+4. **[Switch on what is new](#switch-on-what-is-new).**
 
 ## From 0.7
 
@@ -65,6 +83,9 @@ your way back.
    `tigerharness drive-timer status`, if you use the timer, shows `timer:`
    `active`.
 
+6. **[Switch on what is new](#switch-on-what-is-new)**, workers above all: the
+   update changes nothing in how your tasks are worked until you do.
+
 What works differently from 0.7:
 
 - **Slack is quieter.** You get a direct message only when something waits for
@@ -117,6 +138,28 @@ What works differently from 0.7:
 
 Was your 0.7 from before 2026-12-10? Then read
 [rolling back](drive-timer.md#rolling-back) first.
+
+## Switch on what is new
+
+Some new things do nothing until somebody switches them on. The refresh lists
+those your team does not have, once, and the next chat you open in the team's
+folder is told to go through them with you. `tigerharness whats-new`, in the
+team's folder, shows the list at any time. (0.8.0 itself has neither yet: with
+it, go by this table.)
+
+| What you get | Command | More |
+|---|---|---|
+| **Workers.** You open a chat in the app on your phone, and it does one task from the list after another while you can watch. Advised if you use the app. | `tigerharness worker install` | [From drives to workers](remote-control.md#from-drives-to-workers) |
+| **Tasks that repeat**, every day, week or month | `tigerharness schedule add` | [Tasks that repeat](journal.md#tasks-that-repeat) |
+| **Work hours**: the team works by itself only at the hours you choose | `tigerharness journal hours` | [Work hours](drive-timer.md#work-hours) |
+| **Several tasks at once**: more gets done, and your plan is used up faster | `tigerharness journal parallel` | [Several tasks at once](drive-timer.md#several-tasks-at-once) |
+| After 0.8.0: **a teammate on another company's AI**, who checks the work with other eyes | `tigerharness vendor team` shows who uses which | [A teammate on another vendor](drive-timer.md#a-teammate-on-another-vendor) |
+| After 0.8.0: **a model for one teammate**, a smaller one for simple work, say | `tigerharness vendor team` shows who uses which | [Which model a persona uses](native-personas.md#which-model-a-persona-uses) |
+
+**Are you an AI doing this update for somebody?** The update is done only when
+you have told them about the things in this list that the team does not have:
+workers first, in a few plain sentences, what each would do for them and what
+you advise. Switch on only what they choose.
 
 ## From 0.6
 
@@ -542,6 +585,10 @@ without one is refused). Release or finish the task afterwards.
 | Timer | `uv run tigerharness drive-timer status --team-dir .` | `timer:` `active` with a `next` time, and `watcher:` `active (waiting, ...)` |
 | Notify | `uv run tigerharness notify text "0.8 check"; echo $?` | the DM, `0` |
 | Phone | `systemctl --user status claude-rc-<slug>` | `active (running)` |
+
+### 11. Switch on what is new
+
+[The list](#switch-on-what-is-new), workers above all.
 
 ## Rolling back
 
