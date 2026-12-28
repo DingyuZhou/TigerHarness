@@ -1307,7 +1307,7 @@ class TestContinue:
             os.getpid())
         # One order at a time for the project (ADR 0018): #3 waits.
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
-        assert code == helper.BUSY and "Issue #4's order is in progress" in out
+        assert code == helper.WAKE and "Issue #4's order is in progress" in out
         fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai") + "\nDone.")
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert "issue #3 holds a work order for helper Sai" in out
@@ -2095,7 +2095,7 @@ class TestOneOrderPerProject:
         self.taken(fake, cfg_path, 4, os.getpid())
         fake.issue(5, OPERATOR[0], order())
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
-        assert code == helper.BUSY and "This is said once" in out
+        assert code == helper.WAKE and "This is said once" in out
         assert "issue #5's waits" in out
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "found no order" in out
@@ -2105,14 +2105,14 @@ class TestOneOrderPerProject:
         fake.comment(4, OPERATOR[0], order("Again."))
         fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
-            helper.BUSY
+            helper.WAKE
 
     def test_a_broken_note_is_written_again(self, fake, cfg_path):
         self.taken(fake, cfg_path, 4, os.getpid())
         fake.issue(5, OPERATOR[0], order())
         (cfg_path.parent / "working" / helper.HELD).write_text("{")
         assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
-            helper.BUSY
+            helper.WAKE
 
     def test_without_a_working_folder_nothing_holds(self, fake, cfg, tmp_path):
         c = ctx(fake, cfg)

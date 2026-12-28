@@ -1122,7 +1122,7 @@ class TestTheSession:
         clock = Clock()
         out = io.StringIO()
         assert ww.main(team, GOOD, env={}, out=out, clock=clock,
-                       sleep=clock.sleep) == ww.WAKE
+                       sleep=clock.sleep) == 0
         assert out.getvalue().strip() == ww.STILL
         assert clock.now == 90 * 60 and max(clock.slept) <= 60
 
@@ -1140,7 +1140,7 @@ class TestTheSession:
             return code
         monkeypatch.setattr(ww, "wait", quick)
         assert ww.main(team, GOOD, env={}, out=out, clock=clock,
-                       sleep=clock.sleep) == code
+                       sleep=clock.sleep) == (0 if code == 2 else code)
         assert clock.slept == ([held] if held else [])
         assert out.getvalue() == "its words\n"
 

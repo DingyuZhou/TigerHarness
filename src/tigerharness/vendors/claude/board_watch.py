@@ -4,8 +4,8 @@ Claude Code starts this when a session opens in a team folder (a
 ``SessionStart`` command hook with ``asyncRewake``). It waits without
 spending tokens, reading the board's ``status.json`` files every
 :data:`POLL_SECONDS`. When a task is done, blocked or needs input, it
-prints a short board update and exits with code 2. Claude Code then
-wakes the session, even an idle one, and shows it the update: the
+prints a short board update and exits (with which code: below). Claude
+Code then wakes the session, even an idle one, and shows it the update: the
 session starts the watch again as a background command and tells the
 Operator (the update says how). It asks for no final check of the done
 tasks (since 2026-12-24: the team's daily look at the logs finds what
@@ -96,9 +96,14 @@ either for a link moves none of its writes or deletes elsewhere.
 **standard library only**. It only reads the board; it never changes a
 task.
 
-Exit codes: 2, a message for the session was printed (Claude Code wakes
-the session on 2); 0, nothing to say, or the watch did not start. When
-its session closes it ends by SIGTERM, as it always did, once its last
+Exit codes. Started by the hook: 2, a message for the session was printed
+(Claude Code wakes a session from a hook on 2 only); 0, nothing to say, or
+the watch did not start. Started as a background command, whose end wakes
+the session whatever its code (measured on Claude Code 2.1.346,
+2026-12-28): 0 for a message too, since the Claude app shows any other
+code as a red "Failed"; 1 only when the watch gave up on a board it cannot
+read. A chat told of 2 by an older version goes by the words printed, not
+the code. When its session closes it ends by SIGTERM, as it always did, once its last
 record is written.
 """
 from __future__ import annotations
@@ -134,8 +139,10 @@ POLL_SECONDS = 30.0
 #: little before it and asks the session to start a fresh one.
 HOOK_TIMEOUT_S = 86400
 HOOK_RUN_S = HOOK_TIMEOUT_S - 600
-#: Exit code that wakes the session.
+#: What :func:`watch` returns when it printed a message, and when that
+#: message is that it gave up. :func:`main` makes the exit code of them.
 WAKE = 2
+FAULT = 1
 #: Reads of the board that may fail in a row (a full disk, say) before
 #: the watch stops and says so: about five minutes.
 MAX_FAILURES = 10
@@ -858,12 +865,18 @@ def _command_lines(script: Path, team: Path, remote: bool) -> list[str]:
     return lines
 
 
+#: A chat sees only "completed": without this it may read no further.
+READ_IT = ("Whenever it ends, read what it printed: that is the news, whatever "
+           "Claude Code calls the end (\"completed\" is normal).")
+
+
 def _rearm_lines(script: Path, team: Path, lead: str = "Keep", *,
                  remote: bool = False) -> list[str]:
     how, *rest = _command_lines(script, team, remote)
     return [
         f"{lead} watching: start this as a background command {how}",
         *rest,
+        READ_IT,
         "If it ends within a minute or so saying \"already watching\", a "
         "watch was running already (Claude Code starts one after a "
         "compaction): all is well, so leave it at that.",
@@ -1099,6 +1112,7 @@ def gave_up(team: Path, script: Path, why: str, *,
         f"Once the cause is fixed, start it again as a background command "
         f"{how}",
         *rest,
+        READ_IT,
     ])
 
 
@@ -1264,8 +1278,9 @@ def watch(
     script: Path | None = None,
     ticks: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Wait for finished tasks and print one message. See the module
-    docstring for the exit codes. *run_for* bounds the wait (the hook's
+    """Wait for finished tasks and print one message: :data:`WAKE`, or
+    :data:`FAULT` when it gave up; 0 when it printed nothing that needs the
+    session. *run_for* bounds the wait (the hook's
     time limit), measured on *ticks* so a wall-clock step cannot stretch
     it; None waits until something finishes, except in a phone session,
     where it waits :data:`REMOTE_RUN_S` at most. The watch ends quietly
@@ -1352,7 +1367,7 @@ def watch(
                             if failures >= MAX_FAILURES:
                                 _deliver(out, gave_up(team, script, str(exc),
                                                       remote=remote))
-                                return WAKE
+                                return FAULT
                     if run_for is not None and ticks() - start >= run_for:
                         _deliver(out, phone_watch_ends(team, script)
                                  if phone_limit else
@@ -1431,8 +1446,11 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
         log.info("board watch not started: %s", reason)
         return 0
     try:
-        return watch(team, session=session, proc=proc,
+        code = watch(team, session=session, proc=proc,
                      run_for=HOOK_RUN_S if args.hook else None, out=out)
+        if args.hook:
+            return WAKE if code else 0
+        return 0 if code == WAKE else code
     except SessionClosing:
         _end_by_sigterm()
         return 0  # only where SIGTERM does not end the process

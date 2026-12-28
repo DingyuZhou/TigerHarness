@@ -2192,7 +2192,8 @@ def main(argv: list[str] | None = None) -> int:
                                 "~/.local/bin/claude, else PATH)")
     p = sub.add_parser(
         "wait", help="a worker session waits for a due task, as a background "
-                     "command (exit 2: news; 3: refused for good)")
+                     "command (exit 0: read what it printed; 1: refused; 3: "
+                     "refused for good)")
     p.add_argument("--team-dir", default=".", type=Path,
                    help="the team root (default: current directory)")
     p.add_argument("--tools", default=None, metavar="NAMES",

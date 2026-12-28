@@ -533,7 +533,7 @@ def test_a_journal_swapped_for_a_long_link_chain_never_kills_the_watch(
             journal.unlink()
             aside.rename(journal)
     out = io.StringIO()
-    assert bw.watch(team, out=out, clock=clock, sleep=sleep) == bw.WAKE
+    assert bw.watch(team, out=out, clock=clock, sleep=sleep) == bw.FAULT
     assert "stopped" in out.getvalue()
 
 
@@ -556,7 +556,7 @@ def test_a_lock_a_drive_holds_fails_the_claim_in_time(
                 call()
             assert 0.2 <= time.monotonic() - started < 2.0
         out = io.StringIO()
-        assert bw.watch(team, out=out, sleep=lambda s: None) == bw.WAKE
+        assert bw.watch(team, out=out, sleep=lambda s: None) == bw.FAULT
         assert "stopped" in out.getvalue()
 
 
@@ -1424,7 +1424,7 @@ def test_watch_knows_a_phone_session(
     monkeypatch.setattr(bw, "PROC", tmp_path / "proc")
     fake_proc(tmp_path / "proc", 7, args=args)
 
-    def said(**kwargs) -> str:
+    def said(code: int = bw.WAKE, **kwargs) -> str:
         clock = Clock()
 
         def nap(seconds: float) -> None:
@@ -1432,7 +1432,7 @@ def test_watch_knows_a_phone_session(
             assert clock.now - 1.7e9 < 600, "it watched on"
         out = io.StringIO()
         assert bw.watch(team, proc=bw.Proc(7, "777"), out=out, clock=clock,
-                        sleep=nap, ticks=clock, **kwargs) == bw.WAKE
+                        sleep=nap, ticks=clock, **kwargs) == code
         return out.getvalue()
     still = said(run_for=0)  # records the baseline too
     task(team, "active", "t1", "done")
@@ -1441,7 +1441,7 @@ def test_watch_knows_a_phone_session(
     def disk_full(*_a, **_k):
         raise OSError("No space left on device")
     monkeypatch.setattr(bw, "claim_new", disk_full)
-    broken = said()
+    broken = said(bw.FAULT)
     assert "saw nothing finish" in still and '- task 1, done: id "t1"' in update
     assert "10 times in a row" in broken
     for text in (still, update, broken):
@@ -2097,7 +2097,7 @@ def test_a_failing_board_is_retried_then_reported(
         naps.append(seconds)
         if len(naps) > 3 * bw.MAX_FAILURES:  # pragma: no cover - a bug
             raise AssertionError("the watch never gave up")
-    assert bw.watch(team, out=out, clock=Clock(), sleep=nap) == bw.WAKE
+    assert bw.watch(team, out=out, clock=Clock(), sleep=nap) == bw.FAULT
     assert "could not read the board or save its record 10 times in a row" in out.getvalue()
     assert len(naps) == bw.MAX_FAILURES - 1
 
@@ -2136,7 +2136,7 @@ def test_a_full_disk_prints_no_update_and_says_why(
         raise OSError(errno.ENOSPC, "No space left on device")
     monkeypatch.setattr(bw, "_stage_ledger", disk_full)
     out = io.StringIO()
-    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
+    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.FAULT
     text = out.getvalue()
     assert "Drive cap" not in text
     assert text.count("could not read the board or save its record") == 1
@@ -2202,7 +2202,7 @@ def test_main_hook_reads_the_session_from_stdin(
     assert bw.main(["--hook"], env=env, stdin=io.StringIO(DEEP)) == bw.WAKE
     assert seen["session"] == ""
     # Without --hook it waits with no time limit and reads no stdin.
-    assert bw.main(["--team-dir", str(team)], env=ATTENDED) == bw.WAKE
+    assert bw.main(["--team-dir", str(team)], env=ATTENDED) == 0
     assert seen["run_for"] is None and seen["session"] == ""
     assert seen["proc"] is None
 
@@ -2210,12 +2210,28 @@ def test_main_hook_reads_the_session_from_stdin(
 def test_main_hook_falls_back_to_the_real_stdin(
     team: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(bw, "watch", lambda team_dir, **kw: kw["session"] == "x")
+    seen: list[str] = []
+    monkeypatch.setattr(bw, "watch", lambda team_dir, **kw: seen.append(kw["session"]) or 0)
     monkeypatch.setattr("sys.stdin", io.StringIO('"just a string"'))
     env = {**ATTENDED, "CLAUDE_PROJECT_DIR": str(team)}
-    assert bw.main(["--hook"], env=env) is False
+    assert bw.main(["--hook"], env=env) == 0
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    assert bw.main(["--hook"], env=env) is False
+    assert bw.main(["--hook"], env=env) == 0
+    assert seen == ["", ""]
+
+
+@pytest.mark.parametrize("ended, hook, background", [
+    (bw.WAKE, 2, 0), (bw.FAULT, 2, 1), (0, 0, 0)])
+def test_only_a_fault_ends_a_background_watch_with_an_error(
+    team: Path, monkeypatch: pytest.MonkeyPatch, ended: int, hook: int,
+    background: int,
+) -> None:
+    """The Claude app shows any code but 0 as a red "Failed"; a hook wakes
+    its session on 2 only."""
+    monkeypatch.setattr(bw, "watch", lambda team_dir, **kw: ended)
+    env = {**ATTENDED, "CLAUDE_PROJECT_DIR": str(team)}
+    assert bw.main(["--hook"], env=env, stdin=io.StringIO("{}")) == hook
+    assert bw.main([], env=env) == background
 
 
 def test_main_uses_the_real_environment_and_cwd(
@@ -2238,7 +2254,7 @@ def test_a_title_the_terminal_cannot_encode_still_reports(
     raw = io.BytesIO()
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="ascii"))
     env = {**ATTENDED, "CLAUDE_PROJECT_DIR": str(team)}
-    assert bw.main([], env=env) == bw.WAKE
+    assert bw.main([], env=env) == 0
     sys.stdout.flush()
     assert 'title "Drive cap ? one per box"' in raw.getvalue().decode("ascii")
     assert ledger(team) == ["t1:done:1"]
@@ -3011,7 +3027,7 @@ def test_a_failing_alert_record_counts_as_a_failed_read(
         raise OSError(errno.ENOSPC, "No space left on device")
     monkeypatch.setattr(bw, "_stage", disk_full)
     out = io.StringIO()
-    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
+    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.FAULT
     assert out.getvalue().count("could not read the board or save its record") == 1
     assert "not getting through" not in out.getvalue()
 

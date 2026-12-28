@@ -537,8 +537,11 @@ still works); it no longer does.
   `status.json` files every 30 seconds, so it costs no tokens while it
   waits.
 - When a task is done, blocked or needs input, it prints a board update
-  and exits with code 2, and Claude Code wakes the session with that
-  update. Claude Code shows it as hook feedback; the update starts by
+  and ends, and Claude Code wakes the session with that update. Started by
+  the hook it exits with code 2 (the one that wakes a session from a hook),
+  and Claude Code shows the update as hook feedback; started as a
+  background command it exits with 0, so the Claude app shows "completed",
+  and with 1 only when it gave up on a board it cannot read; the update starts by
   saying it is not an error. Next comes the command that keeps the watch
   going, which the session runs as a background command, then the steps,
   then the quoted tasks (the first 20 described, the rest named by id), so

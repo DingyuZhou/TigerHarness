@@ -23,8 +23,10 @@ billing (``journal/.billing-refused``), outside the team's work hours
 the team's usage lines, or while either cannot be used. A file walk; no
 model. A task due: it prints, in fixed words, "Task `<id>` is due: claim it
 with `tigerharness worker take <id>`.", the id only when it has a task id's
-shape, and ends with exit 2. Nothing due for :data:`WAIT_MINUTES`: "Still
-nothing due: start the wait again.", exit 2. The skill runs it under Bash's
+shape, and ends with exit 0: its end wakes the session whatever the code
+(measured on Claude Code 2.1.346, 2026-12-28), and the Claude app shows any
+other as a red "Failed". Nothing due for :data:`WAIT_MINUTES`: "Still
+nothing due: start the wait again.", exit 0 too. The skill runs it under Bash's
 ``timeout`` of 100 minutes, below the 2-hour longest, so Claude Code's
 notice never says not to start it again.
 
@@ -149,8 +151,10 @@ ENDED_KEY = "wait-failing-ended"
 SAID_KEY = "wait-failing-said"
 #: The vendor whose tool a worker runs on.
 VENDOR = "claude"
-#: Exit codes: the session is gone; refused (its line says what to do);
-#: news for the session (a task due, or the time is up); refused for good.
+#: How a wait ended: the session is gone; refused (its line says what to
+#: do); news for the session (a task due, or the time is up); refused for
+#: good. They are the exit codes too, but WAKE, a normal end: :func:`main`
+#: ends with 0 for it.
 GONE = 0
 REFUSED = 1
 WAKE = 2
@@ -776,7 +780,7 @@ def main(team_dir: Path, tools: str | None, *,
     code = None
     try:
         code = _main(team_dir, tools, skip, env, out, clock, sleep)
-        return code
+        return 0 if code == WAKE else code
     except Exception as exc:
         log.error("worker wait: it broke (%s); no wait runs now",
                   type(exc).__name__)
