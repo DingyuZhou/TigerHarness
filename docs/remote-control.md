@@ -220,6 +220,32 @@ of that teammate when the drive timer is about to start it; `worker status`
 names that task. As it starts, the chat gives Claude Code the title `<Team> worker`
 (else its title is its first message); a name you give it later stays.
 
+### From drives to workers
+
+**Drives** are the sessions the [drive timer](drive-timer.md) starts by itself,
+one per task, where you do not see them. **Workers** are chats in the Claude
+app that take the same tasks from the same list, each with a fresh start too.
+
+- *What changes:* you can watch the work on your phone. While a worker is open,
+  the timer starts no task itself.
+- *What stays:* the list, the usage lines, the work hours, `journal parallel`,
+  and that nobody is asked before each step. **Keep the drive timer:** with no
+  worker open it starts the tasks as before, and it stops a worker that hangs.
+- *Better with drives only:* you do not use the app, or want no chats there.
+
+1. `tigerharness worker install`, in the team's folder, from a terminal or a
+   chat you opened. It asks for nothing and says what is missing.
+2. In the Claude app, under Code, pick `<Team>-worker`, start a chat and send
+   `work`; or tell your main chat "open a worker".
+3. `tigerharness worker status`, to check: it shows that chat, and the task it
+   works or that it waits. The chat itself says `Waiting for work.` or starts a
+   task within a minute.
+
+**Back to drives:** close the worker chats in the app when they work no task,
+and the timer goes on alone. `tigerharness worker remove` takes the server away.
+
+### How the worker server works
+
 A server installed before 2026-12-25 serves `<team>/.worker` itself, shows
 as `.worker` whatever its team, and goes on so until you run `worker
 install` again, from a terminal or a chat outside the worker server. That

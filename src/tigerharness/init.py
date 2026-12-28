@@ -2241,6 +2241,14 @@ def _resolve_refresh_target(
     return existing[0]
 
 
+def _say_whats_new(team_dir: Path) -> None:
+    """The end of a refresh: what the team can switch on now, once."""
+    from . import whats_new
+
+    for line in whats_new.tell(team_dir):
+        print(line)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for ``tigerharness init``."""
     parser = argparse.ArgumentParser(
@@ -2354,7 +2362,8 @@ def main(argv: list[str] | None = None) -> int:
              "re-rendered with their settings kept, only if the team "
              "already has one. A teammate on another vendor (`vendor:` in "
              "the roster): that vendor's files too, and back once the line "
-             "is gone. Idempotent.",
+             "is gone. Last, it says once what is new and not switched on "
+             "(`tigerharness whats-new`). Idempotent.",
     )
     parser.add_argument(
         "--no-trust", action="store_true",
@@ -2458,6 +2467,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(line)
             if env_mode.line:
                 print(env_mode.line)
+            _say_whats_new(team_dir)
             return refresh_rc
         for line in own.changes:
             print(line)
@@ -2531,6 +2541,7 @@ def main(argv: list[str] | None = None) -> int:
             print(line)
         if env_mode.line:
             print(env_mode.line)
+        _say_whats_new(team_dir)
         return refresh_rc
 
     search_root = Path(args.dir).resolve()

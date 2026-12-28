@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", "open a worker", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", "open a worker", "what is new after the update", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -23,6 +23,8 @@ Run `tigerharness --help` for the list:
   watcher that work the journal unattended, in headless sessions.
 - `tigerharness units` — every timer and service that works in the team's
   folder: when each runs next, how its last run ended. Read-only.
+- `tigerharness whats-new` — what an update brought that this team can
+  switch on and has not. Read-only.
 - `tigerharness schedule` — tasks that repeat: a timer puts the same brief
   on the board every Monday, say. The Operator sets one up (`add`); a drive
   or a worker cannot.
@@ -104,6 +106,11 @@ byte-identical to a version tigerharness shipped:
   autodrive daemon, and the retired Slack bridge's files, `.env` keys and
   `slack-bridge-*.service` unit) are named, one line each, and never
   touched.
+
+**After an update, tell the Operator what is new.** The refresh ends with the
+things this team has not switched on, each named once; `tigerharness
+whats-new` shows them again. Tell the Operator in a few plain sentences what
+each would do for them and which you advise. Switch on only what they choose.
 
 ## `tigerharness dismiss`
 
@@ -199,6 +206,15 @@ A team with the worker server (`tigerharness worker`, the project's
 and closes them as the work needs, without asking; the Operator hears one
 line only when it matters to them. Drives, workers and helpers open and
 close none.
+
+**No worker server yet?** `tigerharness worker status` says so. Then tasks are
+worked by the drive timer's sessions, which nobody sees. Offer workers, once,
+to an Operator who uses the Claude app, wants to watch the work, or asks how
+tasks get done: "You could watch the tasks being done, in chats on your phone.
+Shall I set that up?" On their yes, run `tigerharness worker install` in the
+team's folder (never from a drive or a worker), do what it says, and open one
+as below. Keep the drive timer: with no worker open it starts the tasks, and
+it stops a worker that hangs. The way back is `tigerharness worker remove`.
 
 **Look first**, when tasks were queued or finished, or the board watch says
 no worker is open: `tigerharness worker status`, in the team's folder. It

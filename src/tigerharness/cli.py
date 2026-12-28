@@ -6,6 +6,7 @@ Dispatches to sub-package CLIs:
     tigerharness drive-timer <subcommand>
     tigerharness worker <subcommand>
     tigerharness units
+    tigerharness whats-new
     tigerharness schedule <subcommand>
     tigerharness ask <vendor> [PROMPT_FILE|-]
     tigerharness notify text|file ...
@@ -68,6 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "units":
         from .units import main as units_main
         return units_main(rest)
+    elif cmd == "whats-new":
+        from .whats_new import main as whats_new_main
+        return whats_new_main(rest)
     elif cmd == "schedule":
         from .schedule import main as schedule_main
         return schedule_main(rest)
@@ -145,6 +149,7 @@ def _usage() -> None:
     print("  drive-timer (dt)   Work the queue unattended (systemd timers)")
     print("  worker             The team's worker server (Remote Control, by hand)")
     print("  units              Every timer and service that works in a team's folder")
+    print("  whats-new          What an update brought that the team can switch on")
     print("  schedule           Tasks that repeat: queue the same brief every week, say")
     print("  ask                One prompt to another vendor's AI; answer on stdout")
     print("  vendor             The AI vendors, and a test of what one's tool can do")

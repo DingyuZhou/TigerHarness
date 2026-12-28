@@ -46,6 +46,11 @@ folder, and the first session to read it takes it away and opens a worker
 took it, or no worker opens, the check tells the Operator instead
 (``tigerharness.worker_check``).
 
+After an update it tells one session, once, that there is something new to
+switch on: ``init --refresh`` leaves :data:`NEWS_NOTE` in the watch's
+folder, and the first session to see it takes it away, shows the Operator
+what ``tigerharness whats-new`` lists, and switches on what they choose.
+
 It runs only where a person is: a session Claude Code marks attended
 (``CLAUDE_CODE_SESSION_ATTENDED=1``: the terminal, VS Code) or a Remote
 Control session (the phone; its process runs with ``--sdk-url``). It
@@ -221,6 +226,10 @@ NOTIFY_RECORD = "notify.json"
 #: (``tigerharness.worker_check.NOTE``, copied: a test holds them equal).
 WORKER_NOTE = "worker-wanted.json"
 WAITING_MAX = 999
+#: The note ``init --refresh`` leaves, in the watch's folder, when an update
+#: brought something the team can switch on (``tigerharness.whats_new.NOTE``,
+#: copied: a test holds them equal). Only that it is there counts.
+NEWS_NOTE = "whats-new.json"
 #: The longest error name and time an alert repeats.
 CAUSE_MAX = 40
 #: The sends ``notify`` makes, as its record names them: an alert names
@@ -776,6 +785,28 @@ def claim_worker(journal: Path,
         return waiting
 
 
+def claim_news(journal: Path,
+               deliver: Callable[[], None] | None = None) -> bool:
+    """Claim the refresh's note that something new can be switched on:
+    True when it was there. Said first, taken away after, as
+    :func:`claim_worker` does."""
+    with _state(journal) as state, _open_lock(LEDGER_LOCK, state) as lock:
+        _lock(lock, CLAIM_LOCK_WAIT_S)
+        try:
+            os.stat(NEWS_NOTE, dir_fd=state, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if deliver is not None:
+            deliver()
+        try:
+            os.unlink(NEWS_NOTE, dir_fd=state)
+        except OSError as exc:
+            log.info("board watch: that something new can be switched on was "
+                     "said, but the note of %s could not be taken away: %s",
+                     journal, exc)
+        return True
+
+
 # --------------------------------------------------------------- messages
 
 NOT_AN_ERROR = "This is not an error."
@@ -999,6 +1030,28 @@ def worker_update(waiting: int, team: Path, script: Path, *,
         "was told nothing yet: `tigerharness notify text \"No worker is open "
         f"for {team.name}, and {tasks}. In the Claude app, open a new chat "
         f"in {team.name}-worker and send: work.\"`",
+    ])
+
+
+def news_update(team: Path, script: Path, *, remote: bool = False) -> str:
+    """The message a session reads after an update that brought something to
+    switch on: fixed words."""
+    return "\n".join([
+        f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
+        f"Claude Code hook): TigerHarness was updated here, and it can do "
+        f"something new that this team has not switched on. Only this "
+        f"session is told, once.",
+        "", *_rearm_lines(script, team, "First, keep", remote=remote), "",
+        "Then:",
+        "1. Run `tigerharness whats-new` in the team's folder (`uv run "
+        "tigerharness whats-new` if the command is not found).",
+        "2. Tell the Operator here about what it lists under \"New with the "
+        "last update\", and nothing if there is no such part: a few short "
+        "sentences that somebody who never saw TigerHarness understands, "
+        "what each would do for them and which you advise. Leave out what "
+        "this chat told them already.",
+        "3. Switch on only what they choose, with the command it shows, "
+        "after reading its page. No answer means no.",
     ])
 
 
@@ -1281,8 +1334,16 @@ def watch(
                                     out, worker_update(found, team, script,
                                                        remote=remote)),
                             )
-                            failures = 0
                             if wanted is not None:
+                                return WAKE
+                            told = claim_news(
+                                journal,
+                                deliver=lambda: _deliver(
+                                    out, news_update(team, script,
+                                                     remote=remote)),
+                            )
+                            failures = 0
+                            if told:
                                 return WAKE
                         except OSError as exc:
                             failures += 1

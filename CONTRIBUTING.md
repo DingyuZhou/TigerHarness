@@ -87,6 +87,7 @@ src/tigerharness/
     stop_check.py            The PostToolUse stop check init copies into each team (standard library only)
     ask.py                   `tigerharness ask`: one question to a vendor's tool, reading only
     schedule.py              `tigerharness schedule`: tasks that repeat
+    whats_new.py             `tigerharness whats-new`: what an update brought that a team can switch on
     work_hours.py            `journal hours`: when unattended work may run
     board_message.py         The board in one Slack message
     report.py                `tigerharness report`: a bug report, ready to post
@@ -258,6 +259,12 @@ persona's notebook, which is why it is gitignored and removed here.
 8. Code that names a vendor goes into its adapter:
    `tests/test_core_names_no_vendor.py` fails for a core file that does, and
    lists the few that may, each with its reason.
+9. A new thing that **a team has to switch on** (a command to run, a line to
+   write) gets its line in `THINGS` (`src/tigerharness/whats_new.py`) and in the
+   table of [docs/upgrading.md](docs/upgrading.md#switch-on-what-is-new), in the
+   same change: an update tells each team from that list, once. Otherwise
+   nobody hears of it. `tests/test_whats_new.py` holds every line to a command
+   and a page that exist.
 
 ## Adding a custom persona
 
