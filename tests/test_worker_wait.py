@@ -1005,7 +1005,7 @@ class TestTheSession:
         """Not restarted since an ``install`` that moved it: a chat with a
         task can still run ``worker done``."""
         tree(sandbox_proc, team)
-        cwd = next(sandbox_proc.root.glob("*/cwd"))
+        cwd = sandbox_proc.root / str(SERVER) / "cwd"
         cwd.unlink()
         cwd.symlink_to(team / ".worker")
         assert ws.find(team, start_pid=ME, runner=systemd()).pid == SESSION_PID
