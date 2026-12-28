@@ -42,7 +42,8 @@ log = logging.getLogger("tigerharness.whats_new")
 
 DOCS = "https://github.com/DingyuZhou/TigerHarness/blob/main/docs"
 #: What the team was told, in its journal: ``{"told": [ids], "last": [ids]}``,
-#: *last* being those of the newest update.
+#: *last* being those of the newest update, and of earlier ones while no chat
+#: has taken the note yet.
 RECORD = ".whats-new.json"
 #: The note for the board watch, and the watch's folder in the journal
 #: (``board_watch.NEWS_NOTE`` and ``STATE_DIR``; a test holds them equal).
@@ -90,7 +91,7 @@ def _hours(team: Path) -> bool:
 def _parallel(team: Path) -> bool:
     from .journal import board
 
-    return board.read_parallel(JournalPaths(root=team / "journal"))[1]
+    return board.read_parallel(JournalPaths(root=team / "journal"))[0] > 1
 
 
 def _other_ai(team: Path) -> bool | None:
@@ -206,7 +207,7 @@ def tell(team: Path) -> list[str]:
     raises for what it cannot read or write; the log says it."""
     if not (team / "journal").is_dir():
         return []
-    told, _ = _read(team)
+    told, last = _read(team)
     states = {t.id: _state(t, team) for t in THINGS if t.id not in told}
     known = {i for i, on in states.items() if on is not None}
     new = [t for t in THINGS if states.get(t.id) is False]
@@ -216,11 +217,16 @@ def tell(team: Path) -> list[str]:
         journal = usage_guard._journal_folder(
             JournalPaths(root=team / "journal"))
         try:
-            _write(journal, RECORD, {
-                "told": sorted(told | known),
-                "last": sorted(t.id for t in new)})
+            # No chat took the last note yet: what it stands for stays new.
+            waiting = last if os.path.lexists(
+                team / "journal" / NOTE_FOLDER / NOTE) else set()
+            # The note first: one that fails is then not recorded as told,
+            # and the next refresh tries again.
             if new:
                 _leave_note(journal)
+            _write(journal, RECORD, {
+                "told": sorted(told | known),
+                "last": sorted(waiting | {t.id for t in new})})
         finally:
             os.close(journal)
     except OSError as exc:

@@ -142,10 +142,12 @@ Was your 0.7 from before 2026-12-10? Then read
 ## Switch on what is new
 
 Some new things do nothing until somebody switches them on. The refresh lists
-those your team does not have, once, and the next chat you open in the team's
-folder is told to go through them with you. `tigerharness whats-new`, in the
-team's folder, shows the list at any time. (0.8.0 itself has neither yet: with
-it, go by this table.)
+those your team does not have, once, and the next Claude Code chat you open in
+the team's folder is told to go through them with you. `tigerharness whats-new`,
+in the team's folder, shows the list at any time. Run it yourself if the team
+works in another tool, such as Codex, or if the refresh said it left your
+hand-edited board watch unchanged: no chat is told there. (0.8.0 itself has
+neither yet: with it, go by this table.)
 
 | What you get | Command | More |
 |---|---|---|
