@@ -1965,9 +1965,16 @@ def test_install_writes_enables_and_starts(team: Path, installable) -> None:
     assert runner.calls == [["daemon-reload"], ["enable", unit.name],
                             ["start", unit.name]]
     assert any("linger is off" in m for m in result.messages)
+    assert not any("goes on as it was" in m for m in result.messages)
     again = Recorder()
-    assert not _install(team, installable, again).changed
+    result = _install(team, installable, again)
+    assert not result.changed
     assert again.calls[-1] == ["start", unit.name]
+    # `start` leaves a running server on the unit it started with, as after
+    # an install that put its restart off (Sakuragi, test of 03c86eda).
+    assert any("it goes on as it was" in m and
+               f"tigerharness worker restart --team-dir {team}`" in m
+               for m in result.messages)
 
 
 def test_install_restarts_a_changed_unit_unless_it_runs_inside(

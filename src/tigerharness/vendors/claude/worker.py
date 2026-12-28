@@ -2020,6 +2020,11 @@ def install(team_dir: Path, *, claude_bin: Path | None = None,
         if restart:
             result.messages.append("worker chats that were open are closed: "
                                    "open new ones")
+        elif previous is not None:  # `start` leaves a running server alone
+            result.messages.append(
+                f"if it was running already, it goes on as it was: after an "
+                f"install that did not restart it, run "
+                f"`{restart_command(team_dir)}` from a terminal")
     else:
         return result.fail(undone) if restart else result
     user = user or os.environ.get("USER") or Path.home().name
