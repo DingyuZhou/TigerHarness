@@ -49,7 +49,7 @@ What works differently from 0.8:
 - **Your main chat opens and closes workers by itself**, never more than that
   number, once the team has a [worker server](remote-control.md#the-worker-server).
 - **`vendor:` on a teammate now counts for their tasks**
-  (`configs/personas.yaml`). In 0.8 such a task ran on the team's own AI. Now it
+  (`configs/personas.yaml`). In 0.8 such a task ran on Claude. Now it
   runs on the one named, and waits until that one is
   [set up](teammate-on-codex.md). Not what you want? Take the line out. The same
   goes for a whole team with `default_vendor: chatgpt`
@@ -67,24 +67,31 @@ What works differently from 0.8:
 
 **Back to 0.8**, from a terminal, in the team's folder, while no task is at work:
 
-1. With 0.9 still installed: take each `vendor:` line that came with 0.9 out of
-   `configs/personas.yaml` (0.8 works those tasks on the team's own AI). Then
-   `tigerharness drive-timer remove` and `tigerharness worker remove`, those you
-   use: 0.8 does not know what 0.9 wrote into their units.
+1. With 0.9 still installed, note the timer's settings: `tigerharness
+   drive-timer show` prints its units, flags and all. Then `tigerharness
+   drive-timer remove` and `tigerharness worker remove`, those you use: 0.8 does
+   not know what 0.9 wrote into their units. (0.8 works every task on Claude,
+   whatever `vendor:` or `default_vendor:` says. A team with no Claude account
+   gets no unattended work there: stay on 0.9.)
 2. Install 0.8: `uv tool install --force 'tigerharness[all]==0.8.0'`. (One
    install per teams folder: `uv add 'tigerharness[all]==0.8.0'`. A checkout:
    `git checkout v0.8.0`, then `uv sync`.)
-3. Put the team's files back from your own commit, then refresh. Git does not
-   hold `OPERATING.md`, so it is deleted and written new:
+3. Put the team's files back from your own commit, then refresh. Commit what the
+   folder holds now first: the next lines put the teammates' files and
+   `AGENTS.md` back as they were before the update, and what you changed in them
+   since is then only in that commit.
+   (Git does not hold the two files that `rm` deletes. The second is there only
+   if somebody worked on Codex: it calls a program that 0.8 does not have, and
+   Codex would refuse every step of a chat in this folder.)
 
    ```bash
-   rm journal/OPERATING.md
+   rm -f journal/OPERATING.md .codex/hooks.json
    git checkout <your-commit> -- .claude AGENTS.md .gitignore ':!.claude/agent-memory'
    tigerharness init --refresh
    ```
 
 4. `tigerharness drive-timer install` and `tigerharness worker install`, those you
-   use, with the flags you gave them before. Open new sessions.
+   use, with the settings you noted. Open new sessions.
 
 ## From 0.7
 
@@ -183,11 +190,15 @@ What works differently from 0.7:
 
    (One install per teams folder: `uv add`, with the same words in quotes.)
 
-3. Put the team's files back from your own commit (the first line
-   deletes what 0.9 wrote that 0.7 would leave), then refresh:
+3. Put the team's files back from your own commit (the first two lines
+   delete what 0.9 wrote that 0.7 would leave), then refresh. Commit
+   what the folder holds now first: the next lines put the teammates' files and
+   `AGENTS.md` back as they were before the update, and what you changed in them
+   since is then only in that commit.
 
    ```bash
    rm -r .claude/skills/worker .claude/skills/report-bug journal/OPERATING.md
+   rm -f .codex/hooks.json
    git checkout <your-commit> -- .claude AGENTS.md .gitignore ':!.claude/agent-memory'
    tigerharness init --refresh
    ```
@@ -737,7 +748,7 @@ them. `journal/.locks/` is never read by 0.6.2.
 | (none) | `tigerharness journal due`: the timer's read-only gate; exit 0 work is due, 10 nothing is (or every drive slot on the computer is in use, or the Claude plan is used to the team's line), 255 a person is needed |
 | (none) | `tigerharness journal usage [--five-hour N] [--weekly N]`: a team's own usage lines, in `journal/usage-lines.json`, which win over the computer's (`drive-timer usage N`). A 0.7 build without this command (GitHub's `main` of 2026-12-10 to 2026-12-20) never reads that file |
 | `TIGERHARNESS_JOURNAL_SLACK_DRIVES`, `claim --allow-api-drive`, the rule against driving from `claude -p` | gone: any session may drive. The one guard is billing: `journal due` exits 255, and `claim` inside the timer's unit exits 2, when a session would bill the API |
-| drive lanes: the sweep's `[mine]` view, `claim` / `step-done` exit 3, `--any-lane`, the `handoff:` cue | gone: any session takes any task, and a drive always runs Claude, whatever the persona's `vendor`. `--driver` stays on `sweep`, `claim` and `release` as the record of who drove |
+| drive lanes: the sweep's `[mine]` view, `claim` / `step-done` exit 3, `--any-lane`, the `handoff:` cue | gone: a session takes any task of the teammates who work on its tool (`vendor:`, else the team's `default_vendor`), and the drive timer starts each task in that tool. `--driver` stays on `sweep`, `claim` and `release` as the record of who drove |
 | `journal defer`, `journal materialize`, `journal schedule add\|list\|rm` | gone: queue with `journal new`, and repeat a task with `tigerharness schedule add`; `journal/deferred/` and `journal/schedule/` are not read |
 | `kind=workflow`: `journal new --kind workflow`, `--playbook`, `--team`, `--captain`, `--task-brief`, `--brief-file`, and the verbs `compile-context`, `compile-prompts`, `validate-graph`, `land-compile`, `compile-fail`, `compile-retry`, `append-steps`, `validate-personas` | gone: `--kind` takes only `task`. Old workflow tasks load, are listed as retired, and are never driven; `journal abort` closes them, 0.6.2 finishes them |
 | `journal step-done --task --step --verdict APPROVE\|REVISE\|BLOCK --output` (a workflow graph step) | `journal step-done --task --step --output [--persona] [--verdict pass\|fail\|n/a]`: records one finished step of a `kind=task` (an independent review, say) under the assigned persona or `--persona`; changes no state |
