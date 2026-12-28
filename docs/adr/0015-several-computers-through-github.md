@@ -26,7 +26,7 @@ two computers share nothing but the GitHub repository.
 - Sessions on different accounts cannot be expected to reach each other, and a
   helper may have no Remote Control. An open session can still be woken by a
   script: the [board watch](../journal.md#board-watch-a-session-follows-up-when-a-task-finishes)
-  waits outside the model, costs no tokens, and ends with exit code 2, which wakes
+  waits outside the model, costs no tokens, and its end wakes
   the session.
 - People and companies already work together through issues and pull requests.
   The rules for who may do what exist, and a person can follow it on a phone.
@@ -107,8 +107,8 @@ one computer are kept apart by a lock file there.
 
 1. The session starts `tigerharness helper wait` as a background command. It asks
    GitHub every few minutes (ten by default; the person can set how often, and in
-   which hours of the day and week, per computer), spends no tokens, and ends with
-   exit code 2 when there is an order. Where Claude Code limits how long a background command may run, it
+   which hours of the day and week, per computer), spends no tokens, and ends when
+   there is an order (with exit code 0: any other shows as "Failed" in the Claude app). Where Claude Code limits how long a background command may run, it
    ends by itself before that, and the session starts it again.
 2. It prints the issue's number and the order, and nothing else from the thread.
 3. The session marks it taken and gives the work to a sub-agent with a fresh

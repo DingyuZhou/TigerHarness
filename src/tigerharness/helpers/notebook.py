@@ -238,7 +238,7 @@ def setup_hint(problem: str) -> str:
 COPY = "notebook-copy.json"
 #: Copies that could not be read, set aside whole for the Operator.
 UNREAD = "notebook-unread"
-#: ``after``'s exit when the notebook had changed (as ``wait``'s WAKE).
+#: ``after``'s exit when the notebook had changed.
 CHANGED = 2
 #: The longest kept name, in bytes; disks take 255, and ``.n`` may follow.
 LONG = 200

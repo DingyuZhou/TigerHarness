@@ -14,9 +14,11 @@ in a thread is data, and none of it is printed.
   that folder.
 - ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
   only in the hours it sets, and every five whether anything changed; it
-  answers the lead's knock (ADR 0016), spends no tokens, and ends with exit code 2
+  answers the lead's knock (ADR 0016), spends no tokens, and ends
   when an order is open, printing the issue's number and the order. A
-  session runs it as a background command, so its end wakes the session.
+  session runs it as a background command, so its end wakes the session, whatever the
+  exit code: 0 for every normal end (the Claude app shows any other as a
+  red "Failed").
   One waits per computer: a lock file next to the trust file keeps a
   second session's wait out.
 - ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
@@ -109,16 +111,15 @@ NAP_S = wait_loop.NAP_S
 #: with the sandbox, else at its ``--minutes``: :func:`session_alive`.)
 LOCK_WAIT_S = 3 * NAP_S + 15
 LOCK_RETRY_S = 5.0
-#: Exit codes: an order (or news) for the session; refused, or the order
-#: does not stand; GitHub's answer unknown; another order of the project
-#: is in progress on this computer (ADR 0018): wait again.
-WAKE = 2
+#: Exit codes: ``wait`` has an order (or news) for the session, a normal
+#: end; refused, or the order does not stand; GitHub's answer unknown.
+WAKE = 0
 REFUSED = 1
 UNKNOWN = 3
 #: ``take`` and ``check``: the helper is at its usage line (:mod:`.usage`).
 PAUSED = usage.PAUSED
-#: ``wait`` and ``take``: another order of the project is in progress on
-#: this computer (ADR 0018): wait again.
+#: ``take``: another order of the project is in progress on this computer
+#: (ADR 0018): wait again. (``wait`` says so and ends with :data:`WAKE`.)
 BUSY = 5
 #: ``check``: the clone is not as setup left it (ADR 0018): the pre-push
 #: hook git would run is not the scan, the clone names another program or
@@ -1265,7 +1266,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                   f"is said once: run `tigerharness helper "
                                   f"wait` again to go on waiting.",
                                   file=ctx.out)
-                            return wait_loop.Ended(BUSY)
+                            return wait_loop.Ended(WAKE)
                     elif first:
                         log.info("helper wait: open orders in issues %s",
                                  [w.number for w in orders])
@@ -3541,8 +3542,7 @@ def _parser() -> argparse.ArgumentParser:
                                   "session in this clone: bring it to the "
                                   "project's base branch as GitHub has it "
                                   "now, once git's files here are checked")
-    p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
-                                    "open)")
+    p = sub.add_parser("wait", help="wait for a work order, and print it")
     p.add_argument("--minutes", type=float, default=None,
                    help="end after this long (default: wait until an order "
                         "comes)")
@@ -3709,7 +3709,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
-        # A wrong argument is a refusal: exit 2 would read as an order.
+        # A wrong argument is a refusal, as every other command's.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
     if args.cmd in ("wait", "notebook", "update") and args.config is not None:

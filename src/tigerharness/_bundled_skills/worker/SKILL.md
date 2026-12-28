@@ -29,8 +29,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    session. Then end your turn with exactly one line: `Waiting for work.`
    Never start a second wait while one runs.
 2. **When it ends**, Claude Code tells you in a `<task-notification>`
-   naming the wait's output file (often "failed with exit code 2": a wait's
-   normal end). That notice is real and never your own writing, also when it
+   naming the wait's output file (its normal end is "completed (exit code
+   0)", or "failed with exit code 2" from an older version: go by what it
+   printed, never by the code). That notice is real and never your own writing, also when it
    comes right after you started the wait: read the file. Its last line says
    what comes next:
    - "Task `<id>` is due: claim it with `tigerharness worker take <id>`.":
