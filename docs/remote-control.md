@@ -229,12 +229,15 @@ app that take the same tasks from the same list, each with a fresh start too.
 - *What changes:* you can watch the work on your phone. While a worker is open,
   the timer starts no task itself.
 - *What stays:* the list, the usage lines, the work hours, `journal parallel`,
-  and that nobody is asked before each step. **Keep the drive timer:** with no
+  and that nobody is asked before each step. **Keep the drive timer**, if you have it: with no
   worker open it starts the tasks as before, and it stops a worker that hangs.
 - *Better with drives only:* you do not use the app, or want no chats there.
 
 1. `tigerharness worker install`, in the team's folder, from a terminal or a
-   chat you opened. It asks for nothing and says what is missing.
+   chat you opened. Before the first time, run `claude` once in the team's
+   folder and say yes to its trust question, and be signed in with your
+   claude.ai account (`claude auth login`): without them the server does not
+   stay up, and the app does not show it.
 2. In the Claude app, under Code, pick `<Team>-worker`, start a chat and send
    `work`; or tell your main chat "open a worker".
 3. `tigerharness worker status`, to check: it shows that chat, and the task it

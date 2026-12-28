@@ -110,8 +110,8 @@ THINGS = (
     Thing("workers", "0.7.0", "Workers",
           "You open a chat in the app on your phone, and it does one task "
           "from the list after another while you can watch. Advised if you "
-          "use the app. With no such chat open, the timer starts the tasks "
-          "as before.",
+          "use the app. With no such chat open, tasks are worked as they "
+          "are now.",
           "tigerharness worker install",
           "remote-control.md#from-drives-to-workers", _workers),
     Thing("schedule", "0.7.0", "Tasks that repeat",

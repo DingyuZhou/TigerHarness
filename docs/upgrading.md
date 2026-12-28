@@ -16,16 +16,18 @@ What is new in 0.8: the [release notes](release-notes.md).
 ## From 0.8
 
 Do it while no task is at work (`tigerharness journal list` shows none
-`in_progress`).
+`in_progress`), and commit each team folder first if it is in git. With one
+install per teams folder, put `uv run` before each `tigerharness` command.
 
 1. **Get the newest version:** `uv tool upgrade tigerharness`; with one install
    per teams folder, in that folder, `uv lock --upgrade-package tigerharness`
-   and `uv sync`; in a checkout of the project, `git pull`, then `uv sync` in
-   the teams folder.
+   and `uv sync`; in a checkout of the project, `git checkout main`
+   and `git pull`, then `uv sync` in the teams folder.
 2. **Refresh each team**, and do what its notes say: `tigerharness init
-   --refresh --team-dir <team>`.
+   --refresh --team-dir <team>`. If the folder is in git, commit what changed.
 3. **Open new sessions.** A chat that was open keeps the old skills and rules.
-   If you have workers: `tigerharness worker restart --team-dir <team>`.
+   If you have workers (`tigerharness worker status` says so):
+   `tigerharness worker restart --team-dir <team>`.
 4. **[Switch on what is new](#switch-on-what-is-new).**
 
 ## From 0.7

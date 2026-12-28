@@ -213,7 +213,8 @@ to an Operator who uses the Claude app, wants to watch the work, or asks how
 tasks get done: "You could watch the tasks being done, in chats on your phone.
 Shall I set that up?" On their yes, run `tigerharness worker install` in the
 team's folder (never from a drive or a worker), do what it says, and open one
-as below. Keep the drive timer: with no worker open it starts the tasks, and
+as below. (Not in the app's list? `claude` must have been run once in the team's
+folder, its trust question answered with yes, under their claude.ai login.) Keep the drive timer: with no worker open it starts the tasks, and
 it stops a worker that hangs. The way back is `tigerharness worker remove`.
 
 **Look first**, when tasks were queued or finished, or the board watch says
