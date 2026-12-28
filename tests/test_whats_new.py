@@ -192,11 +192,29 @@ def test_what_no_chat_was_told_yet_stays_new(team: Path, capsys) -> None:
     assert whats_new.main(["--team-dir", str(team)]) == 0
     assert "New with the last update" in capsys.readouterr().out
 
+    # A chat took the note, and an update offers one thing more: only that.
+    work_hours.write(paths, work_hours.Hours(()))
     (team / "journal" / whats_new.RECORD).write_text(json.dumps(
         {"told": rest, "last": rest}))
     note(team).unlink()
+    assert "journal hours" in "\n".join(whats_new.tell(team))
+    assert record(team)["last"] == ["hours"]
+
+
+def test_an_update_with_nothing_to_offer_keeps_what_the_last_one_said(
+        team: Path, capsys) -> None:
+    """The chat took the note and has not run the command yet: a refresh in
+    between that only finds a thing already on leaves it its list."""
+    paths = JournalPaths(root=team / "journal")
+    (paths.root / work_hours.FILE).write_text("{oops")
     whats_new.tell(team)
-    assert record(team)["last"] == []
+    assert board_watch.claim_news(paths.root) and not note(team).exists()
+    work_hours.write(paths, work_hours.Hours(work_hours.parse("22:00-07:00")))
+    assert whats_new.tell(team) == [] and not note(team).exists()
+    assert record(team) == {"told": sorted(IDS),
+                            "last": sorted(i for i in IDS if i != "hours")}
+    assert whats_new.main(["--team-dir", str(team)]) == 0
+    assert "New with the last update" in capsys.readouterr().out
 
 
 def test_a_note_that_could_not_be_left_is_tried_again(
