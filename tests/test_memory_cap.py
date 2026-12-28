@@ -47,6 +47,15 @@ def test_at_the_cap():
 
 def test_after_it():
     bytearray(1_000_000_000)
+
+def test_at_the_cap_twice():
+    try:
+        naps_for_ever()
+    finally:
+        raise MemoryError  # as the way out of a test may, with none left
+
+def test_after_that():
+    bytearray(1_000_000_000)
 """
 
 
@@ -75,12 +84,13 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
         cwd=Path(__file__).parent.parent, env=env, capture_output=True,
         text=True, timeout=120)
     # The third test passes before its fixture's end fails.
-    assert "2 failed, 3 passed, 2 errors" in run.stdout, run.stdout + run.stderr
+    assert "3 failed, 4 passed, 2 errors" in run.stdout, run.stdout + run.stderr
     # Each names its test and the reason. Not always the line: with no memory
     # left, Python may not get to note where it was (3.14).
     for name in ("_ test_a_clock_that_stands_still _",
                  "_ ERROR at setup of test_in_a_fixture _",
                  "_ ERROR at teardown of test_in_its_end _",
-                 "_ test_at_the_cap _"):
+                 "_ test_at_the_cap _",
+                 "_ test_at_the_cap_twice _"):
         assert name in run.stdout, run.stdout
-    assert run.stdout.count("Look for a loop that never") == 4, run.stdout
+    assert run.stdout.count("Look for a loop that never") == 5, run.stdout

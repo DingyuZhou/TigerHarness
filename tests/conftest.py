@@ -77,13 +77,22 @@ def cap_memory() -> None:
 
 
 def memory_errors(error: BaseException) -> Iterator[MemoryError]:
-    """The ``MemoryError`` it is, or those in the group it is: pytest groups
-    the errors of a teardown in which more than one fixture failed."""
-    if isinstance(error, MemoryError):
-        yield error
-    elif isinstance(error, BaseExceptionGroup):
-        for one in error.exceptions:
-            yield from memory_errors(one)
+    """The ``MemoryError`` it is, those in the group it is (pytest groups the
+    errors of a teardown in which more than one fixture failed), and those
+    any of them came after: with no memory left, the way out of a test may
+    run into a second one, and only the first knows the test's frames."""
+    left: list[BaseException | None] = [error]
+    seen = set()
+    while left:
+        one = left.pop()
+        if one is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        if isinstance(one, MemoryError):
+            yield one
+        elif isinstance(one, BaseExceptionGroup):
+            left += one.exceptions
+        left += (one.__context__, one.__cause__)
 
 
 @contextlib.contextmanager
