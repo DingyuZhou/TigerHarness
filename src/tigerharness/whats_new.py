@@ -42,8 +42,8 @@ log = logging.getLogger("tigerharness.whats_new")
 
 DOCS = "https://github.com/DingyuZhou/TigerHarness/blob/main/docs"
 #: What the team was told, in its journal: ``{"told": [ids], "last": [ids]}``,
-#: *last* being those of the newest update, and of earlier ones while no chat
-#: has taken the note yet.
+#: *last* being those of the newest update that offered any, and of earlier
+#: ones while no chat has taken the note yet.
 RECORD = ".whats-new.json"
 #: The note for the board watch, and the watch's folder in the journal
 #: (``board_watch.NEWS_NOTE`` and ``STATE_DIR``; a test holds them equal).
@@ -217,8 +217,10 @@ def tell(team: Path) -> list[str]:
         journal = usage_guard._journal_folder(
             JournalPaths(root=team / "journal"))
         try:
-            # No chat took the last note yet: what it stands for stays new.
-            waiting = last if os.path.lexists(
+            # What the last note stands for stays new while no chat took it,
+            # and while nothing newer is offered: the chat that took it may
+            # not have run the command yet.
+            waiting = last if not new or os.path.lexists(
                 team / "journal" / NOTE_FOLDER / NOTE) else set()
             # The note first: one that fails is then not recorded as told,
             # and the next refresh tries again.
