@@ -63,8 +63,8 @@ You are Akagi, part of team Shohoku. ...
   `aliases`: no persona is handed work just because its description
   matched. To change it later, edit the agent file's description; the
   roster's is read only when the file is first written.
-- **`model: inherit`** runs the persona, when it is called as a
-  subagent, on the model of the session that calls it
+- **`model: inherit`** runs the persona on the usual model: that of the
+  session that calls it, of the worker, or of the drive timer
   ([below](#which-model-a-persona-uses)).
 - **`memory: project`** loads the persona's notebook when it runs as a
   subagent.
@@ -98,9 +98,9 @@ persona are listed in one note and left alone.
 
 One note line each, and nothing written, for a persona with no prompt to
 start from and for a name that is not one word. A persona on another
-vendor (`vendor: chatgpt`) still gets its file, with a note: Claude Code
-reads the agent file, and the other vendor is reached with `tigerharness
-ask codex`. The `prompt.md` stays until you delete it.
+vendor (`vendor: chatgpt`) gets its file too, with a note: its tasks run on
+that vendor's tool, which reads the same file
+([A teammate on another vendor](drive-timer.md#a-teammate-on-another-vendor)). The `prompt.md` stays until you delete it.
 
 **`autoMemoryDirectory`.** `init` and `init --refresh` add
 `"autoMemoryDirectory": "<absolute team path>/.claude/agent-memory/<default_persona>"`
@@ -123,18 +123,30 @@ not edited.
 
 ## Which model a persona uses
 
-Every persona runs on the model of the session it works in unless you
-pin one. The roster, `configs/personas.yaml`, names no model; where the
-model comes from depends on how the persona runs.
+**Which AI and which model each teammate uses**, in short:
+
+- **The AI** is the team's, `default_vendor` in `configs/personas.yaml`, unless
+  a teammate's entry there has a `vendor:` line of its own.
+- **The model** is the `model:` line of the teammate's file,
+  `.claude/agents/<Name>.md`. `init` writes `inherit`: the usual model. Name
+  another one there, and it counts wherever that teammate works.
+- **To see it for everybody:** `tigerharness vendor team`, in the team's folder.
+
+That command, and a `vendor:` or `model:` line that counts for a teammate's
+tasks, came with version 0.9.
+
+The roster names no model. What the line does depends on how the persona runs:
 
 | How the persona runs | Its model |
 |---|---|
 | The persona you talk to: the main session, as `default_persona` or a teammate you named | The session's: whatever `/model` (or `claude --model`) picked. Its agent file's `model:` does not apply, since the main session does not load the file as an agent. |
 | Called as a helper (a subagent, through the Agent tool) | Its agent file's `model:` line (below). |
-| A background drive from the drive timer | `drive-timer install --model M`; without it, the `claude` CLI's own default ([drive-timer.md](drive-timer.md)). |
+| A task of theirs, in a drive from the drive timer | Its `model:` line, when it names a model of the AI they work on. Otherwise `drive-timer install --model M`, and without that the tool's own default ([drive-timer.md](drive-timer.md)). |
+| A task of theirs, in a worker | Its `model:` line, as the nearest of `opus`, `sonnet`, `haiku` and `fable` (below). Otherwise the worker chat's. |
 | Codex, called with `tigerharness ask codex` | `ask --model M`; without it, Codex's own default ([ask.md](ask.md)). |
 
-The agent file's `model:` line takes:
+On a team that runs on Codex, [its own page](codex-team.md#the-files-codex-reads)
+says what the line does. In Claude Code, the agent file's `model:` line takes:
 
 - **`inherit`**, which `init` writes: the calling session's model. One
   choice, `/model` (or a drive's `--model`), then sets the model for the
@@ -148,8 +160,23 @@ The agent file's `model:` line takes:
   the caller's model. Add `model: inherit` to make the file say what it
   does.
 
-Claude may still pass a model for a single helper call, which wins over
-the line, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` makes Claude Code
+**A full id in a worker.** A worker hands each task to a helper, and Claude
+Code lets it name only four models for one: `opus`, `sonnet`, `haiku` and
+`fable` (measured on 2.1.346). So `claude-opus-5-5` counts as `opus` there,
+which is the worker chat's own model when that is an Opus, else the newest Opus.
+A drive and a helper called by name get the exact one.
+
+**A model your plan does not have.** The task waits, and the Operator gets a
+message that names the model and the line to change:
+
+- In a drive, the tool ends before it takes the task. The other tasks go on, and
+  the timer tries this one again after an hour.
+- In a worker, the task is marked `blocked` once two helpers in a row ended
+  before they wrote anything. Change the line, then `tigerharness journal
+  release <task-id>` puts the task back.
+
+In a call by name, Claude may still pass a model for that one call, which wins
+over the line, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` makes Claude Code
 ignore the line.
 
 A 0.6.x roster's `default_model` and per-persona `model:` lines are not

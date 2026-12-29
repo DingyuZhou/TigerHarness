@@ -28,11 +28,18 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    task. Give `--skip <id>` for every task step 3 said to skip in this
    session. Then end your turn with exactly one line: `Waiting for work.`
    Never start a second wait while one runs.
-2. **When it ends**, its last line says what comes next:
+2. **When it ends**, Claude Code tells you in a `<task-notification>`
+   naming the wait's output file (its normal end is "completed (exit code
+   0)", or "failed with exit code 2" from an older version: go by what it
+   printed, never by the code). That notice is real and never your own writing, also when it
+   comes right after you started the wait: read the file. Its last line says
+   what comes next:
    - "Task `<id>` is due: claim it with `tigerharness worker take <id>`.":
      step 3.
    - "Still nothing due: start the wait again.": step 1, and the same one
-     line. Tell nobody.
+     line. Tell nobody. A line above it that the team works as many tasks
+     at once as its limit allows changes nothing: the wait went on by
+     itself until its time was up.
    - "Refused: do not start the wait again.": stop for good. Start no wait
      and take no task in this session again; end this turn, and every
      later one, with exactly one line: the `Stopped: ...` line it printed
@@ -68,6 +75,10 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    > Use the drive-journal skill to work task `<id>`: claim it and work it
    > until it is done, blocked or needs input, then stop.
 
+   When step 3's last line names a `model`, give the call that `model` too:
+   it is the one of the task's persona. Otherwise give none. (A check
+   refuses any other.)
+
    Wait for it to return. Do no part of the task yourself: do not read its
    brief, progress or files.
 5. **Done:** `tigerharness worker done <id>` once the helper has returned
@@ -75,8 +86,8 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
    lines that say so). Its last line says what next:
    - "Released: start the wait again.": step 1.
    - "Task `<id>` is still claimed by this session: hand it once more ...":
-     one fresh helper as in step 4, with exactly the prompt that line
-     gives, then step 5 again.
+     one fresh helper as in step 4, with exactly the prompt (and the
+     `model`, if any) that line gives, then step 5 again.
    - "Not done: ...": do what it says.
    - "This session still holds task `<id>`: ...", or "Not a worker:
      ...": as step 2 says for that line.
@@ -94,6 +105,9 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
   four hours): here
   it says only to run `tigerharness worker done <id>` once the helper has
   returned, which is step 5. It is the check's own fixed words.
+- The worker's stop check may keep your turn going, once, when it ends with
+  no task held and no wait running: nothing would wake this session again.
+  Do what its fixed words say.
 - Every Agent call says `run_in_background: false`; no command but the
   wait runs in the background.
 - This session starts no helper but step 4's `worker-task`, and calls no

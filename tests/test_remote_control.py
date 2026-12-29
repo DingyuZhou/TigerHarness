@@ -8,11 +8,12 @@ from pathlib import Path
 import pytest
 
 from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.cli import main as cli_main
 
 # Captured at import, before the autouse sandbox replaces them.
-_REAL_HAVE_SYSTEMCTL = rc._have_systemctl
-_REAL_WHICH_TIGERHARNESS = rc._which_tigerharness
+_REAL_HAVE_SYSTEMCTL = sd._have_systemctl
+_REAL_WHICH_TIGERHARNESS = sd._which_tigerharness
 
 
 def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
@@ -45,7 +46,7 @@ class Recorder:
 
 @pytest.fixture
 def linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
 
 
 # ---------------------------------------------------------------- naming
@@ -63,13 +64,13 @@ def test_unit_name(folder: str, expected: str) -> None:
 
 def test_is_linux_reflects_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rc.sys, "platform", "linux")
-    assert rc._is_linux()
+    assert sd._is_linux()
     monkeypatch.setattr(rc.sys, "platform", "darwin")
-    assert not rc._is_linux()
+    assert not sd._is_linux()
 
 
 def test_default_unit_dir_with_explicit_home(tmp_path: Path) -> None:
-    assert rc.default_unit_dir(tmp_path) == (
+    assert sd.default_unit_dir(tmp_path) == (
         tmp_path / ".config" / "systemd" / "user"
     )
 
@@ -106,7 +107,7 @@ def test_service_path_drops_virtualenvs(tmp_path: Path,
     (venv / "bin").mkdir(parents=True)
     (venv / "pyvenv.cfg").write_text("")
     monkeypatch.setenv("VIRTUAL_ENV", "/home/u/.virtualenvs/x")
-    got = rc.service_path(f"{venv}/bin:/home/u/.virtualenvs/x/bin:/opt/bin",
+    got = sd.service_path(f"{venv}/bin:/home/u/.virtualenvs/x/bin:/opt/bin",
                           Path("/c/claude"))
     assert got.split(os.pathsep) == ["/c", "/opt/bin", "/usr/bin", "/bin"]
 
@@ -122,7 +123,7 @@ def test_service_path_filters_and_orders() -> None:
         "/usr/bin",
         "/",
     ])
-    got = rc.service_path(current, Path("/home/u/.local/bin/claude"))
+    got = sd.service_path(current, Path("/home/u/.local/bin/claude"))
     assert got.split(os.pathsep) == [
         "/home/u/.local/bin", "/run/current-system/sw/bin", "/usr/bin", "/", "/bin",
     ]
@@ -171,7 +172,7 @@ def test_render_unit_for_a_team_named_o_neil(tmp_path: Path) -> None:
                           path_env="/p")
     assert f"WorkingDirectory={team}\n" in text
     assert "Remote Control server for team O'Neil\n" in text
-    assert rc.read_working_directory(_write(tmp_path / "u", text)) == team
+    assert sd.read_working_directory(_write(tmp_path / "u", text)) == team
 
 
 def test_render_unit_refuses_a_claude_path_with_a_quote(tmp_path: Path) -> None:
@@ -186,7 +187,7 @@ def test_render_unit_refuses_a_claude_path_with_a_quote(tmp_path: Path) -> None:
     ("/a$b%c/claude", '"/a$b%%c/claude"'),
 ])
 def test_exec_path(value: str, word: str) -> None:
-    assert rc._exec_path(value) == word
+    assert sd._exec_path(value) == word
 
 
 @pytest.mark.parametrize("value, word", [
@@ -199,7 +200,7 @@ def test_exec_path(value: str, word: str) -> None:
     ("opus[1m]", '"opus[1m]"'),
 ])
 def test_exec_word(value: str, word: str) -> None:
-    assert rc._exec_word(value) == word
+    assert sd._exec_word(value) == word
 
 
 @pytest.mark.parametrize("bad", ['/a"b', "/a\\b", "/a\nExecStartPre=/bin/evil"])
@@ -229,20 +230,20 @@ def test_render_unit_quotes_a_spaced_claude_path(tmp_path: Path) -> None:
 def test_read_working_directory(tmp_path: Path, body: str, expected: str | None) -> None:
     unit = tmp_path / "u.service"
     unit.write_text("[Service]\n" + body)
-    got = rc.read_working_directory(unit)
+    got = sd.read_working_directory(unit)
     assert got == (Path(expected).resolve() if expected else None)
 
 
 def test_read_working_directory_missing_file(tmp_path: Path) -> None:
-    assert rc.read_working_directory(tmp_path / "missing.service") is None
+    assert sd.read_working_directory(tmp_path / "missing.service") is None
 
 
 def test_read_unit_path_env(tmp_path: Path) -> None:
     unit = tmp_path / "u.service"
     unit.write_text('[Service]\nEnvironment="PATH=/a%%b:/c"\n')
-    assert rc.read_unit_path_env(unit) == "/a%b:/c"
+    assert sd.read_unit_path_env(unit) == "/a%b:/c"
     unit.write_text("[Service]\n")
-    assert rc.read_unit_path_env(unit) is None
+    assert sd.read_unit_path_env(unit) is None
 
 
 def test_owned_units_by_content_not_name(tmp_path: Path) -> None:
@@ -341,7 +342,7 @@ def test_install_write_failure(tmp_path: Path, linux: None) -> None:
 
 def test_install_without_systemctl(tmp_path: Path, linux: None,
                                    monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    monkeypatch.setattr(sd, "_have_systemctl", lambda: False)
     res = rc.install(_team(tmp_path))
     assert not res.ok and "systemctl not found" in res.messages[0]
 
@@ -390,13 +391,13 @@ def test_install_defaults_from_environment(
     res = rc.install(_team(tmp_path), linger_dir=tmp_path)
     assert res.ok
     assert f'Environment="PATH={claude.parent}:/usr/bin:/bin"' in res.unit_path.read_text()
-    assert res.unit_path.parent == rc.default_unit_dir()
+    assert res.unit_path.parent == sd.default_unit_dir()
     assert sandbox_systemd_user[0] == ["daemon-reload"]
     assert any(f"linger is off for {Path.home().name}" in m for m in res.messages)
 
 
 def test_install_refuses_non_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: False)
+    monkeypatch.setattr(sd, "_is_linux", lambda: False)
     res = rc.install(_team(tmp_path), runner=Recorder())
     assert not res.ok and "systemd user units (Linux)" in res.messages[0]
 
@@ -426,7 +427,7 @@ def test_install_name_collision_and_force(tmp_path: Path, linux: None) -> None:
     res = rc.install(team, runner=run, **kw)
     assert not res.ok and "already serves" in res.messages[0] and run.calls == []
     res = rc.install(team, runner=run, force=True, **kw)
-    assert res.ok and rc.read_working_directory(unit) == team.resolve()
+    assert res.ok and sd.read_working_directory(unit) == team.resolve()
     assert run.calls[-1][0] == "restart"
 
 
@@ -504,7 +505,7 @@ def test_remove_nothing(tmp_path: Path) -> None:
 
 def test_remove_defaults(tmp_path: Path, sandbox_systemd_user: list[list[str]]) -> None:
     team = _team(tmp_path)
-    (rc.default_unit_dir() / "claude-rc-shohoku.service").write_text(
+    (sd.default_unit_dir() / "claude-rc-shohoku.service").write_text(
         f"WorkingDirectory={team}\n")
     assert rc.remove(team).changed
     assert sandbox_systemd_user[-1] == ["daemon-reload"]
@@ -519,7 +520,7 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str],
     monkeypatch.setattr(rc, "find_claude", lambda: Path("/c/claude"))
     assert cli_main(["remote-control", "show", "--team-dir", str(team)]) == 0
     out, err = capsys.readouterr()
-    assert out.startswith(rc.STAMP_PREFIX) and "/c/claude remote-control" in out
+    assert out.startswith(sd.STAMP_PREFIX) and "/c/claude remote-control" in out
     assert out.partition("\n")[2].startswith("[Unit]")
     assert "claude-rc-shohoku.service" in err
 
@@ -532,7 +533,7 @@ def test_cli_show_prints_what_a_reinstall_writes(
     team = _team(tmp_path)
     claude = str(_claude(tmp_path))
     assert rc.main(["install", "--team-dir", str(team), "--claude", claude]) == 0
-    unit = rc.default_unit_dir() / "claude-rc-shohoku.service"
+    unit = sd.default_unit_dir() / "claude-rc-shohoku.service"
     monkeypatch.setenv("PATH", "/another/shell/bin")
     capsys.readouterr()
     assert rc.main(["show", "--team-dir", str(team), "--claude", claude]) == 0
@@ -559,7 +560,7 @@ def test_cli_install_and_remove(tmp_path: Path, linux: None,
                     "--claude", str(_claude(tmp_path))]) == 0
     out = capsys.readouterr().out
     assert "wrote" in out and "Open the Claude app" in out
-    assert (rc.default_unit_dir() / "claude-rc-shohoku.service").exists()
+    assert (sd.default_unit_dir() / "claude-rc-shohoku.service").exists()
     assert rc.main(["remove", "--team-dir", str(team)]) == 0
     assert "removed" in capsys.readouterr().out
 
@@ -586,7 +587,7 @@ def test_team_bin_dir_prefers_the_team_venv(tmp_path: Path) -> None:
     team = _team(tmp_path)
     _exe(tmp_path / ".venv" / "bin" / "tigerharness")
     own = _exe(team / ".venv" / "bin" / "tigerharness")
-    assert rc.team_bin_dir(team, which=lambda: "/opt/bin/tigerharness") == own.parent
+    assert sd.team_bin_dir(team, which=lambda: "/opt/bin/tigerharness") == own.parent
 
 
 def test_team_bin_dir_then_the_shared_root_venv(tmp_path: Path) -> None:
@@ -594,7 +595,7 @@ def test_team_bin_dir_then_the_shared_root_venv(tmp_path: Path) -> None:
     (team / ".venv" / "bin").mkdir(parents=True)
     (team / ".venv" / "bin" / "tigerharness").write_text("")  # not executable
     shared = _exe(tmp_path / ".venv" / "bin" / "tigerharness")
-    assert rc.team_bin_dir(team, which=lambda: None) == shared.parent
+    assert sd.team_bin_dir(team, which=lambda: None) == shared.parent
 
 
 @pytest.mark.parametrize("found, expected", [
@@ -605,14 +606,14 @@ def test_team_bin_dir_then_the_shared_root_venv(tmp_path: Path) -> None:
 ])
 def test_team_bin_dir_falls_back_to_path(tmp_path: Path, found: str | None,
                                          expected: str | None) -> None:
-    got = rc.team_bin_dir(_team(tmp_path), which=lambda: found)
+    got = sd.team_bin_dir(_team(tmp_path), which=lambda: found)
     assert got == (Path(expected) if expected else None)
 
 
 def test_team_bin_dir_skips_a_temp_dir_install(tmp_path: Path) -> None:
     import tempfile
     found = str(Path(tempfile.gettempdir()) / "venv-x" / "bin" / "tigerharness")
-    assert rc.team_bin_dir(_team(tmp_path), which=lambda: found) is None
+    assert sd.team_bin_dir(_team(tmp_path), which=lambda: found) is None
 
 
 @pytest.mark.parametrize("found", [
@@ -624,14 +625,14 @@ def test_team_bin_dir_skips_tmp_and_worktrees(
 ) -> None:
     import tempfile
     monkeypatch.setattr(tempfile, "gettempdir", lambda: "/var/elsewhere")
-    assert rc.team_bin_dir(_team(tmp_path), which=lambda: found) is None
+    assert sd.team_bin_dir(_team(tmp_path), which=lambda: found) is None
     # A folder merely named like them is kept.
-    assert rc.team_bin_dir(_team(tmp_path / "t"),
+    assert sd.team_bin_dir(_team(tmp_path / "t"),
                            which=lambda: "/tmpx/bin/tigerharness") == Path("/tmpx/bin")
 
 
 def test_team_bin_dir_default_lookup_is_sandboxed(tmp_path: Path) -> None:
-    assert rc.team_bin_dir(_team(tmp_path)) is None
+    assert sd.team_bin_dir(_team(tmp_path)) is None
 
 
 def test_which_tigerharness_reads_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -646,7 +647,7 @@ def test_which_tigerharness_reads_path(monkeypatch: pytest.MonkeyPatch) -> None:
     ("", Path("/v/bin"), "/v/bin"),
 ])
 def test_path_with_bin_dir(path_env: str, bin_dir: Path | None, expected: str) -> None:
-    assert rc.path_with_bin_dir(path_env, bin_dir) == expected
+    assert sd.path_with_bin_dir(path_env, bin_dir) == expected
 
 
 def test_install_adds_the_team_bin_dir_last(
@@ -676,7 +677,7 @@ def test_upgrade_changes_only_the_path_line(
     after = res.unit_path.read_text()
     assert res.changed and run.calls[-1] == ["restart", "claude-rc-shohoku.service"]
     # The body under the render stamp; the stamp follows the body.
-    assert rc.stamp_matches(after)
+    assert sd.stamp_matches(after)
     assert after.partition("\n")[2] == before.partition("\n")[2].replace(
         'PATH=/old:/usr/bin"', f'PATH=/old:/usr/bin:{th.parent}"')
     run = Recorder()
@@ -691,3 +692,13 @@ def test_cli_show_includes_the_team_bin_dir(
     th = _exe(team / ".venv" / "bin" / "tigerharness")
     assert rc.main(["show", "--team-dir", str(team), "--claude", "/opt/claude"]) == 0
     assert f':{th.parent}"' in capsys.readouterr().out
+
+
+def test_a_public_name_that_moved_is_still_here():
+    """For a script written before ``tigerharness.systemd`` (ADR 0019,
+    section 6). A private one is not: a stand-in set here would do
+    nothing."""
+    assert rc.default_unit_dir is sd.default_unit_dir
+    for gone in ("_systemctl", "nothing"):
+        with pytest.raises(AttributeError, match=gone):
+            getattr(rc, gone)

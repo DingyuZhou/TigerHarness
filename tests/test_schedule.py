@@ -11,7 +11,7 @@ import pytest
 
 from tigerharness import cli, dismiss, schedule, units
 from tigerharness import drive_timer as dt
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.journal.models import Status
 
 BRIEF = "# Tidy the docs\n\nCut what is stale. Ünïcode, 100% and $HOME stay.\n"
@@ -118,7 +118,7 @@ def test_add_writes_the_units_and_turns_the_timer_on(team, brief):
     assert runner.calls == [["daemon-reload"],
                             ["clean", "--what=state", timer],
                             ["enable", "--now", timer]]
-    unit_dir = rc.default_unit_dir()
+    unit_dir = sd.default_unit_dir()
     service = unit_dir / "claude-schedule-tigers.tidy.service"
     text, when = service.read_text(), (unit_dir / timer).read_text()
     assert f"WorkingDirectory={team}\n" in text
@@ -127,7 +127,7 @@ def test_add_writes_the_units_and_turns_the_timer_on(team, brief):
     assert "MemoryMax=" in text and "Type=oneshot\n" in text
     assert "OnCalendar=Mon 09:00\n" in when and "Persistent=true\n" in when
     assert f"Unit={service.name}\n" in when
-    assert rc.stamp_matches(text) and rc.stamp_matches(when)
+    assert sd.stamp_matches(text) and sd.stamp_matches(when)
     assert schedule.read(service) == schedule.Schedule(
         name="tidy", when="Mon 09:00", persona="Ada",
         title="Tidy the docs", brief=BRIEF)
@@ -219,7 +219,7 @@ def test_add_needs_a_team_systemd_and_a_tigerharness(team, brief, tmp_path,
     (team / ".venv" / "bin" / "tigerharness").unlink()
     result = _add(team, brief)
     assert not result.ok and "--tigerharness PATH" in result.messages[0]
-    monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    monkeypatch.setattr(sd, "_have_systemctl", lambda: False)
     result = _add(team, brief)
     assert not result.ok and "no systemctl" in result.messages[0]
 
@@ -448,7 +448,7 @@ def test_remove_ends_it_and_keeps_its_task(team, brief):
 
 def test_units_and_dismiss_know_a_schedule(team, brief):
     _add(team, brief)
-    unit_dir = rc.default_unit_dir()
+    unit_dir = sd.default_unit_dir()
     files = units.files_in(unit_dir)
     assert {u.path.name: u.here for u in units.find(team, files).units} == {
         "claude-schedule-tigers.tidy.service": True,

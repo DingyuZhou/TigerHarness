@@ -1,6 +1,6 @@
 ---
 name: drive-journal
-description: Drive the journal -- sweep, pick exactly one actionable task, claim it, work it until it is done, blocked or needs the Operator, release it, and stop (one task per drive). Use when the user asks to "work the journal", "pick up the next task", "drive a journal task", or gives you the floor while journal tasks are waiting. The team's drive timer also runs it unattended through `claude -p`.
+description: Drive the journal -- sweep, pick exactly one actionable task, claim it, work it until it is done, blocked or needs the Operator, release it, and stop (one task per drive). Use when the user asks to "work the journal", "pick up the next task", "drive a journal task", or gives you the floor while journal tasks are waiting. The team's drive timer also runs it unattended, in a headless session.
 ---
 
 # drive-journal
@@ -72,6 +72,9 @@ one); it records who drove. Claiming a task you already hold is a no-op.
   (tell the Operator it waits for their answer, then stop), or this
   session cannot be identified as an owner (report that; nothing was
   claimed).
+- Exit 3 (a drive or a worker only): the team works as many tasks at
+  once as its limit allows (`journal parallel`, the Operator's to
+  change). Nothing was claimed; stop, the task waits for its turn.
 - Exit 2: `--driver` names no roster persona; or, inside the drive timer,
   this session would bill the API instead of the subscription. That
   refusal also leaves `journal/.billing-refused`, which stops the timer's
@@ -110,7 +113,7 @@ resumes from.
   even a review round. Commit what is whole, log in `progress.md` what is
   done, half done and next, and release as "work left" (step 5), which
   parks the task as `paused`. Then notify and end. A drive is also asked
-  to stop when **the Claude plan is nearly used up** or **the team's work
+  to stop when **the team's plan is nearly used up** or **the team's work
   hours are over** (`journal hours`): do the same, except
   that nothing is parked (a later drive goes on with the task by itself)
   and there is no need to notify.
@@ -127,6 +130,16 @@ resumes from.
   brief rather than your conclusion, or `tigerharness ask codex
   <prompt.md>` for a second vendor. Record it with `step-done --step
   review`.
+- **A teammate on another vendor** (`vendor:` of their entry in
+  `configs/personas.yaml`, else its `default_vendor:`, is not the tool you
+  run in) is never your helper: a helper runs in your tool, so it would
+  only carry their name. When the call is refused, that is why; don't start
+  an unnamed helper told to be them either. For work that runs or changes
+  something, an attack or a fix, give them a job and release with `--after`
+  (step 5). For something that only needs reading, `tigerharness ask
+  <their vendor> <prompt.md>` with their file, `.claude/agents/<Name>.md`,
+  in the prompt; when their login is in use, or that vendor takes no
+  questions, make it a job.
 - **Wait for your helpers.** In a drive nobody watches, the end of your
   turn ends the session and kills any helper still at work. Run helper
   sessions (and `tigerharness ask`) in the foreground, and never end your
@@ -174,6 +187,14 @@ Release with the same `--driver` you claimed with:
   the release says the task is out of tries, leave it at that: one more
   try is a person's to give. The drive timer tells the Operator; on a team
   without one, you do (step 6).
+- a teammate must do a part first, as a job of their own: queue it
+  (`journal new --persona <Name> --important-if <id>`, the brief you would
+  give a helper), then
+  `tigerharness journal release <id> --driver <p> --after <job-id>
+  --next-action "<what to do with the result>"`. The task waits, and starts
+  again once the job is done; the claim, and `progress.md`, then name the
+  job's note. Judge it like any colleague's, and file it with `step-done
+  --persona <Name>`. Refused at the task's last try: it says what to do.
 - done: `tigerharness journal release <id> --driver <p> --state done
   --output <note.md>`. The note is the task persona's record of the work,
   so the gate refuses `done` without it. Write it from `progress.md`,

@@ -208,8 +208,46 @@ its folder, so a team's worker server shows as `<Team>-worker`
 (`Shohoku-worker`, `Sai-worker`). To open a worker, pick that name in the
 app, under Code, start a chat there and send `work`, or tell your main chat
 "open a worker" (the `tigerharness-basics` skill says how); each chat is one
-more worker. As it starts, the chat gives Claude Code the title `<Team> worker`
+more worker. You need not do either: your main session, the chat you talk
+to, opens a worker when work waits and closes one when little is left, never
+more of them than `tigerharness journal parallel` says (1 unless you set
+it), and never one that works a task. `tigerharness worker status` shows it
+and you the same: the limit, each worker chat's id, the task it works or
+since when it waits, and how many more to open. In a team with a
+teammate on another AI tool (`vendor:` in `configs/personas.yaml`), workers
+take only the other teammates' tasks, and leave a free place for an older task
+of that teammate when the drive timer is about to start it; `worker status`
+names that task. As it starts, the chat gives Claude Code the title `<Team> worker`
 (else its title is its first message); a name you give it later stays.
+
+### From drives to workers
+
+**Drives** are the sessions the [drive timer](drive-timer.md) starts by itself,
+one per task, where you do not see them. **Workers** are chats in the Claude
+app that take the same tasks from the same list, each with a fresh start too.
+
+- *What changes:* you can watch the work on your phone. While a worker is open,
+  the timer starts no task itself.
+- *What stays:* the list, the usage lines, the work hours, `journal parallel`,
+  and that nobody is asked before each step. **Keep the drive timer**, if you have it: with no
+  worker open it starts the tasks as before, and it stops a worker that hangs.
+- *Better with drives only:* you do not use the app, or want no chats there.
+
+1. `tigerharness worker install`, in the team's folder, from a terminal or a
+   chat you opened. Before the first time, run `claude` once in the team's
+   folder and say yes to its trust question, and be signed in with your
+   claude.ai account (`claude auth login`): without them the server does not
+   stay up, and the app does not show it.
+2. In the Claude app, under Code, pick `<Team>-worker`, start a chat and send
+   `work`; or tell your main chat "open a worker".
+3. `tigerharness worker status`, to check: it shows that chat, and the task it
+   works or that it waits. The chat itself says `Waiting for work.` or starts a
+   task within a minute.
+
+**Back to drives:** close the worker chats in the app when they work no task,
+and the timer goes on alone. `tigerharness worker remove` takes the server away.
+
+### How the worker server works
 
 A server installed before 2026-12-25 serves `<team>/.worker` itself, shows
 as `.worker` whatever its team, and goes on so until you run `worker
@@ -234,7 +272,12 @@ started with. The server itself is `tigerharness worker serve`, which
 enters the worker's folder (never through a link) and becomes `claude
 remote-control` there: the very binary `prepare` looked at, so after a
 Claude Code update it exits and the next start looks again.
-`tigerharness worker show` prints the unit; `worker remove` and `dismiss`
+`tigerharness worker restart --team-dir <team>` restarts the server, which
+closes its open chats: while a worker is in the middle of a task it changes
+nothing and says so (a bare `systemctl --user restart` does not look, and
+cuts the task off). It does not restart either when it cannot tell, as while
+a chat is open and a task's `status.json` cannot be read. Like `remove`, it
+runs from a terminal or a chat you opened. `tigerharness worker show` prints the unit; `worker remove` and `dismiss`
 remove it, from a terminal or a chat you opened (never from a drive or a
 worker).
 
@@ -262,9 +305,23 @@ session edits
 
 A worker chat waits with `tigerharness worker wait`, run in the background
 by the bundled `worker` skill: a script that looks at the journal every
-minute and spends no tokens, ending when a task is due for a worker or
+minute and spends no tokens, ending when a task is due for a worker (and
+the team works fewer tasks than `journal parallel` allows, workers and
+drives together: at that limit the wait goes on) or
 after 90 minutes (the chat then writes one line, "Waiting for work.", and
-starts it again). Each task goes to a fresh helper, so it starts with a
+starts it again). A wait that finds a task at once still ends no sooner than
+20 seconds after its start, so that its news reaches the chat as a turn of
+its own. A chat that ends its turn with no task and no wait running would
+sleep for good: a `Stop` hook tells it so, once a turn, and one that sleeps
+all the same (two looks of the drive timer's check, at least ten minutes
+apart) counts as closed and is named once in the team's log channel, with
+what to do. A wait also ends early, with the words of its 90 minutes, when
+tigerharness itself was updated under it (the next wait loads the new code)
+or when three of its looks in a row broke; the second is said in the log
+channel, once a day. And whatever keeps it so: a task that is due for ten
+minutes beside an open worker with nothing to do is named once in the log
+channel. The hook is in the server's settings, so a server started before
+an update that brought it has it after its next restart. Each task goes to a fresh helper, so it starts with a
 fresh context. The wait finds its chat from its own processes, never from a
 variable, and refuses to run anywhere else. The first wait of a chat names
 every tool the chat can use; when one is not on the reviewed list, is one
@@ -273,8 +330,8 @@ good: it takes no task, and says which tool it was, to close the chat and
 whom to tell. Which tools a chat is offered depends on where it was opened
 too: one opened from the web app is offered claude.ai's artifact tools,
 which the settings deny. A server reads its settings at its start, so a
-tool added to that deny works after `systemctl --user restart
-claude-worker-<team>`, which closes its open chats. That refusal
+tool added to that deny works after `tigerharness worker restart --team-dir
+<team>`, which closes its open chats. That refusal
 is kept in the account's own state folder (found from the account, not
 from `$HOME`); while the folder cannot be read, no wait hands out a task.
 A task whose refused `worker take` says to skip it is left out of the
@@ -282,11 +339,15 @@ chat's later waits (`--skip`), so it costs no turn a minute.
 
 When a task is due, the chat runs `tigerharness worker take <id>`, which
 claims it for that chat through `journal claim` (a worker chat holds one
-task at a time: there `journal claim` itself refuses a second one), and
-hands it to one fresh `worker-task` helper with a drive's prompt. `take`
+task at a time: there `journal claim` itself refuses a second one, and any
+past the team's limit, so two that take at the same moment cannot pass
+it), and
+hands it to one fresh `worker-task` helper with a drive's prompt, on the model
+of the task's teammate when their file names one
+([which model](native-personas.md#which-model-a-persona-uses)). `take`
 hands out nothing while Claude Code has been updated under the server (one
-Slack message a day says to restart it: `systemctl --user restart
-claude-worker-<team>`), while a file in `.worker` that Claude Code loads
+Slack message a day says to restart it: `tigerharness worker restart
+--team-dir <team>`), while a file in `.worker` that Claude Code loads
 differs from what `prepare` wrote there, or is one it did not write (a
 `.claude` folder, a `CLAUDE*.md` or a `.mcp.json` in any subfolder too; it
 keeps a copy of each beside the settings, so an edit of the team lessons is

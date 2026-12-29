@@ -55,7 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import markers
+from . import layout, markers, shims, vendors
 from .init import discover_teams, list_personas_in_team
 from .journal.scaffold import persona_file
 
@@ -602,35 +602,36 @@ def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
     return hits
 
 
-def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
-    """A reminder when the machine-local ``autoMemoryDirectory`` points at
-    *persona*'s notebook, which the dismissal removes: the main session
-    would then load no notebook (or a stale one, if the folder comes
-    back). "" otherwise, or when the settings cannot be read. The file is
-    never edited here; ``init`` merges it, and only when the key is
-    absent."""
-    from .init import (
-        AUTO_MEMORY_KEY, SETTINGS_LOCAL, _same_folder, team_default_persona,
-    )
+def _vendor_files(team_dir: Path, persona: str) -> list[Path]:
+    """What the adapters of the team's vendors wrote for *persona* alone."""
+    from .init import _others, team_setup
 
-    try:
-        data = json.loads((team_dir / SETTINGS_LOCAL).read_text(
-            encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    value = data.get(AUTO_MEMORY_KEY) if isinstance(data, dict) else None
-    notebooks = (team_dir / ".claude" / "agent-memory" / persona,
-                 team_dir / ".claude" / "agent-memory-local" / persona)
-    if not (isinstance(value, str)
-            and any(_same_folder(value, n) for n in notebooks)):
+    setups = [team_setup(team_dir), *(
+        shims.answer(each, "setup") for each in _others(team_dir))]
+    return [path for setup in setups if setup.persona_files is not None
+            for path in setup.persona_files(team_dir, persona)]
+
+
+def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
+    """A reminder when a setting of the vendor's tool loads *persona*'s
+    notebook, which the dismissal removes: the main session
+    would then load no notebook (or a stale one, if the folder comes
+    back). "" otherwise, or when the settings cannot be read. The setting
+    is never edited here; ``init`` writes it, and only when there is
+    none."""
+    from .init import team_default_persona, team_setup
+
+    loads = team_setup(team_dir).loads(team_dir, (
+        layout.notebooks(team_dir) / persona,
+        layout.local_notebooks(team_dir) / persona))
+    if not loads:
         return ""
     default = team_default_persona(team_dir)
     target = (f"the default persona's notebook, "
-              f"{team_dir / '.claude' / 'agent-memory' / default}"
+              f"{layout.notebooks(team_dir) / default}"
               if default and default != persona
               else "the default persona's notebook")
-    return (f"{SETTINGS_LOCAL.as_posix()} points {AUTO_MEMORY_KEY} at "
-            f"{persona}'s notebook, which this removes. Point it at {target} "
+    return (f"{loads} at {persona}'s notebook, which this removes. Point it at {target} "
             f"(or delete the key and run `tigerharness init --refresh`, "
             f"which sets it).")
 
@@ -691,9 +692,7 @@ def build_team_plan(
 
     home = home or Path.home()
     fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-    from .remote_control import (
-        INSIDE_ENV, _have_systemctl, default_unit_dir, owned_units,
-    )
+    from .systemd import _have_systemctl, default_unit_dir
 
     removals: list[FileRemoval] = [
         FileRemoval(
@@ -739,23 +738,23 @@ def build_team_plan(
 
     # The team's Remote Control server (ADR 0014). Ownership is by
     # content -- the unit's WorkingDirectory is this team root -- so a
-    # same-named unit serving another root is never touched.
+    # same-named unit serving another root is never touched. Then its worker
+    # server, owned the same way: its WorkingDirectory is this team's worker
+    # folder. Every vendor's are looked for, whichever the team is on now.
     unit_dir = default_unit_dir(home)
-    rc_units = owned_units(team_dir, unit_dir)
-    inside = os.environ.get(INSIDE_ENV)
-    if inside and inside in {u.name for u in rc_units}:
-        # A phone session runs inside the unit: the blocking stop would
-        # kill this very process before disable/remove ever ran, leaving
-        # the unit enabled and back at the next boot.
-        raise _runs_inside(inside, team)
-    # The team's worker server, owned the same way: its WorkingDirectory is
-    # this team's worker folder. Refused from inside it by its marker or by
-    # this process's control group (a marker can be unset).
-    from . import worker
-    worker_units = worker.owned_units(team_dir, unit_dir)
-    inside = worker._inside([u.name for u in worker_units])
-    if inside:
-        raise _runs_inside(inside, team)
+    server_units: dict[str, list[Path]] = {}
+    for answer in ("phone", "workers"):
+        server_units[answer] = []
+        for server in vendors.having(answer):
+            serving = server.owned(team_dir, unit_dir)
+            inside = server.inside([u.name for u in serving])
+            if inside:
+                # A session runs inside the unit: the blocking stop would
+                # kill this very process before disable/remove ever ran,
+                # leaving the unit enabled and back at the next boot.
+                raise _runs_inside(inside, team)
+            server_units[answer] += serving
+    rc_units, worker_units = server_units["phone"], server_units["workers"]
     # The team's drive timer (ADR 0014), owned the same way: the service's
     # WorkingDirectory is this team root, and its timer goes with it.
     # Timer first, so it cannot start a drive while the service is removed.
@@ -904,7 +903,7 @@ def build_persona_plan(
     if persona_file(team_dir, persona) is None:
         raise ValueError(
             f"persona {persona!r} not found in team {team!r} (expected "
-            f"{team_dir / '.claude' / 'agents' / persona}.md or "
+            f"{layout.agent_file(team_dir, persona)} or "
             f"{persona_dir}/prompt.md)"
         )
 
@@ -938,15 +937,17 @@ def build_persona_plan(
     # it at another persona's files inside the team, so the whole plan is
     # refused instead.
     candidates = (
-        (team_dir / ".claude" / "agents" / f"{persona}.md",
+        (layout.agent_file(team_dir, persona),
          "persona agent file"),
-        (team_dir / ".claude" / "agent-memory" / persona,
+        (layout.notebooks(team_dir) / persona,
          "persona notebook (agent memory, committed with the team)"),
-        (team_dir / ".claude" / "agent-memory-local" / persona,
+        (layout.local_notebooks(team_dir) / persona,
          "persona notebook kept on this machine only (memory: local)"),
         (persona_dir, "persona prompt directory"),
         (team_dir / "memories" / persona,
          "persona memory store from before 0.7 (memories/<Name>/)"),
+        *((path, "persona file for the vendor's own tool")
+          for path in _vendor_files(team_dir, persona)),
     )
     removals: list[FileRemoval] = []
     for path, description in candidates:

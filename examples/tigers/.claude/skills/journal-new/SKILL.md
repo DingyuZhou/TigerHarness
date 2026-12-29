@@ -121,6 +121,14 @@ and let the brief name the parts others do. Their work, such as an
 independent review, is recorded under their name through `journal
 step-done --persona <P>` during the drive.
 
+The exception is a teammate on another vendor (`vendor:` of their entry in
+`configs/personas.yaml` names another tool than the owner's): no helper of
+the drive can be them, so their part is a task of its own. Tell the owner
+so in the brief; the drive queues it (`--persona <Name>`, with what a
+helper would have been told: the branch, the commit range, how deep to go)
+and waits for it with `journal release --after`. Asked in a chat for work
+by such a teammate, queue it for them directly.
+
 ## What it creates
 
 `journal/active/<task-id>/` with `task.md` (the brief, as given),

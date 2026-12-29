@@ -14,7 +14,7 @@ import pytest
 from tests.journal.test_parallel import _task
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.journal import board
 from tigerharness.journal.models import State
 from tigerharness.journal.paths import JournalPaths
@@ -38,13 +38,13 @@ def _journal(team: Path) -> JournalPaths:
 
 def _units(team: Path, unit_dir: Path | None = None) -> Path:
     """The team's dispatcher and template, rendered; returns the service."""
-    unit_dir = unit_dir or rc.default_unit_dir()
+    unit_dir = unit_dir or sd.default_unit_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
     service = unit_dir / dt.service_name(team)
     service.write_text(dt.render_service(
         team_dir=team, tigerharness_bin=Path("/t"), path_env="/p"))
     dt.template_path(service).write_text(dt.render_drive(
-        team_dir=team, claude_bin=Path("/c"), tigerharness_bin=Path("/t"),
+        team_dir=team, program=Path("/c"), tigerharness_bin=Path("/t"),
         path_env="/p", settings=dt.DriveSettings()))
     return service
 
@@ -130,7 +130,7 @@ def test_ownership_keeps_the_template_with_its_service(tmp_path: Path) -> None:
 def test_install_refuses_without_systemctl_on_the_units_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
     monkeypatch.setattr(dt, "_systemctl_on", lambda path_env: False)
     team = _team(tmp_path)
     claude = tmp_path / "bin" / "claude"
@@ -139,7 +139,7 @@ def test_install_refuses_without_systemctl_on_the_units_path(
         exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-    res = dt.install(team, claude_bin=claude, tigerharness_bin=th, path_env="/p",
+    res = dt.install(team, program=claude, tigerharness_bin=th, path_env="/p",
                      unit_dir=tmp_path / "units", runner=Systemd())
     assert not res.ok and "does not find systemctl" in res.messages[0]
     assert not (tmp_path / "units").exists()
@@ -223,6 +223,35 @@ def test_dispatch_says_why_it_starts_nothing(
         assert said() == "none started"
     finally:
         lease.release()
+
+
+def test_dispatch_on_a_login_that_takes_one_job_at_a_time(
+        team: Path, monkeypatch, tmp_path, capsys) -> None:
+    from dataclasses import replace as with_
+
+    from tigerharness import one_login, vendors
+
+    vendor = with_(vendors.of_drives(team), login=lambda: tmp_path / "login")
+    monkeypatch.setattr(vendors, "of_drives", lambda team: vendor)
+    monkeypatch.setattr(one_login, "_ours", lambda pid: False)
+    paths = _journal(team)
+    for tid in ("a", "b"):
+        _task(paths, tid)
+    board.write_parallel(paths, 2)
+    systemd = Systemd()
+    with one_login.take(vendor, "a question"):
+        assert dt.dispatch(team, runner=systemd) == 0
+    assert systemd.started == []
+    assert "and a question (pid" in capsys.readouterr().out
+    assert dt.dispatch(team, runner=systemd) == 0
+    assert len(systemd.started) == 1
+    assert "one job at a time on one login; the rest wait" in (
+        capsys.readouterr().out)
+    # One task, and nobody has the login: nothing to say.
+    board.write_parallel(paths, 1)
+    assert dt.dispatch(team, runner=systemd) == 0
+    assert len(systemd.started) == 2
+    assert "one login" not in capsys.readouterr().out
 
 
 def test_dispatch_with_the_default_is_one_at_a_time(team: Path) -> None:
@@ -430,7 +459,7 @@ def test_status_when_drives_cannot_be_listed_or_the_setting_is_broken(team: Path
 
 def test_status_of_a_unit_from_before_parallel_drives(tmp_path: Path) -> None:
     team = _team(tmp_path)
-    service = rc.default_unit_dir() / SERVICE
+    service = sd.default_unit_dir() / SERVICE
     service.parent.mkdir(parents=True, exist_ok=True)
     service.write_text(f"[Service]\nWorkingDirectory={team}\nExecStart=/c -p x\n")
     text = _status(team, Systemd())
@@ -484,7 +513,7 @@ def test_a_check_and_a_drive_that_went_well_are_told_apart(team: Path) -> None:
         res = dt.report(team, env={**ended, dt.INSIDE_ENV: unit})
         assert res.messages == [f"{what} ended: success"]
     # A unit from before parallel drives runs claude itself.
-    service = rc.default_unit_dir() / SERVICE
+    service = sd.default_unit_dir() / SERVICE
     service.write_text(f"[Service]\nWorkingDirectory={team}\nExecStart=/c -p x\n")
     res = dt.report(team, env={**ended, dt.INSIDE_ENV: SERVICE})
     assert res.messages == ["drive ended: success"]
@@ -565,7 +594,7 @@ def _installed(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
     units = tmp_path / "units"
-    res = dt.install(team, claude_bin=claude, tigerharness_bin=th,
+    res = dt.install(team, program=claude, tigerharness_bin=th,
                      path_env="/p", unit_dir=units, runner=Systemd())
     assert res.ok, res.messages
     return team, units, claude, th
@@ -575,7 +604,7 @@ def _installed(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
 def test_reinstall_without_the_template_never_takes_sh_for_claude(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force: bool,
 ) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
     team, units, _, th = _installed(tmp_path)
     (units / TEMPLATE).unlink()
     before = (units / SERVICE).read_text()
@@ -589,9 +618,9 @@ def test_reinstall_without_the_template_never_takes_sh_for_claude(
 
 
 def test_status_says_the_template_is_missing(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
     team, units, _, _ = _installed(tmp_path)
-    monkeypatch.setattr(rc, "default_unit_dir", lambda: units)
+    monkeypatch.setattr(sd, "default_unit_dir", lambda: units)
     (units / TEMPLATE).unlink()
     text = _status(team, Systemd())
     assert f"drives:       {TEMPLATE} is missing, so no drive can start" in text

@@ -20,14 +20,14 @@ import stat
 import pytest
 
 from tigerharness import drive_timer
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.slack_bridge import notify_health
 
 
 def _status_text(team) -> str:
     """``drive-timer status`` for *team*, with a minimal pair of units in
     the sandboxed unit dir (``tests/conftest.py``)."""
-    service = rc.default_unit_dir() / drive_timer.service_name(team)
+    service = sd.default_unit_dir() / drive_timer.service_name(team)
     service.write_text(f"[Service]\nWorkingDirectory={team}\n")
     service.with_suffix(".timer").write_text("[Timer]\n")
     res = drive_timer.status(team)

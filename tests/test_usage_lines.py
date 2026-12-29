@@ -28,6 +28,7 @@ from tigerharness import drive_feed, drive_slots, drive_timer as dt, stop_check
 from tigerharness import usage_guard as ug
 from tigerharness.journal import board, cli, due
 from tigerharness.journal.paths import JournalPaths, default_journal_root
+from tigerharness.vendors.claude import limits
 
 NOW = 1_800_000_000.0
 #: Systemd's environment for ``drive-timer report`` after a check.
@@ -586,7 +587,7 @@ class TestThePauseFile:
     def test_a_sentence_it_makes_is_never_cut(self) -> None:
         over = [ug.Limit("5-hour", 100.0, NOW), ug.Limit("weekly", 99.99, NOW)]
         lines = {name: ug.Line(name, 100, ug.TEAM) for name in ug.NAMES}
-        why = ug._why(over, lines)
+        why = ug._why(over, lines, "claude")
         assert len(why) < ug.WHY_MAX / 3 and ug.Pause(why=why).why == why
 
     @pytest.fixture
@@ -829,8 +830,8 @@ def test_a_reset_no_calendar_holds_is_not_shown(at: float) -> None:
 def test_every_reset_a_reading_keeps_is_shown() -> None:
     """The ends of what :func:`ug.last` keeps are the ends of what Claude
     Code's ISO times can say, and this computer shows both."""
-    assert ug._EARLIEST <= ug._epoch("0001-01-01T00:00:00+23:59")
-    assert ug._epoch("9999-12-31T23:59:59.999999-23:59") <= ug._LATEST
+    assert ug._EARLIEST <= limits._epoch("0001-01-01T00:00:00+23:59")
+    assert limits._epoch("9999-12-31T23:59:59.999999-23:59") <= ug._LATEST
     for at in (ug._EARLIEST, ug._LATEST):
         assert ug.Limit("5-hour", 99, at).resets().startswith(" (resets ")
 

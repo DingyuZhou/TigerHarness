@@ -32,19 +32,130 @@ and green in CI, and nothing pointed at the cause.
 from __future__ import annotations
 
 import contextlib
+import gc
 import itertools
 import os
+import resource
 import shutil
 import signal
+import traceback
 from typing import TYPE_CHECKING
 
 import pytest
 
+from tests import one_computer
 from tigerharness.guard_check import ROUTE_ENV, START_ENV
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
     from pathlib import Path
+
+# Before anything below notes the functions of ``os`` as it finds them.
+one_computer.list_backwards()
+
+
+#: The most data memory one process of a run may take, in bytes, and what it
+#: may take on top once a test ran into that, for the report. The whole suite
+#: takes 0.3 GB a process at its peak (2026-12-27, under coverage).
+MEMORY_CAP = 1_500_000_000
+REPORT_ROOM = 200_000_000
+
+
+def cap_memory() -> None:
+    """A test that never stops filling a list fails with a ``MemoryError``
+    of its own. Without this it takes the computer's memory, until the
+    kernel kills something: with the suite started from an agent's session,
+    maybe that session (11 GB on 2026-12-26, by a fake clock that stood
+    still). What a test starts has the cap too. ``RLIMIT_DATA`` counts
+    memory a process may write to, used or not, a thread's whole stack too
+    (8 MB each); address space it may not write to yet is free. The soft
+    limit alone, so a test that needs more can raise it for itself; a lower
+    one stays."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    if soft == resource.RLIM_INFINITY or soft > MEMORY_CAP:
+        resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
+
+
+def memory_errors(error: BaseException) -> Iterator[MemoryError]:
+    """The ``MemoryError`` it is, those in the group it is (pytest groups the
+    errors of a teardown in which more than one fixture failed), and those
+    any of them came after: with no memory left, the way out of a test may
+    run into a second one, and only the first knows the test's frames."""
+    left: list[BaseException | None] = [error]
+    seen = set()
+    while left:
+        one = left.pop()
+        if one is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        if isinstance(one, MemoryError):
+            yield one
+        elif isinstance(one, BaseExceptionGroup):
+            left += one.exceptions
+        left += (one.__context__, one.__cause__)
+
+
+@contextlib.contextmanager
+def room_to_report() -> Iterator[None]:
+    """A test, or its fixture, that ran into the cap is reported as failed,
+    with the reason. It gets some room for that: with no memory left to
+    write the report in, pytest stops the whole run and names no test. And
+    what it filled is let go: the report holds the error, the error its
+    frames, and they the list, so the next test would start with no memory
+    left (Python 3.14, 2026-12-27). Any error may have come after a
+    ``MemoryError``: code that wraps what it catches makes it another."""
+    try:
+        yield
+    except Exception as error:
+        soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        if hard == resource.RLIM_INFINITY:  # before anything that needs some
+            resource.setrlimit(resource.RLIMIT_DATA,
+                               (MEMORY_CAP + REPORT_ROOM, hard))
+        errors = list(memory_errors(error))
+        if not errors:
+            resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
+            raise
+        for one in errors:
+            traceback.clear_frames(one.__traceback__)
+        error.add_note(
+            f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
+            "(tests/conftest.py, cap_memory). Look for a loop that never "
+            "ends (a fake clock that stands still?) before you raise it.")
+        raise
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_setup() -> Generator[None, object, object]:
+    if resource.getrlimit(resource.RLIMIT_DATA)[0] == MEMORY_CAP + REPORT_ROOM:
+        # The test before had the room. Out of memory, Python may leave the
+        # frame that holds the list out of the error (3.14): this finds it.
+        gc.collect()
+    cap_memory()  # again: the test before may have raised it
+    with room_to_report():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_call() -> Generator[None, object, object]:
+    with room_to_report():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_teardown() -> Generator[None, object, object]:
+    with room_to_report():
+        return (yield)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Every run has a cap on its memory, and sees the same computer
+    (:mod:`tests.one_computer`), before a test file is read. An xdist worker
+    starts with what the process that starts it has."""
+    cap_memory()
+    if not hasattr(config, "workerinput"):
+        top = one_computer.plain_start()
+        config.add_cleanup(lambda: shutil.rmtree(top, ignore_errors=True))
+
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
@@ -104,7 +215,7 @@ TLS_ENV_VARS = (
 #: (``TIGER_MEMORY_CONFIG`` went with ``tiger_memory``: ADR 0014, phase 6.)
 #:
 #: ``GH_CONFIG_DIR`` is the GitHub CLI folder ``helper setup`` lets the
-#: helper's sandbox read (``helpers/sandbox.py:gh_folder``): ambient, a
+#: helper's sandbox read (``vendors/claude/sandbox.py:gh_folder``): ambient, a
 #: test of the settings it writes would name this computer's folder.
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
@@ -131,7 +242,7 @@ TUNING_ENV_VARS = (
 #: ``TIGERHARNESS_WORKER_UNIT`` does the same for a team's worker server
 #: (``tigerharness.worker``). ``VIRTUAL_ENV``
 #: (set by ``uv run`` and any activated venv) is dropped from the PATH that
-#: ``remote_control.service_path`` bakes into a unit. ``CLAUDE_PID`` and
+#: ``sd.service_path`` bakes into a unit. ``CLAUDE_PID`` and
 #: ``CLAUDE_CODE_SESSION_ID`` name the session's ``claude`` process and the
 #: session itself in every Claude Code shell; ``journal.owner`` records
 #: them in a claim's owner, so ambient they would make a claim's owner
@@ -145,6 +256,7 @@ SESSION_ENV_VARS = (
     "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
     "TIGERHARNESS_WORKER_UNIT",
+    "TIGERHARNESS_HELPER_BESIDE",  # ``helper start`` sets it (helpers.usage)
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
@@ -213,10 +325,12 @@ DRIVE_ENV_VARS = (
 #: dev shell, they would turn every ``ask codex`` test into that refusal.
 #: ``CODEX_HOME`` moves the ``auth.json`` that check also reads; ambient,
 #: it would point the check at the host's real Codex login.
+#: ``CODEX_SESSION_ID`` is the session a claim asks the guard's mark of.
 ASK_ENV_VARS = (
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
     "CODEX_HOME",
+    "CODEX_SESSION_ID",
 )
 
 #: Families matched by prefix, unset whatever the suffix: Claude Code turns
@@ -244,6 +358,9 @@ SCRUBBED_ENV_VARS = (
 #: because no code path reads them from ``os.environ``. Scrubbing them would
 #: be inert padding that implies a protection that is not there.
 EXEMPT_ENV_VARS = {
+    # What ``helper start`` gives Claude Code (vendors/claude/helper.py).
+    "CLAUDE_CODE_MAX_RETRIES": "set for the helper's session, never read",
+    "CLAUDE_CODE_RETRY_WATCHDOG": "set for the helper's session, never read",
     # Claude Code's switch that sends every helper to the background: the
     # worker unit unsets it and the worker settings set it to "" (worker.
     # FORKED_HELPERS_ENV). Named, never read from os.environ.
@@ -255,7 +372,7 @@ EXEMPT_ENV_VARS = {
     # Never read. 0.6.x ``init`` wrote it into a team's
     # ``.claude/settings.json`` env; 0.7 writes it nowhere, and it survives
     # only as the settings ``env`` key ``init --refresh`` names as a
-    # leftover (``init._PERSONAS_CONFIG_KEY``, matched in the file, never
+    # leftover (``claude_setup._PERSONAS_CONFIG_KEY``, matched in the file, never
     # os.environ). Ambient on an old team's box and harmless there.
     "TIGERHARNESS_PERSONAS_CONFIG":
         "settings.json env key init --refresh names as a leftover, never read",
@@ -275,7 +392,7 @@ EXEMPT_ENV_VARS = {
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
     # helper setup writes it into a helper clone's Claude Code settings
-    # (helpers/sandbox.py:block), for the session's commands; never read.
+    # (vendors/claude/sandbox.py:block), for the session's commands; never read.
     "UV_CACHE_DIR":
         "written into a clone's Claude Code settings by setup, never read",
     # The push scan (helpers/helper.py _git, asking_env) sets these for the
@@ -340,6 +457,25 @@ SCRUBBED_NOT_IN_SOURCE = {
     **{name: "a proxy name in lower case; guard_check.ROUTE_ENV names it"
        for name in sorted(ROUTE_ENV) if name.islower()},
 }
+
+
+def _adapters_own() -> tuple[str, ...]:
+    """The variables that only an adapter added since the first two names
+    (its tool's own): scrubbed as they are, so that adding an AI vendor
+    needs no line here (``docs/add-a-vendor.md``)."""
+    from tests.env_hygiene import PACKAGE_ROOT, env_name_literals
+    from tigerharness.vendors import VENDORS
+
+    found = {name for vendor, line in VENDORS.items()
+             if vendor not in ("claude", "chatgpt")
+             for name in env_name_literals(
+                 PACKAGE_ROOT / "vendors" / line.folder)}
+    return tuple(sorted(found - {*SCRUBBED_ENV_VARS, *EXEMPT_ENV_VARS,
+                                 *NOT_ENV_VAR_LITERALS}))
+
+
+ADAPTER_ENV_VARS = _adapters_own()
+SCRUBBED_ENV_VARS += ADAPTER_ENV_VARS
 
 
 def scrub_env(
@@ -410,7 +546,8 @@ def pytest_sessionstart(
 
 
 _SANDBOX_NUMBERS = itertools.count()
-#: Sandbox folders of tests that have ended, not deleted yet.
+#: Folders of tests that have ended, not deleted yet: every sandbox, and
+#: the ``tmp_path`` of each test that did not fail.
 _FINISHED_SANDBOXES: list["Path"] = []
 #: What ``shutil.rmtree`` calls, as this file found it. A stand-in a test
 #: put in (a fake ``os.scandir`` or ``os.unlink``) may still be there
@@ -428,8 +565,9 @@ _RMTREE_CALLS = tuple(
 
 
 def delete_finished_sandboxes() -> None:
-    """Delete the sandbox folders of the tests that have ended, unless a
-    stand-in is in place of something ``shutil.rmtree`` calls."""
+    """Delete the folders of the tests that have ended
+    (:data:`_FINISHED_SANDBOXES`), unless a stand-in is in place of
+    something ``shutil.rmtree`` calls."""
     if all(getattr(module, name) is found
            for module, name, found in _RMTREE_CALLS):
         while _FINISHED_SANDBOXES:
@@ -456,11 +594,11 @@ def sandbox_folder(_sandboxes: "Path") -> "Iterator[Callable[[str], Path]]":
     folder's neighbours (``init``'s search for a checkout nearby) read
     them all, for every team a test made.
 
-    The folder is deleted when the next test starts (``tmp_path``
-    stays): about twenty entries a test, 200,000 a run, which a later
-    pytest run on this computer, any run, even of one test, otherwise
-    deletes when it ends, cold, in 40 seconds or more. What cannot go
-    (a test made a folder unwritable) is left to pytest's own clean-up."""
+    The folder is deleted when the next test starts: about twenty
+    entries a test, 200,000 a run, which a later pytest run on this
+    computer, any run, even of one test, otherwise deletes when it ends,
+    cold, in 40 seconds or more. What cannot go (a test made a folder
+    unwritable) is left to pytest's own clean-up."""
     delete_finished_sandboxes()
     root = _sandboxes / str(next(_SANDBOX_NUMBERS))
     root.mkdir()
@@ -472,6 +610,34 @@ def sandbox_folder(_sandboxes: "Path") -> "Iterator[Callable[[str], Path]]":
 
     yield make
     _FINISHED_SANDBOXES.append(root)
+
+
+#: Whether no phase of a test failed so far.
+_NOT_FAILED = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item,
+) -> "Generator[None, pytest.TestReport, pytest.TestReport]":
+    """Note for :func:`tmp_path` whether the test failed."""
+    report = yield
+    item.stash[_NOT_FAILED] = (item.stash.get(_NOT_FAILED, True)
+                               and not report.failed)
+    return report
+
+
+@pytest.fixture
+def tmp_path(tmp_path: "Path", request: pytest.FixtureRequest,
+             ) -> "Iterator[Path]":
+    """pytest's own ``tmp_path``, kept only when the test failed: a run
+    left 700 MB in /tmp, and pytest keeps three. (One that fails only
+    while its fixtures end loses it: it is not known here yet.) Deleted as the sandboxes
+    are, not by pytest's ``tmp_path_retention_policy``, whose ``rmtree``
+    would run into a test's stand-ins."""
+    yield tmp_path
+    if request.node.stash.get(_NOT_FAILED, False):
+        _FINISHED_SANDBOXES.append(tmp_path)
 
 
 @pytest.fixture(autouse=True)
@@ -600,7 +766,7 @@ def sandbox_systemd_user(
     so it is covered too.
 
     The ``tigerharness`` on this process's PATH (the checkout's own venv,
-    under ``uv run``) is hidden as well: ``remote_control.team_bin_dir``
+    under ``uv run``) is hidden as well: ``sd.team_bin_dir``
     would otherwise bake it into every unit a test writes, and a test's
     result would depend on how the suite was started. Tests of that lookup
     pass ``which=``.
@@ -630,11 +796,11 @@ def sandbox_systemd_user(
     import subprocess
     import sys
 
-    from tigerharness import remote_control
+    from tigerharness import systemd as sd
 
     calls: list[list[str]] = []
     sandbox = sandbox_folder("systemd-user")
-    real_unit_dir = remote_control.default_unit_dir
+    real_unit_dir = sd.default_unit_dir
 
     from pathlib import Path
 
@@ -650,22 +816,24 @@ def sandbox_systemd_user(
             ["systemctl", "--user", *args], 0, "", ""
         )
 
-    monkeypatch.setattr(remote_control, "default_unit_dir", _unit_dir)
-    monkeypatch.setattr(remote_control, "_systemctl", _record)
-    monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
-    monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
+    monkeypatch.setattr(sd, "default_unit_dir", _unit_dir)
+    monkeypatch.setattr(sd, "_systemctl", _record)
+    monkeypatch.setattr(sd, "_have_systemctl", lambda: True)
+    monkeypatch.setattr(sd, "_which_tigerharness", lambda: None)
     if not sys.platform.startswith("linux"):
         return calls
 
     from tigerharness import drive_timer, units
+    from tigerharness.vendors.claude import command
 
     monkeypatch.setattr(
         drive_timer, "_probe",
         lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
     )
-    monkeypatch.setattr(drive_timer, "_guard_programs_missing",
+    monkeypatch.setattr(command, "guard_lacks",
                         lambda team_dir, path_env: [])
     monkeypatch.setattr(drive_timer, "_systemctl_on", lambda path_env: True)
+    monkeypatch.setattr(drive_timer, "_has_terminal", lambda: False)
     monkeypatch.setattr(
         units, "_journalctl",
         lambda args: subprocess.CompletedProcess(args, 0, "", ""))
@@ -718,10 +886,68 @@ def sandbox_claude_home(
     refusal. Returned, for tests that write settings
     there; an explicit ``home=`` still wins."""
     from tigerharness import billing
+    from tigerharness.vendors.codex import billing as codex_billing
 
     home = sandbox_folder("claude-home")
     monkeypatch.setattr(billing, "_default_home", lambda: home)
+    # Codex's check looks where Claude's does, a test's own stand-in too.
+    monkeypatch.setattr(codex_billing, "_default_home",
+                        lambda: billing._default_home())
     return home
+
+
+class CodexAccount:
+    """What the stand-in for ``codex app-server`` says: a ChatGPT login with
+    a plan used to 12 and 34 percent and no credits. A test changes it."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+        self.fails: BaseException | None = None
+        self.answers = {
+            2: {"id": 2, "result": {"account": {
+                "type": "chatgpt", "planType": "plus"}}},
+            3: {"id": 3, "result": {"rateLimits": {
+                "primary": {"usedPercent": 12, "windowDurationMins": 300,
+                            "resetsAt": None},
+                "secondary": {"usedPercent": 34, "windowDurationMins": 10080,
+                              "resetsAt": None},
+                "credits": {"hasCredits": False, "unlimited": False,
+                            "balance": None}}}}}
+
+    @property
+    def limits(self) -> dict:
+        return self.answers[3]["result"]["rateLimits"]
+
+    def run(self, argv, env, timeout):
+        self.asked += 1
+        if self.fails is not None:
+            raise self.fails
+        return self.answers
+
+
+@pytest.fixture(scope="session")
+def _codex_bin(tmp_path_factory: pytest.TempPathFactory) -> "Path":
+    """A folder with a ``codex`` that only says it is a stand-in."""
+    folder = tmp_path_factory.mktemp("codex-bin")
+    (folder / "codex").write_text(
+        "#!/bin/sh\necho 'the suite has no real codex' >&2\nexit 97\n")
+    (folder / "codex").chmod(0o755)
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def sandbox_codex(monkeypatch: pytest.MonkeyPatch,
+                  _codex_bin: "Path") -> CodexAccount:
+    """Autouse: no test asks the real ``codex`` who pays, or finds it: a
+    stand-in is first on PATH, so a test says the same on a computer without
+    Codex (GitHub's runners) as on one with it. Returns the account's
+    stand-in."""
+    from tigerharness.vendors.codex import account
+
+    monkeypatch.setenv("PATH", str(_codex_bin), prepend=os.pathsep)
+    said = CodexAccount()
+    monkeypatch.setattr(account, "_run_codex", said.run)
+    return said
 
 
 @pytest.fixture(autouse=True)
@@ -798,10 +1024,10 @@ def sandbox_worker_signals(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: setup reads no real login's home folder; a test that
-    wants some patches ``sandbox.open_homes`` itself."""
-    from tigerharness.helpers import sandbox
+    wants some patches ``reach.open_homes`` itself."""
+    from tigerharness.helpers import reach
 
-    monkeypatch.setattr(sandbox, "open_homes",
+    monkeypatch.setattr(reach, "open_homes",
                         lambda own, top, programs=(): [])
 
 
@@ -846,12 +1072,12 @@ def guard_team(team: "Path") -> "Path":
     test that runs one builds its team with this."""
     import json
 
-    from tigerharness import init
+    from tigerharness.vendors.claude import setup as claude_setup
 
     (team / ".claude").mkdir(parents=True, exist_ok=True)
     (team / ".claude" / "settings.json").write_text(json.dumps(
-        {"hooks": {"PreToolUse": [init.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
-    assert init.install_hard_limits_hook(team) == "created"
+        {"hooks": {"PreToolUse": [claude_setup.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
+    assert claude_setup.install_hard_limits_hook(team) == "created"
     return team
 
 
@@ -922,7 +1148,7 @@ def claude_shim(folder: "Path") -> str:
 
 def usage_answer(five_hour: object = 10, weekly: object = 20, *,
                  resets_at: object = "2099-01-01T00:00:00+00:00") -> str:
-    """What Claude Code prints for ``usage_guard.ASK_REQUEST``, with both
+    """What Claude Code prints for ``vendors.claude.limits.ASK_REQUEST``, with both
     limits used so far (in percent)."""
     import json
 
@@ -938,7 +1164,7 @@ def usage_answer(five_hour: object = 10, weekly: object = 20, *,
 
 
 class FakeUsage:
-    """The sandboxed ``claude`` of ``usage_guard``: it answers *out*, or
+    """The sandboxed ``claude`` of ``vendors.claude.limits``: it answers *out*, or
     raises *error*, and keeps what each call was given."""
 
     def __init__(self) -> None:
@@ -961,11 +1187,42 @@ def sandbox_usage(monkeypatch: pytest.MonkeyPatch) -> FakeUsage:
     the plan is hardly used; a test that needs another answer sets it on
     what this returns. Its files live under ``sandbox_drive_slots``'s
     home."""
-    from tigerharness import usage_guard
+    from tigerharness.vendors.claude import limits
 
     fake = FakeUsage()
-    monkeypatch.setattr(usage_guard, "_run_claude", fake)
+    monkeypatch.setattr(limits, "_run_claude", fake)
     return fake
+
+
+@pytest.fixture
+def made_up_vendor(monkeypatch: pytest.MonkeyPatch) -> "Callable[..., Any]":
+    """Lists a vendor ``made-up``, whose program is ``madeup``, that can
+    run a team; called with an adapter's optional answers. Returns its
+    adapter."""
+    import sys
+    from types import ModuleType
+
+    from tigerharness import billing, vendors
+    from tigerharness.vendors import answers
+
+    def make(**given: object) -> "answers.Adapter":
+        required = {name: object() for name in answers.REQUIRED}
+        required["billing"] = lambda *a, **k: billing.BillingCheck()
+        required["find"] = lambda: answers.Found("/bin/madeup", "1.0")
+        required["ready"] = lambda team, words: []
+        made = answers.Adapter(name="made-up", title="Made Up",
+                               **{**required, **given})
+        module = ModuleType("tigerharness.vendors.madeup")
+        module.ADAPTER = made
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        line = vendors.Vendor("madeup", backend="made_up", cli="madeup")
+        monkeypatch.setitem(vendors.VENDORS, "made-up", line)
+        monkeypatch.setitem(vendors.VENDOR_BACKENDS, "made-up", "made_up")
+        monkeypatch.setitem(vendors.VENDOR_CLIS, "made-up", "madeup")
+        monkeypatch.setitem(vendors._VENDOR_ALIASES, "made-up", "made-up")
+        return made
+
+    return make
 
 
 @pytest.fixture(autouse=True)

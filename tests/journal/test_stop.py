@@ -16,8 +16,9 @@ from pathlib import Path
 import pytest
 
 from tests.journal.test_cli import _note, _seed, _seed_workflow
-from tigerharness import drive_feed, remote_control as rc
-from tigerharness.init import STOP_CHECK_HOOK
+from tigerharness import drive_feed
+from tigerharness import systemd as sd
+from tigerharness.vendors.claude.setup import STOP_CHECK_HOOK
 from tigerharness.journal import deps
 from tigerharness.journal.cli import main
 from tigerharness.journal.lock import task_lock
@@ -90,7 +91,7 @@ def drive(sandbox_proc, monkeypatch):
             if live.error:
                 raise live.error
         return subprocess.CompletedProcess(args, live.code, "", "no bus\n")
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     return live
 
 
@@ -698,7 +699,7 @@ class TestAbortStopsForGood:
         drive.on_stop = lambda: seen.append(_status(paths))
         _held(paths, drive.owner, next_action="step 2")
         assert _run(paths, "abort", "t1", "--now") == 0
-        said = drive_feed._ending(seen[0], {
+        said = drive_feed._ending(Path("/t"), seen[0], {
             "SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
             "EXIT_STATUS": "143"}, 60)
         assert "paused" not in said and "resume" not in said

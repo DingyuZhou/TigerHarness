@@ -1,4 +1,5 @@
-"""Use Claude Code's built-in tools (Read, Bash) via the claude_p backend.
+"""Use Claude Code's built-in tools (Read, Bash) via the default
+backend (``claude_p``).
 
 Run:
     python -m tigerharness.agent_sdk.examples.builtin_tools
@@ -24,7 +25,7 @@ from tigerharness.agent_sdk import (
 
 
 async def main() -> None:
-    backend = get_backend("claude_p")
+    backend = get_backend()
     cfg = AgentConfig(
         name="dev",
         instructions=(

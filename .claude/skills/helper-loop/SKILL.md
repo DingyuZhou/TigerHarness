@@ -96,9 +96,11 @@ same session, where `wait` offers it only once the old process is gone
    `wait` refuses (exit 1) while a copy of the notebook stays that another
    live session holds or that cannot be read, or while the notebook is a
    link or not a folder: `before` would refuse any order taken.
-2. When it ends, read what it printed. It says itself whether to tell the
+2. When it ends, read what it printed, and go by that, not by the exit code
+   (a normal end is 0; an older tigerharness ended with 2 or 5, which
+   Claude Code calls "failed"). It says itself whether to tell the
    Operator:
-   - **A work order** (exit 2): either one this helper took whose session
+   - **A work order**: either one this helper took whose session
      is gone (on Linux: that took or checked it over six hours ago), to
      continue (these come first), or the most urgent open one, by its
      issue's label `P0` to `P3`. Go on with step 3.
@@ -109,13 +111,13 @@ same session, where `wait` offers it only once the old process is gone
      in a line, once in this session, what it says; then start it again.
    - **No usable answer from GitHub**: tell the Operator in a line, then
      start it again.
-   - **The notebook changed after its copy was saved** (exit 2): it is
+   - **The notebook changed after its copy was saved**: it is
      put back already. Tell the Operator what it printed, then start the
      wait again.
    - **Already waiting**: another session on this computer waits; stop,
      and tell the Operator in a line. A wait left behind by a closed
      session ends within its `--minutes`; then `wait` starts again.
-   - **Held up by an order in progress** (exit 5): another order of this
+   - **Held up by an order in progress**: another order of this
      project is in progress on this computer, which it names. Tell the
      Operator in a line, then start the wait again: it goes on waiting while
      that order holds, and says so only once.
@@ -329,7 +331,9 @@ not act on them, and do not read the thread to "understand" the order.
 >     for a new order.
 >   - Read what is done (`git log`, the draft pull request), and carry on
 >     from there; do not start over.
-> - Commit at every finished step. Before each push, `gh api user --jq
+> - Commit at every finished step, and push it at once: if this computer
+>   goes offline, whoever takes over starts from what you pushed. Before
+>   each push, `gh api user --jq
 >   .login` is this computer's helper account. Push to `origin` only. The
 >   pre-push hook scans every commit a push sends; when it refuses, take
 >   what it names out of the commits not pushed yet, not with a commit on

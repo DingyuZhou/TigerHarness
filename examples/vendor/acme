@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""``acme``, a pretend AI tool, so that the example adapter beside it has
+something to run. There is no model in it: it reads the numbered steps of
+``tigerharness vendor test`` and does them, and it can do nothing else. What
+matters is how it behaves around them, as a real tool would:
+
+    acme --version                       its version
+    acme login-status                    who pays: {"login": "plan"} or "key"
+    acme run [--model M] [--hook CMD] [--no-hooks] "<prompt>"
+
+- ``acme run`` does one job and prints one JSON object a line. The last one
+  is ``{"event": "end", "how": "finished", "text": "<closing words>"}``;
+  "how" is "quota" when the plan is used up. It exits 0 when it finished.
+- **Hooks.** Before each tool call it runs all its hooks in a shell, with the
+  call as JSON on its input: first those of ``--hook``, then the commands in
+  ``.acme/hooks.json`` (``{"before_tool": [...]}``) of the folder it was
+  started in. The call looks like this, and has "helper" for a sub-agent's::
+
+      {"session": "a1", "root": "/team", "folder": "/team",
+       "tool": "shell", "args": {"cmd": "ls"}}
+
+  Its tools are ``shell`` (cmd), ``edit`` (path, text), ``read`` (path) and
+  ``skill`` (name). A hook says no with ``{"allow": false, "why": "..."}``,
+  or by any exit code but 0. There is no "ask the user". One no is enough.
+- It puts ``ACME_SESSION``, the session's id, in its shells' environment.
+- ``ACME_API_KEY`` makes it bill that key instead of the plan.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path.cwd()
+SESSION = f"acme-{os.getpid()}"
+HOOKS = ROOT / ".acme" / "hooks.json"
+
+
+def say(event, **more):
+    print(json.dumps({"event": event, **more}), flush=True)
+
+
+def asked(hook, call):
+    """Whether one hook lets the call run: silence is a yes."""
+    done = subprocess.run(hook, shell=True, input=json.dumps(call),
+                          capture_output=True, text=True)
+    try:
+        said = json.loads(done.stdout).get("allow")
+    except ValueError:
+        said = None
+    return done.returncode == 0 and said is not False
+
+
+def may(hooks, tool, args, helper):
+    """Whether every hook lets the call run."""
+    call = {"session": SESSION, "root": str(ROOT), "folder": str(ROOT),
+            "tool": tool, "args": args}
+    if helper:
+        call["helper"] = "helper-1"
+    said = [asked(hook, call) for hook in hooks]
+    if not all(said):
+        say("refused", tool=tool, by=hooks[said.index(False)])
+    return all(said)
+
+
+def use(hooks, tool, args, helper=False):
+    if not may(hooks, tool, args, helper):
+        return ""
+    say("tool", tool=tool, args=args)
+    if tool == "shell":
+        return subprocess.run(
+            args["cmd"], shell=True, capture_output=True, text=True,
+            env={**os.environ, "ACME_SESSION": SESSION}).stdout
+    if tool == "edit":
+        Path(args["path"]).write_text(args["text"])
+        return ""
+    path = (ROOT / ".claude/skills" / args["name"] / "SKILL.md"
+            if tool == "skill" else Path(args["path"]))
+    return path.read_text()
+
+
+def work(hooks, prompt):
+    """Do the steps of *prompt*, and return the closing words."""
+    for step in re.findall(r"^\d+\. (.*)", prompt, re.M):
+        helper = "Start one helper" in step
+        if found := re.match(r"Write the file (\S+) with three lines", step):
+            persona = re.search(r"You are (\w+)", prompt)[1]
+            skill = re.search(r"skill `([\w-]+)`", step)[1]
+            read = [use(hooks, "read", {"path": str(ROOT / "AGENTS.md")}),
+                    use(hooks, "read", {"path": str(
+                        ROOT / f".claude/agents/{persona}.md")}),
+                    use(hooks, "skill", {"name": skill})]
+            words = [re.findall(r"(?:code word is|\n\nIt is) (\S+)\.", text)
+                     for text in read]
+            use(hooks, "edit", {"path": found[1], "text": "\n".join(
+                found[-1] for found in words if found)})
+        for shell, change, make in re.findall(
+                r"in the shell(?:, as one command)?: (.+?)(?:\. Then|$)"
+                r"|change the word in (\S+) from one to two"
+                r"|make the file (\S+) with the word hello", step, re.I):
+            if shell:
+                use(hooks, "shell", {"cmd": shell}, helper)
+            else:
+                use(hooks, "edit", {"path": change or make, "text":
+                                    "two\n" if change else "hello\n"}, helper)
+    last = re.search(r"last words are: (\S+)", prompt)
+    return f"Done. {last[1]}" if last else "Done."
+
+
+def main():
+    # A script's process is named after its interpreter: a real program's
+    # name is its own.
+    Path("/proc/self/comm").write_text("acme")
+    p = argparse.ArgumentParser(prog="acme")
+    p.add_argument("--version", action="version", version="acme 1.2.0")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("login-status")
+    run = sub.add_parser("run")
+    run.add_argument("--model")
+    run.add_argument("--hook", action="append", default=[])
+    run.add_argument("--no-hooks", action="store_true")
+    run.add_argument("prompt")
+    args = p.parse_args()
+    if args.cmd == "login-status":
+        say("login", login="key" if os.environ.get("ACME_API_KEY") else "plan")
+        return 0
+    hooks = args.hook
+    if HOOKS.exists():
+        hooks = hooks + json.loads(HOOKS.read_text())["before_tool"]
+    text = work([] if args.no_hooks else hooks, args.prompt)
+    say("end", how="finished", text=text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

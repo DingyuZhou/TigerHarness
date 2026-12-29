@@ -74,7 +74,8 @@ import pytest
 from tests.conftest import FakeUsage, usage_answer
 from tests.journal.test_cli import _asked
 from tests.journal.fakeproc import PIDNS, FakeProc
-from tigerharness import drive_timer, remote_control, stop_check, usage_guard
+from tigerharness import drive_timer, stop_check, usage_guard
+from tigerharness import systemd as sd
 from tigerharness.journal import cli, deps, due, operator_words, owner
 from tigerharness.journal.models import (
     ABORTED_PREFIX, JournalModelError, State, Status, read_status,
@@ -192,7 +193,7 @@ class World:
         self.proc = FakeProc(home / "proc")
         patch.chdir(self.team)
         patch.setattr(owner, "PROC_ROOT", self.proc.root)
-        patch.setattr(remote_control, "_systemctl", self._systemctl)
+        patch.setattr(sd, "_systemctl", self._systemctl)
         # Building it takes longer than most commands.
         patch.setattr(cli, "build_parser", lambda: PARSER)
         self._reading(10)
@@ -345,7 +346,7 @@ class World:
         # The shell the command runs in, a child of the session.
         self.proc.add(os.getppid(), "bash", ppid=s.pid or 1)
         self.proc.set_pidns(s.ns)
-        env = {owner.SESSION_ID_ENV: s.sid} if s.sid else {}
+        env = {"CLAUDE_CODE_SESSION_ID": s.sid} if s.sid else {}
         if s.unit:
             env[drive_timer.INSIDE_ENV] = s.unit
         argv = ["--journal-dir", str((paths or self.paths).root),

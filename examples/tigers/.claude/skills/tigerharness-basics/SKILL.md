@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", "open a worker", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", "open a worker", "what is new after the update", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -20,9 +20,11 @@ Run `tigerharness --help` for the list:
 - `tigerharness journal` (alias: `j`) — the task queue: tasks as folders
   under `journal/`.
 - `tigerharness drive-timer` (alias: `dt`) — a systemd user timer and
-  watcher that work the journal unattended through `claude -p`.
+  watcher that work the journal unattended, in headless sessions.
 - `tigerharness units` — every timer and service that works in the team's
   folder: when each runs next, how its last run ended. Read-only.
+- `tigerharness whats-new` — what an update brought that this team can
+  switch on and has not. Read-only.
 - `tigerharness schedule` — tasks that repeat: a timer puts the same brief
   on the board every Monday, say. The Operator sets one up (`add`); a drive
   or a worker cannot.
@@ -33,8 +35,10 @@ Run `tigerharness --help` for the list:
 - `tigerharness memory export` — move a persona's old tiger-memory store
   into its notebook, once.
 - `tigerharness notify` — send Slack messages from a session.
-- `tigerharness report` — a bug in tigerharness itself, made ready for a
-  person to post on GitHub (the `report-bug` skill).
+- `tigerharness report` — a problem with tigerharness itself, or an idea for
+  it: handed to the team on this computer that takes reports, else made ready
+  for a person to post on GitHub (the `report-bug` skill). `--sent` shows
+  what became of this team's; `--take <persona>` makes this team the taker.
 
 ## `tigerharness init`
 
@@ -103,6 +107,11 @@ byte-identical to a version tigerharness shipped:
   `slack-bridge-*.service` unit) are named, one line each, and never
   touched.
 
+**After an update, tell the Operator what is new.** The refresh ends with the
+things this team has not switched on, each named once; `tigerharness
+whats-new` shows them again. Tell the Operator in a few plain sentences what
+each would do for them and which you advise. Switch on only what they choose.
+
 ## `tigerharness dismiss`
 
 Walks you through picking a team or persona, shows the removal plan, and
@@ -158,7 +167,7 @@ as a task lands in `journal/active/` (a new task, an answered question),
 and the timer ten minutes after each check ends (`--interval`), which also
 resumes released or crashed tasks. The check runs `tigerharness journal
 due`, a file walk; only when work is due does it start a drive, one
-`claude -p` session running `drive-journal` on one task, for each task
+headless session running `drive-journal` on one task, for each task
 due, up to the team's `journal parallel` setting (default 1). A task made
 with `journal new --after <id>` waits until that task is done.
 Options: `--model`, `--max-budget-usd`, `--max-turns`. `status` shows the
@@ -167,7 +176,7 @@ next run, the watcher and the last result, `show` prints the units,
 drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
 drives may run at once on this computer, across every team (default 3);
 while every slot is in use, the check skips quietly and the drive starts
-at a later one. `usage [N]` shows how far the Claude plan is used, or sets
+at a later one. `usage [N]` shows how far the team's plan is used, or sets
 the percentage (default 75) of its 5-hour or weekly limit at which drives
 pause: no new one starts, running ones stop after their step, and work
 goes on by itself after the reset. That line counts for every team that
@@ -176,8 +185,8 @@ N` sets one team's line for each limit (either alone works), `none` drops
 one, and with no option it shows both lines and where each comes from.
 Only a person sets a line: a drive is refused.
 
-A drive refuses while the session would not run on the subscription:
-`claude auth status` must show the claude.ai login, and no API key,
+A drive refuses while the session would not run on the subscription. For
+Claude, `claude auth status` must show the claude.ai login, and no API key,
 profile, `CLAUDE_CODE_USE_*` provider switch or Console key may override
 it from the environment or a settings file. An unattended run is only
 worth paying for on the subscription.
@@ -189,19 +198,53 @@ user service, so the claude.ai and mobile apps can open sessions in this
 folder. `show` prints the unit; `remove` deletes it. It needs the normal
 claude.ai login.
 
-## Opening a worker
+## Opening and closing workers
 
 A team with the worker server (`tigerharness worker`, the project's
 `docs/remote-control.md`) has its tasks worked by chats in the folder
-`<Team>-worker`. When the Operator says "open a worker", their main chat
-does it, if it has the Claude app's session tools: `list_environments`,
+`<Team>-worker`. The main session, the chat the Operator talks to, opens
+and closes them as the work needs, without asking; the Operator hears one
+line only when it matters to them. Drives, workers and helpers open and
+close none.
+
+**No worker server yet?** `tigerharness worker status` says so. Then tasks are
+worked by the drive timer's sessions, which nobody sees. Offer workers, once,
+to an Operator who uses the Claude app, wants to watch the work, or asks how
+tasks get done: "You could watch the tasks being done, in chats on your phone.
+Shall I set that up?" On their yes, run `tigerharness worker install` in the
+team's folder (never from a drive or a worker), do what it says, and open one
+as below. (Not in the app's list? `claude` must have been run once in the team's
+folder, its trust question answered with yes, under their claude.ai login.) Keep the drive timer: with no worker open it starts the tasks, and
+it stops a worker that hangs. The way back is `tigerharness worker remove`.
+
+**Look first**, when tasks were queued or finished, or the board watch says
+no worker is open: `tigerharness worker status`, in the team's folder. It
+gives the limit, each worker chat's id, the task it works or since when it
+waits, and its last line says how many to open. The limit is `tigerharness
+journal parallel`: never more workers open than it says, and it is the
+Operator's to change, never yours unless they say so. The code holds to it
+too: past it a worker gets no task.
+
+**Open** one when work waits and fewer are open than the limit, if you have
+the Claude app's session tools: `list_environments`,
 find the one environment whose name holds `<Team>-worker` (none, or two: say
 so and open nothing), then `create_session` there with the first message
 `work` and the title `<Team> worker <N>`. It works when, within a minute,
 it says `Waiting for work.` or takes a task. If it says `Stopped: ...` or
-nothing, tell the Operator what it said and open no other. Each worker is one more task
-worked at the same time, so open as many as the Operator asked for, never
-more, and none on your own idea.
+nothing, tell the Operator what it said and open no other.
+
+**Close** one when little work is left, or when it is stuck (but keep one
+open: an idle one costs almost nothing, and with none open the drive timer
+starts drives instead), with
+`archive_session`: only one that `worker status`, run just before, shows
+with no task, and none the Operator is writing in. Its id there and in the
+app's list are the same after the first `_` (`cse_...`, `session_...`). A
+stuck one that holds a task is not yours to close: tell the Operator.
+
+**Restart the server** (an update asks for it) with `tigerharness worker
+restart`, in the team's folder, never by a bare `systemctl`: it
+refuses while a worker is in the middle of a task. It closes every worker
+chat; then look, and open them again.
 
 ## `tigerharness ask`
 
@@ -225,15 +268,17 @@ how it works. Its memory is its notebook, `.claude/agent-memory/<Name>/`,
 committed with the team: `MEMORY.md` is the index, and the note files it
 links hold the details. A persona running as a subagent loads its
 notebook itself (`memory: project`). The main session runs as the
-team's `default_persona` and loads that persona's notebook through
-`autoMemoryDirectory`, which `init` sets in the machine-local
+team's `default_persona`; in Claude Code it loads that persona's notebook
+through `autoMemoryDirectory`, which `init` sets in the machine-local
 `.claude/settings.local.json`.
 
 A persona's model is the `model:` line of its agent file, not the
-roster. `init` writes `model: inherit`: a persona called as a subagent
-runs on the model of the session that calls it. Set an alias (`sonnet`,
-`opus`, `haiku`) or a full model id there to pin one. The main session
-runs on whatever `/model` picks.
+roster. `init` writes `model: inherit`: the usual model, that of the
+session that calls the persona, of the worker or of the drive timer. Set
+an alias (`sonnet`, `opus`, `haiku`) or a full model id there to pin one,
+as a helper and for the persona's own tasks on the board. The main session
+runs on whatever `/model` picks. `tigerharness vendor team` lists the
+vendor and the model of each persona.
 
 Save what a future session needs and cannot get from the repo: the
 Operator's preferences and decisions, with the reason, and lessons that
@@ -288,7 +333,7 @@ Kept by the tooling:
   notices fail three times in a row, and once more when they get through
   again: tell the Operator in the session, since Slack cannot.
 - `.claude/hooks/stop-check.py` — tells a session at work that the
-  Operator asked to stop its task, or a drive that the Claude plan is nearly used up
+  Operator asked to stop its task, or a drive that the team's plan is nearly used up
   or the team's work hours are over.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 

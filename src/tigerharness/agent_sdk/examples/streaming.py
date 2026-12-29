@@ -23,7 +23,7 @@ from tigerharness.agent_sdk import (
 
 
 async def main() -> None:
-    backend = get_backend("claude_p")
+    backend = get_backend()
     cfg = AgentConfig(
         name="story",
         instructions="Write a 3-sentence bedtime story about the topic.",

@@ -1,6 +1,7 @@
 """Tests for tigerharness.init team-based scaffolding."""
 from __future__ import annotations
 
+import argparse
 import builtins
 import logging
 import os
@@ -11,11 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from tigerharness import init as init_module
 from tigerharness import shipped
 from tigerharness.init import (
-    BOARD_WATCH_HOOK_ENTRY,
-    HARD_LIMITS_HOOK_ENTRY,
-    STOP_CHECK_HOOK_ENTRY,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
     _gitignore_groups,
@@ -27,17 +26,31 @@ from tigerharness.init import (
     _prompt_optional_text,
     _prompt_text,
     _prompt_yes_no,
-    _scaffold_claude_dir,
     _validate_name,
     _write_if_missing,
     add_persona,
     create_team,
     discover_teams,
+    ensure_agents_skills_link,
     init,
+    install_bundled_skills,
     list_personas_in_team,
     main,
     sync_gitignore,
 )
+from tigerharness.vendors.claude import setup as claude_setup
+from tigerharness.vendors.claude.setup import (
+    BOARD_WATCH_HOOK_ENTRY,
+    HARD_LIMITS_HOOK_ENTRY,
+    STOP_CHECK_HOOK_ENTRY,
+)
+
+
+def _scaffold_claude_dir(team: Path) -> list[Path]:
+    """A new team's ``.claude/``, as :func:`create_team` makes it."""
+    link = ensure_agents_skills_link
+    return [*claude_setup.create(team), *install_bundled_skills(team).created,
+            *filter(None, [link(team)])]
 
 
 # ---------------------------------------------------------------------------
@@ -671,6 +684,7 @@ class TestScaffoldClaudeDir:
         assert (team / ".claude" / "settings.json").exists()
         assert not (team / ".claude" / "skills").exists()
         assert created == [
+            team / "CLAUDE.md",
             team / ".claude" / "settings.json",
             team / ".claude" / "hooks" / "hard-limits.py",
             team / ".claude" / "hooks" / "board-watch.py",
@@ -2831,7 +2845,9 @@ class TestTeamVendorBlock:
 
     def test_vendor_choices_put_the_default_first(self):
         from tigerharness.init import _vendor_choices
-        assert _vendor_choices() == ["claude", "chatgpt"]
+        choices = _vendor_choices()
+        assert choices[0] == "claude" and "chatgpt" in choices[1:]
+        assert choices[1:] == sorted(choices[1:])
 
     def test_main_flags_write_the_block_and_warn_when_cli_missing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
@@ -2861,14 +2877,15 @@ class TestTeamVendorBlock:
     def test_interactive_vendor_choice_asks_no_model(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ):
-        """Picking option 2 selects chatgpt, and no model question
+        """Picking chatgpt's number selects it, and no model question
         follows: a persona's model is its agent file's `model:` line."""
+        from tigerharness.init import _vendor_choices
         calls: list[str] = []
 
         def _input(prompt: str) -> str:
             calls.append(prompt)
             if prompt.startswith("Selection"):
-                return "2"
+                return str(_vendor_choices().index("chatgpt") + 1)
             raise EOFError
         monkeypatch.setattr(builtins, "input", _input)
         rc = main([
@@ -3618,8 +3635,8 @@ class TestRefreshMemoryLeftovers:
         local_data["env"] = {"TIGER_MEMORY_CLI": "/bin/tm",
                              "TIGERHARNESS_SWEEP_FLOOR": "12", "KEEP": "1"}
         local.write_text(json.dumps(local_data))
-        from tigerharness import remote_control
-        unit_dir = remote_control.default_unit_dir()
+        from tigerharness import systemd as sd
+        unit_dir = sd.default_unit_dir()
         (unit_dir / "tigermemory-doctor.service").write_text(
             f"[Service]\nWorkingDirectory={team}\n"
             f"ExecStart={team}/scripts/doctor_cron.py\n")
@@ -3752,7 +3769,7 @@ class TestRefreshBridgeLeftovers:
     def test_every_bridge_leftover_is_named_and_kept(
         self, tmp_path: Path, capsys, sandbox_systemd_user,
     ):
-        from tigerharness import remote_control
+        from tigerharness import systemd as sd
         team = self._team(tmp_path, capsys)
         fragment = team / "configs" / "slack-bridge.yaml"
         fragment.write_text("allowed_user_ids:\n  - U0CEO\n")
@@ -3765,7 +3782,7 @@ class TestRefreshBridgeLeftovers:
                        "export SLACK_NOTIFY_CHANNEL=C0OPS\n"
                        "TIGER_MEMORY_CLI=/bin/tm\n"
                        "SLACK_APP_TOKEN=xapp-again\n", encoding="utf-8")
-        unit_dir = remote_control.default_unit_dir()
+        unit_dir = sd.default_unit_dir()
         mine = self._unit(unit_dir, "slack-bridge-root-aa.service", multi_env)
         theirs = self._unit(unit_dir, "slack-bridge-other-bb.service",
                             tmp_path.parent / "elsewhere" / "multi-bridge.env")
@@ -3909,7 +3926,7 @@ def _front(path: Path) -> tuple[dict, str]:
 
 
 class TestAutoMemoryDirectory:
-    """``sync_auto_memory_directory``: the default persona's notebook
+    """``sync_memory``: the default persona's notebook
     loads in the main session through the machine-local setting, merged
     into ``.claude/settings.local.json`` and never clobbered."""
 
@@ -3922,9 +3939,9 @@ class TestAutoMemoryDirectory:
         return team / ".claude" / "settings.local.json"
 
     def test_a_missing_file_is_created(self, tmp_path: Path):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         target = team.resolve() / ".claude" / "agent-memory" / "Ayako"
         assert (result.status, result.target) == ("added", target)
         assert json.loads(self._settings(team).read_text()) == {
@@ -3932,14 +3949,14 @@ class TestAutoMemoryDirectory:
         assert result.note() == ""
 
     def test_other_keys_and_mode_are_kept(self, tmp_path: Path):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         settings = self._settings(team)
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps(
             {"permissions": {"allow": ["Bash(ls)"]}, "env": {"X": "1"}}))
         settings.chmod(0o600)
-        assert sync_auto_memory_directory(team).status == "added"
+        assert sync_memory(team).status == "added"
         data = json.loads(settings.read_text())
         assert list(data) == ["permissions", "env", "autoMemoryDirectory"]
         assert data["permissions"] == {"allow": ["Bash(ls)"]}
@@ -3948,7 +3965,7 @@ class TestAutoMemoryDirectory:
             "settings.local.json"]  # no temp file left behind
 
     def test_the_same_folder_is_a_no_op(self, tmp_path: Path, monkeypatch):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         monkeypatch.setenv("HOME", str(tmp_path))
         team = self._team(tmp_path)
         settings = self._settings(team)
@@ -3959,20 +3976,20 @@ class TestAutoMemoryDirectory:
         ):
             settings.write_text(json.dumps({"autoMemoryDirectory": value}))
             before = settings.read_bytes()
-            result = sync_auto_memory_directory(team)
+            result = sync_memory(team)
             assert (result.status, result.note()) == ("current", "")
             assert settings.read_bytes() == before
 
     @pytest.mark.parametrize("value", [
         "/somewhere/else", "Shohoku/.claude/agent-memory/Ayako", 5, None])
     def test_another_value_is_left_with_a_note(self, tmp_path: Path, value):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         settings = self._settings(team)
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({"autoMemoryDirectory": value}))
         before = settings.read_bytes()
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         if value is None:  # an explicit null is "absent": it is set
             assert result.status == "added"
             return
@@ -3990,25 +4007,25 @@ class TestAutoMemoryDirectory:
     def test_an_unusable_file_is_left_with_a_note(
         self, tmp_path: Path, content: bytes, detail: str,
     ):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         settings = self._settings(team)
         settings.parent.mkdir(parents=True)
         settings.write_bytes(content)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         assert result.status == "unreadable"
         assert detail in result.detail
         assert settings.read_bytes() == content
         assert "Add \"autoMemoryDirectory\": " in result.note()
 
     def test_a_symlinked_file_is_left(self, tmp_path: Path):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = self._team(tmp_path)
         real = tmp_path / "shared.json"
         real.write_text("{}")
         self._settings(team).parent.mkdir(parents=True)
         self._settings(team).symlink_to(real)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         assert (result.status, result.detail) == (
             "unreadable", "it is a symlink")
         assert real.read_text() == "{}"
@@ -4026,8 +4043,8 @@ class TestAutoMemoryDirectory:
             path.write_text('{"permissions": {}}')  # Claude Code, meanwhile
             real_replace(path, text, expected=expected)
 
-        monkeypatch.setattr(init_mod, "_replace_file", racing)
-        result = init_mod.sync_auto_memory_directory(team)
+        monkeypatch.setattr(claude_setup, "_replace_file", racing)
+        result = init_mod.sync_memory(team)
         assert result.status == "unreadable"
         assert "changed while being merged" in result.detail
         assert settings.read_text() == '{"permissions": {}}'
@@ -4040,8 +4057,8 @@ class TestAutoMemoryDirectory:
         def denied(path, text, *, expected):
             raise PermissionError(13, "denied")
 
-        monkeypatch.setattr(init_mod, "_replace_file", denied)
-        result = init_mod.sync_auto_memory_directory(self._team(tmp_path))
+        monkeypatch.setattr(claude_setup, "_replace_file", denied)
+        result = init_mod.sync_memory(self._team(tmp_path))
         assert result.status == "unreadable"
         assert result.detail.startswith("cannot write it:")
 
@@ -4050,9 +4067,9 @@ class TestAutoMemoryDirectory:
         "default_persona: Chuan Ying\npersonas:\n  - name: Chuan Ying\n",
     ])
     def test_no_usable_default_persona(self, tmp_path: Path, roster: str):
-        from tigerharness.init import sync_auto_memory_directory
+        from tigerharness.init import sync_memory
         team = _roster_team(tmp_path, roster)
-        result = sync_auto_memory_directory(team)
+        result = sync_memory(team)
         assert result.status == "no-default"
         assert not self._settings(team).exists()
         assert "names no default_persona" in result.note()
@@ -4190,10 +4207,12 @@ personas:
         assert _front(agents / "Mitsui.md")[1] == "You are Mitsui.\n"
 
         assert result.notes == [
-            "note: Mitsui runs on chatgpt (configs/personas.yaml), but its "
-            "agent file is read by Claude Code. To have chatgpt do Mitsui's "
-            "work, call it with `tigerharness ask codex <prompt.md>` and "
-            "point the prompt at .claude/agents/Mitsui.md.",
+            "note: Mitsui works on Codex (`vendor:` in configs/personas.yaml)"
+            ": the drive timer starts Mitsui's tasks there, once you ran "
+            "`tigerharness init --refresh` yourself. A session of Claude Code "
+            "cannot be Mitsui: to give Mitsui work, `tigerharness journal new "
+            "--persona Mitsui`. For a question, `tigerharness ask codex "
+            "<prompt.md>`, with .claude/agents/Mitsui.md named in the prompt.",
             "note: Rukawa has no agent file and no personas/Rukawa/prompt.md "
             "to make one from; write .claude/agents/Rukawa.md by hand.",
             "note: skipped persona 'Chuan Ying': an agent file's name may use "
@@ -4552,11 +4571,15 @@ class TestNativePersonaCli:
             "{oops"
 
     def test_a_persona_on_another_vendor_gets_a_note(self, tmp_path, capsys):
-        assert main(["--dir", str(tmp_path), "--persona", "chief",
-                     "--team", "tigers", "--yes", "--vendor", "chatgpt"]) == 0
+        self._team(tmp_path, capsys)
+        roster = tmp_path / "tigers" / "configs" / "personas.yaml"
+        roster.write_text(roster.read_text() + "  - name: scout\n"
+                          "    vendor: chatgpt\n")
+        assert main(["--dir", str(tmp_path), "--persona", "scout",
+                     "--team", "tigers", "--yes"]) == 0
         err = capsys.readouterr().err
-        assert "note: chief runs on chatgpt (configs/personas.yaml)" in err
-        assert (tmp_path / "tigers" / ".claude" / "agents" / "chief.md"
+        assert "note: scout works on Codex (`vendor:` in configs/personas.yaml)" in err
+        assert (tmp_path / "tigers" / ".claude" / "agents" / "scout.md"
                 ).is_file()
 
     def test_an_older_persona_is_pointed_at_refresh(self, tmp_path, capsys):
@@ -4757,3 +4780,20 @@ class TestAgentCheckNote:
             "configs/personas.yaml: its description, or the persona's or "
             "the team's name it quotes."]
 
+
+@pytest.mark.parametrize("flag", [None, True, False])
+def test_what_a_team_goes_without_is_said_once(
+        flag, tmp_path, made_up_vendor, capsys, sandbox_systemd_user):
+    made_up_vendor()
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "personas.yaml").write_text(
+        "default_vendor: made-up\n")
+    init_module._maybe_install_remote_control(tmp_path, argparse.Namespace(
+        remote_control=flag, yes=False))
+    assert capsys.readouterr().out == (
+        "\nOn Made Up a team goes without: sessions on your phone (Remote "
+        "Control); workers; a chat that wakes up when a task finishes; web "
+        "pages in unattended work (such a task asks you instead); what a job "
+        "cost in money. The rest works as on any vendor (https://github.com/"
+        "DingyuZhou/TigerHarness/blob/main/docs/vendors.md).\n")
+    assert sandbox_systemd_user == []

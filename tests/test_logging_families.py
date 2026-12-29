@@ -93,13 +93,13 @@ def test_family_iii_retry_backoff(caplog) -> None:
 
 def test_family_iv_spawn_nonzero_exit(tmp_path, caplog) -> None:
     from tigerharness.agent_sdk import AgentConfig
-    from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
+    from tigerharness.vendors.claude.claude_p import ClaudePBackend
 
     fake = tmp_path / "fake-claude"
     fake.write_text("#!/bin/sh\necho boom >&2\nexit 7\n")
     fake.chmod(0o755)
     backend = ClaudePBackend(cli=str(fake))
-    with caplog.at_level(logging.INFO, "tigerharness.agent_sdk.backends.claude_p"):
+    with caplog.at_level(logging.INFO, "tigerharness.vendors.claude.claude_p"):
         result = asyncio.run(backend.run(AgentConfig(name="x"), "hi"))
     assert result.stop_reason == "error"
     assert any("spawning" in r.message for r in caplog.records)

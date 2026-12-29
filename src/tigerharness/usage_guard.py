@@ -1,10 +1,10 @@
-"""Usage guard: pause the drives when the Claude plan is nearly used up.
+"""Usage guard: pause the drives when the AI plan is nearly used up.
 
-Every team's drives, and the Operator's own sessions, draw on one Claude
-plan with a 5-hour and a weekly limit. When either is used to **its line**
-or past it, the team's drives pause, and go on by themselves once it is
-below the line again. Each limit's line (:func:`read_lines`) is, first
-found:
+The drives of every team on one vendor, and the Operator's own sessions,
+draw on one plan with a 5-hour and a weekly limit. When either is used to
+**its line** or past it, the team's drives pause, and go on by themselves
+once it is below the line again. Each limit's line (:func:`read_lines`) is,
+first found:
 
 1. **the team's own**, in its journal (:func:`team_file`,
    ``journal/usage-lines.json``: ``{"5-hour": 40, "weekly": 75}``, either
@@ -18,9 +18,11 @@ found:
    build reads;
 3. :data:`DEFAULT_LINE` percent.
 
-The usage reading stays one for the computer: every team draws on the same
-plan. Neither command sets a line when run as typed in a drive or a worker
-(:func:`refuse_in_drive`): a seat belt, not a wall.
+The usage reading is one per vendor for the computer (:func:`usage_file`):
+every team on that vendor draws on the same plan, and one at its line never
+pauses a team on another (:func:`vendor_of`). Neither command sets a line
+when run as typed in a drive or a worker (:func:`refuse_in_drive`): a seat
+belt, not a wall.
 
 Every file here is one a drive can write or plant (the journal, and today
 ``~/.config`` and ``~/.local/state`` too), so each is read by
@@ -47,14 +49,25 @@ the same way: :func:`why_paused` says so first, and the pause file is
 marked (:attr:`Pause.hours`), so that the stop check gives the right
 reason and nothing is posted about a planned pause.
 
-**The reading** comes from Claude Code itself (:func:`_ask`), through its
-own sign-in, with no prompt and so no tokens. It takes about a second, and
-is kept in :func:`usage_file` for every team on the computer, and reused
-for :data:`FRESH_S`; for a caller that asks with its lines (a helper's
+**A teammate on another vendor** (ADR 0019, section 10) has that vendor's
+plan, pause and pause file, against the same lines. A function here that
+takes a *vendor* means the team's own by None, and by a name one of the
+other vendors its roster uses (:func:`other` makes the one or the other of
+a session's vendor); :func:`file_of` names the files.
+
+**The reading** is the ``limits`` answer of the vendor's adapter
+(:class:`tigerharness.vendors.answers.Adapter`). Claude's comes from Claude
+Code itself, with no prompt and so no tokens, in about a second. It is kept
+in :func:`usage_file` for every team on the computer, and reused for
+:data:`FRESH_S`; for a caller that asks with its lines (a helper's
 reader, ``journal usage``), while it holds that work at one of them, only
 for :data:`AT_LINE_S`, so that a limit reset early (before its time)
 shows within a minute or two. The answer's shape is not a published
-interface: any surprise in it is a failed reading.
+interface: any surprise in it is a failed reading. A vendor that does not
+say how far its plan is used pauses no running drive (:func:`_untold`):
+``drive-timer status`` says so, and the team is told once. What holds back
+new ones is then a cap on the jobs of a day (:mod:`tigerharness.shims.limits`),
+which also counts for a vendor that asks for it while its reading fails.
 
 **A failed reading never stops work.** The last good one still counts for
 :data:`TRUST_S`, since usage only goes up until its limit resets, so a
@@ -65,6 +78,7 @@ the team is told that nothing pauses its drives, and told again once one
 does (:func:`tell`): a Claude Code update must not switch the guard off
 unseen.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -74,18 +88,19 @@ import math
 import os
 import secrets
 import stat
-import subprocess
 import time
 from dataclasses import asdict, astuple, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from . import billing, drive_slots
+from . import drive_slots, shims, vendors
 from ._logging import ALSO_PRINTED
+from .vendors.answers import NotRead
 
 if TYPE_CHECKING:
     from .journal.paths import JournalPaths
+    from .vendors.answers import Adapter
 
 log = logging.getLogger("tigerharness.usage_guard")
 
@@ -115,19 +130,9 @@ TRUST_S = 3600.0
 #: fail a try hours after the last one.
 UNREAD_S = 1800.0
 UNREAD_TRIES = 3
-#: How long ``claude`` may take to answer.
-ASK_TIMEOUT_S = 20.0
-#: Asks ``claude`` for the plan usage and nothing else. Without
-#: ``skip_behaviors`` it would scan a week of local transcripts too.
-ASK_ARGS = ("-p", "--input-format", "stream-json",
-            "--output-format", "stream-json", "--verbose")
-ASK_REQUEST = {"type": "control_request", "request_id": "usage", "request": {
-    "subtype": "get_usage", "skip_behaviors": True}}
-#: The limits that count, as Claude Code names them and as people do.
-LIMITS = (("five_hour", "5-hour"), ("seven_day", "weekly"))
-#: The limits as people name them, in :data:`LIMITS`' order: the keys of a
-#: team's file.
-NAMES = tuple(name for _, name in LIMITS)
+#: The limits that count, as people name them: the keys of a team's file,
+#: and what every adapter calls them.
+NAMES = ("5-hour", "weekly")
 #: The ``journal usage`` flag that sets each limit's line, by its name.
 FLAGS = {"5-hour": "--five-hour", "weekly": "--weekly"}
 
@@ -149,15 +154,17 @@ REASON_MAX = 200
 #: The most characters a pause file's sentence keeps (:class:`Pause`). One
 #: this module makes, two limits and their lines, is about 200.
 WHY_MAX = 1000
-#: The reset times :func:`_epoch` can give: a datetime's years 1 to 9999,
-#: and a day either side for its UTC offset. ``time.localtime`` shows each.
+#: The reset times a reading may name (an adapter reads an ISO time): a
+#: datetime's years 1 to 9999, and a day either side for its UTC offset.
+#: ``time.localtime`` shows each.
 _EARLIEST = datetime.min.replace(tzinfo=timezone.utc).timestamp() - 86400
 _LATEST = datetime.max.replace(tzinfo=timezone.utc).timestamp() + 86400
 #: Where a line comes from (:class:`Line`).
 TEAM, COMPUTER, DEFAULT = "team", "computer", "default"
 
 #: Under the journal root while the team's drives are paused. The stop
-#: check reads ``until`` and ``why``.
+#: check reads ``until`` and ``why``. This name is the one of the team's own
+#: vendor (:func:`file_of`).
 PAUSE_FILE = ".usage-pause.json"
 #: The workers' leases in the journal (``worker_wait.LEASES``, which
 #: imports this module).
@@ -266,8 +273,9 @@ def refuse_in_drive(what: str = "a usage line") -> str:
 
     if markers.by_itself():
         return (f"a drive or a worker does not set {what}: how much of the "
-                f"Claude plan drives and workers spend is for the Operator "
-                f"to decide, in a session they opened. Nothing was changed.")
+                f"{_plan(vendors.DEFAULT_VENDOR)} drives "
+                f"and workers spend is for the Operator to decide, in a "
+                f"session they opened. Nothing was changed.")
     return ""
 
 
@@ -452,12 +460,72 @@ def _replace_in(folder: int, name: str, text: str) -> None:
         raise
 
 
+# ---------------------------------------------------------------- the vendor
+
+
+def vendor_of(paths: "JournalPaths") -> str:
+    """The vendor whose plan the drives of the team of *paths* use."""
+    return vendors.of_drives(paths.root.parent).name
+
+
+def file_of(name: str, vendor: str | None) -> str:
+    """The name of *vendor*'s own of a file that a journal keeps once per
+    vendor, *name* being the team's own vendor's (None): hooks and open
+    workers know that one. ``.usage-pause.json`` is
+    ``.usage-pause-chatgpt.json`` for a teammate on that vendor."""
+    if vendor is None:
+        return name
+    bare = name.removesuffix(".json")
+    return f"{bare}-{vendor}{name[len(bare):]}"
+
+
+def other(paths: "JournalPaths", vendor: str | None) -> str | None:
+    """*vendor* when it is another than the team's own and its roster gives
+    it to a teammate, else None: the team's own is what counts then, also
+    for a session of a vendor the roster does not use."""
+    found = vendors.others(paths.root.parent)
+    if isinstance(found, vendors.NoTool):  # never the team's file for it
+        return None if vendor in (None, vendor_of(paths)) else vendor
+    return vendor if any(vendor == each.name for each in found) else None
+
+
+def plans(paths: "JournalPaths") -> list[str | None]:
+    """Each vendor whose plan the team's work uses, the team's own (None)
+    first."""
+    found = vendors.others(paths.root.parent)
+    return [None, *([] if isinstance(found, vendors.NoTool) else
+                    [each.name for each in found])]
+
+
+def for_each_plan(paths: "JournalPaths",
+                  do: Callable[[str | None], None]) -> None:
+    """*do* for each of :func:`plans`. One that fails keeps no other from
+    its turn; the first error is raised once all had theirs."""
+    failed: Exception | None = None
+    for vendor in plans(paths):
+        try:
+            do(vendor)
+        except Exception as exc:
+            failed = failed or exc
+    if failed is not None:
+        raise failed
+
+
+def named(paths: "JournalPaths") -> dict[str, str]:
+    """What a file of the team's own vendor says of whose it is: nothing
+    when the team has one vendor, so the file is as it always was. With
+    more, the vendor: another's session must not take it for its own, nor
+    must a team that moved to another vendor since."""
+    return {"vendor": vendor_of(paths)} if len(plans(paths)) > 1 else {}
+
+
+def _plan(vendor: str) -> str:
+    """*vendor*'s plan, for a sentence: "Claude plan"."""
+    adapter = vendors.adapter(vendor)
+    return f"{adapter.plan or adapter.title} plan"
+
+
 # ---------------------------------------------------------------- the reading
-
-
-class _NoReading(Exception):
-    """Claude Code did not say how far the plan is used; why, for a
-    person."""
 
 
 @dataclass(frozen=True)
@@ -477,9 +545,10 @@ class Limit:
             return f"{self.name} has reset since"
         return f"{self.name} {self.percent:g}%{self.resets()}"
 
-    def resets(self) -> str:
-        """When it resets, for a sentence; "" when not told, or for a time
-        this computer's calendar does not hold (:func:`last` keeps none)."""
+    def resets(self, what: str = "resets") -> str:
+        """When it resets (or *what* happens), for a sentence; "" when not
+        told, or for a time this computer's calendar does not hold
+        (:func:`last` keeps none)."""
         if self.resets_at is None:
             return ""
         try:
@@ -488,7 +557,7 @@ class Limit:
                                time.localtime(self.resets_at + 30))
         except (OverflowError, OSError, ValueError):
             return ""
-        return f" (resets {at})"
+        return f" ({what} {at})"
 
 
 @dataclass(frozen=True)
@@ -525,10 +594,14 @@ class Reading:
                 and self.tried_at - self.failing_since >= UNREAD_S)
 
 
-def usage_file() -> Path:
-    """Where the last reading is kept, for every team of this user."""
+def usage_file(vendor: str = vendors.DEFAULT_VENDOR) -> Path:
+    """Where the last reading of *vendor*'s plan is kept, for every team of
+    this user. The default vendor's keeps the name and the shape it had
+    before there were others: older code, another team's install say, reads
+    and writes the same file."""
+    of = "" if vendor == vendors.DEFAULT_VENDOR else f"-{vendor}"
     return (drive_slots._home() / ".local" / "state" / "tigerharness"
-            / "plan-usage.json")
+            / f"plan-usage{of}.json")
 
 
 def last(path: Path | None = None) -> Reading:
@@ -558,8 +631,8 @@ def _kept(limits: Any) -> tuple[Limit, ...]:
     :data:`NAMES`, so no other name reaches a pause's sentence, a drive's
     hook message or Slack; the first of each, as a real reading has one,
     so no sentence grows with copies; and only with a percent that is a
-    number and a reset time :func:`_epoch` could give, so each can be
-    shown. Raises as :func:`last` catches for an entry that is no limit."""
+    number and a reset time a calendar holds, so each can be shown.
+    Raises as :func:`last` catches for an entry that is no limit."""
     kept: dict[str, Limit] = {}
     for name, percent, resets_at in limits:
         if name not in NAMES or name in kept:
@@ -593,24 +666,43 @@ def _printable(text: str, limit: int) -> str:
                    for c in text[:limit])
 
 
+def _untold(vendor: str, now: float) -> Reading | None:
+    """The reading of a plan whose vendor does not say how far it is used
+    (ADR 0019): never a pause, and at once worth telling the team
+    (:meth:`Reading.unreadable`). None for any other vendor. Never kept in a
+    file."""
+    adapter = vendors.adapter(vendor)
+    if adapter.limits is not None:
+        return None
+    return Reading(tried_at=now, failures=UNREAD_TRIES, error=(
+        f"{adapter.title} does not say how far its plan is used"))
+
+
 def read(now: float | None = None, *, caller_says_why: bool = False,
-         lines: Mapping[str, Line] | None = None) -> Reading:
-    """How far the plan is used: the reading on file while it is fresh
+         lines: Mapping[str, Line] | None = None,
+         vendor: str = vendors.DEFAULT_VENDOR) -> Reading:
+    """How far *vendor*'s plan is used: the reading on file while it is fresh
     (:data:`FRESH_S`; :data:`AT_LINE_S` while it is at or past one of the
     caller's *lines*, by limit name, and its last try worked), else a new
     one. Never raises. A caller that prints the reading's error itself
     passes *caller_says_why*, so that the console shows it once
     (:data:`tigerharness._logging.ALSO_PRINTED`)."""
     now = time.time() if now is None else now
-    reading = last()
+    untold = _untold(vendor, now)
+    if untold is not None:
+        return untold
+    path = usage_file(vendor)
+    reading = last(path)
     held = bool(lines) and not reading.error and bool(reading.over(lines, now))
     if 0 <= now - reading.tried_at < (AT_LINE_S if held else FRESH_S):
         return reading
     try:
-        reading = Reading(tried_at=now, read_at=now, limits=_ask())
+        reading = Reading(tried_at=now, read_at=now, limits=shims.answer(
+            vendors.adapter(vendor), "limits")())
     except Exception as exc:  # whatever it answers must not stop work
-        why = _printable(str(exc) if isinstance(exc, _NoReading)
-                         else f"claude's answer is not understood ({exc!r})",
+        why = _printable(str(exc) if isinstance(exc, NotRead)
+                         else f"{vendors.VENDOR_CLIS[vendor]}'s answer is "
+                              f"not understood ({exc!r})",
                          REASON_MAX)
         log.warning("usage guard: cannot read the plan usage: %s", why,
                     extra=ALSO_PRINTED if caller_says_why else None)
@@ -619,92 +711,30 @@ def read(now: float | None = None, *, caller_says_why: bool = False,
                           failures=reading.failures + 1,
                           failing_since=min(since, now))
     try:
-        _write(usage_file(), {**asdict(reading), "limits": [
+        _write(path, {**asdict(reading), "limits": [
             astuple(w) for w in reading.limits]})
     except OSError as exc:
         log.warning("usage guard: cannot save the reading: %s", exc)
     return reading
 
 
-def _run_claude(argv: list[str], cwd: Path, request: str,
-                timeout: float) -> "subprocess.CompletedProcess[str]":
-    """The real runner. A function, so the suite replaces it
-    (``tests/conftest.py``); tests never run a real ``claude``."""
-    return subprocess.run(argv, cwd=cwd, input=request, capture_output=True,
-                          encoding="utf-8", errors="replace", timeout=timeout,
-                          check=False)
-
-
-def _ask() -> tuple[Limit, ...]:
-    """Ask Claude Code how far the plan is used. It runs in a folder of
-    our own, so no team's hooks or settings have a part in it. Raises
-    :class:`_NoReading`, or anything at all for an answer of another
-    shape."""
-    claude = billing._claude_path()
-    if claude is None:
-        raise _NoReading("claude is not on PATH")
-    cwd = usage_file().parent
-    try:
-        cwd.mkdir(parents=True, exist_ok=True)
-        proc = _run_claude([claude, *ASK_ARGS], cwd,
-                           json.dumps(ASK_REQUEST) + "\n", ASK_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        raise _NoReading(f"claude did not answer within "
-                         f"{ASK_TIMEOUT_S:g} s") from None
-    except OSError as exc:
-        raise _NoReading(f"claude could not run ({exc})") from None
-    for text in proc.stdout.splitlines():
-        try:
-            answer = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(answer, dict) and answer.get("type") == "control_response":
-            return _limits(answer["response"])
-    raise _NoReading(f"claude did not answer (exit {proc.returncode})")
-
-
-def _limits(response: dict[str, Any]) -> tuple[Limit, ...]:
-    if response["subtype"] != "success":
-        raise _NoReading(f"claude refused: {str(response.get('error'))[:200]}")
-    limits = response["response"]["rate_limits"]
-    if not limits:
-        raise _NoReading("claude shows no plan limits for this login")
-    found = []
-    for key, name in LIMITS:
-        limit = limits.get(key)
-        percent = limit.get("utilization") if isinstance(limit, dict) else None
-        if isinstance(percent, (int, float)) and math.isfinite(percent):
-            found.append(Limit(name, percent, _epoch(limit.get("resets_at"))))
-    if not found:
-        raise _NoReading("claude's answer names no 5-hour and no weekly limit")
-    return tuple(found)
-
-
-def _epoch(value: object) -> float | None:
-    """An ISO time as epoch seconds, or None when it is not one."""
-    try:
-        at = datetime.fromisoformat(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
-
-
 # ---------------------------------------------------------------- pausing
 
 
-def _why(over: list[Limit], lines: Mapping[str, Line]) -> str:
+def _why(over: list[Limit], lines: Mapping[str, Line], vendor: str) -> str:
     """Each limit *over* its line, and that line: fixed words and numbers
     only, since the sentence reaches a drive's hook message."""
-    return ("the Claude plan is at "
+    return (f"the {_plan(vendor)} is at "
             + " and ".join(w.used() + w.resets() for w in over)
             + "; drives pause at "
             + " and ".join(f"{lines[w.name].percent}% of the {w.name} limit"
                            for w in over))
 
 
-def why_paused(paths: "JournalPaths", now: float | None = None) -> str:
-    """Why no drive of the team of *paths* may start now, or "" when one
-    may: outside its work hours, or the plan is used to a line. Raises
+def why_paused(paths: "JournalPaths", now: float | None = None,
+               vendor: str | None = None) -> str:
+    """Why no drive of the team of *paths* on *vendor* may start now, or ""
+    when one may: outside its work hours, or the plan is used to a line. Raises
     :class:`LineError` as :func:`read_lines` does, and for a work hours
     file that cannot be used."""
     from . import work_hours
@@ -720,8 +750,17 @@ def why_paused(paths: "JournalPaths", now: float | None = None) -> str:
     # start (TRUST_S), so asking more often would be a risk, not only a
     # cost. The timer's checks are ten minutes apart, and `journal usage`
     # asks sooner, for the team's next check too.
-    over = read(now).over(lines, now)
-    return _why(over, lines) if over else ""
+    vendor = vendor or vendor_of(paths)
+    reading = read(now, vendor=vendor)
+    over = reading.over(lines, now)
+    if over:
+        return _why(over, lines, vendor)
+    from .shims import limits as jobs
+
+    # Nothing says how far the plan is used: a cap on jobs, for a vendor
+    # that has one. It holds new ones back, and stops none that runs.
+    return "" if reading.current(now) else jobs.why(vendors.adapter(vendor),
+                                                    now)
 
 
 @dataclass(frozen=True)
@@ -759,8 +798,9 @@ class Pause:
                     or bool(self.unread) != self.unread_told)
 
 
-def _load_pause(paths: "JournalPaths") -> Pause:
-    """The team's pause file; no pause when there is none to read. A drive
+def _load_pause(paths: "JournalPaths", vendor: str | None = None) -> Pause:
+    """The team's pause file for *vendor*; no pause when there is none to
+    read, or it says it is another vendor's (:func:`named`). A drive
     can write the journal, so the file may be a FIFO, a link, huge or
     nonsense: each counts as no pause, as no file does, read the way
     :func:`_read_small` reads (never waiting, never following a link). The
@@ -768,8 +808,10 @@ def _load_pause(paths: "JournalPaths") -> Pause:
     cannot be read) writes a good one over it; until then none is
     needed."""
     try:
-        data = _json_object(_read_small(paths.root / PAUSE_FILE,
-                                        STATE_FILE_MAX))
+        data = _json_object(_read_small(paths.root / file_of(
+            PAUSE_FILE, vendor), STATE_FILE_MAX))
+        if "vendor" in data and data["vendor"] != (vendor or vendor_of(paths)):
+            return Pause()
         told = data["told"]
         return Pause(bool(data["paused"]), _text(data["why"]),
                      float(data["until"]), float(data["ends"]),
@@ -783,30 +825,41 @@ def _load_pause(paths: "JournalPaths") -> Pause:
         return Pause()
 
 
-def _save_pause(paths: "JournalPaths", pause: Pause) -> None:
-    """Write the team's pause file through the journal's descriptor
+def _pause_text(paths: "JournalPaths", pause: Pause,
+                vendor: str | None) -> str:
+    return json.dumps({**asdict(pause),
+                       **({} if vendor else named(paths))}) + "\n"
+
+
+def _save_pause(paths: "JournalPaths", pause: Pause,
+                vendor: str | None = None) -> None:
+    """Write the team's pause file for *vendor* through the journal's descriptor
     (:func:`_replace_in`): a link planted at a temporary name, or at the
     file's own, moves nothing. Raises OSError, as for a journal swapped
     for a link; the callers log it."""
+    text = _pause_text(paths, pause, vendor)
     folder = _journal_folder(paths)
     try:
-        _replace_in(folder, PAUSE_FILE, json.dumps(asdict(pause)) + "\n")
+        _replace_in(folder, file_of(PAUSE_FILE, vendor), text)
     finally:
         os.close(folder)
 
 
-def asked_to_stop(paths: "JournalPaths", now: float | None = None) -> str:
-    """Why the team's running drives should stop, or "" when they need
-    not."""
+def asked_to_stop(paths: "JournalPaths", now: float | None = None,
+                  vendor: str | None = None) -> str:
+    """Why the team's running drives on *vendor* should stop, or "" when
+    they need not."""
     now = time.time() if now is None else now
-    pause = _load_pause(paths)
+    pause = _load_pause(paths, vendor)
     return pause.why if pause.paused and now < pause.until else ""
 
 
-def off_hours(paths: "JournalPaths", now: float | None = None) -> bool:
+def off_hours(paths: "JournalPaths", now: float | None = None,
+              vendor: str | None = None) -> bool:
     """Whether :func:`asked_to_stop` asks because the team's work hours
     are over, not for the plan."""
-    return bool(asked_to_stop(paths, now)) and _load_pause(paths).hours
+    return (bool(asked_to_stop(paths, now, vendor))
+            and _load_pause(paths, vendor).hours)
 
 
 def hours_changed(paths: "JournalPaths", now: float) -> None:
@@ -816,34 +869,59 @@ def hours_changed(paths: "JournalPaths", now: float) -> None:
     and one to begin waits for the check."""
     from . import work_hours
 
-    pause = _load_pause(paths)
-    if pause.paused and pause.hours:
-        closed = work_hours.closed(paths, now)
-        _save_pause(paths, replace(
-            pause, paused=bool(closed), hours=bool(closed),
-            why=closed[0] if closed else pause.why,
-            until=min(pause.until, closed[1] if closed else now)))
+    def change(vendor: str | None) -> None:
+        pause = _load_pause(paths, vendor)
+        if pause.paused and pause.hours:
+            closed = work_hours.closed(paths, now)
+            _save_pause(paths, replace(
+                pause, paused=bool(closed), hours=bool(closed),
+                why=closed[0] if closed else pause.why,
+                until=min(pause.until, closed[1] if closed else now)), vendor)
+
+    for_each_plan(paths, change)
 
 
-def paused_lately(paths: "JournalPaths", now: float | None = None) -> bool:
-    """Whether a drive that lets go of its task now may have been asked to:
+def paused_lately(paths: "JournalPaths", now: float | None = None,
+                  vendor: str | None = None) -> bool:
+    """Whether a drive on *vendor* that lets go of its task now may have
+    been asked to:
     the pause can end while it finishes its step."""
     now = time.time() if now is None else now
-    return now - LATELY_S < _load_pause(paths).until
+    return now - LATELY_S < _load_pause(paths, vendor).until
 
 
-def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
+def _has_work(team_dir: Path, paths: "JournalPaths",
+              vendor: str | None = None) -> bool:
     """Whether a pause would hold anything back: a drive of the team runs,
     a worker holds a task (it has no drive slot, but a lease named by its
     session), or a drive would start. Not for a chat a person opened: it
-    does not pause. Yes when that cannot be told."""
+    does not pause. Yes when that cannot be told. Only the tasks that the
+    tool of *vendor* works count (None: the team's own)."""
+    from . import drive_timer
     from .journal import board
     from .journal.sweep import sweep
 
     try:
-        if any(h.team == str(team_dir) for h in drive_slots.peek().held):
+        running = [h for h in drive_slots.peek().held
+                   if h.team == str(team_dir)]
+        if running and not vendors.may_name_one(team_dir):
             return True
         found = sweep(paths, read_only=True)
+        if found.tools or vendor is not None:
+            tools = found.tools
+
+            def its(tool: "Adapter | vendors.NoTool | None") -> bool:
+                # What no tool can take now, but may be at work, is the team's.
+                return (vendor is None
+                        if tool is None or isinstance(tool, vendors.NoTool)
+                        else tool.name == vendor)
+
+            running = [h for h in running if its(tools.get(
+                drive_timer.drive_task(team_dir, h.unit or "") or ""))]
+            found = replace(found.only(its), in_progress_busy=[
+                s for s in found.in_progress_busy if its(tools.get(s.id))])
+        if running:
+            return True
         return (any(s.owner is not None and os.path.lexists(
                         paths.root / LEASES / f"{s.owner.session_id}.json")
                     for s in found.in_progress_busy)
@@ -852,28 +930,80 @@ def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
         return True
 
 
+def _tidy(paths: "JournalPaths") -> None:
+    """Delete what the journal keeps for a vendor that no longer works for
+    the team: its pause and the mark of its refused claim, under the names
+    of its own, and under the team's when they say they are another's (the
+    team moved to another vendor). Nothing while the roster cannot be read."""
+    from .journal.due import REFUSAL_MARKER
+
+    used = vendors.others(paths.root.parent)
+    if isinstance(used, vendors.NoTool):
+        return
+    gone = [file_of(name, vendor) for name in (PAUSE_FILE, REFUSAL_MARKER)
+            for vendor in vendors.VENDORS
+            if all(vendor != each.name for each in used)]
+    for name in (PAUSE_FILE, REFUSAL_MARKER):
+        with contextlib.suppress(OSError, LineError, ValueError):
+            data = _json_object(_read_small(paths.root / name, STATE_FILE_MAX))
+            if "vendor" in data and data["vendor"] != vendor_of(paths):
+                gone.append(name)
+    try:
+        folder = _journal_folder(paths)
+    except OSError:  # no journal, or none to write in: nothing to tidy
+        return
+    try:
+        for name in gone:
+            try:
+                os.unlink(name, dir_fd=folder)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                log.warning("usage guard: cannot delete %s: %s",
+                            paths.root / name, exc)
+            else:
+                log.info("usage guard: %s is gone: no teammate works on that "
+                         "vendor now", paths.root / name)
+    finally:
+        os.close(folder)
+
+
 def after_check(team_dir: Path, now: float) -> None:
     """After each check of *team_dir*'s drive timer: pause its running
-    drives, or let them be, by its work hours, then by how far the plan is
-    used now against the team's lines (:func:`read_lines`), and note a plan
-    that cannot be read. Outside its hours the plan is not looked at."""
-    from . import work_hours
+    drives, or let them be, those of each vendor by its own plan
+    (:func:`_after_check`)."""
     from .journal.paths import JournalPaths
 
     paths = JournalPaths(root=team_dir / "journal")
-    before = _load_pause(paths)
-    if before.idle() and not _has_work(team_dir, paths):
+    _tidy(paths)
+    for_each_plan(paths, lambda vendor: _after_check(team_dir, paths, now,
+                                                     vendor))
+
+
+def _after_check(team_dir: Path, paths: "JournalPaths", now: float,
+                 other: str | None) -> None:
+    """Pause the running drives on one vendor (*other* than the team's
+    own, or None), or let them be, by the team's work hours, then by how far
+    the plan is used now against the team's lines (:func:`read_lines`), and
+    note a plan that cannot be read. Outside its hours the plan is not
+    looked at."""
+    from . import work_hours
+
+    before = _load_pause(paths, other)
+    if before.idle() and not _has_work(team_dir, paths, other):
         return
     closed = work_hours.closed(paths, now)
     if closed:
         _save_pause(paths, replace(before, paused=True, hours=True,
                                    why=closed[0],
-                                   until=min(now + PAUSE_FOR_S, closed[1])))
+                                   until=min(now + PAUSE_FOR_S, closed[1])),
+                    other)
         if not (before.paused and before.hours):
             log.info("usage guard: %s rests: %s", team_dir.name, closed[0])
         return
     lines = read_lines(paths)
-    reading = read(now)  # FRESH_S, as the gate (why_paused)
+    vendor = other or vendor_of(paths)
+    reading = read(now, vendor=vendor)  # FRESH_S, as the gate (why_paused)
     over = reading.over(lines, now)
     pause = before
     if over:
@@ -881,11 +1011,11 @@ def after_check(team_dir: Path, now: float) -> None:
         ends = 0.0 if None in resets else max(resets)  # type: ignore[type-var]
         # Drives may go on when the limit resets, before any check.
         pause = replace(before, paused=True, hours=False,
-                        why=_why(over, lines), ends=ends,
+                        why=_why(over, lines, vendor), ends=ends,
                         until=min(now + PAUSE_FOR_S, ends or math.inf))
     elif before.paused or before.told is not None:
         pause = replace(before, paused=False, hours=False,
-                        why=_standing(reading, now),
+                        why=_standing(reading, now, vendor),
                         until=min(before.until, now))
     # A pause the team knows of ends with the reason, so also when that is
     # only that no reading counts any more. Once the team was told that the
@@ -894,7 +1024,7 @@ def after_check(team_dir: Path, now: float) -> None:
               or before.told is not None and not reading.current(now))
     pause = replace(pause, unread=reading.error if unread else "")
     if pause != before:
-        _save_pause(paths, pause)
+        _save_pause(paths, pause, other)
     # Warnings, so that a unit's log shows them.
     if over and (before.hours or not before.paused):
         log.warning("usage guard: %s pauses: %s", team_dir.name, pause.why)
@@ -902,20 +1032,24 @@ def after_check(team_dir: Path, now: float) -> None:
         log.info("usage guard: %s's work hours have begun", team_dir.name)
     elif before.paused and not over:
         log.warning("usage guard: %s's pause is over: %s", team_dir.name,
-                    f"how far the Claude plan is used cannot be read: "
+                    f"how far the {_plan(vendor)} is used cannot be read: "
                     f"{pause.unread}" if pause.unread else pause.why)
 
 
-def _standing(reading: Reading, now: float) -> str:
+def _standing(reading: Reading, now: float, vendor: str) -> str:
     """How far the plan is used, for the line that says work goes on."""
     current = reading.current(now)
     if current:
-        return "the Claude plan is at " + " and ".join(w.used() for w in current)
-    return "the Claude plan's limit has reset"
+        return (f"the {_plan(vendor)} is at "
+                + " and ".join(w.used() for w in current))
+    return f"the {_plan(vendor)}'s limit has reset"
 
 
-def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
-    """Tell the team that work pauses, and then that it goes on: once each,
+def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool],
+         other: str | None = None) -> None:
+    """Tell the team that work pauses, that on *other* or on its own vendor
+    (a team with more than one is told which), and then that it goes on:
+    once each,
     and again when a pause comes to last longer than it was told (the
     weekly limit is used up too, say). The same for a plan that cannot be
     read, and then can. One line at most: one about a pause also says
@@ -929,32 +1063,43 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
     through that descriptor once it went out. A post that never returns
     (the process ends first) saved nothing, so it is tried again. Outside
     the team's work hours nothing is told: that pause is planned."""
-    pause = _load_pause(paths)
+    pause = _load_pause(paths, other)
     if pause.paused and pause.hours:
         return
-    cannot = (f"how far the Claude plan is used cannot be read, so drives do "
-              f"not pause when it is nearly used up. The reason: {pause.unread}")
+    from .shims import limits as jobs
+
+    vendor = other or vendor_of(paths)
+    plan = _plan(vendor)
+    on = (f" on {vendors.adapter(vendor).title}"
+          if len(plans(paths)) > 1 else "")
+    cannot = (f"how far the {plan} is used cannot be read, so drives{on} do "
+              f"not pause when it is nearly used up"
+              + ("; at most so many start in a day instead (`tigerharness "
+                 "drive-timer jobs`)" if jobs.holds(vendors.adapter(vendor))
+                 else "")
+              + f". The reason: {pause.unread}")
     if pause.paused:
         if pause.told is not None and pause.ends <= pause.told + SAME_S:
             return
-        text = (f"{team} pauses its work: {pause.why}. No new drive starts, "
-                f"and a running one stops after the step it is on. Work goes "
-                f"on by itself once the plan is below that.")
+        text = (f"{team} pauses its work{on}: {pause.why}. No new drive{on} "
+                f"starts, and a running one stops after the step it is on. "
+                f"Work{on} goes on by itself once the plan is below that.")
         told = replace(pause, told=pause.ends, unread_told=False)
     elif pause.told is not None:
         # Not "goes on" then: with no login, say, no drive starts at all.
-        text = (f"{team}'s pause is over: {cannot}." if pause.unread
-                else f"{team}'s work goes on: {pause.why}.")
+        text = (f"{team}'s pause{on} is over: {cannot}." if pause.unread
+                else f"{team}'s work{on} goes on: {pause.why}.")
         told = replace(pause, told=None, unread_told=bool(pause.unread))
     elif pause.unread and not pause.unread_told:
         text = f"{team}: {cannot}."
         told = replace(pause, unread_told=True)
     elif pause.unread_told and not pause.unread:
-        text = (f"{team}: how far the Claude plan is used can be read again, "
-                f"so drives pause when it is nearly used up.")
+        text = (f"{team}: how far the {plan} is used can be read again, "
+                f"so drives{on} pause when it is nearly used up.")
         told = replace(pause, unread_told=False)
     else:
         return
+    saved = _pause_text(paths, told, other)
     try:
         folder = _journal_folder(paths)
     except OSError as exc:
@@ -968,7 +1113,7 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
             return
         if post(text):
             # Raises OSError when the journal fails only now; the caller logs it.
-            _replace_in(folder, PAUSE_FILE, json.dumps(asdict(told)) + "\n")
+            _replace_in(folder, file_of(PAUSE_FILE, other), saved)
     finally:
         os.close(folder)
 
@@ -991,18 +1136,20 @@ def status_lines(reading: Reading, now: float | None = None,
     team's *paths* (``drive-timer status``, ``journal usage``), its work
     hours, when it set any, each limit's line and where it comes from, and whether the team pauses;
     without (``drive-timer usage``), the computer's line alone. Teams may
-    set their own lines, so without a team there is none to call
-    paused."""
-    from . import work_hours
-
+    set their own lines, so without a team there is none to call paused.
+    *reading* is the default vendor's: for a team on another one, that
+    vendor's last is shown in its place. A team that uses more than one
+    gets each plan's lines, from its last reading on file, then what holds
+    for all."""
     now = time.time() if now is None else now
+    vendor = vendors.DEFAULT_VENDOR if paths is None else vendor_of(paths)
+    if paths is not None and len(used := plans(paths)) > 1:
+        return _each_plans_lines([name or vendor for name in used], now, paths)
+    if vendor != vendors.DEFAULT_VENDOR:
+        reading = _untold(vendor, now) or last(usage_file(vendor))
     lines = _reading_lines(reading, now)
     if paths is not None:
-        try:
-            hours = work_hours.status_line(paths, now)
-        except LineError as exc:
-            hours = f"work hours:   cannot be used, so no drive starts: {exc}"
-        lines += [hours] if hours else []
+        lines += _hours_line(paths, now)
     try:
         if paths is None:
             line, from_file = read_line()
@@ -1017,10 +1164,50 @@ def status_lines(reading: Reading, now: float | None = None,
     except LineError as exc:
         label = "usage line:  " if paths is None else "usage lines: "
         return lines + [f"{label} cannot be used, so no drive starts: {exc}"]
+    from .shims import limits as jobs
+
+    lines += filter(None, [jobs.line(vendors.adapter(vendor), now)])
     over = reading.over(limits, now)
     if over:
-        lines.append(f"paused:       {_why(over, limits)}")
+        lines.append(f"paused:       {_why(over, limits, vendor)}")
     return lines
+
+
+def _hours_line(paths: "JournalPaths", now: float) -> list[str]:
+    """The team's work hours, when it set any."""
+    from . import work_hours
+
+    try:
+        hours = work_hours.status_line(paths, now)
+    except LineError as exc:
+        hours = f"work hours:   cannot be used, so no drive starts: {exc}"
+    return [hours] if hours else []
+
+
+def _each_plans_lines(used: list[str], now: float,
+                      paths: "JournalPaths") -> list[str]:
+    """:func:`status_lines` for a team that uses more than one plan, of
+    the vendors *used*: the last reading of each."""
+    from .shims import limits as jobs
+
+    limits: dict[str, Line] = {}
+    try:
+        limits = read_lines(paths)
+        shared = [_line_text(w, paths) for w in limits.values()]
+    except LineError as exc:
+        shared = [f"usage lines:  cannot be used, so no drive starts: {exc}"]
+    lines = []
+    for vendor in used:
+        reading = _untold(vendor, now) or last(usage_file(vendor))
+        adapter = vendors.adapter(vendor)
+        lines.append(f"{adapter.title}, on the {_plan(vendor)}:")
+        its = _reading_lines(reading, now)
+        its += filter(None, [jobs.line(adapter, now)])
+        over = reading.over(limits, now)
+        if over:
+            its.append(f"paused:       {_why(over, limits, vendor)}")
+        lines += [f"  {line}" for line in its]
+    return lines + _hours_line(paths, now) + shared
 
 
 def _line_text(line: Line, paths: "JournalPaths") -> str:
@@ -1044,7 +1231,7 @@ def _reading_lines(reading: Reading, now: float) -> list[str]:
         shown = {w.name: w for w in reading.limits}
         says = ", ".join(
             shown[name].shown(now) if name in shown else f"{name} not told"
-            for _, name in LIMITS)
+            for name in NAMES)
         lines.append(f"{'last reading: ' if reading.error else 'plan usage:   '}"
                      f"{says}, read {_ago(now - reading.read_at)}")
     elif not reading.error:

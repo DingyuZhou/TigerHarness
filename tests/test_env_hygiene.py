@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -314,10 +315,12 @@ NOT_A_SETTING = {
         "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_PID", "CLAUDE_PROJECT_DIR",
     ),
+    "Codex sets it in its shells": ("CODEX_SESSION_ID",),
     "systemd sets it in a unit": (
         "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "JOURNAL_STREAM",
         "SERVICE_RESULT",
     ),
+    "`tigerharness helper start` sets it": ("TIGERHARNESS_HELPER_BESIDE",),
     "a unit tigerharness wrote sets it": (
         "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
         "TIGERHARNESS_WORKER_UNIT",
@@ -376,7 +379,9 @@ class TestTheReferencePageListsEverySetting:
     left out ``SSL_CERT_FILE``, which only ``docs/notify.md`` named."""
 
     def _set_by_others(self) -> list[str]:
-        return [name for names in NOT_A_SETTING.values() for name in names]
+        return [name for names in (*NOT_A_SETTING.values(),
+                                   conftest.ADAPTER_ENV_VARS)
+                for name in names]
 
     def _in_the_table(self, names) -> set[str]:
         """Those of *names* that the page's settings table names."""
@@ -550,6 +555,39 @@ class TestEndedSandboxesGo:
             conftest.delete_finished_sandboxes()
         assert (ended / "a" / "file").exists()
         assert conftest._FINISHED_SANDBOXES == [ended]  # the next test's
+
+
+def test_only_a_failed_tests_tmp_path_stays(tmp_path: Path):
+    """``conftest.tmp_path``, in a pytest run of its own: a passed test's
+    folder goes, the last one's too; one that failed keeps its folder."""
+    shutil.copy(conftest.__file__, tmp_path / "conftest.py")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "test_it.py").write_text("""
+import pytest
+
+def test_red(tmp_path):
+    (tmp_path / "why").write_text("x")
+    assert False
+
+def test_green(tmp_path):
+    (tmp_path / "file").write_text("x")
+
+def test_unfit(tmp_path):
+    pytest.skip()
+
+def test_last(tmp_path):
+    (tmp_path / "file").write_text("x")
+""")
+    base = tmp_path / "base"
+    ran = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"--basetemp={base}", "test_it.py"], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        capture_output=True, text=True, timeout=120)
+    assert "1 failed, 2 passed, 1 skipped" in ran.stdout, ran.stdout
+    kept = {p.name for p in base.glob("test_*") if not p.is_symlink()}
+    assert kept == {"test_red0"}
+    assert (base / "test_red0" / "why").exists()
 
 
 class TestNothingWritesTheProcessEnvironment:

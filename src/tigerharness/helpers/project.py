@@ -31,7 +31,8 @@ from typing import Any, Callable
 
 from . import github
 from .github import SetupError, is_repo, load_config
-from .sandbox import IGNORED
+from .reach import UV_CACHE
+from .tool import HELPER
 
 log = logging.getLogger(__name__)
 
@@ -48,12 +49,14 @@ _OWNER = re.compile(r"[a-z0-9][a-z0-9-]*")
 _NAME = re.compile(r"[a-z0-9._-]+")
 #: Written into a project's folder for as long as setup moves files in.
 MOVING = "moving"
+#: What the tool and uv leave in the clone that git must not show as new.
+IGNORED = (*HELPER.ignored, f"/{UV_CACHE}/")
 #: What the clone's exclude file gets, so that git never adds them: the
 #: sandbox's (the settings hold home-folder paths), which its settings'
 #: writer adds first, and ``.worktrees/``, where an order ran before
-#: Claude Code made its worktrees.
+#: the tool made its worktrees.
 EXCLUDED = (*IGNORED, "/.worktrees/")
-SETTINGS = ".claude/settings.local.json"
+SETTINGS = HELPER.settings
 GIT_S = 300
 #: The most of the exclude file read: past it, a line may be added twice.
 EXCLUDE_MAX = 1 << 20
@@ -381,7 +384,7 @@ def word_places(root: Path) -> list[Path]:
     """Where :func:`other_words` reads under *root*: the project folders,
     the old place's trust file and lead's list, and ``forgotten/``. A
     helper's session may read them, and nothing else of *root* but its
-    own project's folder (:mod:`.sandbox`)."""
+    own project's folder (the adapter's sandbox)."""
     return [root / "projects", root / TRUST, root / LEAD, root / "forgotten"]
 
 

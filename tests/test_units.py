@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness import cli, dismiss, drive_timer, units
-from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 
 #: The real one; ``conftest`` hides it.
 OWN_CGROUP = units._own_cgroup
@@ -38,7 +38,7 @@ def team(home: Path) -> Path:
 @pytest.fixture
 def unit_dir() -> Path:
     """The sandboxed ``~/.config/systemd/user``."""
-    return rc.default_unit_dir()
+    return sd.default_unit_dir()
 
 
 def _unit(unit_dir: Path, name: str, *lines: str) -> Path:
@@ -612,7 +612,7 @@ def test_the_command(team: Path, unit_dir: Path, capsys,
                      monkeypatch) -> None:
     _unit(unit_dir, "a.service", f"WorkingDirectory={team}")
     systemd = Systemd({"a.service": RAN})
-    monkeypatch.setattr(rc, "_systemctl", systemd)
+    monkeypatch.setattr(sd, "_systemctl", systemd)
     assert cli.main(["units", "--team-dir", str(team)]) == 0
     out = capsys.readouterr()
     assert out.out.splitlines()[0] == f"1 service works in {team}:"
@@ -640,7 +640,7 @@ def test_the_command_outside_a_team(tmp_path: Path, capsys) -> None:
 def test_the_command_when_the_folder_cannot_be_listed(
         team: Path, tmp_path: Path, capsys, monkeypatch) -> None:
     (tmp_path / "file").write_text("")
-    monkeypatch.setattr(rc, "default_unit_dir",
+    monkeypatch.setattr(sd, "default_unit_dir",
                         lambda home=None: tmp_path / "file")
     assert units.main(["--team-dir", str(team)]) == 1
     assert "the unit files cannot be listed" in capsys.readouterr().err
@@ -759,9 +759,9 @@ def test_dismiss_leaves_an_alias_to_systemd(
         (unit_dir / name).symlink_to(target)
     linked = tmp_path / "linked"
     linked.symlink_to(unit_dir)
-    monkeypatch.setattr(rc, "_systemctl", Systemd(loaded=(far,)))
+    monkeypatch.setattr(sd, "_systemctl", Systemd(loaded=(far,)))
     for where in (unit_dir, linked):
-        monkeypatch.setattr(rc, "default_unit_dir", lambda home=None: where)
+        monkeypatch.setattr(sd, "default_unit_dir", lambda home=None: where)
         assert [a.target for a in _plan(team).service_actions
                 if a.kind == "stop_disable_unit"] == [
             "claude-rc-x.service", "kept.service", "near.service",
@@ -786,7 +786,7 @@ def test_dismiss_names_what_is_kept_elsewhere(
     ghost = _unit(tmp_path / "run", "run-u1.service",
                   f"WorkingDirectory={team}")
     timer = _unit(tmp_path / "run", "run-u1.timer", "OnCalendar=daily")
-    monkeypatch.setattr(rc, "_systemctl", Systemd(loaded=(ghost, timer)))
+    monkeypatch.setattr(sd, "_systemctl", Systemd(loaded=(ghost, timer)))
     plan = _plan(team)
     assert plan.service_actions == ()
     [said] = plan.manual_reminders
@@ -796,13 +796,13 @@ def test_dismiss_names_what_is_kept_elsewhere(
 
 def test_dismiss_says_when_systemd_cannot_be_asked(
         team: Path, unit_dir: Path, monkeypatch) -> None:
-    monkeypatch.setattr(rc, "_systemctl", Systemd(fail=("show",)))
+    monkeypatch.setattr(sd, "_systemctl", Systemd(fail=("show",)))
     [said] = _plan(team).manual_reminders
     assert said == (
         f"systemd could not be asked for units of this team that are kept "
         f"outside {unit_dir}: only the unit folder was looked in: systemctl "
         f"failed (exit 1): no bus.")
-    monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    monkeypatch.setattr(sd, "_have_systemctl", lambda: False)
     assert _plan(team).manual_reminders == ()
 
 

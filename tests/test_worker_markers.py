@@ -31,7 +31,8 @@ from tigerharness import (agent_check, board_watch as bw, drive_timer,
                           usage_guard, web_check, worker)
 from tigerharness import hard_limits as hl
 from tigerharness import stop_check as sc
-from tigerharness.init import HARD_LIMITS_HOOK, install_hard_limits_hook
+from tigerharness.vendors.claude.setup import (
+    HARD_LIMITS_HOOK, install_hard_limits_hook)
 from tigerharness.journal.paths import JournalPaths
 
 DRIVE, WORKER = markers.DRIVE_ENV, markers.WORKER_ENV
@@ -566,6 +567,19 @@ def test_the_waiting_session_starts_no_helper_but_a_task_s(
     del call["subagent_type"]
     assert registered("Agent", call) == "deny"
     assert registered("Agent", {**call, "subagent_type": "worker-task"}) \
+        == "allow"
+
+
+def test_a_teammate_the_team_does_not_offer(team: Path, registered) -> None:
+    """Through the command a worker's settings hold (ADR 0019, section 10)."""
+    call = {"subagent_type": "Bo", "prompt": "p", "run_in_background": False}
+    who = {"agent_id": "a1", "agent_type": "worker-task"}
+    assert registered("Agent", call, **who) == "allow"
+    path = team / agent_check.SETTINGS
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"permissions": {"deny": ["Agent(Bo)"]}}))
+    assert registered("Agent", call, **who) == "deny"
+    assert registered("Agent", {**call, "subagent_type": "Ann"}, **who) \
         == "allow"
 
 

@@ -2,13 +2,12 @@
 (``list`` / ``status`` / ``due`` / ``operator-ok``), drive (``sweep`` / ``claim`` /
 ``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
 close or reopen (``abort`` / ``answer``) journal tasks, and set how many
-run at once (``parallel``) and how much of the Claude plan the team's
+run at once (``parallel``) and how much of the plan the team's
 drives may use (``usage``). ``cost`` lists what each task cost.
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
-its first action -- so a journal-aware non-Claude agent could shell
-out to the same command.
+its first action, whatever vendor's agent reads it.
 
 ``kind=workflow`` tasks and their compile verbs were removed by ADR
 0014. An older journal's workflow tasks still load: the sweep files them
@@ -31,8 +30,9 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable, Sequence
 
+from tigerharness import layout
 from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.lock import (
     WAIT_S, after_lock, task_lock, worker_claim_lock,
@@ -66,16 +66,24 @@ from tigerharness.journal.sweep import (
     at_claim_cap,
     in_progress_class,
     is_paused,
+    other_tools,
     sweep,
 )
 from tigerharness.journal import important as _important
 from tigerharness.journal import (
     board, cost, deps, operator_words, owner as _owner, worklog,
 )
-from tigerharness import drive_timer, markers, usage_guard, work_hours
+from tigerharness import (
+    drive_timer, markers, shims, usage_guard, vendor_waits, vendors,
+    work_hours,
+)
 from tigerharness._logging import ALSO_PRINTED
-from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
+from tigerharness.vendors.answers import Adapter
+from tigerharness.vendors.billing import BillingCheck
+
+if TYPE_CHECKING:  # pragma: no cover
+    from tigerharness.vendors.answers import Workers
 
 log = logging.getLogger("tigerharness.journal.cli")
 
@@ -120,6 +128,19 @@ def _refuse_per_user_setting(args: argparse.Namespace, what: str) -> int:
           f"configs/personas.yaml). Run it in the team's folder, or pass "
           f"--journal-dir. Nothing was changed.", file=sys.stderr)
     return 2
+
+
+def _my_vendor(paths: JournalPaths) -> str | None:
+    """Whose plan, pause and mark count for the session that runs this
+    command: its vendor's, when a teammate works on that one and the team
+    does not, else the team's own (None)."""
+    mine = _owner.claiming_vendor()
+    return usage_guard.other(paths, mine.name if mine else None)
+
+
+def _vendor(paths: JournalPaths) -> Adapter:
+    """The adapter of the vendor whose tool runs the team's work."""
+    return vendors.adapter(usage_guard.vendor_of(paths))
 
 
 def _retired_refusal(status: Status, verb: str) -> str:
@@ -209,7 +230,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
                 f"error: default_persona {persona!r} (from "
                 f"{team_root / 'configs' / 'personas.yaml'}) has no "
                 f"agent file at "
-                f"{team_root / '.claude' / 'agents' / persona}.md. Fix "
+                f"{layout.agent_file(team_root, persona)}. Fix "
                 "the typo in personas.yaml's default_persona, or add the "
                 "persona via `tigerharness init --persona <name>`.",
                 file=sys.stderr,
@@ -272,7 +293,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     print()
     print(
         "The team's drive timer picks it up if one is installed; or open "
-        "Claude Code here and ask it to work the journal (the "
+        f"{_vendor(paths).title} here and ask it to work the journal (the "
         "`drive-journal` skill)."
     )
     return 0
@@ -637,6 +658,60 @@ def _marked_id(status: Status, marks: set[str]) -> str:
     return ("[important] " if status.id in marks else "") + status.id
 
 
+#: Said wherever a task's other tool is shown.
+_TOOL_NOTE = ("the `vendor:` of a task's persona in configs/personas.yaml "
+              "asks for it. Only a session of that tool can claim these "
+              "tasks; the drive timer starts one")
+
+
+def _tool_words(tool: Adapter | vendors.NoTool) -> str:
+    """The tool a task needs, or why there is none, for a person."""
+    return (f"none ({tool.why})" if isinstance(tool, vendors.NoTool)
+            else tool.title)
+
+
+def _tools_json(tools: dict[str, Adapter | vendors.NoTool],
+                waits: dict[str, str]) -> dict[str, object]:
+    """The JSON's ``tools``, by task id, what they mean, and why a task
+    waits for its tool; no such key when every task needs the team's own."""
+    if not tools:
+        return {}
+    return {"tools": {
+        tid: ({"vendor": None, "why": tool.why}
+              if isinstance(tool, vendors.NoTool)
+              else {"vendor": tool.name, "why": ""})
+        for tid, tool in tools.items()}, "tools_note": _TOOL_NOTE,
+        "waits_for_tool": waits}
+
+
+def _for_this_session(paths: JournalPaths, result: SweepResult,
+                      ) -> tuple[SweepResult, list[str]]:
+    """*result* with only those tasks to start or resume that the session
+    running this command may claim (:func:`tigerharness.vendors.refusal`),
+    and the ids of the others. A person in a terminal, and a team with one
+    vendor, get them all."""
+    team_dir = paths.root.parent
+    mine = (_owner.claiming_vendor() if vendors.may_name_one(team_dir)
+            else None)
+    if mine is None:
+        return result, []
+    view = result.for_session(mine.name)
+    its = {s.id for s in view.resumable() + view.pending}
+    return view, [s.id for s in result.resumable() + result.startable()
+                  if s.id not in its]
+
+
+def _waits_lines(waits: dict[str, str]) -> None:
+    """Why tasks do not start now, for a person: a team with more than one
+    vendor alone has any (:func:`tigerharness.vendor_waits.by_task`)."""
+    if waits:
+        print()
+        print("Waiting for their tool, at the drive timer's last check "
+              "(`tigerharness journal due` looks again and says more):")
+        for tid, why in waits.items():
+            print(f"  - {tid}: {why}")
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     """The tasks in ``active/``, then those parked in ``needs_input/``."""
     paths = _paths_from_args(args)
@@ -650,6 +725,8 @@ def cmd_list(args: argparse.Namespace) -> int:
     folders = {**{s.id: paths.active / s.id for s in rows},
                **{s.id: paths.needs_input / s.id for s in parked}}
     marks = {t for t, f in folders.items() if _important.marked(f)}
+    tools = other_tools(paths, rows + parked)
+    waits = vendor_waits.by_task(paths, rows, tools)
 
     if args.format == "json":
         # Status.to_dict() (not dataclasses.asdict) so each row has the
@@ -661,6 +738,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                 "needs_input": [s.to_dict() for s in parked],
                 "malformed": malformed,
                 "important": sorted(marks),
+                **_tools_json(tools, waits),
             },
             indent=2,
         ))
@@ -680,22 +758,38 @@ def cmd_list(args: argparse.Namespace) -> int:
     # The mark has a column of its own, where no title can reach; only
     # when a task is marked, so a team that marks none sees the old table.
     mark_head, mark_rule = ("IMPORTANT  ", "---------  ") if marks else ("", "")
+    # So has the tool, in a team with more than one vendor.
+    tool_cells = {tid: "none" if isinstance(tool, vendors.NoTool)
+                  else tool.title for tid, tool in tools.items()}
+    tool_wide = max(map(len, ["TOOL", *tool_cells.values()]))
+    tool_head, tool_rule = (
+        (f"{'TOOL':{tool_wide}}  ", "-" * tool_wide + "  ") if tools
+        else ("", ""))
     print(
         f"{'ID':{wide}}  {'STATE':12}  {'KIND':8}  "
-        f"{'PERSONA':12}  {mark_head}TITLE"
+        f"{'PERSONA':12}  {tool_head}{mark_head}TITLE"
     )
     print(
         f"{'-'*wide}  {'-'*12}  {'-'*8}  "
-        f"{'-'*12}  {mark_rule}-----"
+        f"{'-'*12}  {tool_rule}{mark_rule}-----"
     )
     for s, state_cell in cells:
         persona_cell = s.persona if s.persona else "(none)"
         mark_cell = f"{_mark_word(s.id, marks, folders):9}  " if marks else ""
+        tool_cell = (f"{tool_cells.get(s.id, ''):{tool_wide}}  " if tools
+                     else "")
         print(
             f"{s.id:{wide}}  {state_cell:12}  {s.kind:8}  "
-            f"{persona_cell:12}  {mark_cell}"
+            f"{persona_cell:12}  {tool_cell}{mark_cell}"
             f"{operator_words.printable(s.title)}"
         )
+    if tools:
+        print()
+        print(f"TOOL, where it is not the team's own: {_TOOL_NOTE}.")
+        for tid, tool in tools.items():
+            if isinstance(tool, vendors.NoTool):
+                print(f"  - {tid}: {_tool_words(tool)}")
+        _waits_lines(waits)
     retired = [s.id for s in rows + parked
                if s.retired and s.state is not State.DONE]
     if retired:
@@ -722,6 +816,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     status = _load_task(paths, args.task_id)
     if status is None:
         return 1
+    # Beside the JSON, which is the task's status.json as it is.
+    for tool in other_tools(paths, [status]).values():
+        print(f"note: tool: {_tool_words(tool)}. Not the team's own: "
+              f"{_TOOL_NOTE}.", file=sys.stderr)
     print(json.dumps(status.to_dict(), indent=2))
     return 0
 
@@ -752,7 +850,14 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         parallel, board_error = board.DEFAULT_PARALLEL, str(exc)
         print(f"warning: {exc} Working one task at a time until it is "
               f"fixed.", file=sys.stderr)
-    actionable = result.actionable(parallel)
+    offered, not_mine = _for_this_session(paths, result)
+    if result.tools:  # the drive timer picks by the same places
+        from . import limit
+
+        offered = limit.as_claimed(offered)
+    actionable = offered.actionable(parallel)
+    waits = vendor_waits.by_task(paths, result.resumable() + result.pending,
+                                 result.tools, now)
 
     if args.format == "json":
         payload = {
@@ -787,6 +892,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             ],
             "provenance_unknown": result.provenance_unknown,
             "important": sorted(result.important),
+            **_tools_json(result.tools, waits),
+            **({"not_for_this_session": not_mine} if not_mine else {}),
         }
         if driver:
             payload["driver"] = driver
@@ -805,11 +912,21 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Actionable (pick one of these next):")
         for s in actionable:
             print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {operator_words.printable(s.title)}")
-    elif result.pending:
+    elif offered.pending:
         print()
         print(f"Pending work waits: {len(result.in_progress_busy)} busy "
               f"task(s) fill this team's setting of {parallel} at once "
               f"(`tigerharness journal parallel` shows it).")
+    if not_mine:
+        print()
+        print(f"Not for this session, which runs on another tool than these "
+              f"tasks need (a claim is refused): {', '.join(not_mine)}")
+    if result.tools:
+        print()
+        print(f"Another tool than the team's own ({_TOOL_NOTE}):")
+        for tid, tool in result.tools.items():
+            print(f"  - {tid}  {_tool_words(tool)}")
+        _waits_lines(waits)
     if result.in_progress_busy:
         print()
         print("Busy (LEAVE ALONE -- a live session owns these):")
@@ -942,6 +1059,13 @@ def cmd_due(args: argparse.Namespace) -> int:
             "slot_error": c.slot_error,
             "paused": c.paused or None,
             "usage_error": c.usage_error,
+            **({} if c.by_vendor is None else {
+                "startable": c.startable,
+                "by_vendor": [{
+                    "vendor": v.name or None, "tool": v.title,
+                    "teams_own": v.own, "tasks": v.tasks, "free": v.free,
+                    "needs_a_person": v.troubles,
+                    "paused": v.paused or None} for v in c.by_vendor]}),
         }, indent=2))
         return c.code
     problems = c.problems()
@@ -950,14 +1074,20 @@ def cmd_due(args: argparse.Namespace) -> int:
     if c.paused:
         # No later check does while a problem (the drive limit) stands.
         then = "" if problems else " A later check starts the drive."
-        print(f"due: {', '.join(c.actionable)}, but {c.paused}.{then}")
+        none = c.by_vendor and not any(v.free for v in c.by_vendor)
+        why = "no vendor that has work can start now" if none else c.paused
+        print(f"due: {', '.join(c.actionable)}, but {why}.{then}")
     elif c.waiting_for_slot:
         assert c.slots is not None
         print(f"due: {', '.join(c.actionable)}, but waiting for a free drive "
               f"slot: {c.slots.describe()}. A later check starts the drive.")
     elif not problems:
-        print(f"due: {', '.join(c.actionable)}" if c.actionable
-              else c.nothing_due())
+        ids = c.actionable if c.by_vendor is None else c.startable
+        print(f"due: {', '.join(ids)}" if ids else c.nothing_due())
+    if c.code != due.DUE_REFUSED:  # then the problems above say it
+        for v in c.by_vendor or ():
+            if not v.free:
+                print(f"waiting: {', '.join(v.tasks)} ({v.title}): {v.why()}")
     return c.code
 
 
@@ -974,14 +1104,14 @@ def _write_status_atomic(paths: JournalPaths, status: Status) -> None:
 
 
 def _note_done_by(paths: JournalPaths, status: Status) -> None:
-    """Leave the name of this Claude Code session beside a task it is about
+    """Leave the name of this agent session beside a task it is about
     to mark done, so that its own board watch does not wake it to check it
     (:mod:`tigerharness.board_watch`). Beside, not in status.json: a key
     there would make every done task unreadable to an older tigerharness.
     Outside a session there is no name to leave, and one left by a release
     that failed goes. Best effort: without it, the session is woken."""
     path = paths.done_by(status.id)
-    session = os.environ.get(_owner.SESSION_ID_ENV, "").strip()
+    session = _owner.session_id(os.environ)
     try:
         if session:
             _write_atomic(path, json.dumps({
@@ -1612,33 +1742,62 @@ def cmd_claim(args: argparse.Namespace) -> int:
     # from systemd's ExecCondition it sees only the unit's environment and
     # the settings files it knows to read. Claude Code exports the ``env``
     # block of every settings file it loads into the session, so the claim,
-    # which runs inside it, sees what the drive really has. Outside the unit
-    # a person started the session and chose how it bills, so nothing is
-    # checked.
+    # which runs inside it, sees what the drive really has. Who pays is
+    # asked of the vendor whose session claims, else of the team's. Outside
+    # the unit a person started the session and chose how it bills, so
+    # nothing is checked.
     alone = markers.by_itself()
     if alone:
-        unit = os.environ[alone]
-        billing = billing_check(Path.cwd())
-        if billing:
-            from tigerharness.journal import due
+        from tigerharness.journal import due
 
+        unit = os.environ[alone]
+        vendor = _owner.claiming_vendor() or _vendor(paths)
+        other = usage_guard.other(paths, vendor.name)
+        mark = usage_guard.file_of(due.REFUSAL_MARKER, other)
+        on = f" on {vendor.title}" if other else ""
+        billing = vendor.billing(Path.cwd())
+        if billing:
             log.warning("claim refused: %s inside %s: %s",
                         args.task_id, unit, billing.describe(),
                         extra=ALSO_PRINTED)
             # The session ends "successfully" after this refusal, so the
             # timer would never say anything: the marker makes the next
             # gates refuse, which fails the unit and DMs the Operator.
-            due.record_refusal(paths, billing, unit)
+            due.record_refusal(paths, billing, unit, vendor=other)
             print(
                 f"error: claim refused: this session runs by itself, "
                 f"inside the drive timer or a worker server ({alone}="
                 f"{unit}). {billing.describe()} "
                 f"Fix that, or drive by hand. Until then, or for a "
-                f"day, `journal due` refuses to start drives (journal/"
-                f"{due.REFUSAL_MARKER}). See docs/drive-timer.md.",
+                f"day, `journal due` refuses to start drives{on} (journal/"
+                f"{mark}). See docs/drive-timer.md.",
                 file=sys.stderr,
             )
             return 2
+        # A vendor whose tool can skip a hook without a word: the guard has
+        # to have seen this very command.
+        seen = shims.answer(vendor, "guard_seen")
+        if seen is not None and not seen(paths.root.parent, os.environ):
+            log.warning("claim refused: %s inside %s: the guard was not "
+                        "seen in this %s session", args.task_id, unit,
+                        vendor.title, extra=ALSO_PRINTED)
+            # As above: loud once, not a new session every ten minutes.
+            due.record_refusal(paths, BillingCheck(unchecked=(
+                f"a {vendor.title} session; `tigerharness vendor test "
+                f"{vendor.name}` shows whether the guard works",)), unit,
+                due.NO_GUARD, other)
+            print(
+                f"error: claim refused: this session runs by itself, and "
+                f"nothing shows that the hard-limits guard looks at its "
+                f"calls ({vendor.title} skips a hook that it was not told "
+                f"to trust, without a word; or the guard could not write "
+                f"to ~/.config/tigerharness/guard-seen). Nothing was "
+                f"claimed. Stop here, and say so: a person has to look, "
+                f"and until then, or for a day, no drive{on} starts (journal/"
+                f"{mark}). "
+                f"`tigerharness vendor test {vendor.name}` shows whether "
+                f"the guard works.", file=sys.stderr)
+            return 1
     me, why = _owner.identify(caller_says_why=True)
     if me is None:
         log.warning("claim refused: %s: no owner identity (%s)",
@@ -1663,19 +1822,27 @@ def claim_as(args: argparse.Namespace, paths: JournalPaths,
     claim lock, taken first, a claim of a task while this session holds
     another is refused (the team's ``knowledge/workers-plan.md``, 3.5).
     The marker only tightens: a session that sets it for one command
-    refuses itself more, nothing else."""
-    if not _in_a_worker(me):
+    refuses itself more, nothing else. Under the same lock a worker's or a
+    drive's claim is refused with :data:`AT_LIMIT` while the team works as
+    many tasks as ``journal parallel`` allows
+    (:mod:`tigerharness.journal.limit`)."""
+    one = _in_a_worker(me)
+    if not one and markers.by_itself() is None:
         return _run_locked(paths, args.task_id,
                            lambda: _claim_locked(args, paths, me))
     try:
         with worker_claim_lock(paths):
             return _run_locked(paths, args.task_id,
                                lambda: _claim_locked(args, paths, me,
-                                                     one=True))
+                                                     one=one, capped=True))
     except JournalPathError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+
+#: The exit code of a claim refused because workers and drives work as
+#: many tasks as the team's limit allows.
+AT_LIMIT = 3
 
 #: Where :func:`_in_a_worker` reads control groups (a test repoints it).
 PROC = Path("/proc")
@@ -1684,21 +1851,20 @@ PROC = Path("/proc")
 def _in_a_worker(me: _owner.Owner) -> bool:
     """Whether a claim for *me* comes from a worker: the worker marker
     set, or this process or *me*'s (the session's) in a worker unit's
-    control group (:data:`tigerharness.worker.UNIT_PREFIX`, a
-    ``.service``): the marker is a
+    control group (a ``.service`` whose name starts as an adapter's
+    ``workers.prefix``): the marker is a
     variable a command can unset (``env -u``: Sakuragi, T4b attack 1), a
     control group is not. Only ever tightens."""
     if os.environ.get(markers.WORKER_ENV):
         return True
-    from tigerharness.worker import UNIT_PREFIX
-
+    prefixes = tuple(w.prefix for w in vendors.having("workers"))
     for pid in ("self", str(me.pid)):
         try:
             with open(PROC / pid / "cgroup", "rb") as handle:
                 text = handle.read(65536).decode("utf-8", "replace")
         except OSError:
             continue
-        if any(part.startswith(UNIT_PREFIX) and part.endswith(".service")
+        if any(part.startswith(prefixes) and part.endswith(".service")
                for line in text.splitlines() for part in line.split("/")):
             return True
     return False
@@ -1722,6 +1888,31 @@ def _other_held(paths: JournalPaths, task_id: str,
                 == (me.pid, me.starttime, me.boot_id)):
             return status.id
     return None
+
+
+def _at_limit(paths: JournalPaths, task_id: str) -> int:
+    """0 when one more task may be worked now, else the exit code of the
+    refused claim of *task_id*, said on stderr: :data:`AT_LIMIT`, or 1 when
+    the setting cannot be used."""
+    from . import limit
+
+    try:
+        full = limit.full(paths, sweep(paths, read_only=True))
+    except board.BoardError as exc:
+        log.warning("claim refused: %s: the team's limit cannot be read",
+                    task_id, extra=ALSO_PRINTED)
+        print(f"error: claim refused: {exc}", file=sys.stderr)
+        return 1
+    if not full:
+        return 0
+    log.info("claim refused: %s: workers and drives work as many tasks as "
+             "the team's limit of %d", task_id, full)
+    print(f"error: claim refused: the team's workers and drives work {full} "
+          f"task{'s' if full > 1 else ''} already, as many at once as its "
+          f"limit allows (`tigerharness journal parallel`, the Operator's to "
+          f"change). Nothing was claimed; the task waits for its turn.",
+          file=sys.stderr)
+    return AT_LIMIT
 
 
 def _held_by(paths: JournalPaths, me: _owner.Owner) -> str | None:
@@ -1772,9 +1963,11 @@ def _busy_refusal(status: Status, me: _owner.Owner, klass: str) -> str:
 
 
 def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
-                  me: _owner.Owner, *, one: bool = False) -> int:
+                  me: _owner.Owner, *, one: bool = False,
+                  capped: bool = False) -> int:
     """:func:`cmd_claim` under the task's lock; with *one*, a worker's
-    (:func:`claim_as`): refused while *me* holds another task."""
+    (:func:`claim_as`): refused while *me* holds another task; *capped*, a
+    worker's or a drive's: refused at the team's limit."""
     status = _load_task(paths, args.task_id)
     if status is None:
         return 1
@@ -1821,6 +2014,23 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
             return 1
         claim_reason = "resume" if klass == "idle" else "rescue"
 
+    # Before anything is written. No agent above the claim: a person's.
+    team_dir = paths.root.parent
+    mine = (_owner.claiming_vendor() if vendors.may_name_one(team_dir)
+            else None)
+    why = vendors.refusal(team_dir, mine, status.persona) if mine else ""
+    if why:
+        log.warning("claim refused: %s: %s", status.id, why,
+                    extra=ALSO_PRINTED)
+        print(f"error: claim refused: this session cannot work task "
+              f"{status.id}: {why}. Nothing was claimed. Leave the task: "
+              f"the drive timer starts it on the tool it needs, once that can "
+              f"work. To change which tool works that teammate's tasks, a "
+              f"person edits their `vendor:` line in configs/personas.yaml "
+              f"and runs `tigerharness init --refresh`.",
+              file=sys.stderr)
+        return 1
+
     # A task waiting for others does not start, whoever claims it: the
     # sweep never offers it, and a drive started for it (the wait was set
     # after the drive timer picked it) stops here.
@@ -1842,6 +2052,11 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     # waited for no longer applies. Dropping the list keeps `after` on
     # pending tasks only, all in active/, where `journal after --clear`
     # reaches them before a rollback (an older tigerharness rejects the key).
+    # A task that let go to wait for these (`release --after`) is told where
+    # their notes are; one that never started has its brief.
+    waited = list(status.after) if status.sessions else []
+    if status.sessions and status.state is State.PENDING:
+        claim_reason = "resume"
     if status.after:
         log.info("claim: %s no longer waits for %s", status.id,
                  ", ".join(status.after))
@@ -1895,6 +2110,11 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
               f"claimed.", file=sys.stderr)
         return 1
 
+    if capped:
+        refused = _at_limit(paths, status.id)
+        if refused:
+            return refused
+
     token = secrets.token_hex(8)
     status.state = State.IN_PROGRESS
     status.session_ref = token
@@ -1909,11 +2129,40 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     if getattr(args, "driver", None):
         _write_driver_claim_entry(paths, status, claim_reason, args.driver)
 
+    if claim_reason == "rescue":
+        # The drive check says it only while nobody has taken the task over.
+        log.warning("claim: the session that held %s ended without releasing "
+                    "it; this one goes on from its progress.md", status.id)
     log.info("claimed %s session_ref=%s sessions=%d/%d kind=%s",
              status.id, token, status.sessions, status.max_sessions,
              status.kind)
-    _print_claim(args, status, already_held=False)
+    notes = [_waited_line(paths, dep) for dep in waited]
+    for note in notes:
+        # Also in the log: a worker's session claims, its helper reads.
+        _log_progress(paths, status.id, f"goes on, having waited for {note}")
+    _print_claim(args, status, already_held=False, waited_for=notes)
     return 0
+
+
+def _waited_line(paths: JournalPaths, dep: str) -> str:
+    """One finished job a task waited for: whose it was, and where their
+    note is."""
+    try:
+        persona, note = deps.note_of(paths, dep)
+    except (JournalModelError, OSError) as exc:
+        log.warning("claim: cannot look for the note of %s: %s", dep, exc)
+        return f"{dep}: done, but its folder cannot be read now"
+    # A task's file is text any session can write, and this is read as the
+    # journal's own words: one plain name, or none.
+    who = (persona if len(persona) <= 40
+           and persona.replace("-", "").replace("_", "").isalnum()
+           else "its persona")
+    if note is None:
+        return f"{dep} ({who}): done, with no work note; see its progress.md"
+    where = note.relative_to(paths.root)
+    moves = (" (in done/ after the next sweep)"
+             if where.parts[0] == paths.active.name else "")
+    return f"{dep} ({who}): done; the note: {paths.root.name}/{where}{moves}"
 
 
 def _unanswered(paths: JournalPaths, status: Status) -> str | None:
@@ -2039,9 +2288,10 @@ def _grandfathered_words(task_dir: Path,
 
 
 def _print_claim(args: argparse.Namespace, status: Status, *,
-                 already_held: bool) -> None:
+                 already_held: bool, waited_for: Sequence[str] = ()) -> None:
     """Report a successful claim, fresh or one this session already held.
-    Either way this session is the owner, so ``owner`` is set."""
+    Either way this session is the owner, so ``owner`` is set. *waited_for*:
+    a line for each job the task let go to wait for (:func:`_waited_line`)."""
     assert status.owner is not None
     if getattr(args, "format", "text") == "json":
         print(json.dumps({
@@ -2053,6 +2303,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
             "owner": status.owner.to_dict(),
             "already_held": already_held,
             "operator_words": _words_line(_paths_from_args(args), status.id),
+            **({"waited_for": list(waited_for)} if waited_for else {}),
         }, indent=2))
         return
     if already_held:
@@ -2064,32 +2315,33 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     print(f"  kind:        {status.kind}")
     print(f"  owner:       {_owner.describe(status.owner)}")
     print(f"  operator:    {_words_line(_paths_from_args(args), status.id)}")
+    for line in waited_for:
+        print(f"  waited for:  {line}")
     _print_stop_notice(_paths_from_args(args), status)
-
-
-def _usage_pause(paths: JournalPaths) -> str:
-    """Why this session should let go of its task until the Claude plan has
-    room again, or the team's work hours begin
-    (:mod:`tigerharness.usage_guard`), or "". Only a drive or a
-    worker is asked to: a session a person opened is theirs."""
-    return (usage_guard.asked_to_stop(paths)
-            if markers.by_itself() else "")
 
 
 def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
     """Tell a session working *status*, when it should stop, that it
     should: for a session that no hook told
-    (:mod:`tigerharness.stop_check`)."""
+    (:mod:`tigerharness.stop_check`). For the plan or the work hours only a
+    drive or a worker is asked to, by its own vendor's file alone
+    (:mod:`tigerharness.usage_guard`): a session a person opened is
+    theirs."""
     if status.stop_asked:
         print(_stop_notice(status))
-    elif _usage_pause(paths):
+        return
+    if not markers.by_itself():
+        return
+    vendor = _my_vendor(paths)
+    if usage_guard.asked_to_stop(paths, vendor=vendor):
         # Fixed words: any session can write the pause file, and a drive
         # takes what this prints as the journal's own words.
+        plan = usage_guard._plan(vendor or usage_guard.vendor_of(paths))
         why = ("it is outside this team's work hours, and its unattended "
                "work waits until they begin again"
-               if usage_guard.off_hours(paths) else
-               "the Claude plan is nearly used up, and drives pause until "
-               "it has room again")
+               if usage_guard.off_hours(paths, vendor=vendor) else
+               f"the {plan} is nearly used up, and drives pause until it "
+               f"has room again")
         print(f"STOP: {why}. Finish the step you are on and "
               f"start no other; log where you got to in progress.md; then "
               f"run `tigerharness journal release {status.id} --driver <you> "
@@ -2137,14 +2389,63 @@ def _origin_thread_line(task_dir: Path) -> str | None:
 
 
 def cmd_release(args: argparse.Namespace) -> int:
-    """``journal release`` under the task's lock: see
-    :func:`_release_locked`."""
+    """``journal release`` under the task's lock, and with ``--after`` the
+    journal's :func:`~tigerharness.journal.lock.after_lock` too, as
+    ``journal after``: see :func:`_release_locked`."""
     paths = _paths_from_args(args)
     rc = _resolve_driver(args, paths)
     if rc:
         return rc
-    return _run_locked(paths, args.task_id,
-                       lambda: _release_locked(args, paths))
+
+    def body() -> int:
+        if not args.after:
+            return _release_locked(args, paths)
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(after_lock(paths))
+            except JournalPathError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            return _release_locked(args, paths)
+    return _run_locked(paths, args.task_id, body)
+
+
+def _refuse_after(args: argparse.Namespace, paths: JournalPaths,
+                  status: Status) -> int:
+    """0 when this session may let go of *status* until the tasks
+    ``--after`` names are done, else the exit code, after saying why."""
+    code = 1
+    if args.state != State.IN_PROGRESS.value:
+        code, why = 2, (f"--after puts the task back to wait, so it does not "
+                        f"go with --state {args.state}")
+    elif (status.state is not State.IN_PROGRESS or status.owner is None
+            or status.owner != _owner.current_owner()):
+        why = (f"only the session that holds task {status.id} can release it "
+               f"with --after")
+    elif at_claim_cap(status) and not status.stop_asked:
+        # Pending at its cap, nothing could take it or put it back.
+        why = (f"this is the task's last try ({status.sessions} of "
+               f"{status.max_sessions}), so no session could go on with it "
+               f"after the wait. Do that part yourself if you can. If it "
+               f"needs the job, release without --after and name the job in "
+               f"--next-action: once the job is done, a person gives the "
+               f"task one more try")
+    else:
+        try:
+            deps.check_new_after(paths, status.id, args.after)
+        except deps.DepError as exc:
+            code, why = 2, f"--after: {exc}"
+        else:
+            never = deps.never([(dep, deps.dep_state(paths, dep))
+                                for dep in args.after])
+            if not never:
+                return 0
+            code, why = 2, (f"--after: {', '.join(never)} never finishes, so "
+                            f"the task would never go on")
+    log.warning("release --after refused: %s: %s", status.id, why,
+                extra=ALSO_PRINTED)
+    print(f"error: {why}. Nothing was changed.", file=sys.stderr)
+    return code
 
 
 def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
@@ -2153,7 +2454,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     Clears ``session_ref`` and ``owner`` (detach) so the next session can
     resume the task **immediately**. Sets the exit ``--state``
     (default ``in_progress`` = clean stop; ``done`` / ``blocked`` for
-    terminal stops) and optional ``--next-action``, then refreshes
+    terminal stops; ``--after`` = back to ``pending``, waiting for those
+    tasks) and optional ``--next-action``, then refreshes
     ``updated_at``. With work left and a stop asked for (``journal
     stop``), the task becomes ``paused`` instead of resumable. A task at
     its claim cap that a person puts back (blocked, idle or crashed, and
@@ -2206,7 +2508,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         waits = ("" if not status.after else
                  f" It waits for {', '.join(status.after)}; `tigerharness "
                  f"journal after {status.id} --clear` lifts that.")
-        print(f"error: task {status.id} is pending: no session has claimed "
+        print(f"error: task {status.id} is pending: no session "
+              f"{'holds' if status.sessions else 'has claimed'} "
               f"it, so there is nothing to release.{waits} `tigerharness "
               f"journal stop {status.id}` holds it back.", file=sys.stderr)
         return 1
@@ -2233,6 +2536,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.after:
+        rc = _refuse_after(args, paths, status)
+        if rc:
+            return rc
     try:
         new_state = State(args.state)
     except ValueError:  # pragma: no cover -- unreachable: argparse `choices`
@@ -2282,12 +2589,17 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
                      and in_progress_class(status) in ("idle", "crashed")))
     if one_more:
         status.max_sessions = status.sessions + 1
-    if status.stop_asked and new_state is State.IN_PROGRESS:
+    if args.after:
+        # Not cut short: the claim it let go of counts, so that two tasks
+        # cannot send work back and forth for ever.
+        status.after = list(args.after)
+        new_state = State.PAUSED if status.stop_asked else State.PENDING
+    elif status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
     elif (new_state is State.IN_PROGRESS and status.owner is not None
             and status.owner == _owner.current_owner()
             and markers.by_itself()
-            and usage_guard.paused_lately(paths)):
+            and usage_guard.paused_lately(paths, vendor=_my_vendor(paths))):
         # Cut short, so the claim let go of here does not count against the
         # cap: a few pauses must not block a task that nothing is wrong
         # with. Only this session's own claim was: a task nobody holds has
@@ -2320,6 +2632,11 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         status.next_action = args.next_action
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
+    jobs = ", ".join(status.after)
+    if args.after:
+        _log_progress(paths, status.id, f"released to wait for {jobs}"
+                      + (" (the Operator asked to stop it: paused)"
+                         if new_state is State.PAUSED else ""))
 
     if new_state is State.NEEDS_INPUT:
         # Move active/<id>/ -> needs_input/<id>/ eagerly: the park's whole
@@ -2359,6 +2676,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
               f"`tigerharness journal resume {status.id}` starts it again.")
     else:
         print(f"Released {status.id} (state={new_state.value}, detached)")
+    if args.after:
+        print(f"{'Once resumed, it' if new_state is State.PAUSED else 'It'} "
+              f"starts again when these are done: {jobs}. The claim then "
+              f"says where their notes are.")
     if spent and new_state is State.DONE:
         print(f"Cost: {spent}. End your line for the log channel with it.")
     elif spent:
@@ -2594,21 +2915,20 @@ def _drive_of(paths: JournalPaths, status: Status) -> str | None:
     return unit if unit and _owner.runs_in_unit(owner, unit) else None
 
 
-def _worker_of(paths: JournalPaths, status: Status) -> Path | None:
-    """The team root when the session working *status* runs in the team's
-    worker server (its unit, :func:`tigerharness.worker.unit_name`), else
-    None: a worker's session is ended through ``worker end``
-    (:mod:`tigerharness.worker_end`), which checks again that it is one of
-    the server's sessions."""
-    from tigerharness import worker
-
+def _worker_of(paths: JournalPaths,
+               status: Status) -> tuple[Path, Workers] | None:
+    """The team root, and the adapter's answer ``workers``, when the session
+    working *status* runs in the team's worker server (its unit), else
+    None: a worker's session is ended through that answer's ``end``, which
+    checks again that it is one of the server's sessions."""
     owner = status.owner
     assert owner is not None  # attended, so claimed
     team = _team_root_of(paths)
     if team is None:
         return None
     team = team.resolve()
-    return team if _owner.runs_in_unit(owner, worker.unit_name(team)) else None
+    return next(((team, workers) for workers in vendors.having("workers")
+                 if _owner.runs_in_unit(owner, workers.unit(team))), None)
 
 
 def _end_session(paths: JournalPaths, status: Status) -> str:
@@ -2635,11 +2955,10 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
                 "itself. Finish the step you are on, log where you got to, "
                 "and release it: that pauses it")
     unit = _drive_of(paths, status)
-    team = None if unit else _worker_of(paths, status)
-    if team is not None:
-        from tigerharness import worker_end
-
-        why = worker_end.end(team, owner)
+    found = None if unit else _worker_of(paths, status)
+    if found is not None:
+        team, workers = found
+        why = workers.end(team, owner)
         if _owner.is_alive(owner) is not _owner.Liveness.DEAD:
             why = why or f"it still runs ({_owner.describe(owner)})"
             log.warning("stop --now: %s: %s", status.id, why,
@@ -2647,7 +2966,7 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
             return (f"its worker session could not be ended: {why}. The "
                     f"stop stays asked for: the task is paused as soon as "
                     f"that session ends, and nothing else takes it. "
-                    f"{worker_end.way_out(why, status.id)}")
+                    f"{workers.way_out(why, status.id)}")
         log.info("stop --now: ended the worker session that worked on %s",
                  status.id)
         return ""
@@ -2772,10 +3091,9 @@ def _stopping(paths: JournalPaths, status: Status) -> str:
     if own:
         lines.append(f"That session is this one. {_stop_notice(status)}")
         return "\n".join(lines)
-    from tigerharness.init import STOP_CHECK_HOOK
-
     team = _team_root_of(paths)
-    if team and not (team / STOP_CHECK_HOOK).is_file():
+    if team and not shims.answer(vendors.of_drives(team),
+                                 "setup").hears_stop(team):
         lines.append("This team has no stop check yet, so that session may "
                      "not hear of it. `tigerharness init --refresh` installs "
                      "one, for the sessions after this.")
@@ -2806,7 +3124,8 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     """Put a stopped task back in the queue, or call off a stop its
     session has not acted on yet.
 
-    A task nobody had claimed goes back to ``pending``, any other to
+    A task nobody had claimed, or one that let go to wait for others
+    (``release --after``), goes back to ``pending``, any other to
     ``in_progress`` with no session (resumable): the claim of a session
     that ended without letting go is cleared. One at its claim cap gets
     one more claim, or no drive would ever be offered it."""
@@ -2829,7 +3148,8 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         status.session_ref = None
         status.owner = None
     if status.state is State.PAUSED:
-        status.state = State.IN_PROGRESS if status.sessions else State.PENDING
+        status.state = (State.IN_PROGRESS if status.sessions
+                        and not status.after else State.PENDING)
     if at_claim_cap(status):
         # A session that had heard of the stop may let go of it yet.
         status.max_sessions = status.sessions + 1
@@ -3216,10 +3536,13 @@ def cmd_usage(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     # At a line, a reading a minute old is asked again: a limit reset early
-    # shows here within two minutes (Claude Code keeps its own answer about
-    # one), and in the file the team's next check reads.
+    # shows here within two minutes (the vendor's tool may keep its own
+    # answer about one), and in the file the team's next check reads.
     reading = usage_guard.read(caller_says_why=True,  # its error is a line
-                               lines=lines)
+                               lines=lines,
+                               vendor=usage_guard.vendor_of(paths))
+    for other in filter(None, usage_guard.plans(paths)):
+        usage_guard.read(caller_says_why=True, lines=lines, vendor=other)
     for line in usage_guard.status_lines(reading, paths=paths):
         print(line)
     return 0
@@ -3328,10 +3651,11 @@ def cmd_cost(args: argparse.Namespace) -> int:
         print(f"- {row}")
     print(f"In all: about ${sum(usd for usd, _ in rows):.2f} for {len(rows)} "
           f"task{'' if len(rows) == 1 else 's'}, at API prices: a measure of "
-          f"the work, not a bill, nor a share of a Claude plan.")
+          f"the work, not a bill, nor a share of your plan.")
     if without:
         print(f"{without} more finished with no count: aborted unstarted, "
-              f"worked before tasks were counted, or not by Claude Code.")
+              f"worked before tasks were counted, or by a session whose use "
+              f"cannot be read.")
     return 0
 
 
@@ -3531,7 +3855,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Read-only check for the drive timer: would a drive claim a "
             "task now? Exit 0 yes; 10 no, or work is due but every drive "
-            "slot on this computer is in use or the Claude plan is used to "
+            "slot on this computer is in use or the team's plan is used to "
             "one of the team's usage lines (the only code the drive unit "
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
@@ -3551,14 +3875,14 @@ def build_parser() -> argparse.ArgumentParser:
             "task at its claim cap never counts. Exit codes: 0 work is due; 10 "
             "nothing is due, or work is due but every drive slot on this "
             "computer is in use (`tigerharness drive-timer limit` shows "
-            "them), or the Claude plan's 5-hour or weekly limit is used to "
+            "them), or the plan's 5-hour or weekly limit is used to "
             "the team's line for it (`tigerharness journal usage` shows how "
             "far, and the lines), or it is outside the team's work hours "
             "(`tigerharness journal hours`); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
-            "bill the API (an API key, apiKeyHelper, a cloud-provider "
-            "switch, or a Console key in .claude.json) or a settings file "
+            "bill the API (an API key, a setting that fetches one, or a "
+            "cloud provider's switch) or a settings file "
             "could not be checked; the drive limit file, the drive slots, "
             "a usage line (journal/usage-lines.json or the computer's), "
             "the work hours (journal/work-hours.json) or "
@@ -3629,6 +3953,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     rl.add_argument("--next-action", default=None)
+    rl.add_argument(
+        "--after", action="append", default=None, metavar="JOB",
+        help=(
+            "Let go of the task until JOB, a task of this journal, is "
+            "done: it goes back to pending and waits, as `journal after` "
+            "sets it. Repeat for several. Only from the session that holds "
+            "the task, and not at its last try."
+        ),
+    )
     rl.add_argument(
         "--force", action="store_true",
         help=(
@@ -3902,9 +4235,9 @@ def build_parser() -> argparse.ArgumentParser:
     us = sub.add_parser(
         "usage",
         help=("show or set this team's own usage lines: how much of the "
-              "Claude plan's 5-hour and weekly limits its drives may use"),
+              "plan's 5-hour and weekly limits its drives may use"),
         description=(
-            "This team's usage lines. When the Claude plan's 5-hour limit "
+            "This team's usage lines. When the plan's 5-hour limit "
             "is used to the 5-hour line or past it, or its weekly limit to "
             "the weekly line, no new drive of this team starts, its running "
             "drives stop at their next safe point, and work goes on by "
@@ -3961,9 +4294,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "What each task worked on lately has cost since it began, the "
             "costliest first: money at API prices, the model's turns (its "
-            "helpers' included) and how long sessions worked on it. Counted from Claude Code's own "
-            "transcripts at each release. It is a measure of the work, not "
-            "a bill: a team on a Claude plan pays the plan."
+            "helpers' included) and how long sessions worked on it. Counted "
+            "from the sessions' own records at each release. It is a measure "
+            "of the work, not a bill: a team on a plan pays the plan."
         ),
     )
     co.add_argument("--days", type=int, default=7, metavar="N",

@@ -1,5 +1,6 @@
-"""What a task cost: ``tigerharness.journal.cost``, and claim, release and
-``journal cost`` around it."""
+"""What a task cost: ``tigerharness.journal.cost``, the counting of Claude
+Code's sessions behind it, and claim, release and ``journal cost`` around
+it."""
 from __future__ import annotations
 
 import json
@@ -14,6 +15,7 @@ from tigerharness.journal import cost, worklog
 from tigerharness.journal.cli import main
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
+from tigerharness.vendors.claude import cost as claude_cost
 
 SID = "25c9409c-fe82-558f-9edf-400c94aeedff"
 OPUS = "claude-opus-5-6"
@@ -56,11 +58,11 @@ def counted(task, start: float = 0.0, now: float = 1e9, session: str = SID):
 
 class TestDollars:
     def test_each_kind_of_token_at_its_price(self):
-        assert cost.dollars(OPUS, EACH) == pytest.approx(4 + 20 + .2 + 5 + 8)
+        assert claude_cost.dollars(OPUS, EACH) == pytest.approx(4 + 20 + .2 + 5 + 8)
 
     def test_a_real_drive(self):
         """What Claude Code 2.1.346 itself said this one cost."""
-        assert cost.dollars("claude-opus-5-5", {
+        assert claude_cost.dollars("claude-opus-5-5", {
             "input_tokens": 84, "output_tokens": 25386,
             "cache_read_input_tokens": 2951884,
             "cache_creation_input_tokens": 97647,
@@ -70,29 +72,29 @@ class TestDollars:
     @pytest.mark.parametrize("name", ["claude-haiku-4-5-20251001",
                                       "claude-haiku-4-5[1m]"])
     def test_a_dated_or_long_name_is_the_same_model(self, name):
-        assert cost.dollars(name, {"output_tokens": 1_000_000}) == 5
+        assert claude_cost.dollars(name, {"output_tokens": 1_000_000}) == 5
 
     def test_haiku_costs_more_over_its_limit(self):
         haiku = "claude-haiku-5-5"
-        assert cost.dollars(haiku, {"input_tokens": 100_000}
+        assert claude_cost.dollars(haiku, {"input_tokens": 100_000}
                             ) == pytest.approx(.01)
-        assert cost.dollars(haiku, {"input_tokens": 1, "output_tokens": 1000,
+        assert claude_cost.dollars(haiku, {"input_tokens": 1, "output_tokens": 1000,
                                     "cache_read_input_tokens": 100_000}
                             ) == pytest.approx(.0000005 + .0025 + .005)
 
     def test_fast_mode_and_web_searches(self):
-        assert cost.dollars(OPUS, {**DOLLAR, "speed": "fast", "server_tool_use":
+        assert claude_cost.dollars(OPUS, {**DOLLAR, "speed": "fast", "server_tool_use":
                                    {"web_search_requests": 3}}
                             ) == pytest.approx(2.03)
 
     def test_a_model_with_no_price(self):
-        assert cost.dollars("claude-opus-9", DOLLAR) is None
+        assert claude_cost.dollars("claude-opus-9", DOLLAR) is None
 
     @pytest.mark.parametrize("usage", [None, [], "x", {"output_tokens": "9"},
                                        {"output_tokens": True},
                                        {"output_tokens": -5}])
     def test_anything_but_a_count_is_nothing(self, usage):
-        assert cost.dollars(OPUS, usage) == 0
+        assert claude_cost.dollars(OPUS, usage) == 0
 
 
 class TestCount:
@@ -169,7 +171,7 @@ class TestCount:
 
     def test_reading_stops_in_time(self, projects, task, monkeypatch, caplog):
         (projects / f"{SID}.jsonl").write_text(said("a", 5) + said("b", 6))
-        monkeypatch.setattr(cost, "COUNT_S", -1)
+        monkeypatch.setattr(claude_cost, "COUNT_S", -1)
         assert counted(task)[0]["partial"] is True
         assert "counted in part" in caplog.text
 

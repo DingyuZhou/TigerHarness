@@ -20,6 +20,7 @@ import pytest
 from tigerharness import wait_loop, worker
 from tigerharness import worker_session as ws
 from tigerharness import worker_wait as ww
+from tigerharness.journal import board
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
 
@@ -116,6 +117,165 @@ def run(team: Path, home: Path, *, tools: str | None = GOOD,
 def state_files(home: Path) -> list[Path]:
     root = home / ".local" / "state"
     return sorted(p for p in root.rglob("*")) if root.exists() else []
+
+
+# ------------------------------------- the code changed under it; it breaks
+
+
+class Files:
+    """The package's files, changed by the test at a time on *clock*."""
+
+    def __init__(self, clock: Clock, *changes: tuple[float, object]) -> None:
+        self.clock, self.changes = clock, changes
+
+    def __call__(self):
+        now = frozenset({"start"})
+        for at, files in self.changes:
+            if self.clock.now >= at:
+                now = files
+        return now
+
+
+NEW, HALF, NONE = frozenset({"new"}), frozenset({"half"}), frozenset()
+
+
+class TestTheCodeChanged:
+    def ended(self, team, home, *changes, **kw):
+        clock = Clock()
+        looks: list[float] = []
+
+        def look():
+            looks.append(clock.now)
+            return None
+        code, out, _ = run(team, home, clock=clock, look=look,
+                           code=ww.Code(Files(clock, *changes)), **kw)
+        return code, out.strip(), clock.now, looks
+
+    def test_the_wait_ends_and_hands_out_nothing_on_the_old_code(
+            self, team, home, caplog):
+        caplog.set_level("INFO")
+        assert self.ended(team, home, (90, NEW)) == (
+            ww.WAKE, ww.STILL, 130, [0, 60])
+        assert "code changed since this wait started" in caplog.text
+
+    def test_not_before_an_update_is_whole(self, team, home):
+        *_, at, looks = self.ended(
+            team, home, (60, HALF), (65, NONE), (85, NEW))
+        assert (at, looks) == (100, [0])
+
+    def test_the_same_files_again_are_no_change(self, team, home):
+        *_, at, looks = self.ended(
+            team, home, (60, HALF), (65, frozenset({"start"})))
+        assert at == 90 * 60 and looks[:3] == [0, 70, 130]
+
+    def test_a_session_refused_for_good_takes_no_turn_for_it(self, team, home):
+        ws.record(team, session(), ws.REFUSED, home=home)
+        code, out, at, looks = self.ended(team, home, (60, NEW))
+        assert (code, at, looks) == (ww.FOR_GOOD, 90 * 60, [])
+        assert out.endswith(ww.FOR_GOOD_WORDS)
+
+    def test_the_files_on_disk(self, tmp_path):
+        (tmp_path / "sub").mkdir()
+        one, two = tmp_path / "a.py", tmp_path / "sub" / "b.py"
+        one.write_text("1")
+        two.write_text("2")
+        code = ww.Code(lambda: ww.code_files(tmp_path))
+        (tmp_path / "sub" / "b.pyc").write_text("a cache is no code")
+        assert code.changed() is False
+        # As git writes one: a new file in its place, of the same size.
+        (tmp_path / "new").write_text("3")
+        os.replace(tmp_path / "new", two)
+        assert [code.changed(), code.changed()] == [None, True]
+        (tmp_path / "sub" / "gone.py").symlink_to("nowhere")
+        assert ww.code_files(tmp_path) == frozenset()
+
+    def test_by_default_it_is_this_package(self):
+        names = {Path(entry[0]).name for entry in ww.code_files()}
+        assert {"worker_wait.py", "usage_guard.py"} <= names
+        assert ww.Code().changed() is False
+
+
+class TestLooksThatFail:
+    @pytest.fixture
+    def fails(self, team, home):
+        """Runs a wait whose looks at the minutes *bad* break; what the log
+        channel got is in ``posted``."""
+        class Kit:
+            posted: list[str] = []
+
+            def dm_text(self, text: str) -> bool:
+                self.posted.append(text)
+                return True
+
+            def run(self, bad, start: float = 0.0, **kw):
+                clock = Clock()
+
+                def look():
+                    if clock.now / 60 in bad:
+                        raise AttributeError("a task's text")
+                out = io.StringIO()
+                code = ww.wait(
+                    team, session(), tools=GOOD, out=out, session_id=SID,
+                    home=home, alive=lambda: True, look=look,
+                    holds=lambda: None, channel=lambda: self, clock=clock,
+                    sleep=clock.sleep,
+                    epoch=lambda: 1_800_000_000.0 + start + clock.now, **kw)
+                assert out.getvalue().strip() == ww.STILL
+                return code, clock.now / 60
+        Kit.posted = []
+        return Kit()
+
+    def test_three_in_a_row_end_the_wait_and_are_said_once(
+            self, fails, caplog):
+        assert fails.run(range(5, 90)) == (ww.WAKE, 7)
+        (said,) = fails.posted
+        assert "takes no task" in said
+        assert "a look failed, 3 in a row (AttributeError)" in caplog.text
+        assert "a task's text" not in caplog.text + said
+        # A new start did not help: no turn every three minutes for it.
+        assert fails.run(range(90), start=600) == (ww.WAKE, 90)
+        assert fails.run(range(90), start=3 * 3600) == (ww.WAKE, 2)
+        assert len(fails.posted) == 1
+        fails.run(range(90), start=25 * 3600)
+        assert len(fails.posted) == 2
+
+    def test_fewer_are_nothing(self, fails):
+        assert fails.run({1, 2, 4, 5, 7}) == (ww.WAKE, 90)
+        assert fails.posted == []
+
+    def test_a_record_that_cannot_be_written_ends_no_wait(
+            self, fails, monkeypatch, caplog):
+        def full(*args):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        monkeypatch.setattr(worker, "_keep_told", full)
+        assert fails.run(range(90)) == (ww.WAKE, 90)
+        assert len(fails.posted) == 1
+        assert "it goes on looking" in caplog.text
+
+    def test_the_default_look_tells_a_refusal_from_a_failure(
+            self, team, home, monkeypatch, caplog):
+        from tigerharness import usage_guard
+
+        paths = JournalPaths(team / "journal")
+        _task(paths, TASK)
+
+        def broken(*args):
+            raise AttributeError
+        monkeypatch.setattr(usage_guard, "why_paused", broken)
+        with pytest.raises(ww.LookFailed, match="cannot be judged .Attr"):
+            ww.due_now(paths, 0.0)
+        clock, out = Clock(), io.StringIO()
+        assert ww.wait(team, session(), tools=GOOD, out=out, home=home,
+                       alive=lambda: True, channel=lambda: None, clock=clock,
+                       sleep=clock.sleep,
+                       epoch=lambda: 1.8e9 + clock.now) == ww.WAKE
+        assert clock.now == 120
+
+        def unusable(*args):
+            raise usage_guard.LineError("a line")
+        monkeypatch.setattr(usage_guard, "why_paused", unusable)
+        assert ww.due_now(paths, 0.0) is None
+        assert "`tigerharness journal usage` says why" in caplog.text
 
 
 # ------------------------------------------------------------ the loop
@@ -828,18 +988,33 @@ class TestTheSession:
             ws.find(team, start_pid=ME, runner=systemd())
 
     @pytest.mark.parametrize("main, code", [
-        ("0", 0), ("", 0), ("x1", 0), ("3000", 1), ("1", 0),
-        ("٣٠٠٠", 0), ("9" * 11, 0)])
+        ("0", 0), ("", 0), ("1", 0)])
     def test_no_main_process(self, team, sandbox_proc, main, code):
         tree(sandbox_proc, team)
         with pytest.raises(ws.NotAWorker):
             ws.find(team, start_pid=ME, runner=systemd(main, code))
 
-    def test_systemctl_that_cannot_run(self, team, sandbox_proc):
+    @pytest.mark.parametrize("main", ["x1", "MainPID=3000", "٣٠٠٠", "9" * 11])
+    def test_an_answer_that_is_no_number_is_no_refusal(
+            self, team, sandbox_proc, main):
+        tree(sandbox_proc, team)
+        with pytest.raises(ws.Unknown, match="names no process"):
+            ws.find(team, start_pid=ME, runner=systemd(main, 0))
+
+    def test_a_server_still_in_the_old_folder(self, team, sandbox_proc):
+        """Not restarted since an ``install`` that moved it: a chat with a
+        task can still run ``worker done``."""
+        tree(sandbox_proc, team)
+        cwd = sandbox_proc.root / str(SERVER) / "cwd"
+        cwd.unlink()
+        cwd.symlink_to(team / ".worker")
+        assert ws.find(team, start_pid=ME, runner=systemd()).pid == SESSION_PID
+
+    def test_no_systemctl_on_this_computer(self, team, sandbox_proc):
         tree(sandbox_proc, team)
 
         def runner(args, timeout=0):
-            raise OSError("no systemctl")
+            raise FileNotFoundError(2, "No such file", "systemctl")
         with pytest.raises(ws.NotAWorker, match="no main process"):
             ws.find(team, start_pid=ME, runner=runner)
 
@@ -915,10 +1090,10 @@ class TestTheSession:
 
     def test_main_finds_its_own_session_whatever_claude_pid_says(
             self, team, sandbox_proc, monkeypatch):
-        from tigerharness import remote_control
+        from tigerharness import systemd as sd
 
         tree(sandbox_proc, team)
-        monkeypatch.setattr(remote_control, "_systemctl", systemd())
+        monkeypatch.setattr(sd, "_systemctl", systemd())
         monkeypatch.setattr(ws.os, "getpid", lambda: ME)
         got = []
         monkeypatch.setattr(ww, "wait", lambda team_dir, who, **k: got.append(who) or 0)
@@ -927,24 +1102,58 @@ class TestTheSession:
             assert ww.main(team, GOOD, env={}) == 0
         assert {who.pid for who in got} == {SESSION_PID}
 
+    @pytest.mark.parametrize("how", ["late", "failed", "not started"])
     def test_a_systemd_that_does_not_answer_is_no_refusal(
-            self, team, sandbox_proc, monkeypatch):
-        from tigerharness import remote_control
+            self, team, sandbox_proc, monkeypatch, how):
+        from tigerharness import systemd as sd
 
         def slow(args, timeout=0):
+            if how == "failed":
+                return subprocess.CompletedProcess(args, 1, "", "no bus")
+            if how == "not started":
+                raise BlockingIOError(11, "fork")
             raise subprocess.TimeoutExpired(args, timeout)
         tree(sandbox_proc, team)
         with pytest.raises(ws.Unknown):
             ws.main_pid("x.service", slow)
-        monkeypatch.setattr(remote_control, "_systemctl", slow)
+        monkeypatch.setattr(sd, "_systemctl", slow)
         monkeypatch.setattr(ws.os, "getpid", lambda: ME)
         monkeypatch.setattr(ww, "wait", lambda *a, **k: pytest.fail("waited"))
         clock = Clock()
         out = io.StringIO()
         assert ww.main(team, GOOD, env={}, out=out, clock=clock,
-                       sleep=clock.sleep) == ww.WAKE
+                       sleep=clock.sleep) == 0
         assert out.getvalue().strip() == ww.STILL
         assert clock.now == 90 * 60 and max(clock.slept) <= 60
+
+    @pytest.mark.parametrize("code, took, held", [
+        (2, 0, 20), (1, 3, 17), (3, 0, 20), (2, 20, 0), (2, 600, 0),
+        (0, 0, 0)])
+    def test_an_early_end_is_held_so_its_notice_is_a_turn_of_its_own(
+            self, team, monkeypatch, code, took, held):
+        clock, out = Clock(), io.StringIO()
+        monkeypatch.setattr(ws, "find", lambda team_dir: session())
+
+        def quick(*a, out, **k):
+            clock.now += took
+            print("its words", file=out)
+            return code
+        monkeypatch.setattr(ww, "wait", quick)
+        assert ww.main(team, GOOD, env={}, out=out, clock=clock,
+                       sleep=clock.sleep) == (0 if code == 2 else code)
+        assert clock.slept == ([held] if held else [])
+        assert out.getvalue() == "its words\n"
+
+    def test_one_that_breaks_is_held_too(self, team, monkeypatch, caplog):
+        def broken(team_dir):
+            raise RuntimeError("a task's text")
+        clock = Clock()
+        monkeypatch.setattr(ws, "find", broken)
+        with pytest.raises(RuntimeError):
+            ww.main(team, GOOD, env={}, out=io.StringIO(), clock=clock,
+                    sleep=clock.sleep)
+        assert clock.slept == [20]
+        assert "it broke (RuntimeError)" in caplog.text
 
     def test_main_hands_its_session_and_id_on(self, team, monkeypatch):
         got = {}
@@ -985,6 +1194,39 @@ def _task(paths: JournalPaths, tid: str, *, state: State = State.PENDING,
 NOW = 1_800_000_000.0
 
 
+class TestIdleSince:
+    """A lease with no task keeps since when the session has had none, so
+    ``worker status`` can say it over many waits."""
+
+    def lease(self, team: Path) -> str:
+        return ww.read_lease(team, f"{SID}.json")["waiting_since"]
+
+    def test_kept_over_waits_and_new_after_a_task(self, team):
+        ww.write_lease(team, session(), SID, 1000.0)
+        ww.write_lease(team, session(), SID, 9000.0)
+        assert self.lease(team) == "1970-01-01T00:16:40+00:00"
+        ww.write_lease(team, session(), SID, 9500.0, task=TASK, taken_at=9500.0)
+        ww.write_lease(team, session(), SID, 9900.0)
+        assert self.lease(team) == "1970-01-01T02:45:00+00:00"
+        ww.write_lease(team, session(starttime=701), SID, 9999.0)  # another
+        assert self.lease(team) == "1970-01-01T02:46:39+00:00"
+
+    @pytest.mark.parametrize("text", ["{", "[]", "{}", "x" * 5000])
+    def test_a_lease_that_says_nothing(self, team, text):
+        ww.write_lease(team, session(), SID, 1000.0)
+        path = team / "journal" / ww.LEASES / f"{SID}.json"
+        path.write_text(text)
+        assert ww.idle_since(ww.read_lease(team, path.name), session()) is None
+        ww.write_lease(team, session(), SID, 9900.0)
+        assert self.lease(team) == "1970-01-01T02:45:00+00:00"
+
+    def test_a_time_that_is_none(self):
+        me = session()
+        assert ww.idle_since({"pid": me.pid, "starttime": me.starttime,
+                              "boot_id": me.boot_id, "waiting_since": 5},
+                             me) is None
+
+
 class TestTheLook:
     def paths(self, team: Path) -> JournalPaths:
         return JournalPaths(team / "journal")
@@ -1006,13 +1248,57 @@ class TestTheLook:
         _task(p, TASK2, state=State.IN_PROGRESS)
         assert ww.due_task(p, NOW) == TASK2
 
-    def test_neither_parallel_nor_slots(self, team, sandbox_proc):
+    def test_the_teams_limit(self, team, sandbox_proc):
+        """Workers and drives together; the Operator's own chat's claim
+        does not count, nor do the computer's drive slots."""
         p = self.paths(team)
-        for pid, tid in ((4242, TASK), (4243, TASK2)):
+        for pid, tid, unit in ((4242, TASK, "claude-worker-team.service"),
+                               (4243, TASK2, "claude-rc-team.service")):
             _task(p, tid, state=State.IN_PROGRESS,
-                  owner=sandbox_proc.other(pid))
+                  owner=sandbox_proc.add(pid, "claude", unit=unit))
         _task(p, TASK3)
-        assert ww.due_task(p, NOW) == TASK3
+        said = []
+        assert ww.due_now(p, NOW, at_limit=lambda: said.append(1)) is None
+        assert said == [1] and ww.due_task(p, NOW) is None
+        board.write_parallel(p, 2)
+        assert ww.due_now(p, NOW, at_limit=lambda: said.append(1)) == TASK3
+        assert said == [1]
+
+    def test_the_limit_holds_for_a_task_to_resume_too(self, team, sandbox_proc):
+        p = self.paths(team)
+        _task(p, TASK, state=State.IN_PROGRESS, owner=sandbox_proc.add(
+            4242, "claude", unit="claude-drive-team@t.service"))
+        _task(p, TASK2, state=State.IN_PROGRESS)
+        assert ww.due_task(p, NOW) is None
+
+    def test_a_limit_that_cannot_be_read_hands_out_nothing(self, team, caplog):
+        p = self.paths(team)
+        _task(p, TASK)
+        board.board_file(p).write_text("{}")
+        with pytest.raises(ww.LookFailed, match="limit cannot be read"):
+            ww.due_now(p, NOW)
+        assert ww.due_task(p, NOW) is None
+
+    def test_the_wait_says_the_limit_once_and_goes_on(
+            self, team, home, sandbox_proc):
+        p = self.paths(team)
+        owner = sandbox_proc.add(4242, "claude",
+                                 unit="claude-worker-team.service")
+        _task(p, TASK, state=State.IN_PROGRESS, owner=owner)
+        _task(p, TASK2)
+        clock = Clock()
+
+        def sleep(seconds):
+            clock.sleep(seconds)
+            if len(clock.slept) == 3:
+                sandbox_proc.kill(4242)  # its task shows as crashed: free
+        out = io.StringIO()
+        assert ww.wait(team, session(), tools=GOOD, out=out, home=home,
+                       alive=lambda: True, holds=lambda: None,
+                       held_back=lambda: "", clock=clock, sleep=sleep,
+                       epoch=lambda: NOW) == ww.WAKE
+        assert out.getvalue().splitlines() == [ww.FULL, ww.due_words(TASK)]
+        assert len(clock.slept) == 3
 
     def test_waiting_paused_and_blocked_are_never_due(self, team):
         p = self.paths(team)

@@ -4,8 +4,8 @@ Claude Code starts this when a session opens in a team folder (a
 ``SessionStart`` command hook with ``asyncRewake``). It waits without
 spending tokens, reading the board's ``status.json`` files every
 :data:`POLL_SECONDS`. When a task is done, blocked or needs input, it
-prints a short board update and exits with code 2. Claude Code then
-wakes the session, even an idle one, and shows it the update: the
+prints a short board update and exits (with which code: below). Claude
+Code then wakes the session, even an idle one, and shows it the update: the
 session starts the watch again as a background command and tells the
 Operator (the update says how). It asks for no final check of the done
 tasks (since 2026-12-24: the team's daily look at the logs finds what
@@ -38,6 +38,18 @@ is recorded in ``journal/.board-watch/notify.json``, the same way and
 under the same lock as finishes, so one session hears each. It repeats
 only the kind of error: the rest can quote whatever answered in Slack's
 place, and an update reaches a session as the watch's own words.
+
+And it wakes a session when no worker of the team is open while work
+waits: the drive check leaves a note, :data:`WORKER_NOTE`, in the watch's
+folder, and the first session to read it takes it away and opens a worker
+(the update says how, and what to do where it cannot). When no session
+took it, or no worker opens, the check tells the Operator instead
+(``tigerharness.worker_check``).
+
+After an update it tells one session, once, that there is something new to
+switch on: ``init --refresh`` leaves :data:`NEWS_NOTE` in the watch's
+folder, and the first session to see it takes it away, shows the Operator
+what ``tigerharness whats-new`` lists, and switches on what they choose.
 
 It runs only where a person is: a session Claude Code marks attended
 (``CLAUDE_CODE_SESSION_ATTENDED=1``: the terminal, VS Code) or a Remote
@@ -84,9 +96,14 @@ either for a link moves none of its writes or deletes elsewhere.
 **standard library only**. It only reads the board; it never changes a
 task.
 
-Exit codes: 2, a message for the session was printed (Claude Code wakes
-the session on 2); 0, nothing to say, or the watch did not start. When
-its session closes it ends by SIGTERM, as it always did, once its last
+Exit codes. Started by the hook: 2, a message for the session was printed
+(Claude Code wakes a session from a hook on 2 only); 0, nothing to say, or
+the watch did not start. Started as a background command, whose end wakes
+the session whatever its code (measured on Claude Code 2.1.346,
+2026-12-28): 0 for a message too, since the Claude app shows any other
+code as a red "Failed"; 1 only when the watch gave up on a board it cannot
+read. A chat told of 2 by an older version goes by the words printed, not
+the code. When its session closes it ends by SIGTERM, as it always did, once its last
 record is written.
 """
 from __future__ import annotations
@@ -122,8 +139,10 @@ POLL_SECONDS = 30.0
 #: little before it and asks the session to start a fresh one.
 HOOK_TIMEOUT_S = 86400
 HOOK_RUN_S = HOOK_TIMEOUT_S - 600
-#: Exit code that wakes the session.
+#: What :func:`watch` returns when it printed a message, and when that
+#: message is that it gave up. :func:`main` makes the exit code of them.
 WAKE = 2
+FAULT = 1
 #: Reads of the board that may fail in a row (a full disk, say) before
 #: the watch stops and says so: about five minutes.
 MAX_FAILURES = 10
@@ -209,6 +228,15 @@ NOTIFY_HEALTH = ".notify_health.json"
 NOTIFY_ALERT_AT = 3
 #: The watch's record of the Slack alert it gave, beside the finishes'.
 NOTIFY_RECORD = "notify.json"
+#: The drive check's note, in the watch's folder, that no worker is open
+#: while work waits: ``{"waiting": <tasks>}``
+#: (``tigerharness.worker_check.NOTE``, copied: a test holds them equal).
+WORKER_NOTE = "worker-wanted.json"
+WAITING_MAX = 999
+#: The note ``init --refresh`` leaves, in the watch's folder, when an update
+#: brought something the team can switch on (``tigerharness.whats_new.NOTE``,
+#: copied: a test holds them equal). Only that it is there counts.
+NEWS_NOTE = "whats-new.json"
 #: The longest error name and time an alert repeats.
 CAUSE_MAX = 40
 #: The sends ``notify`` makes, as its record names them: an alert names
@@ -738,6 +766,54 @@ def claim_notify(journal: Path, now: float,
         return news
 
 
+# ---------------------------------------------------- no worker is open
+
+def claim_worker(journal: Path,
+                 deliver: Callable[[int], None] | None = None) -> int | None:
+    """Claim the check's note that no worker is open, if there is one:
+    how many tasks wait, or None. Under the ledger lock *deliver* gets the
+    count, and only then the note is taken away, so one session hears it
+    and a failed print is heard later. A note that cannot be read is left:
+    the check then tells the Operator."""
+    with _state(journal) as state, _open_lock(LEDGER_LOCK, state) as lock:
+        _lock(lock, CLAIM_LOCK_WAIT_S)
+        try:
+            data = json.loads(_read_text(WORKER_NOTE, READ_MAX, state))
+            waiting = min(max(int(data["waiting"]), 1), WAITING_MAX)
+        except (OSError, *BAD_JSON, TypeError, KeyError, OverflowError):
+            return None
+        if deliver is not None:
+            deliver(waiting)
+        try:
+            os.unlink(WORKER_NOTE, dir_fd=state)
+        except OSError as exc:
+            log.info("board watch: that no worker is open was said, but the "
+                     "note of %s could not be taken away: %s", journal, exc)
+        return waiting
+
+
+def claim_news(journal: Path,
+               deliver: Callable[[], None] | None = None) -> bool:
+    """Claim the refresh's note that something new can be switched on:
+    True when it was there. Said first, taken away after, as
+    :func:`claim_worker` does."""
+    with _state(journal) as state, _open_lock(LEDGER_LOCK, state) as lock:
+        _lock(lock, CLAIM_LOCK_WAIT_S)
+        try:
+            os.stat(NEWS_NOTE, dir_fd=state, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if deliver is not None:
+            deliver()
+        try:
+            os.unlink(NEWS_NOTE, dir_fd=state)
+        except OSError as exc:
+            log.info("board watch: that something new can be switched on was "
+                     "said, but the note of %s could not be taken away: %s",
+                     journal, exc)
+        return True
+
+
 # --------------------------------------------------------------- messages
 
 NOT_AN_ERROR = "This is not an error."
@@ -789,12 +865,18 @@ def _command_lines(script: Path, team: Path, remote: bool) -> list[str]:
     return lines
 
 
+#: A chat sees only "completed": without this it may read no further.
+READ_IT = ("Whenever it ends, read what it printed: that is the news, whatever "
+           "Claude Code calls the end (\"completed\" is normal).")
+
+
 def _rearm_lines(script: Path, team: Path, lead: str = "Keep", *,
                  remote: bool = False) -> list[str]:
     how, *rest = _command_lines(script, team, remote)
     return [
         f"{lead} watching: start this as a background command {how}",
         *rest,
+        READ_IT,
         "If it ends within a minute or so saying \"already watching\", a "
         "watch was running already (Claude Code starts one after a "
         "compaction): all is well, so leave it at that.",
@@ -940,6 +1022,52 @@ def notify_update(news: NotifyNews, team: Path, script: Path, *,
     ])
 
 
+def worker_update(waiting: int, team: Path, script: Path, *,
+                  remote: bool = False) -> str:
+    """The message a session reads when no worker is open and *waiting*
+    tasks wait: fixed words and that count."""
+    tasks = f"{waiting} task{' waits' if waiting == 1 else 's wait'}"
+    return "\n".join([
+        f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
+        f"Claude Code hook): no worker of the team is open, and {tasks}.",
+        "", *_rearm_lines(script, team, "First, keep", remote=remote), "",
+        "Then:",
+        "1. Look: `tigerharness worker status`, run in the team's folder. "
+        "If a worker is open again, or it says to open none, there is "
+        "nothing to do.",
+        "2. Else open a worker yourself, without asking, as the "
+        "tigerharness-basics skill says (\"Opening and closing workers\"). "
+        "The Operator needs to hear nothing of it.",
+        "3. Only if this session cannot (it has no `create_session` tool, "
+        "or the new worker does not start working), tell the Operator, who "
+        "was told nothing yet: `tigerharness notify text \"No worker is open "
+        f"for {team.name}, and {tasks}. In the Claude app, open a new chat "
+        f"in {team.name}-worker and send: work.\"`",
+    ])
+
+
+def news_update(team: Path, script: Path, *, remote: bool = False) -> str:
+    """The message a session reads after an update that brought something to
+    switch on: fixed words."""
+    return "\n".join([
+        f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
+        f"Claude Code hook): TigerHarness was updated here, and it can do "
+        f"something new that this team has not switched on. Only this "
+        f"session is told, once.",
+        "", *_rearm_lines(script, team, "First, keep", remote=remote), "",
+        "Then:",
+        "1. Run `tigerharness whats-new` in the team's folder (`uv run "
+        "tigerharness whats-new` if the command is not found).",
+        "2. Tell the Operator here about what it lists under \"New with the "
+        "last update\", and nothing if there is no such part: a few short "
+        "sentences that somebody who never saw TigerHarness understands, "
+        "what each would do for them and which you advise. Leave out what "
+        "this chat told them already.",
+        "3. Switch on only what they choose, with the command it shows, "
+        "after reading its page. No answer means no.",
+    ])
+
+
 def still_watching(team: Path, script: Path, *, remote: bool = False) -> str:
     return "\n".join([
         f"{NOT_AN_ERROR} The board watch for team {team.name} saw nothing "
@@ -984,6 +1112,7 @@ def gave_up(team: Path, script: Path, why: str, *,
         f"Once the cause is fixed, start it again as a background command "
         f"{how}",
         *rest,
+        READ_IT,
     ])
 
 
@@ -1149,8 +1278,9 @@ def watch(
     script: Path | None = None,
     ticks: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Wait for finished tasks and print one message. See the module
-    docstring for the exit codes. *run_for* bounds the wait (the hook's
+    """Wait for finished tasks and print one message: :data:`WAKE`, or
+    :data:`FAULT` when it gave up; 0 when it printed nothing that needs the
+    session. *run_for* bounds the wait (the hook's
     time limit), measured on *ticks* so a wall-clock step cannot stretch
     it; None waits until something finishes, except in a phone session,
     where it waits :data:`REMOTE_RUN_S` at most. The watch ends quietly
@@ -1211,8 +1341,24 @@ def watch(
                                     out, notify_update(found, team, script,
                                                        remote=remote)),
                             )
-                            failures = 0
                             if news is not None:
+                                return WAKE
+                            wanted = claim_worker(
+                                journal,
+                                deliver=lambda found: _deliver(
+                                    out, worker_update(found, team, script,
+                                                       remote=remote)),
+                            )
+                            if wanted is not None:
+                                return WAKE
+                            told = claim_news(
+                                journal,
+                                deliver=lambda: _deliver(
+                                    out, news_update(team, script,
+                                                     remote=remote)),
+                            )
+                            failures = 0
+                            if told:
                                 return WAKE
                         except OSError as exc:
                             failures += 1
@@ -1221,7 +1367,7 @@ def watch(
                             if failures >= MAX_FAILURES:
                                 _deliver(out, gave_up(team, script, str(exc),
                                                       remote=remote))
-                                return WAKE
+                                return FAULT
                     if run_for is not None and ticks() - start >= run_for:
                         _deliver(out, phone_watch_ends(team, script)
                                  if phone_limit else
@@ -1300,8 +1446,11 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
         log.info("board watch not started: %s", reason)
         return 0
     try:
-        return watch(team, session=session, proc=proc,
+        code = watch(team, session=session, proc=proc,
                      run_for=HOOK_RUN_S if args.hook else None, out=out)
+        if args.hook:
+            return WAKE if code else 0
+        return 0 if code == WAKE else code
     except SessionClosing:
         _end_by_sigterm()
         return 0  # only where SIGTERM does not end the process

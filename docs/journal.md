@@ -228,6 +228,16 @@ tigerharness journal after <task-id>
 tigerharness journal after <task-id> <other-id>
 tigerharness journal after <task-id> --clear
 
+# A task at work that needs a teammate's job first: queue the job, then
+# let go of the task until the job is done. It goes back to `pending` and
+# waits; the claim that starts it again says where the job's note is, and
+# writes that into the task's progress.md. Only from the session that
+# holds the task, and not at its last try. A stop that was asked for still
+# pauses it; `journal resume` puts it back to waiting.
+tigerharness journal new --prd job.md --persona Kogure
+tigerharness journal release <task-id> --after <job-id> \
+    --next-action "<what to do with the result>"
+
 # An important task: the board takes it before the others (started tasks
 # are still finished first, and waits still hold). `journal list` shows
 # it in an IMPORTANT column (`yes`, or `copied` for a copy), the sweep as
@@ -288,6 +298,15 @@ tigerharness journal cost --days 30
 tigerharness journal list
 tigerharness journal list --format json
 tigerharness journal status <task-id>
+# When a task's persona has a `vendor:` of its own in configs/personas.yaml,
+# another than the team's, `list` (a TOOL column), `status` (a note on
+# stderr) and `sweep` name that vendor's tool, or say why no tool can take
+# the task; the JSON of `list` and `sweep` then has a `tools` key. Only a
+# session of that tool can claim such a task; the drive timer starts one.
+# `sweep` offers a session only what it may claim, and names the others (JSON:
+# `not_for_this_session`); a person in a terminal is shown them all.
+# `list` and `sweep` also say, by task, why its tool cannot start it (JSON:
+# `waits_for_tool`), as the drive timer's last check found within the hour.
 
 # Put a blocked task back in the queue, once whatever blocked it is
 # cleared, or give one that is out of tries (at its claim cap) one more.
@@ -308,15 +327,19 @@ tigerharness journal sweep --format json
 # the drive limit file, a usage line, the work hours or the team's setting is broken,
 # pending work is held back by a busy task unwritten for six hours, or
 # nothing is due or pending and a task waits for one that will never be
-# done (docs/drive-timer.md).
+# done (docs/drive-timer.md). With a teammate on another vendor it asks
+# this by vendor: 0 when one's tasks can start, 255 only when none can; the
+# JSON then has `startable` and `by_vendor` too.
 tigerharness journal due
 tigerharness journal due --format json
 
 # --driver names the persona this drive runs as (resolved through the
 # roster and its aliases; an unknown name is refused): claim writes its
 # "I drove this" worklog trace and release's done gate files the work
-# note. Any session takes any task, whatever vendor the owner persona
-# runs on. claim holds the task's lock while it reads, checks and writes,
+# note. When a persona has a `vendor:` of its own in configs/personas.yaml,
+# claim refuses a session of another vendor than the task's persona works on
+# (exit 1, nothing written); without such a line any session takes any task,
+# and a claim with no agent session above it is never refused so. claim holds the task's lock while it reads, checks and writes,
 # and records this session's process and session id as the owner; it
 # refuses a task another live (or uncheckable) session holds, succeeds
 # without change on one this session already holds, blocks one at its
@@ -325,7 +348,9 @@ tigerharness journal due --format json
 tigerharness journal claim <task-id> --driver Ayako
 # Inside the drive timer's unit or a worker server (TIGERHARNESS_DRIVE_UNIT
 # or TIGERHARNESS_WORKER_UNIT set), claim also refuses with exit 2,
-# changing nothing, when a session would bill the API.
+# changing nothing, when a session would bill the API, and with exit 3
+# while workers and drives already work as many tasks as `journal
+# parallel` allows (a task your own session claimed does not count).
 
 # Record one finished step of a claimed (in_progress) task: the note at
 # --output becomes a worklog entry filed under the assigned persona, or
@@ -430,8 +455,8 @@ team's stop check, `.claude/hooks/stop-check.py`, after every tool call
 that worked (a `PostToolUse` hook); once the task its session claimed has
 been asked to stop, the check tells the session so, and its helper
 sessions too. A command already running, such as a test suite, is heard
-out first. `claim` and `step-done` say the same, for a Codex session,
-which runs no hooks. A journal the check cannot read after every call
+out first. `claim` and `step-done` say the same, for a Codex session:
+Codex has hooks too, but `init` writes it none yet. A journal the check cannot read after every call
 tells the session that it could not read the journal, and to tell the
 Operator: one whose `active/` cannot be listed, holds more than 1,000
 entries, or more than 4 MiB of task files to read before a stop for the
@@ -512,8 +537,11 @@ still works); it no longer does.
   `status.json` files every 30 seconds, so it costs no tokens while it
   waits.
 - When a task is done, blocked or needs input, it prints a board update
-  and exits with code 2, and Claude Code wakes the session with that
-  update. Claude Code shows it as hook feedback; the update starts by
+  and ends, and Claude Code wakes the session with that update. Started by
+  the hook it exits with code 2 (the one that wakes a session from a hook),
+  and Claude Code shows the update as hook feedback; started as a
+  background command it exits with 0, so the Claude app shows "completed",
+  and with 1 only when it gave up on a board it cannot read; the update starts by
   saying it is not an error. Next comes the command that keeps the watch
   going, which the session runs as a background command, then the steps,
   then the quoted tasks (the first 20 described, the rest named by id), so
@@ -556,6 +584,12 @@ still works); it no longer does.
   names the kind of error only (`POST chat.postMessage: TimeoutError`):
   the rest of it can quote whatever answered in Slack's place, and the
   session reads an update as the watch's own words.
+- It also tells a session when no worker of the team is open while work
+  waits ([remote-control.md](remote-control.md#the-worker-server)): the
+  drive check leaves a note in `journal/.board-watch/`, one session's watch
+  takes it, and that session opens a worker and tells you nothing. A DM asks
+  you to open one only when no session took the note by a later check (two
+  minutes at least), or one did and no worker is open 15 minutes later.
 - If it cannot read the board or save its record ten times in a row
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
@@ -620,23 +654,24 @@ done note:
 Cost: about $6.10 at API prices, not a bill; 59 model turns in 22 min.
 ```
 
-- **Not a bill, nor a share of your plan.** A team on a Claude plan pays
+- **Not a bill, nor a share of your plan.** A team on a plan pays
   the plan. How much of it one task used cannot be measured: your own
   sessions and other tasks draw on the same plan. The dollars are what the
   same work would cost at Anthropic's API prices, so that tasks can be
   compared.
-- **Counted from Claude Code's own transcripts**
+- **Counted by the AI vendor's adapter** ([vendors.md](vendors.md)), for Claude
+  from Claude Code's own transcripts
   (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`): what the
   session that claimed the task, and its helpers, used between the claim
   and the release, the same for a drive, a worker and a chat. In a chat,
   whatever else you talked about meanwhile counts too. Not counted:
-  `tigerharness ask` (a session of its own), a session of another vendor,
+  `tigerharness ask` (a session of its own), a Codex session,
   what is said after the release, and a worker's turns between two tasks.
   A release keeps the count in the task's `cost.json`, since Claude Code
   deletes old transcripts; a claim that ended without one (a crash, an
   abort) is counted from the transcripts while they last. "At least" says
   that a part could not be counted.
-- **Prices** are a table in `tigerharness/journal/cost.py`. A model that is
+- **Prices** are a table in the adapter, `vendors/claude/cost.py`. A model that is
   not in it is named in the cost ("without claude-..."), until its row is
   added.
 - **It never stops a release.** When a cost cannot be counted, the log says

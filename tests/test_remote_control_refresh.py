@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.cli import main as cli_main
 
 NAME = "claude-rc-shohoku.service"
@@ -107,7 +108,7 @@ def new_unit(team: Path) -> str:
     return rc.render_unit(team_dir=team, claude_bin=Path(CLAUDE), path_env=PATH_ENV)
 
 
-def refresh(team: Path, units: Path, run: Systemctl) -> rc.Result | None:
+def refresh(team: Path, units: Path, run: Systemctl) -> sd.Result | None:
     return rc.refresh(team, unit_dir=units, runner=run, memory=lambda: MEMORY)
 
 
@@ -124,7 +125,7 @@ def test_the_old_render_is_kept_as_it_was() -> None:
 
 def test_the_render_carries_the_limits_under_a_stamp(team: Path) -> None:
     text = new_unit(team)
-    assert rc.stamp_matches(text)
+    assert sd.stamp_matches(text)
     for line in ("MemoryMax=75%", "MemorySwapMax=0", "TasksMax=512",
                  "OOMPolicy=continue"):
         assert f"\n{line}\n" in text
@@ -167,7 +168,7 @@ def test_an_unedited_old_unit_gets_the_limits_by_a_reload_alone(
 def test_a_stamped_unit_of_an_older_render_is_brought_up_to_date(
     team: Path, units: Path,
 ) -> None:
-    older = rc._stamped(old_unit(team).replace("RestartSec=10", "RestartSec=5"))
+    older = sd._stamped(old_unit(team).replace("RestartSec=10", "RestartSec=5"))
     (units / NAME).write_text(older)
     run = Systemctl(running())
     res = refresh(team, units, run)
@@ -331,7 +332,7 @@ def test_a_team_without_a_unit_gets_none(team: Path, tmp_path: Path,
 @pytest.mark.parametrize("edit", [
     lambda t: t.replace("RestartSec=10", "RestartSec=5"),     # a setting
     lambda t: t + "Nice=5\n",                                 # an added line
-    lambda t: rc._stamped(t).replace("Restart=always", "Restart=no"),  # after the stamp
+    lambda t: sd._stamped(t).replace("Restart=always", "Restart=no"),  # after the stamp
 ])
 def test_an_edited_unit_is_left_alone_with_a_note(team: Path, units: Path,
                                                   edit) -> None:
@@ -474,7 +475,7 @@ def _owned_anyway(monkeypatch: pytest.MonkeyPatch, units: Path) -> None:
 
 @pytest.mark.parametrize("content, why", [
     (b"\xff\xfe not text", "it is not text"),
-    (b"x" * (rc._UNIT_READ_MAX + 1), "it is not a regular file of at most 64 KiB"),
+    (b"x" * (sd._UNIT_READ_MAX + 1), "it is not a regular file of at most 64 KiB"),
 ])
 def test_a_unit_that_turned_unreadable_is_left(
     team: Path, units: Path, monkeypatch: pytest.MonkeyPatch,
@@ -580,7 +581,7 @@ def test_a_fifo_in_the_unit_folder_does_not_block_the_lookup(
     old = _alarm(5)
     try:
         assert rc.owned_units(team, units) == []
-        assert rc.read_unit_path_env(units / "claude-rc-planted.service") is None
+        assert sd.read_unit_path_env(units / "claude-rc-planted.service") is None
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old)
@@ -593,8 +594,8 @@ def test_a_long_line_is_read_in_linear_time(team: Path, units: Path) -> None:
     unit.write_text("WorkingDirectory=/a" + " " * 60_000 + "b\n"
                     'Environment="PATH=/x' + " " * 3_000 + 'y"\n')
     start = time.monotonic()
-    assert rc.read_working_directory(unit) == Path("/a" + " " * 60_000 + "b")
-    assert rc.read_unit_path_env(unit) == "/x" + " " * 3_000 + "y"
+    assert sd.read_working_directory(unit) == Path("/a" + " " * 60_000 + "b")
+    assert sd.read_unit_path_env(unit) == "/x" + " " * 3_000 + "y"
     assert time.monotonic() - start < 2
 
 
@@ -607,7 +608,7 @@ def test_a_nul_or_a_link_loop_in_a_unit_belongs_to_nobody(
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
     (units / "claude-rc-loop.service").write_text(f"WorkingDirectory={loop}/x\n")
-    assert rc.read_working_directory(units / "claude-rc-nul.service") is None
+    assert sd.read_working_directory(units / "claude-rc-nul.service") is None
     assert rc.owned_units(team, units) == []
     assert refresh(team, units, Systemctl(running())) is None
 
@@ -617,13 +618,13 @@ def test_a_link_loop_reads_as_no_folder(monkeypatch: pytest.MonkeyPatch) -> None
     def loop(self, strict=False):
         raise RuntimeError("Symlink loop from '/x'")
     monkeypatch.setattr(rc.Path, "resolve", loop)
-    assert rc._working_directory_in(["WorkingDirectory=/x"]) is None
+    assert sd._working_directory_in(["WorkingDirectory=/x"]) is None
 
 
 def test_an_oversized_unit_belongs_to_nobody(team: Path, units: Path) -> None:
     unit = units / NAME
-    unit.write_text(old_unit(team) + "#" * rc._UNIT_READ_MAX)
-    assert rc.read_working_directory(unit) is None
+    unit.write_text(old_unit(team) + "#" * sd._UNIT_READ_MAX)
+    assert sd.read_working_directory(unit) is None
     assert rc.owned_units(team, units) == []
 
 
@@ -634,11 +635,11 @@ def test_an_oversized_unit_belongs_to_nobody(team: Path, units: Path) -> None:
     ("# WorkingDirectory=/srv/a", None),
 ])
 def test_value_of(line: str, value: str | None) -> None:
-    assert rc._value_of(line, "WorkingDirectory") == value
+    assert sd._value_of(line, "WorkingDirectory") == value
 
 
 def test_a_path_in_the_unit_with_a_nul_reads_as_nothing() -> None:
-    assert rc._unit_lines(Path("/a\0b")) == []
+    assert sd._unit_lines(Path("/a\0b")) == []
 
 
 def test_a_read_error_reads_as_nothing(monkeypatch: pytest.MonkeyPatch,
@@ -650,7 +651,7 @@ def test_a_read_error_reads_as_nothing(monkeypatch: pytest.MonkeyPatch,
         raise OSError(5, "Input/output error")
 
     monkeypatch.setattr(rc.os, "read", broken)
-    assert rc._unit_lines(unit) == []
+    assert sd._unit_lines(unit) == []
 
 
 def test_physical_memory_is_the_computers() -> None:
@@ -667,7 +668,7 @@ def test_size_words() -> None:
 
 
 def _old_unit_in_sandbox(team: Path) -> Path:
-    unit = rc.default_unit_dir() / NAME
+    unit = sd.default_unit_dir() / NAME
     unit.write_text(OLD_UNIT.replace("/home/op/teams/Shohoku", str(team.resolve())))
     return unit
 
@@ -679,7 +680,7 @@ def test_init_refresh_writes_the_limits_and_reloads_only(
     monkeypatch.delenv(rc.INSIDE_ENV, raising=False)
     unit = _old_unit_in_sandbox(team)
     run = Systemctl(running())
-    monkeypatch.setattr(rc, "_systemctl", run)
+    monkeypatch.setattr(sd, "_systemctl", run)
     monkeypatch.setattr(rc, "_physical_memory", lambda: MEMORY)
     assert cli_main(["init", "--refresh", "--team-dir", str(team)]) == 0
     out = capsys.readouterr().out
@@ -702,7 +703,7 @@ def test_init_refresh_that_leaves_the_unit_still_succeeds(
     unit = _old_unit_in_sandbox(team)
     before = unit.read_bytes()
     run = Systemctl(running(memory=7 * GIB))
-    monkeypatch.setattr(rc, "_systemctl", run)
+    monkeypatch.setattr(sd, "_systemctl", run)
     monkeypatch.setattr(rc, "_physical_memory", lambda: MEMORY)
     assert cli_main(["init", "--refresh", "--team-dir", str(team)]) == 0
     out = capsys.readouterr().out
@@ -716,7 +717,7 @@ def test_init_refresh_with_a_failed_reload_still_succeeds(
 ) -> None:
     _old_unit_in_sandbox(team)
     run = Systemctl(running(), fail={"daemon-reload": 1})
-    monkeypatch.setattr(rc, "_systemctl", run)
+    monkeypatch.setattr(sd, "_systemctl", run)
     monkeypatch.setattr(rc, "_physical_memory", lambda: MEMORY)
     assert cli_main(["init", "--refresh", "--team-dir", str(team)]) == 0
     out = capsys.readouterr().out
@@ -728,8 +729,8 @@ def test_init_refresh_installs_no_server(
     team: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     run = Systemctl(running())
-    monkeypatch.setattr(rc, "_systemctl", run)
+    monkeypatch.setattr(sd, "_systemctl", run)
     assert cli_main(["init", "--refresh", "--team-dir", str(team)]) == 0
     assert "Remote Control" not in capsys.readouterr().out
     assert run.calls == []
-    assert list(rc.default_unit_dir().glob("claude-rc-*")) == []
+    assert list(sd.default_unit_dir().glob("claude-rc-*")) == []

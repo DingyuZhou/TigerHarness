@@ -13,9 +13,12 @@ in a thread is data, and none of it is printed.
   the clone's git config then names (:mod:`.project`). ``where`` prints
   that folder.
 - ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
-  only in the hours it sets, spends no tokens, and ends with exit code 2
+  only in the hours it sets, and every five whether anything changed; it
+  answers the lead's knock (ADR 0016), spends no tokens, and ends
   when an order is open, printing the issue's number and the order. A
-  session runs it as a background command, so its end wakes the session.
+  session runs it as a background command, so its end wakes the session, whatever the
+  exit code: 0 for every normal end (the Claude app shows any other as a
+  red "Failed").
   One waits per computer: a lock file next to the trust file keeps a
   second session's wait out.
 - ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
@@ -40,6 +43,7 @@ call, ``watch``, ``pr`` and ``comment`` post, and a post whose answer was
 lost may have been made: ``take`` looks again, and says when it cannot
 tell.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -51,10 +55,12 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -62,24 +68,37 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import base, github, hours, project, sandbox, usage
+from . import base, github, hours, project, reach, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
-    ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HERE_HEAD, HERE_V1_HEAD, ORDER_HEAD,
-    PING_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
+    ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HEARS_HEAD, HERE_HEAD,
+    HERE_V1_HEAD, MOVED_HEAD, NUMBER_MAX, OFF_LINE, ORDER_HEAD, PING_HEAD,
+    RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
     SetupError, has_line, TooLong, Unknown, account, clean, find_order,
     gh_token, has_mark, is_branch, is_login, is_name, is_repo, leaks,
     load_config, mark, names_helper, numbered, numbered_mark, same_name,
     too_long_at, usage_lines, write_config,
 )
+from .tool import HELPER, PLAN, PROGRAM, TITLE
 
 log = logging.getLogger("tigerharness.helpers.helper")
 
-#: After a look that failed, the next waits twice as long, up to this or
-#: the time between looks (``every_minutes`` in the trust file: ten by
-#: default, six calls an hour when nothing changes, of the 5,000 GitHub
-#: allows), whichever is longer.
+#: Between two whole looks (``every_minutes`` in the trust file: ten by
+#: default), how often ``wait`` and ``watch`` ask GitHub whether any open
+#: issue changed (:data:`NEWEST`), and look at once when one did: an order
+#: or the lead's knock. Five minutes: the Operator's choice, 2026-12-26, so
+#: as not to ask GitHub more than needed. A "no" (304) costs nothing of the
+#: 5,000 calls an hour GitHub allows (docs.github.com, "Best practices for
+#: using the REST API"; the 304 measured 2026-12-26). What the lead waits
+#: for an answer follows from this (:data:`.knock.ANSWER_S`).
+QUICK_S = 300.0
+#: The open issue that changed last, alone: its ETag changes with any.
+NEWEST = {"state": "open", "sort": "updated", "direction": "desc",
+          "per_page": 1}
+#: After a look that failed, the next comes after :data:`NAP_S` (a computer
+#: that woke before its network), then twice as long each time, up to this
+#: or the time between whole looks, whichever is longer.
 MAX_POLL_S = 900.0
 #: How long GitHub may stay unknown before the wait says so.
 UNKNOWN_SAY_S = 3600.0
@@ -92,16 +111,15 @@ NAP_S = wait_loop.NAP_S
 #: with the sandbox, else at its ``--minutes``: :func:`session_alive`.)
 LOCK_WAIT_S = 3 * NAP_S + 15
 LOCK_RETRY_S = 5.0
-#: Exit codes: an order (or news) for the session; refused, or the order
-#: does not stand; GitHub's answer unknown; another order of the project
-#: is in progress on this computer (ADR 0018): wait again.
-WAKE = 2
+#: Exit codes: ``wait`` has an order (or news) for the session, a normal
+#: end; refused, or the order does not stand; GitHub's answer unknown.
+WAKE = 0
 REFUSED = 1
 UNKNOWN = 3
 #: ``take`` and ``check``: the helper is at its usage line (:mod:`.usage`).
 PAUSED = usage.PAUSED
-#: ``wait`` and ``take``: another order of the project is in progress on
-#: this computer (ADR 0018): wait again.
+#: ``take``: another order of the project is in progress on this computer
+#: (ADR 0018): wait again. (``wait`` says so and ends with :data:`WAKE`.)
 BUSY = 5
 #: ``check``: the clone is not as setup left it (ADR 0018): the pre-push
 #: hook git would run is not the scan, the clone names another program or
@@ -110,10 +128,10 @@ BUSY = 5
 HOOK = 6
 #: The longest reason ``return`` posts.
 WHY_MAX = 300
-PID_ENV = "CLAUDE_PID"
-#: The session itself: one Claude Code process (a Remote Control server,
-#: VS Code) can hold several sessions, so a pid alone does not name one.
-SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+#: What names the session a command runs in: its process, and the session
+#: itself, since one process may hold several (a Remote Control server,
+#: VS Code).
+PID_ENV, SESSION_ENV = HELPER.session_env
 NOT_AN_ERROR = "This is not an error."
 
 
@@ -237,7 +255,7 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
                 seen: dict[int, tuple[Any, Standing]],
                 skip: frozenset[int] = frozenset(),
                 resumable: Callable[[int, int], bool] | None = None,
-                ) -> list[Waiting]:
+                rolls: dict[int, str] | None = None) -> list[Waiting]:
     """The orders for this helper to work, but those in *skip*: the open
     ones, and those it took that *resumable* says to continue. Orders to
     continue come first (a helper finishes what it started), then the
@@ -245,7 +263,8 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
     equals. *seen* keeps each open issue's standing from the last look, so
     only threads that changed since are read again. A thread that cannot
     be read is unknown: the orders found elsewhere are still given, and
-    with none, :class:`Unknown` is raised, never "no work"."""
+    with none, :class:`Unknown` is raised, never "no work". The roll
+    calls in the list go into *rolls*, by number, with their text."""
     fresh: dict[int, tuple[Any, Standing]] = {}
     ranks: dict[int, int] = {}
     unread: list[str] = []
@@ -259,6 +278,8 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
         if (type(number) is not int or type(comments) is not int
                 or not isinstance(updated, str)):
             raise Unknown("the open issues: an answer of an unknown shape")
+        if rolls is not None and _is_roll_call(issue, cfg):
+            rolls[number] = issue["body"]
         key = (updated, comments)
         ranks[number] = priority(issue.get("labels"))
         if number in skip:
@@ -325,20 +346,38 @@ def utc_day() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def find_roll_call(gh: GitHub, cfg: Config) -> int | None:
-    """The roll-call issue (ADR 0016): the newest open issue whose text,
-    by a trusted account, holds :data:`ROLL_CALL`. None when there is
-    none."""
-    found = None
+def _is_roll_call(issue: dict[str, Any], cfg: Config) -> bool:
+    """Is *issue* a roll call: its text, by a trusted account, holds
+    :data:`ROLL_CALL`?"""
+    post = _post(issue)
+    return (post.author in cfg.trusted_ids and has_line(post.text, ROLL_CALL))
+
+
+def roll_calls(gh: GitHub, cfg: Config) -> dict[int, str]:
+    """The text of each open roll call, by its number."""
+    found = {}
     for issue in gh.pages(f"/repos/{cfg.repo}/issues", {"state": "open"}):
         if not isinstance(issue, dict) or type(issue.get("number")) is not int:
             raise Unknown("the open issues: an answer of an unknown shape")
         if "pull_request" in issue:
             continue
-        post = _post(issue)
-        if post.author in cfg.trusted_ids and has_line(post.text, ROLL_CALL):
-            found = max(found or 0, issue["number"])
+        if _is_roll_call(issue, cfg):
+            found[issue["number"]] = issue["body"]
     return found
+
+
+def find_roll_call(gh: GitHub, cfg: Config) -> int | None:
+    """The roll-call issue (ADR 0016): the newest one open. None when
+    there is none."""
+    return max(roll_calls(gh, cfg), default=None)
+
+
+def knocked(rolls: dict[int, str], cfg: Config) -> int:
+    """The number of the lead's newest knock for this helper in the newest
+    of *rolls*: a :data:`PING_HEAD` line in its own text, which only a
+    trusted account wrote. 0 when it holds none."""
+    return numbered(rolls[max(rolls)], PING_HEAD, cfg.helper) or 0 \
+        if rolls else 0
 
 
 def here_head() -> str:
@@ -347,20 +386,31 @@ def here_head() -> str:
     each command of the session runs in Claude Code's sandbox in a process
     space of its own (bubblewrap's), which ends the watcher with the
     command that started it: ``here v1`` there, so the lead gives it no
-    order for any helper, only the orders named for it."""
-    return HERE_HEAD if sys.platform == "darwin" else HERE_V1_HEAD
+    order for any helper, only the orders named for it; unless ``helper
+    start`` keeps the watcher running outside the sandbox
+    (:func:`keep_watchers`)."""
+    return HERE_HEAD if (sys.platform == "darwin"
+                         or os.environ.get(usage.BESIDE_ENV)) else HERE_V1_HEAD
 
 
 def write_roll_call(ctx: Context, line: str, today: str,
-                    secrets: tuple[str, ...]) -> bool:
+                    secrets: tuple[str, ...], answered: int = 0,
+                    moved: int = 0) -> bool:
     """Put this helper's *line* and the UTC day *today* in its one comment
-    in the roll call; False when there is no roll call. The comment is
+    in the roll call, with the last knock it *answered* (0: none), how many
+    minutes ago its order's work *moved* then (0: not said), and that it
+    answers knocks (:data:`.github.HEARS_HEAD`); False when there is no roll call. The comment is
     found first: when that read fails (Unknown), nothing is written, so a
     second comment is never made."""
     number = find_roll_call(ctx.gh, ctx.cfg)
     if number is None:
         return False
-    body = f"{mark(here_head(), ctx.cfg.helper)}\n{line} · {today}"
+    body = (f"{mark(here_head(), ctx.cfg.helper)}\n{line} · {today}\n"
+            f"{mark(HEARS_HEAD, ctx.cfg.helper)}")
+    if answered:
+        body += "\n" + numbered_mark(ANSWER_HEAD, ctx.cfg.helper, answered)
+    if moved:
+        body += "\n" + numbered_mark(MOVED_HEAD, ctx.cfg.helper, moved)
     hits = leaks(body, ctx.cfg.private_words, secrets,
                  ctx.cfg.other_words)
     if hits:
@@ -389,29 +439,75 @@ def write_roll_call(ctx: Context, line: str, today: str,
 
 def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
               today: Callable[[], str] = utc_day, *,
-              once_a_day: bool = False) -> None:
+              once_a_day: bool = False, knock: int = 0,
+              moved: int = 0) -> bool:
     """Write this helper's roll-call line, and never let that stop the
     command: a failure is logged, and the next write tries again. With
     *once_a_day*, only when the line or the day changed since the last
-    write that worked."""
+    write that worked, or the lead's newest *knock* (:func:`knocked`; 0:
+    none seen) is not answered yet. *moved* as for
+    :func:`write_roll_call`. False when the write failed."""
     if ctx.working is None:
-        return
+        return True
     memory = ctx.working / "roll-call.json"  # where a session may write
     # The marker's version too: a helper updated today writes v2 at once.
-    record = {"line": line, "day": today(), "here": here_head()}
+    record = {"line": line, "day": today(), "here": here_head(),
+              "answered": knock or _answered(memory)}
     try:
         before = read_note(memory)
     except (OSError, ValueError, RecursionError):
         before = None
     if once_a_day and before == record:
-        return
+        return True
     try:
+        if before is not None:
+            # Killed after the post and before its note (a goodbye), the
+            # note must not say that an earlier line stands.
+            write_lease(memory, {"answered": _answered(memory)})
         # With no roll call yet, it is looked for again at the next write:
         # the lead opens one at its first check.
-        if write_roll_call(ctx, line, record["day"], secrets):
+        if write_roll_call(ctx, line, record["day"], secrets,
+                           record["answered"], moved):
             write_lease(memory, record)
     except (Unknown, SetupError, OSError) as exc:
         log.info("helper: the roll call was not written: %s", exc)
+        return False
+    return True
+
+
+def _answered(memory: Path) -> int:
+    """The last knock the roll call's note at *memory* says was answered;
+    0 when it says none. A session can write that file."""
+    try:
+        n = read_note(memory).get("answered")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return 0
+    return n if type(n) is int and 0 < n <= NUMBER_MAX else 0
+
+
+def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
+                 today: Callable[[], str] = utc_day,
+                 moved: Callable[[], int] = lambda: 0) -> str:
+    """Has an open issue changed since *tag* (:data:`NEWEST`), and does the
+    roll call now hold a knock not answered yet? Then answer it, with
+    *line* and how many minutes ago the work *moved*. The tag for the next call; "" when something failed, so that
+    the next looks again."""
+    if ctx.working is None:
+        return ""
+    try:
+        new = ctx.gh.tag(f"/repos/{ctx.cfg.repo}/issues", NEWEST, tag)
+        if new and new == tag:
+            return tag
+        knock = knocked(roll_calls(ctx.gh, ctx.cfg), ctx.cfg)
+    except Unknown as exc:
+        log.info("helper: no look for the lead's knock: %s", exc)
+        return ""
+    if knock and knock != _answered(ctx.working / "roll-call.json"):
+        log.info("helper: answering the lead's knock %d", knock)
+        if not roll_call(ctx, line, secrets, today, knock=knock,
+                         moved=moved()):
+            return ""
+    return new
 
 
 # ------------------------------------------------------------- messages
@@ -515,7 +611,7 @@ def unknown_line(cmd: str, exc: Unknown) -> str:
     if cmd == "take" and isinstance(exc, base.NotReached):
         return (f"tigerharness helper: git could not reach GitHub ({exc}), "
                 f"though GitHub's API answered this same command. In "
-                f"Claude Code's sandbox git goes out through the sandbox's "
+                f"{TITLE}'s sandbox git goes out through the sandbox's "
                 f"proxy, which may be in the way. Try again in a few "
                 f"minutes; if it says this again, tell the Operator in a "
                 f"line: docs/add-a-computer.md, \"When something goes "
@@ -684,7 +780,7 @@ def make_locks(folder: Path) -> None:
     :func:`setup_lock`, so a link, a pipe or a file nobody may open there
     is refused. One a wait holds is there already."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in sandbox.LOCKS:
+    for name in reach.LOCKS:
         held = setup_lock(folder / name)
         if held is not None:
             held.close()
@@ -1030,6 +1126,26 @@ def _held_by(path: Path) -> dict[str, Any]:
     return {key: data[key] for key in ("pid", "session") if key in data}
 
 
+class _Stopped(BaseException):
+    """The wait was told to end (SIGTERM)."""
+
+
+@contextlib.contextmanager
+def _stoppable() -> Iterator[None]:
+    """SIGTERM raises :class:`_Stopped` in here, where Python lets a
+    signal be handled: in the main thread."""
+    def stopped(number: int, frame: object) -> None:
+        raise _Stopped
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = signal.signal(signal.SIGTERM, stopped)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
          clock: Callable[[], float] = time.monotonic,
@@ -1040,19 +1156,24 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          epoch: Callable[[], float] = time.time, session: str = "") -> int:
     """Wait for an open order, but those in *skip*, and print it; see the
     module docstring. It looks every ``every_minutes`` of the trust file,
-    and only in its ``hours``: outside them it asks GitHub nothing, and
+    and within :data:`QUICK_S` of a change in an open issue, answering the
+    lead's knock too (:func:`roll_call`), and only in its ``hours``: outside them it asks GitHub nothing, and
     reads the clock (*now*, this computer's local time) again each
     :data:`NAP_S`, so a computer that slept does not wake it late. With
     *minutes*, it ends by then. It says "unknown", never "no order", when
     its last look failed, at its time limit or as its hours end. While
     the helper is held at its usage lines (:func:`.usage.hold`) it asks
-    GitHub nothing but the roll call, and reads the plan's usage again
-    each :data:`NAP_S`, by *epoch* (seconds, as the reading keeps them:
+    GitHub nothing but the roll call and its knocks, every
+    :data:`QUICK_S`, and reads the plan's usage again each
+    :data:`NAP_S`, by *epoch* (seconds, as the reading keeps them:
     not *now*, whose local time repeats an hour in autumn); an order its
     own session (*mine*) paused is offered back to it once it may work
     again. The watchers whose lease names its *session* are asked to end
     first: this session's sub-agent no longer runs
-    (:func:`stop_own_watchers`)."""
+    (:func:`stop_own_watchers`). When its session is gone, or it is told
+    to end (SIGTERM, which Claude Code sends as it closes, about 1.5
+    seconds before it kills), it says "off" in the roll call, if there is
+    time."""
     start = clock()
     held = _lock(lock_path)
     while held is None:
@@ -1069,7 +1190,9 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         seen: dict[int, tuple[Any, Standing]] = {}
         named: set[int] = set()  # the too long issues said once
         failed_since: float | None = None
-        why, looked, delay = "", False, every
+        why, looked, delay = "", False, 0.0  # the wait after a failure
+        tag, whole_at = "", start  # the last quick look; the next whole one
+        quick_at = start  # the next quick look, while paused
         paused: usage.Hold | None = None  # the pause since the last look
         said = ""  # the pause last logged
         end = None if minutes is None else start + minutes * 60
@@ -1080,25 +1203,39 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
 
         def look() -> float | wait_loop.Ended:
             nonlocal failed_since, why, looked, delay, paused, said
+            nonlocal tag, whole_at, quick_at
             inside = hours.is_open(windows, now())
             at_line = usage.hold(ctx.cfg, epoch()) if inside else None
             if at_line:
                 # Nothing is asked of GitHub meanwhile: an earlier look,
                 # failed or not, says nothing of it now.
-                failed_since, delay = None, every
-                looked, paused = False, at_line
+                failed_since, delay = None, 0.0
+                if paused is None or at_line.roll_line() != said:
+                    quick_at = clock()  # the roll call says so at once
+                looked, paused, whole_at = False, at_line, clock()
                 if at_line.roll_line() != said:
                     said = at_line.roll_line()
                     log.info("helper wait: %s", said)
-                roll_call(ctx, said, (ctx.gh.token,), today, once_a_day=True)
+                if clock() >= quick_at:
+                    quick_at = clock() + QUICK_S
+                    roll_call(ctx, said, (ctx.gh.token,), today,
+                              once_a_day=True)
+                    tag = answer_knock(ctx, said, tag, (ctx.gh.token,), today)
                 return NAP_S
             if inside:
                 looked, paused = True, None
+                rolls: dict[int, str] = {}
                 try:
+                    # Asked before the look: a change during it is seen at
+                    # the next.
+                    new = ctx.gh.tag(f"/repos/{ctx.cfg.repo}/issues", NEWEST,
+                                     tag)
+                    if new and new == tag and clock() < whole_at:
+                        return min(QUICK_S, whole_at - clock())
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
                         lambda n, t: _locked_continue(ctx, n, t,
-                                                      mine) == "yes")
+                                                      mine) == "yes", rolls)
                     # One order at a time for the project: the first is
                     # offered only when take would not refuse it.
                     first = orders[0] if orders else None
@@ -1113,7 +1250,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     if clock() - failed_since >= UNKNOWN_SAY_S:
                         print(unknown(), file=ctx.out)
                         return wait_loop.Ended(WAKE)
-                    delay = min(delay * 2, max(MAX_POLL_S, every))
+                    tag = ""
+                    delay = min(delay * 2 or NAP_S, max(MAX_POLL_S, every))
                 else:
                     for number, (_key, st) in sorted(seen.items()):
                         if st.state == "too long" and number not in named:
@@ -1128,7 +1266,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                   f"is said once: run `tigerharness helper "
                                   f"wait` again to go on waiting.",
                                   file=ctx.out)
-                            return wait_loop.Ended(BUSY)
+                            return wait_loop.Ended(WAKE)
                     elif first:
                         log.info("helper wait: open orders in issues %s",
                                  [w.number for w in orders])
@@ -1137,9 +1275,13 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                             first.priority, first.resume),
                               file=ctx.out)
                         return wait_loop.Ended(WAKE)
-                    failed_since, delay = None, every
-                    roll_call(ctx, "waiting", (ctx.gh.token,), today,
-                              once_a_day=True)
+                    failed_since, delay = None, 0.0
+                    whole_at = clock() + every
+                    told = roll_call(ctx, "waiting", (ctx.gh.token,), today,
+                                     once_a_day=True,
+                                     knock=knocked(rolls, ctx.cfg))
+                    tag = new if told else ""
+                    return min(QUICK_S, every)
                 return delay
             if failed_since is not None:
                 log.info("helper wait: its hours ended on a failed look")
@@ -1156,12 +1298,18 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                   if failed_since is None else unknown(), file=ctx.out)
             return WAKE
 
-        code = wait_loop.run(look, alive=alive, end=end, at_end=at_end,
-                             clock=clock, sleep=sleep)
-        if code is not None:
-            return code
+        try:
+            with _stoppable():
+                code = wait_loop.run(look, alive=alive, end=end,
+                                     at_end=at_end, clock=clock, sleep=sleep)
+        except _Stopped:
+            code = 128 + signal.SIGTERM
+        else:
+            if code is not None:
+                return code
         log.info("helper wait: its session is gone")
-        return 0
+        roll_call(ctx, OFF_LINE, (ctx.gh.token,), today)
+        return code or 0
     finally:
         held.close()
 
@@ -1316,6 +1464,11 @@ def _pause_own(ctx: Context, number: int, mine: tuple[int, str]) -> None:
     except (OSError, ValueError, RecursionError) as why:
         log.info("take: the lease of issue #%d was not marked paused: %s",
                  number, why)
+
+
+def _lease_paused(working: Path, number: int) -> bool:
+    path = lease_path(working, number)
+    return _paused(path, _lease_take(path) or 0)
 
 
 def _paused(path: Path, take: int) -> bool:
@@ -1530,14 +1683,13 @@ def check(ctx: Context, number: int,
 
 # --------------------------------------------------------------- watch
 
-#: How often ``helper watch`` reads its order's issue (ADR 0016), and how
-#: long it goes on when nothing moves.
-WATCH_S = 300.0
+#: How often ``helper watch`` asks GitHub: it reads its order's issue (ADR
+#: 0016) and looks for the lead's knock; and how long it goes on when
+#: nothing moves.
+WATCH_S = QUICK_S
 WATCH_IDLE_S = 24 * 3600.0
 #: The most files and folders of a worktree one look reads the times of.
 WALK_MAX = 200_000
-#: Where Claude Code keeps its files, unless this says otherwise.
-CLAUDE_DIR_ENV = "CLAUDE_CONFIG_DIR"
 #: How long a start waits for a watcher that was asked to end, and is
 #: ending, to let go of its lock; and how often it looks.
 START_WAIT_S = 2.0
@@ -1550,14 +1702,6 @@ def watch_file(working: Path, number: int, kind: str) -> Path:
     """A file of the watcher of issue *number*: its ``lock``, the ``stop``
     that asks it to end, its ``log``."""
     return working / f"watch-{number}.{kind}"
-
-
-def claude_dir(env: dict[str, str]) -> Path:
-    """Claude Code's folder: the one its setting names, else the one in
-    this login's home, as its password entry names it (setup opens that
-    one to the sandbox)."""
-    raw = env.get(CLAUDE_DIR_ENV, "").strip()
-    return Path(raw).expanduser() if raw else github.real_home() / ".claude"
 
 
 def start_watch(ctx: Context, number: int,
@@ -1626,6 +1770,51 @@ def stop_own_watchers(working: Path | None, session: str) -> None:
             stop_watch(working, data["issue"])
 
 
+#: The most watchers :func:`keep_watchers` starts at one look: a project
+#: works one order at a time, and a session writes the leases.
+KEEP_MAX = 3
+
+
+def keep_watchers(trust: Path, spawn: Callable[[list[str]], object],
+                  ended: int) -> None:
+    """For the process that runs beside a helper's session, outside its
+    sandbox (``helper start``): start the watcher of each order in
+    progress that has none, as on Linux, where the sandbox ends the one
+    ``take`` starts with the command. Not one that ended by itself or was
+    asked to (its ``stop``). Once the session, the process *ended*, is gone (0: it
+    runs), ask those of its leases to end: a helper without its session
+    answers nothing, but one started again meanwhile keeps its own. Never
+    raises."""
+    working, started = trust.with_name("working"), 0
+    try:
+        for number, path in leases(working):
+            stop = watch_file(working, number, "stop")
+            if not ended and (started >= KEEP_MAX or stop.exists()
+                              # `take`'s goes on there
+                              or sys.platform == "darwin"):
+                continue
+            try:
+                lease = read_note(path)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(lease, dict) or lease.get("finished") is True:
+                continue
+            if ended:
+                if lease.get("pid") == ended:
+                    stop_watch(working, number)
+                continue
+            held = _lock(watch_file(working, number, "lock"))
+            if held is None:
+                continue  # one runs
+            held.close()
+            log.info("helper: starting the watcher of issue #%d", number)
+            spawn([program_path(), "helper", "--config", str(trust), "watch",
+                   str(number)])
+            started += 1
+    except (OSError, SetupError) as exc:
+        log.warning("helper: an order's watcher was not started: %s", exc)
+
+
 def _newest(top: Path, limit: int = WALK_MAX,
             now: float = float("inf")) -> float:
     """The newest change time of *top*, and of what is in it, folders
@@ -1656,20 +1845,6 @@ def _newest(top: Path, limit: int = WALK_MAX,
         except OSError:
             continue  # a file, or a folder gone meanwhile
     return newest
-
-
-def session_record(claude: Path, session: str) -> list[Path]:
-    """Claude Code's record of the session *session*: its transcript, and
-    the folder its sub-agents' are in, in each project's folder."""
-    if not session:
-        return []
-    try:
-        projects = sorted((claude / "projects").iterdir())
-    except OSError:
-        return []
-    return [p for project in projects
-            for p in (project / f"{session}.jsonl", project / session)
-            if p.exists()]
 
 
 #: The longest of git's small files a worktree's look reads.
@@ -1719,7 +1894,7 @@ def worktrees_on(checkout: Path, name: str) -> list[Path]:
     return found
 
 
-def moved_at(working: Path, number: int, claude: Path,
+def moved_at(working: Path, number: int, tool_dir: Path,
              now: float = float("inf")) -> tuple[float, bool]:
     """When the work on the order in issue *number* last moved, up to
     *now*: the newest change in a worktree on its branch, or in the record
@@ -1739,7 +1914,7 @@ def moved_at(working: Path, number: int, claude: Path,
     if isinstance(checkout, str) and type(take) is int:
         for tree in worktrees_on(Path(checkout), branch(number, take)):
             newest = max(newest, _newest(tree, now=now))
-    record = session_record(claude, session)
+    record = HELPER.record(tool_dir, session)
     for path in [] if lease.get("paused") is True else record:
         newest = max(newest, _newest(path, now=now))
     return newest, bool(record)
@@ -1835,9 +2010,16 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
 def _watch_log(path: Path) -> logging.Handler:
     """Send this module's lines to *path*, appended (afresh past
     :data:`LOG_MAX`): the watcher has no terminal."""
-    big = path.exists() and path.stat().st_size > LOG_MAX
-    handler = logging.FileHandler(path, mode="w" if big else "a",
-                                  encoding="utf-8")
+    # Outside the sandbox too (keep_watchers), in a folder a session
+    # writes: a plain file with one name, or no log.
+    fh = lock_file(path)
+    st = os.fstat(fh.fileno())
+    if st.st_nlink > 1:
+        fh.close()
+        raise LockError(path, "a file with a second name")
+    if st.st_size > LOG_MAX:
+        fh.truncate(0)
+    handler = logging.StreamHandler(fh)
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     for name in WATCH_LOGGERS:
         logging.getLogger(name).addHandler(handler)
@@ -1848,15 +2030,16 @@ def _watch_log(path: Path) -> logging.Handler:
 WATCH_LOGGERS = ("tigerharness.helpers.helper", "tigerharness.helpers.github")
 
 
-def watch(ctx: Context, number: int, claude: Path,
+def watch(ctx: Context, number: int, tool_dir: Path,
           secrets: tuple[str, ...], *,
           clock: Callable[[], float] = time.time,
           sleep: Callable[[float], None] = time.sleep,
           log_to: Path | None = None) -> int:
     """Answer the lead's pings in issue *number* while this helper's order
     there stands and its work moves (ADR 0016), or while its session is
-    paused at the usage lines (:func:`_answer`), reading the issue every
-    :data:`WATCH_S`. One runs per issue: a second ends at once. It ends when
+    paused at the usage lines (:func:`_answer`), and its knock in the roll
+    call (:func:`answer_knock`), looking for both every :data:`WATCH_S`.
+    One runs per issue: a second ends at once. It ends when
     the order no longer stands, when its pull request is ready (open, no
     draft), when its issue has more comments than a helper reads, when nothing
     moved for :data:`WATCH_IDLE_S`, or when ``--stop`` asks. Which ping it
@@ -1872,13 +2055,28 @@ def watch(ctx: Context, number: int, claude: Path,
         log.info("helper watch: another watcher has issue #%d", number)
         return 0
     stop = watch_file(ctx.working, number, "stop")
-    handler = _watch_log(log_to) if log_to is not None else None
+
+    def minutes_still() -> int:
+        """How many minutes ago the work moved; 0 when nothing shows."""
+        moved, _found = moved_at(ctx.working, number, tool_dir, clock())
+        return (min(max(int((clock() - moved) // 60), 1), NUMBER_MAX)
+                if moved else 0)
+
+    handler = None
+    if log_to is not None:
+        try:
+            handler = _watch_log(log_to)
+        except OSError as exc:
+            log.warning("helper watch: issue #%d: no log: %s", number, exc)
+    # One that ends by itself asks for itself to be ended: none is started
+    # in its place (keep_watchers) until `take` or `check` starts one.
+    done = False
     try:
         pings: dict[int, float] = {}
         known: set[int] = set()
-        last, said = clock(), False
+        last, said, tag = clock(), False, ""
         while not stop.exists():
-            moved, found = moved_at(ctx.working, number, claude, clock())
+            moved, found = moved_at(ctx.working, number, tool_dir, clock())
             if not found and not said:
                 said = True
                 log.info("helper watch: issue #%d: the session's record "
@@ -1888,24 +2086,35 @@ def watch(ctx: Context, number: int, claude: Path,
             if clock() - last >= WATCH_IDLE_S:
                 log.info("helper watch: issue #%d: nothing moved for a "
                          "day", number)
+                done = True
                 break
             try:
                 if not _answer(ctx, number, pings, known, moved, clock(),
                                secrets):
                     log.info("helper watch: issue #%d: its order is done",
                              number)
+                    done = True
                     break
             except TooLong:
                 # Known, not unknown (rule 6): no later look reads it.
                 log.info("helper watch: issue #%d has more comments than "
                          "a helper reads; it ends", number)
+                done = True
                 break
             except (Unknown, SetupError) as exc:
                 log.info("helper watch: issue #%d: %s", number, exc)
-            wake = clock() + WATCH_S
-            while clock() < wake and not stop.exists():
-                # Never below 0: the wall clock may step between reads.
-                sleep(max(0.0, min(NAP_S, wake - clock())))
+            # The computer is on, whether or not the work moves. For an
+            # order paused at the usage lines the session's wait says so.
+            if not (stop.exists() or _lease_paused(ctx.working, number)):
+                tag = answer_knock(ctx, f"on #{number}", tag, secrets,
+                                   moved=minutes_still)
+            looked = clock()
+            # A wall clock set back meanwhile ends the round, not more.
+            while 0 <= clock() - looked < WATCH_S and not stop.exists():
+                # Never below 0: it may step between reads.
+                sleep(max(0.0, min(NAP_S, looked + WATCH_S - clock())))
+        if done:
+            stop_watch(ctx.working, number)
         return 0
     finally:
         # The stop file stays: the next start removes it. Removed here, a
@@ -1915,7 +2124,7 @@ def watch(ctx: Context, number: int, claude: Path,
         if handler is not None:
             for name in WATCH_LOGGERS:
                 logging.getLogger(name).removeHandler(handler)
-            handler.close()
+            handler.stream.close()
 
 
 #: The longest pull request title a helper posts.
@@ -2752,14 +2961,14 @@ def _clone_problem(repo: str, root: Path, clone: Path,
 def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
           logins: list[str], words: list[str], out: TextIO,
           ask: Callable[[str], str], notebook: str | None = None,
-          claude: Path | None = None, *, base: str | None = None,
+          tool_dir: Path | None = None, *, base: str | None = None,
           replace_helper: bool = False, root: Path | None = None,
           run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
           forget_old: bool = False, move_anyway: bool = False,
           clone: Path | None = None, env: dict[str, str] | None = None,
           mac: bool = False, lines: dict[str, int] | None = None) -> int:
     """Look up *logins*, show them, and write the trust file, and into the
-    clone's local settings Claude Code's sandbox (:mod:`.sandbox`) and the
+    clone's local settings the tool's sandbox (its adapter's) and the
     helper's notebook as its memory, once the person at this computer
     confirms. The clone is *clone*, else the one this command runs in
     (:func:`clone_root`); *env* and *mac* tell the sandbox's settings
@@ -2792,7 +3001,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     one the trust file names for this project, else
     :func:`.notebook.default_folder`. The folder is made and the clone's
     local settings name it as Claude Code's memory. The notes in Claude
-    Code's own place for this clone (under *claude*) are copied in only
+    Code's own place for this clone (under *tool_dir*) are copied in only
     the first time: a project's first notebook, made by setup, in a clone
     that named none. Else setup names them, since a note deleted from
     the notebook since would come back."""
@@ -2914,31 +3123,31 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         if not (isinstance(base, str) and is_branch(base)):
             raise Unknown(f"GET /repos/{repo}: no default branch in the "
                           f"answer")
-    claude = claude or claude_dir({})
+    tool_dir = tool_dir or HELPER.folder({})
     kept_book = (before.notebook if before and before.repo.lower()
                  == repo.lower() else "")  # another project gets its own
-    settings = sandbox.settings_path(clone)
+    settings = nb.settings_path(clone)
     # One that cannot be read, or holds settings of a wrong shape, stops
     # here.
-    named = sandbox.read(settings).get(nb.SETTING)
+    named = HELPER.read(settings).get(nb.SETTING)
     # The password entry's, not $HOME: `sudo -u` may keep another's.
     home, top = github.real_home(), root or project.config_root()
-    gh_dir = sandbox.gh_folder(dict(os.environ) if env is None else env,
-                               sandbox.read(settings), clone, home)
+    gh_dir = HELPER.gh_folder(dict(os.environ) if env is None else env,
+                              HELPER.read(settings), clone, home)
     installs = [Path(sys.prefix), PACKAGE, Path(sys.base_prefix)]
-    programs = sandbox.program_folders(
+    programs = reach.program_folders(
         home, shutil.which, Path(sys.base_prefix), Path(sys.prefix), PACKAGE,
-        top=sandbox.homes(mac))
+        top=reach.homes(mac))
     # The sandbox may write the notebook: never where programs, or what
     # starts or runs them, are kept. Nor anywhere in TigerHarness's own
     # folder, which holds every project's trust file (ADR 0018).
     folder = nb.chosen_folder(
         notebook or kept_book or str(nb.default_folder(repo)),
-        clone, (root if in_clone else path.parent), claude,
+        clone, (root if in_clone else path.parent), tool_dir,
         (gh_dir, usage.reading_folder(home), *installs, *programs,
          *(home / ".local" / "share" / name
-           for name in ("uv", "applications", "claude")),
-         *(home / k.split("/**")[0] for k in sandbox.HOME_KEPT)))
+           for name in ("uv", "applications")),
+         *HELPER.kept(home)))
     new = not os.path.lexists(folder)
     old_words = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old_words, *(w.strip() for w in words
@@ -2953,10 +3162,10 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
           file=out)
     print(f"It takes no new work order at or past "
           f"{dict(limits)['5-hour']}% of its 5-hour limit or "
-          f"{dict(limits)['weekly']}% of its weekly limit (its own Claude "
+          f"{dict(limits)['weekly']}% of its weekly limit (its own {PLAN} "
           f"plan).", file=out)
     print(f"Its pull requests go to {base}.", file=out)
-    print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
+    print(f"Its notebook: {folder}, which {settings} names as {TITLE}'s "
           f"memory for this clone.", file=out)
     if moves:
         print(f"Its files move from {root} into {path.parent} (ADR 0018), "
@@ -2971,35 +3180,23 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               f"{program_path()}; its exclude file keeps "
               f"{', '.join(project.EXCLUDED)} out of git, and its "
               f"pre-push hook scans every push.", file=out)
-    walls = sandbox.block(
-        clone, path, home, gh_dir, mac, programs, claude, folder,
+    walls = HELPER.sandbox(
+        clone, path, home, gh_dir, mac, programs, tool_dir, folder,
         project.closed_places(top, path.parent), project.word_places(top),
         installs=installs)
-    for other in sandbox.open_homes(home, sandbox.homes(mac),
-                                    tuple(programs)):
+    for other in reach.open_homes(home, reach.homes(mac),
+                                  tuple(programs)):
         print(f"Note: {other} is another login's home folder, open to this "
               f"login: a session here could read what it keeps. Close it, "
               f"as that login: chmod 700 {shlex.quote(str(other))}",
               file=out)
-    for name in sandbox.odd_files_in(claude):
-        print(f"Note: {claude / name} is not kept from a session's edits, "
-              f"as its name has more than letters, digits, ., _ and -: "
-              f"rename it, and run setup again.", file=out)
-    for problem in sandbox.problems(user=claude / "settings.json"):
-        print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
-              f"clone.", file=out)
-    lacking = sandbox.missing_tools(sys.platform.startswith("linux"),
-                                    shutil.which)
-    if lacking:
-        print(f"Note: Claude Code's sandbox needs {' and '.join(lacking)} "
-              f"here, which this computer lacks: install bubblewrap and "
-              f"socat, or Claude Code will not start in this clone.",
-              file=out)
+    for note in HELPER.warnings(tool_dir):
+        print(f"Note: {note}", file=out)
     try:
         own = ask("Is this computer login the helper's alone: no person's "
                   "own work, passwords, GitHub sign-in or company files on "
                   "it? [y/N] ")
-        answer = ask(f"Write this to {path}, and Claude Code's sandbox and "
+        answer = ask(f"Write this to {path}, and {TITLE}'s sandbox and "
                      f"memory to {settings}? [y/N] ")
     except EOFError:
         own = answer = ""  # no terminal to ask in
@@ -3052,7 +3249,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                       f"finishes it.", file=out)
                 return REFUSED
         return _write_setup(cfg, path, before, other, folder, new, kept_book,
-                            named, claude, clone, settings, walls, repo,
+                            named, tool_dir, clone, settings, walls, repo,
                             in_clone, moves, out, run)
 
 
@@ -3126,7 +3323,7 @@ def _replacing(before: Config, gh: GitHub, out: TextIO,
 
 def _write_setup(cfg: Config, path: Path, before: Config | None,
                  other: bool, folder: Path, new: bool, kept_book: str,
-                 named: Any, claude: Path, clone: Path, settings: Path,
+                 named: Any, tool_dir: Path, clone: Path, settings: Path,
                  walls: dict[str, Any], repo: str, in_clone: bool,
                  moves: bool, out: TextIO,
                  run: Callable[..., subprocess.CompletedProcess]) -> int:
@@ -3135,22 +3332,22 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     # First what a session may have put a link or a pipe at: refused
     # there, setup leaves the notebook and the settings as they were.
     added = (project.exclude(clone, run) if in_clone else project.add_lines(
-        clone / ".git" / "info" / "exclude", sandbox.IGNORED))
+        clone / ".git" / "info" / "exclude", project.IGNORED))
     make_locks(path.parent)
-    # Read again: Claude Code may have written it while the person read.
-    data = sandbox.merged(sandbox.read(settings), walls)
+    # Read again: the tool may have written it while the person read.
+    data = HELPER.merged(HELPER.read(settings), walls)
     was = data.get(nb.SETTING)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    place = nb.claude_place(claude, clone)
-    # Only the first time: after that, the notes in Claude Code's own
+    place = HELPER.notes(tool_dir, clone)
+    # Only the first time: after that, the notes in the tool's own
     # place are older than the notebook, and one deleted since would come
     # back, also into a notebook chosen anew.
     first = new and not kept_book and named is None
     copied = nb.copy_notes(place, folder) if first else []
     left = [] if first or not nb.setting_problem(str(folder), clone) \
         else nb.note_files(place)
-    sandbox.write(clone, path, {**data, nb.SETTING: str(folder)})
-    print(f"Written: {settings}: Claude Code's sandbox and memory, for each "
+    HELPER.write(clone, path, {**data, nb.SETTING: str(folder)})
+    print(f"Written: {settings}: {TITLE}'s sandbox and memory, for each "
           f"session started in this clone from now on" + (
               f" (it named {was}: the notes there stay there; move what you "
               f"want by hand)" if was not in (None, str(folder))
@@ -3183,18 +3380,18 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     if moves:
         (path.parent / project.MOVING).unlink(missing_ok=True)
     if copied:
-        print(f"From Claude Code's own place for this clone, {place}: "
-              f"{len(copied)} note file(s) copied into the notebook. Claude "
-              f"Code no longer reads that folder; delete it when you like.",
+        print(f"From {TITLE}'s own place for this clone, {place}: "
+              f"{len(copied)} note file(s) copied into the notebook. "
+              f"{TITLE} no longer reads that folder; delete it when you like.",
               file=out)
     if left:
-        print(f"Claude Code's own place for this clone, {place}, holds "
+        print(f"{TITLE}'s own place for this clone, {place}, holds "
               f"{len(left)} note file(s) ({', '.join(p.name for p in left)}). "
               f"None is copied: they are older than the helper's notebook, "
               f"and a note deleted from it since would come back. Add what "
               f"you want by hand.", file=out)
     if was != str(folder):
-        print("Restart each Claude Code session open in this clone, so that "
+        print(f"Restart each {TITLE} session open in this clone, so that "
               "it keeps its notes in the notebook (`tigerharness helper start "
               "--continue` takes up its conversation again).", file=out)
     if cfg.login != "own":
@@ -3254,7 +3451,7 @@ def planted_commondir(path: Path) -> str:
 #: What ``wait`` says on a login setup was not told is the helper's own.
 NO_WALL = ("setup was not told that this computer login is the helper's "
            "alone, and a helper waits for work unattended only on such a "
-           "login (ADR 0015, rule 9): Claude Code's sandbox, which setup "
+           f"login (ADR 0015, rule 9): {TITLE}'s sandbox, which setup "
            "also turns on, is a second layer, not a wall. Give the helper "
            "a login of its own, and run `tigerharness helper setup` there, "
            "in a terminal in its clone. Nothing was done")
@@ -3345,8 +3542,7 @@ def _parser() -> argparse.ArgumentParser:
                                   "session in this clone: bring it to the "
                                   "project's base branch as GitHub has it "
                                   "now, once git's files here are checked")
-    p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
-                                    "open)")
+    p = sub.add_parser("wait", help="wait for a work order, and print it")
     p.add_argument("--minutes", type=float, default=None,
                    help="end after this long (default: wait until an order "
                         "comes)")
@@ -3411,8 +3607,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--follow", type=int, metavar="PID", default=None,
                    help="keep the plan usage read, while process PID runs "
                         "(`start` runs this)")
-    sub.add_parser("start", help="start Claude Code here, with the plan "
-                                 "usage read beside it: give claude's own "
+    sub.add_parser("start", help=f"start {TITLE} here, with the plan "
+                                 f"usage read beside it: give {PROGRAM}'s own "
                                  "options after it, such as "
                                  "--permission-mode auto")
     p = sub.add_parser("notebook", help="save the notebook before an "
@@ -3460,7 +3656,7 @@ def _line_flags(p: argparse.ArgumentParser) -> None:
     for flag, name in (("--five-hour", "5-hour"), ("--weekly", "weekly")):
         p.add_argument(flag, metavar="PERCENT", default=None,
                        help=f"the line of the {name} limit, in percent of "
-                            f"this helper's own Claude plan (default "
+                            f"this helper's own {PLAN} plan (default "
                             f"{github.USAGE_LINES[name]})")
 
 
@@ -3500,11 +3696,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          clone: Callable[[], Path] | None = None,
          mac: bool | None = None,
          spawn: Callable[..., object] | None = None,
-         execv: Callable[[str, list[str]], object] | None = None) -> int:
+         execv: Callable[[str, list[str], dict[str, str]], object]
+         | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     out = sys.stdout if out is None else out
     if argv[:1] == ["start"]:
-        # The rest is claude's, options too, which argparse would refuse:
+        # The rest is the tool's, options too, which argparse would refuse:
         # it reads the command's name alone.
         _parser().parse_args(argv[:1])
         return usage.start(argv[1:], out, program=program_path(),
@@ -3512,7 +3709,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
-        # A wrong argument is a refusal: exit 2 would read as an order.
+        # A wrong argument is a refusal, as every other command's.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
     if args.cmd in ("wait", "notebook", "update") and args.config is not None:
@@ -3545,7 +3742,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             # The reader `start` runs needs no trust file, and the folder
             # it starts in need not be a clone set up for one; it reads
             # the lines of the clone's, when there is one.
-            return usage.follow(args.follow, trust=given or _trust_here())
+            trust = given or _trust_here()
+            return usage.follow(
+                args.follow, trust=trust, beside=lambda ended: trust
+                and keep_watchers(trust.absolute(), spawn or detach, ended))
         if args.cmd == "setup":
             if not (terminal or _stdin_is_a_terminal)():
                 # The person at this computer answers, not a pipe: the
@@ -3560,7 +3760,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             gh = GitHub(token(), api) if api else GitHub(token())
             return setup(gh, given, args.repo, args.name, args.trust,
                          args.private_word, out, ask, args.notebook,
-                         claude_dir(env), base=args.base,
+                         HELPER.folder(env), base=args.base,
                          replace_helper=args.replace,
                          forget_old=args.forget_old,
                          move_anyway=args.move_anyway,
@@ -3725,7 +3925,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                         mine=(session_pid(env), session_id(env)),
                         session=session_id(env))
         if args.cmd == "watch":
-            return watch(ctx, args.issue, claude_dir(env), (gh.token,),
+            return watch(ctx, args.issue, HELPER.folder(env), (gh.token,),
                          log_to=watch_file(ctx.working, args.issue, "log"))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),

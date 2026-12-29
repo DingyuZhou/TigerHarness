@@ -135,3 +135,59 @@ def test_version_prints_the_installed_version(flag, capsys):
 
     assert main([flag]) == 0
     assert capsys.readouterr().out == f"tigerharness {__version__}\n"
+
+
+# ------------------------------------- the extras only some vendors have
+
+
+def _made_up_team(tmp_path):
+    team = tmp_path / "team"
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text(
+        "default_vendor: made-up\n")
+    (team / "deep" / "er").mkdir(parents=True)
+    return team
+
+
+@pytest.mark.parametrize("cmd, words", [
+    ("worker", "workers"), ("remote-control", "phone sessions"),
+    ("rc", "phone sessions")])
+def test_a_vendor_without_the_extra_says_so_in_one_line(
+        cmd, words, tmp_path, made_up_vendor, capsys, monkeypatch):
+    made_up_vendor()
+    team = _made_up_team(tmp_path)
+    said = (f"tigerharness {cmd}: Made Up has no {words}, and {team} runs "
+            f"on it\n")
+    assert main([cmd, "install", "--team-dir", str(team)]) == 1
+    assert capsys.readouterr() == ("", said)
+    monkeypatch.chdir(team / "deep" / "er")  # a worker's own folder, say
+    assert main([cmd, "show"]) == 1
+    assert capsys.readouterr() == ("", said)
+
+
+@pytest.mark.parametrize("cmd, module", [
+    ("worker", "worker"), ("remote-control", "remote_control")])
+def test_a_server_left_from_another_vendor_can_be_removed(
+        cmd, module, tmp_path, made_up_vendor, sandbox_systemd_user, capsys):
+    """The team changed its vendor with the server still installed."""
+    from tigerharness import systemd as sd
+    from tigerharness import remote_control, worker
+
+    made_up_vendor()
+    team = _made_up_team(tmp_path)
+    folder, name = {
+        "worker": (worker.worker_dir(team), worker.unit_name(team)),
+        "remote_control": (team, remote_control.unit_name(team))}[module]
+    unit = sd.default_unit_dir() / name
+    unit.write_text(f"[Service]\nWorkingDirectory={folder}\n")
+    assert main([cmd, "remove", "--team-dir", str(team)]) == 0
+    assert not unit.exists()
+    assert "removed" in capsys.readouterr().out
+
+
+def test_a_folder_that_is_no_team_gets_the_default_vendors(tmp_path, capsys):
+    with pytest.raises(SystemExit) as ended:
+        main(["worker", "--help", "--team-dir"])
+    assert ended.value.code == 0
+    assert main(["rc", "remove", "--team-dir", str(tmp_path)]) == 0
+    assert "no Remote Control unit serves" in capsys.readouterr().out

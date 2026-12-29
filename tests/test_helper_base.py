@@ -22,6 +22,7 @@ import pytest
 from tigerharness.helpers import base, helper, notebook, project, sandbox
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, TAKEN_HEAD, SetupError, Unknown, mark)
+from tigerharness.helpers.tool import HELPER as TOOL
 from tests.fake_github import HELPER, OPERATOR
 # The helper tests' fixtures: a fake GitHub, the trust file, and the
 # stand-ins every command there runs with (no watcher started).
@@ -187,7 +188,7 @@ class TestKept:
         ".git/hooks/pre-push",
     ])
     def test_what_the_sandbox_may_keep(self, path):
-        assert base.kept(path)
+        assert TOOL.keeps(path)
 
     @pytest.mark.parametrize("path", [
         "README.md", "src/tigerharness/helpers/base.py", "tests/test_x.py",
@@ -195,7 +196,7 @@ class TestKept:
         "x.claude/y", "docs/agents.txt", "src/.venv-name.py",
     ])
     def test_what_it_writes(self, path):
-        assert not base.kept(path)
+        assert not TOOL.keeps(path)
 
     def test_a_message_names_a_few_and_counts_the_rest(self):
         start = base.Start("a", "b", (".mcp.json", "AGENTS.md", "a b/.claude",
@@ -228,7 +229,7 @@ class TestWhereAnOrderStarts:
         newest = proj.land(files)
         start = proj.choose()
         assert start.commit == proj.first and start.newest == newest
-        assert set(start.kept) == {p for p in files if base.kept(p)}
+        assert set(start.kept) == {p for p in files if TOOL.keeps(p)}
 
     def test_a_kept_file_renamed_away_counts(self, proj):
         git(proj.work, "switch", "-q", "develop")
@@ -402,7 +403,7 @@ class TestAContinuedOrder:
                  "--no-edit", how, tip], cwd=tree, capture_output=True)
             written = git(tree, "diff", "--name-only", start.commit).split()
             kept_written[how] = (merged.returncode,
-                                 [p for p in written if base.kept(p)])
+                                 [p for p in written if TOOL.keeps(p)])
         assert kept_written == {
             "-Xno-renames": (1, []),  # a conflict on README.md, to resolve
             "-Xfind-renames": (0, [".claude/skills/r/SKILL.md"])}

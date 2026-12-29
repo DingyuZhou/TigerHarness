@@ -19,14 +19,15 @@ import pytest
 
 from tigerharness import board_watch as bw
 from tigerharness import init as init_mod
-from tigerharness import shipped
-from tigerharness.init import (
+from tigerharness.vendors.claude import setup as claude_setup
+from tigerharness.vendors.claude.setup import (
     BOARD_WATCH_HOOK,
     BOARD_WATCH_HOOK_ENTRY,
     add_board_watch_to_settings,
     install_board_watch_hook,
-    main as init_main,
 )
+from tigerharness import shipped
+from tigerharness.init import main as init_main
 from tigerharness.journal.cli import main as journal_main
 from tigerharness.journal.models import State, Status
 from tigerharness.journal.paths import JournalPaths
@@ -532,7 +533,7 @@ def test_a_journal_swapped_for_a_long_link_chain_never_kills_the_watch(
             journal.unlink()
             aside.rename(journal)
     out = io.StringIO()
-    assert bw.watch(team, out=out, clock=clock, sleep=sleep) == bw.WAKE
+    assert bw.watch(team, out=out, clock=clock, sleep=sleep) == bw.FAULT
     assert "stopped" in out.getvalue()
 
 
@@ -555,7 +556,7 @@ def test_a_lock_a_drive_holds_fails_the_claim_in_time(
                 call()
             assert 0.2 <= time.monotonic() - started < 2.0
         out = io.StringIO()
-        assert bw.watch(team, out=out, sleep=lambda s: None) == bw.WAKE
+        assert bw.watch(team, out=out, sleep=lambda s: None) == bw.FAULT
         assert "stopped" in out.getvalue()
 
 
@@ -1423,7 +1424,7 @@ def test_watch_knows_a_phone_session(
     monkeypatch.setattr(bw, "PROC", tmp_path / "proc")
     fake_proc(tmp_path / "proc", 7, args=args)
 
-    def said(**kwargs) -> str:
+    def said(code: int = bw.WAKE, **kwargs) -> str:
         clock = Clock()
 
         def nap(seconds: float) -> None:
@@ -1431,7 +1432,7 @@ def test_watch_knows_a_phone_session(
             assert clock.now - 1.7e9 < 600, "it watched on"
         out = io.StringIO()
         assert bw.watch(team, proc=bw.Proc(7, "777"), out=out, clock=clock,
-                        sleep=nap, ticks=clock, **kwargs) == bw.WAKE
+                        sleep=nap, ticks=clock, **kwargs) == code
         return out.getvalue()
     still = said(run_for=0)  # records the baseline too
     task(team, "active", "t1", "done")
@@ -1440,7 +1441,7 @@ def test_watch_knows_a_phone_session(
     def disk_full(*_a, **_k):
         raise OSError("No space left on device")
     monkeypatch.setattr(bw, "claim_new", disk_full)
-    broken = said()
+    broken = said(bw.FAULT)
     assert "saw nothing finish" in still and '- task 1, done: id "t1"' in update
     assert "10 times in a row" in broken
     for text in (still, update, broken):
@@ -2096,7 +2097,7 @@ def test_a_failing_board_is_retried_then_reported(
         naps.append(seconds)
         if len(naps) > 3 * bw.MAX_FAILURES:  # pragma: no cover - a bug
             raise AssertionError("the watch never gave up")
-    assert bw.watch(team, out=out, clock=Clock(), sleep=nap) == bw.WAKE
+    assert bw.watch(team, out=out, clock=Clock(), sleep=nap) == bw.FAULT
     assert "could not read the board or save its record 10 times in a row" in out.getvalue()
     assert len(naps) == bw.MAX_FAILURES - 1
 
@@ -2135,7 +2136,7 @@ def test_a_full_disk_prints_no_update_and_says_why(
         raise OSError(errno.ENOSPC, "No space left on device")
     monkeypatch.setattr(bw, "_stage_ledger", disk_full)
     out = io.StringIO()
-    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
+    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.FAULT
     text = out.getvalue()
     assert "Drive cap" not in text
     assert text.count("could not read the board or save its record") == 1
@@ -2201,7 +2202,7 @@ def test_main_hook_reads_the_session_from_stdin(
     assert bw.main(["--hook"], env=env, stdin=io.StringIO(DEEP)) == bw.WAKE
     assert seen["session"] == ""
     # Without --hook it waits with no time limit and reads no stdin.
-    assert bw.main(["--team-dir", str(team)], env=ATTENDED) == bw.WAKE
+    assert bw.main(["--team-dir", str(team)], env=ATTENDED) == 0
     assert seen["run_for"] is None and seen["session"] == ""
     assert seen["proc"] is None
 
@@ -2209,12 +2210,28 @@ def test_main_hook_reads_the_session_from_stdin(
 def test_main_hook_falls_back_to_the_real_stdin(
     team: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(bw, "watch", lambda team_dir, **kw: kw["session"] == "x")
+    seen: list[str] = []
+    monkeypatch.setattr(bw, "watch", lambda team_dir, **kw: seen.append(kw["session"]) or 0)
     monkeypatch.setattr("sys.stdin", io.StringIO('"just a string"'))
     env = {**ATTENDED, "CLAUDE_PROJECT_DIR": str(team)}
-    assert bw.main(["--hook"], env=env) is False
+    assert bw.main(["--hook"], env=env) == 0
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    assert bw.main(["--hook"], env=env) is False
+    assert bw.main(["--hook"], env=env) == 0
+    assert seen == ["", ""]
+
+
+@pytest.mark.parametrize("ended, hook, background", [
+    (bw.WAKE, 2, 0), (bw.FAULT, 2, 1), (0, 0, 0)])
+def test_only_a_fault_ends_a_background_watch_with_an_error(
+    team: Path, monkeypatch: pytest.MonkeyPatch, ended: int, hook: int,
+    background: int,
+) -> None:
+    """The Claude app shows any code but 0 as a red "Failed"; a hook wakes
+    its session on 2 only."""
+    monkeypatch.setattr(bw, "watch", lambda team_dir, **kw: ended)
+    env = {**ATTENDED, "CLAUDE_PROJECT_DIR": str(team)}
+    assert bw.main(["--hook"], env=env, stdin=io.StringIO("{}")) == hook
+    assert bw.main([], env=env) == background
 
 
 def test_main_uses_the_real_environment_and_cwd(
@@ -2237,7 +2254,7 @@ def test_a_title_the_terminal_cannot_encode_still_reports(
     raw = io.BytesIO()
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="ascii"))
     env = {**ATTENDED, "CLAUDE_PROJECT_DIR": str(team)}
-    assert bw.main([], env=env) == bw.WAKE
+    assert bw.main([], env=env) == 0
     sys.stdout.flush()
     assert 'title "Drive cap ? one per box"' in raw.getvalue().decode("ascii")
     assert ledger(team) == ["t1:done:1"]
@@ -2499,8 +2516,8 @@ def test_refresh_leaves_an_odd_settings_file_alone(
     out = _refresh(tmp_path, capsys)
     assert "could not be merged" in out
     assert json.dumps(BOARD_WATCH_HOOK_ENTRY, indent=2) in out
-    assert json.dumps(init_mod.STOP_CHECK_HOOK_ENTRY, indent=2) in out
-    assert json.dumps(init_mod.HARD_LIMITS_HOOK_ENTRY, indent=2) in out
+    assert json.dumps(claude_setup.STOP_CHECK_HOOK_ENTRY, indent=2) in out
+    assert json.dumps(claude_setup.HARD_LIMITS_HOOK_ENTRY, indent=2) in out
     assert _settings(team).read_text() == body
 
 
@@ -2517,7 +2534,7 @@ def test_refresh_merges_only_where_the_shape_is_right(
     assert "Added the hard-limits guard to .claude/settings.json" in out
     assert json.loads(_settings(team).read_text()) == {"hooks": {
         "SessionStart": {}, "PostToolUse": {},
-        "PreToolUse": [init_mod.HARD_LIMITS_HOOK_ENTRY]}}
+        "PreToolUse": [claude_setup.HARD_LIMITS_HOOK_ENTRY]}}
 
 
 def test_settings_merge_edge_cases(
@@ -2537,10 +2554,10 @@ def test_settings_merge_edge_cases(
 
     def changed(path, text, *, expected):
         raise init_mod._ChangedUnderUs
-    monkeypatch.setattr(init_mod, "_replace_file", changed)
+    monkeypatch.setattr(claude_setup, "_replace_file", changed)
     assert add_board_watch_to_settings(team) == "unreadable"
     assert _settings(team).read_text() == "{}"
-    assert init_mod._settings_note("added", "", "SessionStart", {}) == ""
+    assert claude_setup._settings_note("added", "", "SessionStart", {}) == ""
 
 
 def test_refresh_writes_settings_for_a_team_without_one(
@@ -2590,10 +2607,119 @@ def test_scaffold_warns_about_a_hand_edited_watch(
     team = tmp_path / "tigers"
     (team / BOARD_WATCH_HOOK).parent.mkdir(parents=True)
     (team / BOARD_WATCH_HOOK).write_text("my own watch\n")
-    with caplog.at_level(logging.WARNING, logger="tigerharness.init"):
-        created = init_mod._scaffold_claude_dir(team)
+    with caplog.at_level(logging.WARNING, logger="tigerharness.vendors.claude.setup"):
+        created = claude_setup.create(team)
     assert team / BOARD_WATCH_HOOK not in created
     assert "board-watch.py differs from every shipped version" in caplog.text
+
+
+# ------------------------------------------------- no worker is open
+
+def worker_note(team: Path, body: str = '{"waiting": 2}') -> Path:
+    folder = team / "journal" / bw.STATE_DIR
+    folder.mkdir(exist_ok=True)
+    (folder / bw.WORKER_NOTE).write_text(body)
+    return folder / bw.WORKER_NOTE
+
+
+def test_watch_wakes_one_session_to_open_a_worker(team: Path) -> None:
+    baseline(team)
+    note = worker_note(team)
+    out = io.StringIO()
+    assert bw.watch(team, session="s-1", out=out, clock=Clock(), sleep=_boom,
+                    script=Path("/x/board-watch.py")) == bw.WAKE
+    text = out.getvalue()
+    assert "no worker of the team is open, and 2 tasks wait." in text
+    assert text.index("keep watching") < text.index("tigerharness worker status")
+    assert "without asking" in text and "in Shohoku-worker and send: work" in text
+    assert not note.exists()
+    assert bw.claim_worker(team / "journal") is None  # told once
+
+
+def test_a_worker_note_that_could_not_be_printed_is_told_later(
+        team: Path) -> None:
+    note = worker_note(team, '{"waiting": 1}')
+
+    def broken(waiting) -> None:
+        raise BrokenPipeError("the session is gone")
+    with pytest.raises(BrokenPipeError):
+        bw.claim_worker(team / "journal", broken)
+    assert note.exists()
+    assert bw.claim_worker(team / "journal") == 1
+    assert "1 task waits." in bw.worker_update(1, team, Path("/x/w.py"))
+
+
+@pytest.mark.parametrize("body", ["{not json", "[]", "{}", '{"waiting": "x"}',
+                                  '{"waiting": 1e999}', DEEP])
+def test_a_worker_note_that_cannot_be_read_is_left_to_the_check(
+        team: Path, body: str) -> None:
+    note = worker_note(team, body)
+    assert bw.claim_worker(team / "journal") is None
+    assert note.exists()
+
+
+def test_a_worker_notes_count_is_bounded(team: Path) -> None:
+    worker_note(team, '{"waiting": 123456789}')
+    assert bw.claim_worker(team / "journal") == bw.WAITING_MAX
+
+
+def test_a_worker_note_that_cannot_be_taken_away_is_still_said(
+        team: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    worker_note(team)
+
+    def refuse(*a, **kw):
+        raise PermissionError(13, "no")
+    monkeypatch.setattr(bw.os, "unlink", refuse)
+    with caplog.at_level(logging.INFO, logger="tigerharness.board_watch"):
+        assert bw.claim_worker(team / "journal") == 2
+    assert "could not be taken away" in caplog.text
+
+
+# ------------------------------------------------- something new to switch on
+
+def news_note(team: Path) -> Path:
+    folder = team / "journal" / bw.STATE_DIR
+    folder.mkdir(exist_ok=True)
+    (folder / bw.NEWS_NOTE).write_text('{"new": true}')
+    return folder / bw.NEWS_NOTE
+
+
+def test_watch_tells_one_session_what_is_new(team: Path) -> None:
+    baseline(team)
+    note = news_note(team)
+    out = io.StringIO()
+    assert bw.watch(team, session="s-1", out=out, clock=Clock(), sleep=_boom,
+                    script=Path("/x/board-watch.py")) == bw.WAKE
+    text = out.getvalue()
+    assert text.index("keep watching") < text.index("tigerharness whats-new")
+    assert "Switch on only what they choose" in text
+    assert not note.exists()
+    assert bw.claim_news(team / "journal") is False  # told once
+
+
+def test_news_that_could_not_be_printed_is_told_later(team: Path) -> None:
+    note = news_note(team)
+
+    def broken() -> None:
+        raise BrokenPipeError("the session is gone")
+    with pytest.raises(BrokenPipeError):
+        bw.claim_news(team / "journal", broken)
+    assert note.exists()
+    assert bw.claim_news(team / "journal") is True
+
+
+def test_a_news_note_that_cannot_be_taken_away_is_still_said(
+        team: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture) -> None:
+    news_note(team)
+
+    def refuse(*a, **kw):
+        raise PermissionError(13, "no")
+    monkeypatch.setattr(bw.os, "unlink", refuse)
+    with caplog.at_level(logging.INFO, logger="tigerharness.board_watch"):
+        assert bw.claim_news(team / "journal") is True
+    assert "could not be taken away" in caplog.text
 
 
 # ------------------------------------------------- Slack notices that fail
@@ -2901,7 +3027,7 @@ def test_a_failing_alert_record_counts_as_a_failed_read(
         raise OSError(errno.ENOSPC, "No space left on device")
     monkeypatch.setattr(bw, "_stage", disk_full)
     out = io.StringIO()
-    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
+    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.FAULT
     assert out.getvalue().count("could not read the board or save its record") == 1
     assert "not getting through" not in out.getvalue()
 

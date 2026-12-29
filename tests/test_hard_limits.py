@@ -23,10 +23,12 @@ from tigerharness import guard_check
 from tigerharness import hard_limits as hl
 from tigerharness import init as init_mod
 from tigerharness import shipped
-from tigerharness.init import (
+from tigerharness.init import main as init_main
+from tigerharness.vendors.claude import setup as claude_setup
+from tigerharness.vendors.claude.setup import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY, hard_limits_registered,
-    install_hard_limits_hook, main as init_main,
+    install_hard_limits_hook,
     STOP_CHECK_HOOK_ENTRY,
 )
 
@@ -1789,9 +1791,9 @@ def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
 def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
     """Its rule for the reading tools holds only where Claude Code runs it
     before them: in a new team's entry, and in every drive's."""
-    assert set(init_mod.READ_TOOLS) == hl.READ_TOOLS
-    assert {"Bash", *init_mod.MORE_SHELL_TOOLS} == hl.SHELL_TOOLS
-    assert set(init_mod.GUARDED_TOOLS) == hl.EDIT_TOOLS | {"Bash"}
+    assert set(claude_setup.READ_TOOLS) == hl.READ_TOOLS
+    assert {"Bash", *claude_setup.MORE_SHELL_TOOLS} == hl.SHELL_TOOLS
+    assert set(claude_setup.GUARDED_TOOLS) == hl.EDIT_TOOLS | {"Bash"}
     for matcher in (HARD_LIMITS_HOOK_ENTRY["matcher"], json.loads(
             guard_check.drive_settings())["hooks"]["PreToolUse"][0][
                 "matcher"]):
@@ -2036,7 +2038,7 @@ def test_refresh_switches_the_first_guard_command_and_notes_its_matcher(
     entry = json.loads((team / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"]
     assert entry == [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]}]
+        {"type": "command", "command": claude_setup.HARD_LIMITS_COMMAND}]}]
     out = _refresh(tmp_path, capsys)
     assert "already up to date" in out and "edited by hand" in out
 
@@ -2057,7 +2059,7 @@ def test_refresh_leaves_a_hand_made_hook_command(
     out = _refresh(tmp_path, capsys)
     assert out.count("note: .claude/settings.json runs stop-check.py through "
                      "a command edited by hand, so it was left as it is. The "
-                     "shipped command is: " + init_mod.STOP_CHECK_COMMAND) == 1
+                     "shipped command is: " + claude_setup.STOP_CHECK_COMMAND) == 1
     assert "already up to date" in out and "Switched" not in out
     assert settings.read_text() == before
 
@@ -2076,7 +2078,7 @@ def test_refresh_says_when_it_cannot_switch_the_commands(
 
     def replace(*args, **kwargs):
         raise error
-    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    monkeypatch.setattr(claude_setup, "_replace_file", replace)
     out = _refresh(tmp_path, capsys)
     assert (f"note: .claude/settings.json could not be rewritten ({said}), "
             f"so its hooks still run without `python3 -I`") in out
@@ -2096,7 +2098,7 @@ def test_refresh_does_not_switch_what_it_cannot_read(
     assert settings.read_text() == body
     assert "sessions here do not run the hard-limits guard, and no drive " \
         "starts" in out
-    assert init_mod.migrate_hook_commands(team).migrated == []
+    assert claude_setup.migrate_hook_commands(team).migrated == []
 
 
 def _guard_settings(team: Path, matcher: str, command: str) -> Path:
@@ -2116,24 +2118,24 @@ def test_the_shipped_guard_matcher_is_widened_to_the_read_tools(
     Read, Grep and Glob: the lead's token (ADR 0015, rule 4)."""
     team = tmp_path / "t"
     settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
-                               init_mod.HARD_LIMITS_COMMAND)
-    assert init_mod.widen_guard_matcher(team) == "widened"
+                               claude_setup.HARD_LIMITS_COMMAND)
+    assert claude_setup.widen_guard_matcher(team) == "widened"
     assert json.loads(settings.read_text()) == {
         "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
         "env": {"KEEP": "1"}}
-    assert init_mod.widen_guard_matcher(team) == "none"
-    assert init_mod._widen_note("widened") == ""
+    assert claude_setup.widen_guard_matcher(team) == "none"
+    assert claude_setup._widen_note("widened") == ""
 
 
 @pytest.mark.parametrize("matcher, command, said", [
     # A matcher made by hand: the refresh says what it leaves out.
-    ("Bash", init_mod.HARD_LIMITS_COMMAND,
-     init_mod.BY_HAND + "Monitor|Read|Grep|Glob"),
+    ("Bash", claude_setup.HARD_LIMITS_COMMAND,
+     claude_setup.BY_HAND + "Monitor|Read|Grep|Glob"),
     ("Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read",
-     init_mod.HARD_LIMITS_COMMAND, init_mod.BY_HAND + "Grep|Glob"),
+     claude_setup.HARD_LIMITS_COMMAND, claude_setup.BY_HAND + "Grep|Glob"),
     # A command made by hand is not the shipped guard.
     ("Bash|Edit|Write|MultiEdit|NotebookEdit",
-     init_mod.HARD_LIMITS_COMMAND + " -v", "none"),
+     claude_setup.HARD_LIMITS_COMMAND + " -v", "none"),
 ])
 def test_a_guard_entry_made_by_hand_is_not_widened(
     tmp_path: Path, matcher: str, command: str, said: str,
@@ -2141,7 +2143,7 @@ def test_a_guard_entry_made_by_hand_is_not_widened(
     team = tmp_path / "t"
     settings = _guard_settings(team, matcher, command)
     before = settings.read_text()
-    assert init_mod.widen_guard_matcher(team) == said
+    assert claude_setup.widen_guard_matcher(team) == said
     assert settings.read_text() == before
 
 
@@ -2152,16 +2154,16 @@ def test_an_entry_that_holds_another_hook_is_not_widened(
     refresh says so instead."""
     team = tmp_path / "t"
     settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
-                               init_mod.HARD_LIMITS_COMMAND)
+                               claude_setup.HARD_LIMITS_COMMAND)
     data = json.loads(settings.read_text())
     data["hooks"]["PreToolUse"][0]["hooks"].append(
         {"type": "command", "command": "mine.sh"})
     settings.write_text(json.dumps(data))
     before = settings.read_text()
-    said = init_mod.widen_guard_matcher(team)
-    assert said == init_mod.BY_HAND + "Monitor|Read|Grep|Glob"
+    said = claude_setup.widen_guard_matcher(team)
+    assert said == claude_setup.BY_HAND + "Monitor|Read|Grep|Glob"
     assert settings.read_text() == before
-    assert init_mod._widen_note(said) == (
+    assert claude_setup._widen_note(said) == (
         "note: the hard-limits guard's entries in .claude/settings.json were "
         "changed by hand, so they were left as they are: sessions started "
         "here do not run the guard before Monitor, Read, Grep and Glob, "
@@ -2169,8 +2171,8 @@ def test_an_entry_that_holds_another_hook_is_not_widened(
         "PreToolUse, beside them:\n" + json.dumps({
             "matcher": "Monitor|Read|Grep|Glob",
             "hooks": [{"type": "command",
-                       "command": init_mod.HARD_LIMITS_COMMAND}]}, indent=2))
-    assert init_mod._widen_note(init_mod.BY_HAND + "Grep").startswith(
+                       "command": claude_setup.HARD_LIMITS_COMMAND}]}, indent=2))
+    assert claude_setup._widen_note(claude_setup.BY_HAND + "Grep").startswith(
         "note: the hard-limits guard's entries in .claude/settings.json were "
         "changed by hand, so they were left as they are: sessions started "
         "here do not run the guard before Grep, which keeps them off the "
@@ -2178,14 +2180,14 @@ def test_an_entry_that_holds_another_hook_is_not_widened(
         '{\n  "matcher": "Grep",\n')
     # When the refresh gives the whole shipped entry to put in, that says
     # it all.
-    assert init_mod._widen_note(said, "note: ... Replace it with: ...") == ""
+    assert claude_setup._widen_note(said, "note: ... Replace it with: ...") == ""
     # Following the note with an entry of the guard's own: covered.
     data["hooks"]["PreToolUse"].append({
         "matcher": "Monitor|Read|Grep|Glob",
         "hooks": [{"type": "command",
-                   "command": init_mod.HARD_LIMITS_COMMAND}]})
+                   "command": claude_setup.HARD_LIMITS_COMMAND}]})
     settings.write_text(json.dumps(data))
-    assert init_mod.widen_guard_matcher(team) == "none"
+    assert claude_setup.widen_guard_matcher(team) == "none"
 
 
 @pytest.mark.parametrize("matcher", [
@@ -2201,17 +2203,17 @@ def test_following_the_note_keeps_the_drives(
     from tigerharness.guard_check import entry_problem
 
     team = tmp_path / "t"
-    settings = _guard_settings(team, matcher, init_mod.HARD_LIMITS_COMMAND)
+    settings = _guard_settings(team, matcher, claude_setup.HARD_LIMITS_COMMAND)
     assert entry_problem(team) is None
-    said = init_mod.widen_guard_matcher(team)
-    assert said.startswith(init_mod.BY_HAND)
-    note = init_mod._widen_note(said)
+    said = claude_setup.widen_guard_matcher(team)
+    assert said.startswith(claude_setup.BY_HAND)
+    note = claude_setup._widen_note(said)
     data = json.loads(settings.read_text())
     data["hooks"]["PreToolUse"].append(
         json.loads(note[note.index("\n{") + 1:]))
     settings.write_text(json.dumps(data))
     assert entry_problem(team) is None
-    assert init_mod.widen_guard_matcher(team) == "none"
+    assert claude_setup.widen_guard_matcher(team) == "none"
 
 
 @pytest.mark.parametrize("first, second", [
@@ -2221,13 +2223,13 @@ def test_what_the_guards_entries_cover_together_counts(
     tmp_path: Path, first: str, second: str,
 ) -> None:
     team = tmp_path / "t"
-    settings = _guard_settings(team, first, init_mod.HARD_LIMITS_COMMAND)
+    settings = _guard_settings(team, first, claude_setup.HARD_LIMITS_COMMAND)
     data = json.loads(settings.read_text())
     data["hooks"]["PreToolUse"].append(
         {"matcher": second, "hooks": [
-            {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]})
+            {"type": "command", "command": claude_setup.HARD_LIMITS_COMMAND}]})
     settings.write_text(json.dumps(data))
-    assert init_mod.widen_guard_matcher(team) == init_mod.BY_HAND + "Glob"
+    assert claude_setup.widen_guard_matcher(team) == claude_setup.BY_HAND + "Glob"
 
 
 @pytest.mark.parametrize("where, key, value", [
@@ -2240,26 +2242,26 @@ def test_a_guard_hook_that_may_not_block_covers_nothing(
     guard from blocking: such an entry covers no tool."""
     team = tmp_path / "t"
     settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
-                               init_mod.HARD_LIMITS_COMMAND)
+                               claude_setup.HARD_LIMITS_COMMAND)
     data = json.loads(settings.read_text())
     data["hooks"]["PreToolUse"][0]["hooks"].append(
         {"type": "command", "command": "mine.sh"})
     other = {"matcher": "Monitor|Read|Grep|Glob", "hooks": [
-        {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]}
+        {"type": "command", "command": claude_setup.HARD_LIMITS_COMMAND}]}
     (other["hooks"][0] if where == "hook" else other)[key] = value
     data["hooks"]["PreToolUse"].append(other)
     settings.write_text(json.dumps(data))
     before = settings.read_text()
-    assert init_mod.widen_guard_matcher(team) == (
-        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert claude_setup.widen_guard_matcher(team) == (
+        claude_setup.BY_HAND + "Monitor|Read|Grep|Glob")
     assert settings.read_text() == before
     # Nor is one widened, from an old matcher.
     del data["hooks"]["PreToolUse"][0]
     other["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit"
     settings.write_text(json.dumps(data))
     before = settings.read_text()
-    assert init_mod.widen_guard_matcher(team) == (
-        init_mod.BY_HAND + "Monitor|Read|Grep|Glob")
+    assert claude_setup.widen_guard_matcher(team) == (
+        claude_setup.BY_HAND + "Monitor|Read|Grep|Glob")
     assert settings.read_text() == before
 
 
@@ -2275,7 +2277,7 @@ def test_an_entry_that_covers_every_tool_needs_nothing(
     tmp_path: Path, matcher: str | None,
 ) -> None:
     team = tmp_path / "t"
-    settings = _guard_settings(team, "", init_mod.HARD_LIMITS_COMMAND)
+    settings = _guard_settings(team, "", claude_setup.HARD_LIMITS_COMMAND)
     data = json.loads(settings.read_text())
     if matcher is None:
         del data["hooks"]["PreToolUse"][0]["matcher"]
@@ -2283,7 +2285,7 @@ def test_an_entry_that_covers_every_tool_needs_nothing(
         data["hooks"]["PreToolUse"][0]["matcher"] = matcher
     settings.write_text(json.dumps(data))
     before = settings.read_text()
-    assert init_mod.widen_guard_matcher(team) == "none"
+    assert claude_setup.widen_guard_matcher(team) == "none"
     assert settings.read_text() == before
 
 
@@ -2294,8 +2296,8 @@ def test_a_matcher_this_branch_wrote_before_is_widened(
     team = tmp_path / "t"
     settings = _guard_settings(
         team, "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob",
-        init_mod.HARD_LIMITS_COMMAND)
-    assert init_mod.widen_guard_matcher(team) == "widened"
+        claude_setup.HARD_LIMITS_COMMAND)
+    assert claude_setup.widen_guard_matcher(team) == "widened"
     assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
         HARD_LIMITS_HOOK_ENTRY]
 
@@ -2304,18 +2306,18 @@ def test_widening_leaves_what_it_cannot_read(tmp_path: Path) -> None:
     team = tmp_path / "t"
     (team / ".claude").mkdir(parents=True)
     settings = team / ".claude" / "settings.json"
-    assert init_mod.widen_guard_matcher(team) == "none"  # no file
+    assert claude_setup.widen_guard_matcher(team) == "none"  # no file
     for body in (b"\xff\xfe", b"not json"):
         settings.write_bytes(body)
-        assert init_mod.widen_guard_matcher(team) == "none"
+        assert claude_setup.widen_guard_matcher(team) == "none"
         assert settings.read_bytes() == body
     real = _guard_settings(tmp_path / "real",
                            "Bash|Edit|Write|MultiEdit|NotebookEdit",
-                           init_mod.HARD_LIMITS_COMMAND)
+                           claude_setup.HARD_LIMITS_COMMAND)
     before = real.read_text()
     settings.unlink()
     settings.symlink_to(real)
-    assert init_mod.widen_guard_matcher(team) == "none"
+    assert claude_setup.widen_guard_matcher(team) == "none"
     assert real.read_text() == before
 
 
@@ -2329,15 +2331,15 @@ def test_widening_says_why_it_could_not_write(
 ) -> None:
     team = tmp_path / "t"
     settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
-                               init_mod.HARD_LIMITS_COMMAND)
+                               claude_setup.HARD_LIMITS_COMMAND)
     before = settings.read_text()
 
     def replace(*args, **kwargs):
         raise error
-    monkeypatch.setattr(init_mod, "_replace_file", replace)
-    why = init_mod.widen_guard_matcher(team)
+    monkeypatch.setattr(claude_setup, "_replace_file", replace)
+    why = claude_setup.widen_guard_matcher(team)
     assert why == said and settings.read_text() == before
-    assert init_mod._widen_note(why) == (
+    assert claude_setup._widen_note(why) == (
         f"note: .claude/settings.json could not be rewritten ({said}), so "
         f"sessions started here do not yet run the hard-limits guard before "
         f"Monitor, Read, Grep and Glob, which keeps them off the lead's "
@@ -2369,7 +2371,7 @@ def test_refresh_widens_the_shipped_guard_matcher(
 
     def replace(*args, **kwargs):
         raise PermissionError(13, "denied")
-    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    monkeypatch.setattr(claude_setup, "_replace_file", replace)
     out = _refresh(tmp_path, capsys)
     assert ("note: .claude/settings.json could not be rewritten "
             "(PermissionError: [Errno 13] denied), so sessions started here "
@@ -2400,14 +2402,14 @@ def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
     team = tmp_path / "t"
     (team / ".claude").mkdir(parents=True)
     settings = team / ".claude" / "settings.json"
-    assert init_mod.migrate_hook_commands(team).status == "none"
+    assert claude_setup.migrate_hook_commands(team).status == "none"
     settings.write_bytes(b"\xff\xfe")
-    assert init_mod.migrate_hook_commands(team).status == "unreadable"
+    assert claude_setup.migrate_hook_commands(team).status == "unreadable"
     real = tmp_path / "real.json"
     real.write_text(json.dumps(OLD_SETTINGS))
     settings.unlink()
     settings.symlink_to(real)
-    assert init_mod.migrate_hook_commands(team).status == "unreadable"
+    assert claude_setup.migrate_hook_commands(team).status == "unreadable"
     assert json.loads(real.read_text()) == OLD_SETTINGS
 
 
@@ -2446,8 +2448,8 @@ def test_scaffold_warns_about_a_hand_edited_guard(
     team = tmp_path / "tigers"
     (team / HARD_LIMITS_HOOK).parent.mkdir(parents=True)
     (team / HARD_LIMITS_HOOK).write_text("my own guard\n")
-    with caplog.at_level(logging.WARNING, logger="tigerharness.init"):
-        created = init_mod._scaffold_claude_dir(team)
+    with caplog.at_level(logging.WARNING, logger="tigerharness.vendors.claude.setup"):
+        created = claude_setup.create(team)
     assert team / HARD_LIMITS_HOOK not in created
     assert "differs from every shipped version" in caplog.text
     assert (team / HARD_LIMITS_HOOK).read_text() == "my own guard\n"

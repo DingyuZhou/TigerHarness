@@ -1,4 +1,4 @@
-"""Tests for ``agent_sdk.backends.codex_exec``.
+"""Tests for ``vendors.codex.codex_exec``.
 
 Exercised end-to-end through fake ``codex`` scripts (the ``make_cli``
 fixture from ``tests/agent_sdk/conftest.py``) that emit Codex's JSONL
@@ -38,7 +38,7 @@ from tigerharness.agent_sdk import (
     get_backend,
     list_backends,
 )
-from tigerharness.agent_sdk.backends.codex_exec import (
+from tigerharness.vendors.codex.codex_exec import (
     _PERMISSION_ARGV,
     CodexExecBackend,
     _CodexSession,
@@ -382,7 +382,7 @@ class TestArgv:
             output_schema={"type": "object"},
             extra={"permission_mode": "acceptEdits", "add_dirs": ["/a"]},
         )
-        with caplog.at_level(logging.INFO, logger="tigerharness.agent_sdk.backends.codex_exec"):
+        with caplog.at_level(logging.INFO, logger="tigerharness.vendors.codex.codex_exec"):
             result = await backend.run(cfg, "again\n", session=session)
         argv = _argv_of(result)["argv"]
         assert argv[:5] == ["exec", "resume", "thr-existing", "--json", "--skip-git-repo-check"]
@@ -482,7 +482,7 @@ class TestArgv:
             name="x", max_turns=3, builtin_tools=[BuiltinTool("WebSearch")],
             extra={"max_budget_usd": 2, "settings": "/x"},
         )
-        with caplog.at_level(logging.DEBUG, logger="tigerharness.agent_sdk.backends.codex_exec"):
+        with caplog.at_level(logging.DEBUG, logger="tigerharness.vendors.codex.codex_exec"):
             await backend.run(cfg, "p")
         assert "max_turns=3 has no Codex flag" in caplog.text
         assert "extra['max_budget_usd'] has no Codex flag" in caplog.text

@@ -34,6 +34,7 @@ import pytest
 
 import tigerharness.init as _init
 from tigerharness import shipped
+from tigerharness.vendors.claude import setup as claude_setup
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = "src/tigerharness"
@@ -47,7 +48,7 @@ SHIPPED_MAX, SKILLS_MAX = 1 << 20, 100
 #: Each shipped file that is not a skill, and its area.
 FIXED = {
     f"{SRC}/hard_limits.py": shipped.HARD_LIMITS,
-    f"{SRC}/board_watch.py": shipped.BOARD_WATCH,
+    f"{SRC}/vendors/claude/board_watch.py": shipped.BOARD_WATCH,
     f"{SRC}/stop_check.py": shipped.STOP_CHECK,
     TEMPLATE: shipped.OPERATING_MD,
 }
@@ -400,10 +401,11 @@ class TestTheOldHashIsRegistered:
         """A file that moves, or a new kind of file, must not drop out of
         the check unnoticed: each hook init installs is one FIXED names."""
         assert [p for p in FIXED if not (REPO / p).is_file()] == []
-        hooks = {Path(_init.__file__).with_name(f"{module}.py")
-                 for module in ("hard_limits", "board_watch", "stop_check")}
+        hooks = {Path(_init.__file__).parent / f"{module}.py"
+                 for module in ("hard_limits", "vendors/claude/board_watch",
+                                "stop_check")}
         assert {REPO / p for p in FIXED if p != TEMPLATE} == hooks
-        installs = [name for name in vars(_init)
+        installs = [name for name in vars(claude_setup)
                     if name.startswith("install_") and name.endswith("_hook")]
         assert len(installs) == len(hooks)
 
@@ -512,7 +514,7 @@ class TestTheOldHashIsRegistered:
         link = repo / self.SKILL
         link.unlink()
         link.symlink_to("/etc/hostname")
-        odd = {f"{SRC}/board_watch.py": b"w" * (SHIPPED_MAX + 1),
+        odd = {f"{SRC}/vendors/claude/board_watch.py": b"w" * (SHIPPED_MAX + 1),
                f"{SRC}/stop_check.py": b"\xff not utf-8\n",
                TEMPLATE: b'OPERATING_MD = "' + bytes([92]) + b'ud800"\n'}
         for path, data in odd.items():

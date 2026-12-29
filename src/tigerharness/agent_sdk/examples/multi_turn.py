@@ -12,7 +12,7 @@ from tigerharness.agent_sdk import AgentConfig, get_backend
 
 
 async def main() -> None:
-    backend = get_backend("claude_p")
+    backend = get_backend()
     cfg = AgentConfig(name="chat", instructions="Be brief and friendly.")
 
     session = await backend.open_session()

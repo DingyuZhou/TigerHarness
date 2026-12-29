@@ -856,3 +856,16 @@ def test_outside_a_drive_a_file_and_a_done_still_go_to_the_dm(
     assert main(["text", "x", "--kind", "done", "--task", TASK]) == 0
     assert files == [("report.txt", None)]
     assert slack[0][1]["channel"] == "U0OP"
+
+
+@pytest.mark.parametrize("title", [
+    "Docs: drop the old pages", "a\u202eb\x00 c\n\td", 'say "hi" \\ `x`',
+    "w" * 91, "word " * 40, "", "\u4f60\u597d " * 50])
+def test_a_title_reads_as_the_board_watch_quotes_it(title):
+    """The two files keep the same rule, each its own copy: the board watch
+    runs in a team without this package."""
+    from tigerharness.vendors.claude import board_watch
+
+    assert notify.TITLE_MAX == board_watch.TITLE_MAX
+    assert (notify._quoted_title(title)
+            == board_watch.quoted(title, board_watch.TITLE_MAX))

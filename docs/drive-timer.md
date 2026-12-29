@@ -22,7 +22,7 @@ replaces the autodrive daemon
 ```bash
 tigerharness drive-timer install --team-dir <team-root>   # idempotent
 tigerharness drive-timer show    --team-dir <team-root>   # print the units, change nothing
-tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, drives, last result, last note, notify health
+tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, drives, why none can start, last result, last note, notify health
 tigerharness drive-timer remove  --team-dir <team-root>
 tigerharness drive-timer limit [N]                        # drives at once on this computer, every team
 tigerharness drive-timer usage [N]                        # the Claude plan's usage, and the percent drives pause at on this computer
@@ -40,7 +40,7 @@ Each check and each drive logs, as it starts, which code it runs on: the
 version, and for a git checkout (an editable install) the commit.
 
 ```text
-claude-drive-shohoku[4711]: tigerharness 0.8.0, commit 1a2b3c4d
+claude-drive-shohoku[4711]: tigerharness 0.9.0, commit 1a2b3c4d
 ```
 
 So when something goes wrong after an update, the log says which runs were on
@@ -53,10 +53,10 @@ Options for `install` and `show`:
 | Option | Default | Effect |
 |---|---|---|
 | `--interval MIN` | 10 | Minutes from the end of one check to the next. |
-| `--model M` | the CLI's own | The drive's model. `none` clears it. |
+| `--model M` | the CLI's own | The drive's model. `none` clears it. A teammate whose agent file names a model of its own has that one in their drives ([which model](native-personas.md#which-model-a-persona-uses)). |
 | `--max-budget-usd N` | none | A dollar cap per drive. `none` clears it. |
 | `--max-turns N` | none | A turn cap per drive. `none` clears it. |
-| `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. |
+| `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. (`--claude` is for a team that runs on Claude: the flag has the name of the vendor's program.) |
 | `--force` | off | Repoint a same-named unit that drives another folder, and overwrite units edited by hand (flags added to `ExecStart` included). |
 
 A reinstall keeps everything the installed units carry that you do not name:
@@ -219,6 +219,15 @@ For the timer to run without you logged in, run
        usage line (the team's own, or the computer's) or the team's work
        hours cannot be used.
 
+   In a team where a teammate works on another AI vendor (`vendor:` on one
+   persona), each vendor's tasks are looked at apart: who pays, a refused
+   claim and the plan's lines hold back that vendor's tasks alone, and so do,
+   for the teammate's, a program that is not there, a version that has not
+   passed the [vendor test](vendors.md#the-test) and a guard not in force.
+   Exit 0 when one vendor's can start, 10 when all only wait, 255 when none
+   can start and one needs a person. See
+   [A teammate on another vendor](#a-teammate-on-another-vendor).
+
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
    `ExecCondition` exit from 1 to 254 as a quiet skip, so without the wrapper
@@ -312,12 +321,74 @@ For the timer to run without you logged in, run
    the refused drives of every task due send one note a day, and a new
    problem is told at once.
 
+   With a teammate on another vendor, what stops one vendor alone is told after
+   every check, whether the gate failed or passed for the others' work: at once
+   for the team's own vendor (under the same keys as above), and for a
+   teammate's once it has held a task for an hour. A plan that is used up is a
+   line in the log channel, and a DM when it has held a teammate's task for a
+   day. Each is told once, and again only after that vendor worked in between.
+   The record is `journal/.vendor-waits.json`; it goes with the last `vendor:`
+   line.
+
 Checks never overlap: systemd does not start a service that is still
 running, and the interval counts from the end of the last check. So the
 check's count of the team's running drives cannot change under it (short
 of someone starting a drive unit by hand). One task never has two drives:
 its drive unit is named after it, systemd does not start a unit that is
 running, and the claim refuses a second session anyway.
+
+## A teammate on another vendor
+
+With `vendor: chatgpt` on one persona in `configs/personas.yaml`, that
+teammate's tasks run on Codex, and the others' on the team's own tool. Step by
+step, from the login to the first task: [teammate-on-codex.md](teammate-on-codex.md).
+
+- **Refresh once, yourself.** The timer starts another vendor's tool only when
+  the drive unit names it (`--also chatgpt`), and `tigerharness init --refresh`
+  or `drive-timer install` writes that when you run it in a terminal, or from a
+  chat you opened. Until then the tasks wait, and `journal due` and
+  `journal sweep` say so. A refresh that a drive, a worker or an update runs
+  names no new vendor: the roster is a file that a drive can write, and a line
+  there alone must not use another plan of yours. For the same reason it leaves
+  the timer as it is when `default_vendor:` changed, and says so.
+  `drive-timer status` shows which tools may be started (`teammates:`), and why
+  one of them can start no job until you do something, such as the vendor test
+  or a login (`cannot start:`, for the team's own tool too). When the last
+  teammate leaves a vendor, any refresh takes it out.
+- **What the refresh writes in the team's folder**: what that vendor's tool
+  reads (for Codex `.codex/`, with the guard's hook and a sub-agent file for the
+  teammates on Codex alone: [codex-team.md](codex-team.md#the-files-codex-reads)),
+  and the names of its state files in `.gitignore`. A Claude Code session is
+  no longer offered the teammate as an agent, since that would be Claude under
+  their name: `Agent(<Name>)` under `permissions.deny` in
+  `.claude/settings.json`. In a worker, a name that differs from theirs only in
+  case, spaces or punctuation is refused too, unless it is exactly another
+  teammate's, with an agent file that says so (`CodeReview` beside
+  `Code-Review`). `.claude/not-offered` lists the lines that came from
+  the refresh (commit both files). The tool's yes to the guard's hook, in your
+  own settings, is given only when you run the refresh yourself, and never with
+  `--no-trust`.
+- **What is left to you** it says at its end: `tigerharness vendor test codex`
+  for a version that has not passed it here, and `drive-timer install` when the
+  team has no timer.
+- **Back again**: take the `vendor:` line out and refresh. The tasks that wait
+  go to the team's own tool, the teammate is offered as an agent again, and
+  their sub-agent file goes. A file you edited stays, with a note, and so does
+  a line you wrote into `permissions.deny` yourself. The guard's hook for
+  chats, `.codex/hooks.json`, stays too.
+- **The command** is that vendor's own. The model is the `model:` of the
+  teammate's agent file when it is one of that vendor's, else the tool's
+  default; `--model`, `--max-turns` and `--max-budget-usd` are for the team's
+  own vendor.
+- **Beside workers.** Open workers, and `--drives off`, hold back the drives of
+  their own vendor alone. All together stay under `journal parallel`. A vendor
+  with one login gets one drive at a time.
+- **A drive that ended before it claimed its task** (the guard, a program that
+  could not be started, a model the tool does not know) is tried again after an
+  hour, so that it does not take the others' turn at every check
+  (`journal/.failed-starts.json`).
+- `journal/.next-drives.json` says which task of each vendor the timer starts as
+  soon as there is a place. Both files are the timer's own; do not edit them.
 
 ## Several tasks at once
 
@@ -351,6 +422,12 @@ team set above it runs no more drives than the free slots allow, and
 `journal parallel` says so when you set it.
 Parallel drives spend the subscription faster; the limit is what bounds
 that.
+
+**Workers count too.** Workers ([remote-control.md](remote-control.md#the-worker-server))
+and drives together work at most N tasks: `journal claim` checks it for
+both, under one lock, and a worker's wait names no task while N are worked.
+More worker chats than N may be open; those past it wait. A task that a
+session a person started has claimed does not count for a worker.
 
 Only the drives multiply. However many tasks a team works on at once, it
 has one timer, one watcher and one check: a check is short, so a trigger
@@ -756,6 +833,19 @@ team's next check goes on from that reading. Claude Code does not promise
 the answer's shape, so a reading can fail (a Claude Code update, no login,
 an API key).
 
+The reading belongs to one AI vendor's plan: it pauses only teams that run on
+that vendor ([vendors.md](vendors.md)). A vendor whose tool does not say how
+far its plan is used pauses nothing: `drive-timer status` says so, and the team
+gets one line about it.
+
+**A teammate on another vendor** (`vendor:` on one persona in the roster) has
+that vendor's plan, checked against the same lines. Each plan pauses only the
+sessions on its own vendor, and `journal usage` and `drive-timer status` show
+each. The team's own pause stays in `journal/.usage-pause.json`; the other's is
+in a file with its name, such as `journal/.usage-pause-chatgpt.json`, and the
+mark of its refused claim in `journal/.billing-refused-chatgpt`. Both go once
+nobody in the roster is on that vendor.
+
 **A failed reading never stops work.** A pause already begun goes on for up
 to an hour after the last good reading, or until the limit it names has
 reset, so that a dropped network does not start every drive at 95%. After
@@ -767,6 +857,20 @@ in a row, the team gets one line, where it gets those about a pause: drives
 do not pause at the line, and why. It gets one more when the plan can be
 read again. A pause that ends because no reading counts any more says so
 at once. A team with nothing to do says nothing.
+
+#### A plan that cannot be read: a cap on jobs
+
+For a vendor whose plan may not be readable (Codex, not Claude), a cap stands
+in: while there is no reading that counts, at most 12 jobs of that vendor start
+in 24 hours on this computer, all teams together. A reading that counts puts
+the usage lines back in charge.
+
+```bash
+tigerharness drive-timer jobs       # how many started, and the cap
+tigerharness drive-timer jobs 20    # another cap; refused in a drive or a worker
+```
+
+At the cap, drives pause as at a usage line. An `ask` counts as no job.
 
 **One model's own limit is left out.** Claude Code can also tell of a
 weekly limit for a single model (`weekly_scoped`; on the plan this was
@@ -1195,8 +1299,8 @@ write. So `run` gives every drive one helper on its command line,
 `web-reader` (`--agents`), whose only tools are `WebFetch` and
 `WebSearch` and whose prompt says that what a page tells its reader to do
 is a finding to report, never a step to take. A third `PreToolUse` check
-(`tigerharness.web_check`, matcher `*`, so every tool call) refuses the
-web tools to the drive itself and to every other helper (a
+(`src/tigerharness/vendors/claude/web_check.py`, matcher `*`, so every
+tool call) refuses the web tools to the drive itself and to every other helper (a
 general-purpose one has a shell beside them), refuses the drive and
 every helper a `Monitor` that opens a WebSocket (`ws`) in place of
 running a command (each message is an event in the session, and the web
@@ -1304,6 +1408,13 @@ turns the command line's guard off as well, measured), and without
 user manager that sets `LD_LIBRARY_PATH` or `TZDIR` gets a line for each
 in every drive.
 
+**A guard that breaks stops the call.** In a drive and a worker the guard's
+hook has `"onFailure": "block"`: when its program crashes, is killed or cannot
+start, the tool call does not run (measured on 2.1.346; without it, the call
+ran). So a guard that is broken for every call stops the drive at its first
+one: it claims no task. Reinstall TigerHarness, or undo its last update. An error inside the guard that it catches itself still
+lets that one call through, as in every session.
+
 **What no guard in the session survives.** A session that sets out to get
 past the guard can do it with a line in a settings file the drive reads:
 a loader variable the `env` above leaves out, such as
@@ -1349,7 +1460,8 @@ can keep the Operator's note from being sent (a blanked token in
 determined session. An interactive session still runs the team's copy with
 the first `python3` on its `PATH`, which a file in `~/.local/bin` can
 replace. Managed settings that are not files here (a device-management
-profile, an organization's admin console) and Codex (which runs no hooks)
+profile, an organization's admin console) and Codex sessions (where
+TigerHarness does not set the guard up yet, [ADR 0019](adr/0019-any-ai-vendor-plugs-in.md))
 are not looked at, and the report's second look reads the drive's unit file, not a
 systemd drop-in (`run` itself sees the command as started).
 
@@ -1428,7 +1540,7 @@ ten by name (`tools off:`). A drive can write both records, so it can
 hide a tool from the note and the status line; the tool stays off all
 the same. A tool stays off until a tigerharness
 update reviews it: one that stays on this computer goes in `DRIVE_TOOLS`
-(`src/tigerharness/guard_check.py`, each with why it is safe for a
+(`src/tigerharness/vendors/claude/guard_check.py`, each with why it is safe for a
 drive), one that reaches past the drive (your account, other sessions,
 other computers, your screen) in `DRIVE_DENY`.
 
@@ -1438,7 +1550,7 @@ A tool can go away too, or be renamed: then a drive would lose a step it
 relies on and could skip it rather than fail. So the look also wants
 `Bash`, `Read`, `Edit`, `Write`, `Skill`, and `Task` or `Agent` (the
 helper tool) offered, on both looks (`NEEDED` in
-`src/tigerharness/tool_check.py`). The web tools are not among them: a
+`src/tigerharness/vendors/claude/tool_check.py`). The web tools are not among them: a
 drive works without them.
 
 What the look cannot promise (from its reviews): the marker shows that
@@ -1493,6 +1605,8 @@ was offered the same less `WebFetch`, offline too, and `WebFetch` only
 when its API address was not the default.
 
 ## Billing guard
+
+This is Claude's check. A Codex drive has [its own](vendors.md#the-test).
 
 `journal due` refuses (exit 255) when there is work and a session in the
 team root would not run on the subscription. Two checks, and both must pass:
@@ -1589,7 +1703,7 @@ To go back to tigerharness 0.6.2 and its autodrive:
        grep -l '"after":' journal/active/*/status.json
 
    lists the tasks that have an `after` list: waiting ones, and ready
-   ones not started yet (only a claim drops the list).
+   ones no session holds (a claim drops the list).
    `tigerharness journal after <id> --clear` empties each. 0.6.2 rejects
    the `after` key too.
 3. Put 0.6.2 back and restore the team files, as

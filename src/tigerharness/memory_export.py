@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from . import layout
 from ._create_once import create_once
 
 log = logging.getLogger("tigerharness.memory_export")
@@ -503,8 +504,8 @@ def render_notebook(
     n_lines, n_bytes = memory.count("\n"), len(memory.encode("utf-8"))
     if n_lines > MEMORY_MAX_LINES or n_bytes > MEMORY_MAX_BYTES:
         warnings.append(
-            f"{persona}: MEMORY.md is {n_lines} lines, {n_bytes} bytes; Claude "
-            f"Code loads only the first {MEMORY_MAX_LINES} lines or 25 KB. "
+            f"{persona}: MEMORY.md is {n_lines} lines, {n_bytes} bytes; a "
+            f"session loads only the first {MEMORY_MAX_LINES} lines or 25 KB. "
             f"Trim it before relying on it")
     return Notebook(files=files, counts=counts, warnings=warnings)
 
@@ -823,7 +824,7 @@ def run_export(args: argparse.Namespace, *, today: str | None = None,
     # Made absolute, not resolved: a symlink on the way must stay visible
     # for the check that refuses to write through one.
     out = (Path(os.path.abspath(args.out.expanduser())) if args.out
-           else team_dir / ".claude" / "agent-memory")
+           else layout.notebooks(team_dir))
     today = today or _dt.date.today().isoformat()
     results = [
         export_persona(name, memories / name / "journal", out / name,
@@ -893,7 +894,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="write each persona's stores as a notebook folder",
         description=(
             "Write each persona's tiger-memory stores "
-            "(memories/<N>/journal/) as a Claude Code agent-memory notebook "
+            "(memories/<N>/journal/) as a native agent-memory notebook "
             "in <out>/<N>/. A persona folder that is not empty is skipped, "
             "never overwritten. No model or network call."))
     p.add_argument("--team-dir", type=Path, default=Path("."),

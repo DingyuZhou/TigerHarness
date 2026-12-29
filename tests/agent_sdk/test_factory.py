@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from importlib import import_module
 from typing import Any
 
 import pytest
 
+from tigerharness import vendors
+from tigerharness.vendors import answers
 from tigerharness.agent_sdk import (
     AgentBackend,
     AgentSDKError,
@@ -13,7 +18,7 @@ from tigerharness.agent_sdk import (
     list_backends,
     register_backend,
 )
-from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
+from tigerharness.vendors.claude.claude_p import ClaudePBackend
 
 
 class TestGetBackend:
@@ -105,3 +110,45 @@ def test_registry_clean_after_isolated_tests() -> None:
     assert "ephemeral" not in list_backends()
     assert "fake_test" not in list_backends()
     assert isinstance(get_backend("claude_p"), ClaudePBackend)
+
+
+# ------------------------------------------------- the adapters' backends
+
+
+def loaded_after(code: str) -> list[str]:
+    """The adapters' modules a new Python has loaded once it ran *code*."""
+    said = subprocess.run(
+        [sys.executable, "-c", f"import sys\n{code}\nprint(*sorted("
+         "m for m in sys.modules if m.startswith('tigerharness.vendors.')))"],
+        capture_output=True, text=True, check=True).stdout
+    return said.split()
+
+
+def test_the_sdk_loads_no_adapter_until_one_is_asked_for() -> None:
+    sdk = "from tigerharness import agent_sdk\nagent_sdk.list_backends()\n"
+    assert loaded_after(sdk) == []
+    mine = "agent_sdk.register_backend('mine', dict)\n"
+    assert loaded_after(f"{sdk}{mine}assert agent_sdk.get_backend("
+                        "'mine', a=1) == {'a': 1}") == []
+    assert loaded_after(sdk + "agent_sdk.get_backend('codex_exec')") == [
+        "tigerharness.vendors.answers", "tigerharness.vendors.codex",
+        "tigerharness.vendors.codex.codex_exec"]
+
+
+def test_each_listed_vendor_has_its_backend_here() -> None:
+    assert set(vendors.VENDOR_BACKENDS.values()) <= set(list_backends())
+
+
+def test_an_adapter_without_a_backend_says_so(monkeypatch: Any) -> None:
+    bare = answers.Adapter(name="chatgpt", title="Codex",
+                                   find=lambda: None, billing=lambda f: None)
+    monkeypatch.setattr(vendors, "adapter", lambda name: bare)
+    with pytest.raises(AgentSDKError, match="Codex has no backend"):
+        get_backend("codex_exec")
+
+
+@pytest.mark.parametrize("old, new", [
+    ("claude_p", "claude.claude_p"), ("codex_exec", "codex.codex_exec")])
+def test_a_backends_old_path_is_the_new_module(old: str, new: str) -> None:
+    assert (import_module(f"tigerharness.agent_sdk.backends.{old}")
+            is import_module(f"tigerharness.vendors.{new}"))

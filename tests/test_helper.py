@@ -18,6 +18,7 @@ import plistlib
 import pwd
 import shutil
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -30,16 +31,18 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tigerharness import usage_guard
+from tigerharness import billing, usage_guard
 from tigerharness.helpers import (
-    github, helper, hours, notebook, project, sandbox, usage)
+    github, helper, hours, notebook, project, reach, sandbox, usage)
 from tigerharness.helpers.github import (
-    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
+    ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, OFF_LINE, ORDER_END, ORDER_HEAD,
+    PING_HEAD,
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub,
     SetupError, Unknown, account, clean, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, mark, numbered,
     numbered_mark, write_config,
 )
+from tigerharness.helpers.tool import HELPER as TOOL
 from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 
 #: Built at run time, so that this file holds no token a scan would find.
@@ -54,6 +57,10 @@ FORK_URL = "git@github.com:helper-bot/project.git"
 
 def order(text: str = "Fix the thing.", name: str = "Sai") -> str:
     return f"{mark(ORDER_HEAD, name)}\n{text}\n{ORDER_END}"
+
+
+#: What ends a helper's roll-call comment: it answers the lead's knock.
+HEARS = "\n" + mark(HEARS_HEAD, "Sai")
 
 
 #: The real ``detach``, before :func:`spawned` replaces it in every test.
@@ -119,7 +126,7 @@ def cfg() -> Config:
 
 #: The real ones: conftest.py sets the tests' own.
 REAL_HOME = github.real_home
-REAL_OPEN_HOMES = sandbox.open_homes
+REAL_OPEN_HOMES = reach.open_homes
 REAL_CONFIG_ROOT = project.config_root
 
 
@@ -922,15 +929,16 @@ class TestWait:
 
     def test_github_away_is_unknown_and_waits_longer(self, fake, cfg,
                                                      tmp_path, monkeypatch):
-        """Rule 6: a failed look is not "no work": the next waits longer,
-        and a working one sets the pace back."""
+        """Rule 6: a failed look is not "no work": the next comes after a
+        minute (a computer that woke before its network), each later one
+        waits twice as long, and a working one sets the pace back."""
         fake.fail = ["500", "500"]
         clock = Clock()
         looks = looking(monkeypatch, clock, lambda n: n == 5 and fake.issue(
             1, OPERATOR[0], order()))
         code, out = wait(fake, cfg, tmp_path, clock)
         assert code == helper.WAKE and "Fix the thing." in out
-        assert looks == [0, 900, 1800, 2400, 3000]
+        assert looks == [180, 780, 1380, 1980, 2580]
         assert max(clock.slept) == helper.NAP_S
 
     def test_github_away_for_an_hour_is_said(self, fake, cfg, tmp_path):
@@ -978,7 +986,7 @@ class TestWait:
         looks = looking(monkeypatch, clock)
         cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids, every_minutes=3)
         wait(fake, cfg, tmp_path, clock, minutes=10)
-        assert looks == [0, 180, 360, 540, 600]
+        assert looks == [0, 180, 360, 540]
 
     def test_outside_its_hours_it_asks_github_nothing(
             self, fake, cfg, tmp_path, monkeypatch):
@@ -1299,7 +1307,7 @@ class TestContinue:
             os.getpid())
         # One order at a time for the project (ADR 0018): #3 waits.
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
-        assert code == helper.BUSY and "Issue #4's order is in progress" in out
+        assert code == helper.WAKE and "Issue #4's order is in progress" in out
         fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai") + "\nDone.")
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert "issue #3 holds a work order for helper Sai" in out
@@ -1730,6 +1738,259 @@ class TestContinue:
 
 # ------------------------------------------------------ the roll call
 
+class TestKnock:
+    """ADR 0016: the lead asks in the roll call's own text whether a
+    helper is there; one that waits or works sees it within about five
+    minutes, and answers in its own comment, once for each knock."""
+
+    @pytest.fixture
+    def c(self, fake, cfg, tmp_path):
+        fake.issue(50, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        return helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                              HELPER[0], working=tmp_path / "working")
+
+    def ask(self, fake, n, name="Sai", number=50):
+        fake.issues[number].body = (
+            f"{ROLL_CALL}\nWho is around.\n"
+            f"{numbered_mark(PING_HEAD, 'Kim', 9)}\n"
+            f"{numbered_mark(PING_HEAD, name, n)}")
+        fake.issues[number].updated = 1 + max(
+            i.updated for i in fake.issues.values())
+
+    def answers(self, fake, number=50):
+        return [numbered(b, ANSWER_HEAD, "Sai") for b in fake.posted(number)]
+
+    def wait(self, c, tmp_path, clock, minutes=30, **kw):
+        return helper.wait(c, tmp_path / "helper.lock", alive=lambda: True,
+                           minutes=minutes, clock=clock, sleep=clock.sleep,
+                           now=clock.wall, today=lambda: "2026-12-17",
+                           epoch=lambda: clock.wall().timestamp(), **kw)
+
+    def test_a_wait_answers_within_five_minutes(self, fake, c, tmp_path):
+        seen = {}
+
+        def then(clock):
+            if clock.now == 360:
+                self.ask(fake, 3)
+            for n in self.answers(fake):
+                seen.setdefault(n, clock.now)
+        self.wait(c, tmp_path, Clock(then))
+        assert seen == {None: 60, 3: 660}  # seen after each minute's nap
+        [mine] = fake.posted(50)
+        assert mine == (f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"
+                        f"{HEARS}\n{numbered_mark(ANSWER_HEAD, 'Sai', 3)}")
+
+    def test_quiet_minutes_cost_one_conditional_call_in_five(
+            self, fake, c, tmp_path):
+        """The Operator's choice, 2026-12-26. Nothing changed: one call,
+        which GitHub answers "not modified" and does not count; the whole
+        look stays at ten."""
+        self.wait(c, tmp_path, Clock(), minutes=29)
+        lists = [q for call, q in zip(fake.calls, fake.queries)
+                 if call == "GET /repos/owner/project/issues"]
+        quick = [q for q in lists if q["per_page"] == ["1"]]
+        # Each five minutes from 0 to 25, and at its time limit; the others:
+        # whole looks at 0, 5 (its own line changed the roll call), 15 and
+        # 25, and the read that found the roll call to write that line in.
+        assert len(quick) == 7 and len(lists) - len(quick) == 5
+        assert quick[0] == {"state": ["open"], "sort": ["updated"],
+                            "direction": ["desc"], "per_page": ["1"]}
+
+    def test_an_order_is_seen_within_five_minutes_too(self, fake, c,
+                                                      tmp_path):
+        clock = Clock(lambda k: k.now == 660 and fake.issue(
+            4, OPERATOR[0], order(), created="2026-12-18T12:00:00Z"))
+        assert self.wait(c, tmp_path, clock) == helper.WAKE
+        assert clock.now == 900 and "issue #4" in c.out.getvalue()
+
+    def test_an_answer_that_failed_is_tried_again(self, fake, c, tmp_path):
+        self.ask(fake, 1)
+        fake.fail_on["POST /repos/owner/project/issues/50/comments"] = [
+            "500"]
+        clock = Clock(lambda k: None)
+        self.wait(c, tmp_path, clock, minutes=1)
+        assert self.answers(fake) == [1]
+
+    @pytest.mark.parametrize("why", ["strangers", "comment", "code"])
+    def test_only_a_trusted_knock_in_its_own_text_counts(self, fake, c,
+                                                         tmp_path, why):
+        self.ask(fake, 1)
+        roll = fake.issues[50]
+        if why == "strangers":
+            fake.issue(60, STRANGER[0], roll.body)
+            roll.body = ROLL_CALL
+        elif why == "comment":
+            fake.comment(50, STRANGER[0], roll.body)
+            roll.body = ROLL_CALL
+        else:
+            roll.body = f"{ROLL_CALL}\n```\n{roll.body}\n```"
+        self.wait(c, tmp_path, Clock(), minutes=3)
+        assert self.answers(fake) == [None]
+
+    def test_a_paused_helper_answers_that_it_is_paused(
+            self, fake, c, tmp_path, monkeypatch):
+        """And the first look once it may work again is a whole one."""
+        fake.issue(4, OPERATOR[0], order())
+        clock = Clock(lambda k: k.now == 120 and self.ask(fake, 7))
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: (
+            usage.Hold() if clock.now < 660 else None))
+        asked = []
+        real = GitHub.tag
+        monkeypatch.setattr(GitHub, "tag", lambda *a: asked.append(
+            clock.now) or real(*a))
+        assert self.wait(c, tmp_path, clock) == helper.WAKE
+        assert clock.now == 660
+        # Its usage is read each minute; GitHub is asked each five.
+        assert asked == [0, 300, 600, 660]
+        [mine] = fake.posted(50)
+        assert usage.Hold().roll_line() in mine
+        assert self.answers(fake) == [7]
+
+    def test_a_take_keeps_the_answer(self, fake, cfg_path):
+        fake.issue(50, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        working = cfg_path.parent / "working"
+        working.mkdir()
+        (working / "roll-call.json").write_text('{"answered": 5}')
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert self.answers(fake) == [5]
+
+    @pytest.mark.parametrize("note", ['{"answered": "5"}', "[]", "{",
+                                      '{"answered": -1}',
+                                      '{"answered": 1000000}'])
+    def test_an_odd_note_answers_nothing(self, tmp_path, note):
+        path = tmp_path / "roll-call.json"
+        path.write_text(note)
+        assert helper._answered(path) == 0
+
+    @pytest.mark.parametrize("paused", [False, True])
+    def test_a_watcher_answers_while_the_order_is_worked(
+            self, fake, c, tmp_path, paused):
+        """Whether or not its work moves; not for an order paused at the
+        usage lines, whose session's wait says so."""
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        helper.write_lease(helper.lease_path(c.working, 4), {
+            "issue": 4, "take": 1, "paused": paused})
+        now = time.time()
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if now - began == 60:
+                self.ask(fake, 2)
+            if now - began >= 360:
+                helper.stop_watch(c.working, 4)
+        began = now
+        assert helper.watch(c, 4, tmp_path / "tool", (), clock=lambda: now,
+                            sleep=sleep) == 0
+        assert self.answers(fake) == ([] if paused else [2])
+        if not paused:
+            assert "\non #4 · " in fake.posted(50)[0]
+
+    def test_a_watcher_told_to_end_in_its_look_answers_no_knock(
+            self, fake, c, tmp_path, monkeypatch):
+        """The session waits by then, or said goodbye (review finding)."""
+        self.ask(fake, 2)
+        monkeypatch.setattr(helper, "_answer", lambda *a: helper.stop_watch(
+            c.working, 4) or True)
+        assert helper.watch(c, 4, tmp_path / "tool", ()) == 0
+        assert self.answers(fake) == []
+
+    def test_a_clock_set_back_an_hour_stops_no_watcher(self, fake, c,
+                                                       tmp_path):
+        """The round ends early, and the next one answers."""
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        naps, back = [], 0
+
+        def sleep(seconds):
+            nonlocal back
+            naps.append(seconds)
+            if len(naps) == 1:
+                back = 3600
+                self.ask(fake, 2)
+            if len(naps) == 3:
+                helper.stop_watch(c.working, 4)
+        began = time.time()
+        assert helper.watch(c, 4, tmp_path / "tool", (), sleep=sleep,
+                            clock=lambda: began + sum(naps) - back) == 0
+        assert self.answers(fake) == [2]
+
+    def test_an_answer_says_how_long_ago_the_work_moved(self, fake, c):
+        self.ask(fake, 3)
+        helper.answer_knock(c, "on #4", "", (), moved=lambda: 7)
+        assert fake.posted(50)[0].endswith(
+            "\n" + numbered_mark(github.MOVED_HEAD, "Sai", 7))
+
+    def test_a_failed_look_or_answer_looks_again(self, fake, c, tmp_path):
+        self.ask(fake, 2)
+        fake.fail = ["500"]
+        assert helper.answer_knock(c, "waiting", "", ()) == ""
+        fake.fail_on["POST /repos/owner/project/issues/50/comments"] = [
+            "500"]
+        assert helper.answer_knock(c, "waiting", "", ()) == ""
+        tag = helper.answer_knock(c, "waiting", "", ())
+        assert tag and self.answers(fake) == [2]
+        tag = helper.answer_knock(c, "waiting", tag, ())  # its own edit
+        fake.calls.clear()
+        assert helper.answer_knock(c, "waiting", tag, ()) == tag
+        assert len(fake.calls) == 1
+        c.working = None
+        assert helper.answer_knock(c, "waiting", tag, ()) == ""
+
+    def test_no_answer_from_github_is_unknown(self, monkeypatch):
+        with pytest.raises(Unknown, match="no answer from GitHub"):
+            GitHub(TOKEN, "http://127.0.0.1:1").tag("/x", {}, "")
+
+    # ------------------------------------------------------- the goodbye
+
+    def test_a_wait_told_to_end_says_off(self, fake, c, tmp_path):
+        """Claude Code sends SIGTERM as it closes."""
+        clock = Clock(lambda k: k.now == 120 and signal.raise_signal(
+            signal.SIGTERM))
+        before = signal.getsignal(signal.SIGTERM)
+        assert self.wait(c, tmp_path, clock) == 128 + signal.SIGTERM
+        assert signal.getsignal(signal.SIGTERM) is before
+        assert f"\n{OFF_LINE} · 2026-12-17" in fake.posted(50)[0]
+        # The next wait is back.
+        self.wait(c, tmp_path, Clock(), minutes=0)
+        assert "\nwaiting · 2026-12-17" in fake.posted(50)[0]
+
+    def test_a_goodbye_cut_short_does_not_last(self, fake, c, tmp_path,
+                                               monkeypatch):
+        """Killed once GitHub has the "off", before the note of it: the
+        next wait says at once that it is back (review finding)."""
+        self.wait(c, tmp_path, Clock(), minutes=0)
+        real = helper.write_lease
+
+        def killed(path, record):
+            if record.get("line") == OFF_LINE:
+                raise KeyboardInterrupt
+            real(path, record)
+        monkeypatch.setattr(helper, "write_lease", killed)
+        with pytest.raises(KeyboardInterrupt):
+            helper.wait(c, tmp_path / "helper.lock", alive=lambda: False)
+        assert f"\n{OFF_LINE} · " in fake.posted(50)[0]
+        self.wait(c, tmp_path, Clock(), minutes=0)
+        assert "\nwaiting · " in fake.posted(50)[0]
+
+    def test_a_wait_whose_session_is_gone_says_off(self, fake, c, tmp_path):
+        assert helper.wait(c, tmp_path / "helper.lock",
+                           alive=lambda: False) == 0
+        assert f"\n{OFF_LINE} · " in fake.posted(50)[0]
+
+    def test_a_wait_in_another_thread_takes_no_signal(self, fake, c,
+                                                      tmp_path):
+        """Python lets only the main thread handle one."""
+        codes = []
+        t = threading.Thread(target=lambda: codes.append(
+            self.wait(c, tmp_path, Clock(), minutes=0)))
+        t.start()
+        t.join()
+        assert codes == [helper.WAKE]
+
+
 class TestOneOrderPerProject:
     """ADR 0018, section 1: a project works one order at a time on this
     computer. ``take`` refuses another while one is in progress, with an
@@ -1834,7 +2095,7 @@ class TestOneOrderPerProject:
         self.taken(fake, cfg_path, 4, os.getpid())
         fake.issue(5, OPERATOR[0], order())
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
-        assert code == helper.BUSY and "This is said once" in out
+        assert code == helper.WAKE and "This is said once" in out
         assert "issue #5's waits" in out
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "found no order" in out
@@ -1844,14 +2105,14 @@ class TestOneOrderPerProject:
         fake.comment(4, OPERATOR[0], order("Again."))
         fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
-            helper.BUSY
+            helper.WAKE
 
     def test_a_broken_note_is_written_again(self, fake, cfg_path):
         self.taken(fake, cfg_path, 4, os.getpid())
         fake.issue(5, OPERATOR[0], order())
         (cfg_path.parent / "working" / helper.HELD).write_text("{")
         assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
-            helper.BUSY
+            helper.WAKE
 
     def test_without_a_working_folder_nothing_holds(self, fake, cfg, tmp_path):
         c = ctx(fake, cfg)
@@ -1880,10 +2141,11 @@ class TestRollCall:
         fake.issue(4, OPERATOR[0], order())
         day = helper.utc_day()
         assert run(fake, cfg_path, "take", "4")[0] == 0
-        assert self.mine(fake) == [f"{mark(HERE_HEAD, 'Sai')}\non #4 · {day}"]
+        assert self.mine(fake) == [
+            f"{mark(HERE_HEAD, 'Sai')}\non #4 · {day}{HEARS}"]
         assert run(fake, cfg_path, "return", "4", "--why", "cannot")[0] == 0
         assert self.mine(fake) == [
-            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · {day}"]
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · {day}{HEARS}"]
         assert "PATCH /repos/owner/project/issues/comments/50001" in (
             fake.calls)
 
@@ -1896,7 +2158,7 @@ class TestRollCall:
         fake.issue(4, OPERATOR[0], order())
         assert run(fake, cfg_path, "take", "4")[0] == 0
         assert fake.posted(50) == [
-            f"{mark(HERE_HEAD, 'Sai')}\non #4 · {helper.utc_day()}"]
+            f"{mark(HERE_HEAD, 'Sai')}\non #4 · {helper.utc_day()}{HEARS}"]
         assert HERE_HEAD.endswith("here v2 helper=")
 
     def test_a_strangers_line_in_its_name_is_not_its_own(self, fake,
@@ -1947,7 +2209,7 @@ class TestRollCall:
             writes.append(len([c for c in fake.calls
                                if c.startswith(("POST", "PATCH"))]))
         assert writes == [1, 1, 2]
-        assert self.mine(fake)[0].endswith("\nwaiting · 2026-12-18")
+        assert self.mine(fake)[0].endswith("\nwaiting · 2026-12-18" + HEARS)
 
     @pytest.mark.parametrize("fail", [
         ["", "", "", "", "500"],
@@ -1981,7 +2243,8 @@ class TestRollCall:
         run(fake, path, "take", "4")
         code, out = run(fake, path, "return", "4", "--why", "cannot")
         assert code == 0
-        assert self.mine(fake)[0].endswith("on #4 · " + helper.utc_day())
+        assert self.mine(fake)[0].endswith(
+            "on #4 · " + helper.utc_day() + HEARS)
 
     def test_with_no_roll_call_it_looks_again_at_each_write(
             self, fake, cfg, tmp_path):
@@ -1998,7 +2261,7 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert self.mine(fake) == [
-            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17{HEARS}"]
 
     def test_a_memory_it_cannot_write_stops_nothing(self, fake, cfg,
                                                     tmp_path):
@@ -2021,7 +2284,8 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert json.loads((working / "roll-call.json").read_text()) == {
-            "line": "waiting", "day": "2026-12-17", "here": HERE_HEAD}
+            "line": "waiting", "day": "2026-12-17", "here": HERE_HEAD,
+            "answered": 0}
 
     def test_a_helper_updated_today_writes_v2_at_once(self, fake, cfg,
                                                       tmp_path):
@@ -2037,7 +2301,7 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert self.mine(fake) == [
-            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17{HEARS}"]
 
     def test_an_issue_list_of_another_shape_is_unknown(self, fake, cfg):
         fake.fail = ['raw:[{"number": "50"}]']
@@ -3278,7 +3542,7 @@ class TestHereOnLinux:
                            HELPER[0], working=tmp_path / "working")
         helper.roll_call(c, "waiting", (), lambda: "2026-12-23")
         assert fake.posted(50) == [
-            f"{mark(head, 'Sai')}\nwaiting · 2026-12-23"]
+            f"{mark(head, 'Sai')}\nwaiting · 2026-12-23{HEARS}"]
         assert json.loads((tmp_path / "working" / "roll-call.json")
                           .read_text())["here"] == head
 
@@ -3749,6 +4013,48 @@ class TestWatch:
         helper.watch(c, 4, Path("/x"), (), log_to=log)
         assert not log.read_text().startswith("x")
 
+    def test_the_answer_says_when_the_work_moved(self, fake, cfg, tmp_path,
+                                                 monkeypatch):
+        """The lead tells working from stuck by it (ADR 0016)."""
+        c, tree = self.setup(fake, cfg, tmp_path)
+        os.utime(tree, (WATCH_AT - 1800, WATCH_AT - 1800))
+        said = []
+        monkeypatch.setattr(helper, "answer_knock", lambda *a, moved:
+                            said.append(moved()) or "")
+
+        def then(clock):
+            if len(said) == 3 and tree.exists():
+                shutil.rmtree(tree)
+            if len(said) == 4:
+                fake.issues[4].state = "closed"
+        self.run(c, WatchClock(then))
+        assert said[:4] == [30, 35, 40, 0]
+
+    def test_one_that_ends_by_itself_is_not_started_again(
+            self, fake, cfg, tmp_path):
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        fake.issues[4].state = "closed"
+        assert self.run(c, WatchClock()) == 0
+        assert helper.watch_file(c.working, 4, "stop").exists()
+
+    def test_a_log_a_session_planted_is_not_written(self, fake, cfg,
+                                                    tmp_path, caplog):
+        """The watcher runs outside the sandbox too: not through a link,
+        nor into a file with a second name; it answers all the same."""
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        fake.issues[4].state = "closed"
+        mine = tmp_path / "mine"
+        mine.write_text("x" * (helper.LOG_MAX + 1))
+        log_to = helper.watch_file(c.working, 4, "log")
+        for plant in (log_to.symlink_to, log_to.hardlink_to):
+            plant(mine)
+            helper.watch_file(c.working, 4, "stop").unlink(missing_ok=True)
+            assert helper.watch(c, 4, Path("/nonexistent"), (),
+                                clock=WatchClock(), log_to=log_to) == 0
+            log_to.unlink()
+        assert mine.read_text() == "x" * (helper.LOG_MAX + 1)
+        assert caplog.text.count("no log") == 2
+
     def test_a_second_watcher_ends_at_once(self, fake, cfg, tmp_path):
         c, _tree = self.setup(fake, cfg, tmp_path)
         held = helper._lock(helper.watch_file(c.working, 4, "lock"))
@@ -3829,6 +4135,81 @@ class TestWatch:
     def test_it_needs_a_working_folder(self, fake, cfg):
         assert helper.watch(ctx(fake, cfg), 4, Path("/x"), ()) == \
             helper.REFUSED
+
+
+class TestKeepWatchers:
+    """What `helper start` runs beside the session, outside its sandbox,
+    where on Linux no watcher lives longer than the command that made it."""
+
+    @pytest.fixture
+    def trust(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        helper.write_lease(tmp_path / "working" / "issue-4.json",
+                           {"issue": 4, "take": 1})
+        return tmp_path / "helper.json"
+
+    def test_it_starts_the_one_that_is_not_running(self, trust):
+        started = []
+        helper.keep_watchers(trust, started.append, 0)
+        assert started == [[helper.program_path(), "helper", "--config",
+                            str(trust), "watch", "4"]]
+        held = helper._lock(helper.watch_file(trust.with_name("working"), 4,
+                                              "lock"))
+        helper.keep_watchers(trust, started.append, 0)
+        held.close()
+        assert len(started) == 1
+
+    def test_not_one_that_ended_or_whose_order_is_done(self, trust, caplog):
+        started, working = [], trust.with_name("working")
+        helper.write_lease(working / "issue-5.json", {"finished": True})
+        (working / "issue-6.json").write_text("{")
+        helper.write_lease(working / "issue-7.json", [])
+        helper.stop_watch(working, 4)
+        helper.keep_watchers(trust, started.append, 0)
+        assert started == []
+        # A few at most: a session writes the leases.
+        for n in range(10, 20):
+            helper.write_lease(working / f"issue-{n}.json", {"take": 1})
+        helper.keep_watchers(trust, started.append, 0)
+        assert len(started) == helper.KEEP_MAX
+
+    def test_at_the_sessions_end_its_own_are_asked_to_end(self, trust):
+        """Not one of a session started again meanwhile."""
+        working = trust.with_name("working")
+        helper.write_lease(working / "issue-4.json", {"pid": 70})
+        helper.write_lease(working / "issue-5.json", {"pid": 71})
+        helper.keep_watchers(trust, None, 70)
+        assert [helper.watch_file(working, n, "stop").exists()
+                for n in (4, 5)] == [True, False]
+
+    def test_on_a_mac_it_starts_none(self, trust, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        helper.keep_watchers(trust, None, 0)
+
+    def test_a_failure_is_said_and_stops_nothing(self, trust, caplog):
+        def fails(argv):
+            raise OSError("no")
+        helper.keep_watchers(trust, fails, 0)
+        assert "watcher was not started: no" in caplog.text
+
+    def test_the_reader_calls_it_at_each_look(self, cfg_path, monkeypatch):
+        calls, parents = [], iter([7, 7, 1])
+        monkeypatch.setattr(helper, "keep_watchers",
+                            lambda *a: calls.append((a[0], a[2])))
+        follow = usage.follow
+        monkeypatch.setattr(usage, "follow", lambda pid, **kw: follow(
+            7, read=lambda *a, **k: None, ppid=lambda: next(parents),
+            sleep=lambda s: None, **kw))
+        assert helper.main(["--config", str(cfg_path), "usage", "--follow",
+                            "7"], env={}, out=io.StringIO()) == 0
+        assert calls == [(cfg_path, 0), (cfg_path, 0), (cfg_path, 7)]
+
+    def test_a_helper_with_it_answers_pings_on_linux(self, monkeypatch):
+        monkeypatch.setattr(helper, "here_head", REAL_HERE_HEAD)
+        monkeypatch.setattr(sys, "platform", "linux")
+        assert helper.here_head() == github.HERE_V1_HEAD
+        monkeypatch.setenv(usage.BESIDE_ENV, "1")
+        assert helper.here_head() == github.HERE_HEAD
 
 
 def worktree(checkout: Path, name: str, on: str) -> Path:
@@ -3978,8 +4359,8 @@ class TestWorkMoved:
         assert helper.moved_at(working, 4, claude) == (0.0, False)
 
     def test_no_session_and_no_projects_is_no_record(self, tmp_path):
-        assert helper.session_record(tmp_path, "") == []
-        assert helper.session_record(tmp_path, "s-1") == []
+        assert TOOL.record(tmp_path, "") == []
+        assert TOOL.record(tmp_path, "s-1") == []
 
     def test_newest_reads_folders_files_and_stops_at_its_limit(
             self, tmp_path):
@@ -4311,9 +4692,9 @@ class TestWatchCommand:
                        .handlers)
 
     def test_claude_dir_follows_its_setting(self, tmp_path):
-        assert helper.claude_dir({"CLAUDE_CONFIG_DIR": str(tmp_path)}) == \
+        assert TOOL.folder({"CLAUDE_CONFIG_DIR": str(tmp_path)}) == \
             tmp_path
-        assert helper.claude_dir({}) == github.real_home() / ".claude"
+        assert TOOL.folder({}) == github.real_home() / ".claude"
 
 
 class TestWhereAPushGoes:
@@ -5030,7 +5411,7 @@ class TestSandbox:
         # The home is the password entry's, not $HOME.
         assert walls == self.expected(
             clone, path, github.real_home(), Path("/gh-helper"),
-            sandbox.program_folders(github.real_home(), shutil.which,
+            reach.program_folders(github.real_home(), shutil.which,
                                     Path(sys.base_prefix), *self.INSTALLS,
                                     top=Path("/home")),
             book=Path(load_config(path).notebook))["sandbox"]
@@ -5194,27 +5575,27 @@ class TestSandbox:
         where = {"uv": str(home / "bin" / "uv"),
                  "gh": str(home / "bin" / "gh")}  # git: none on the PATH
         usr = Path("/usr")
-        assert sandbox.program_folders(home, where.get, usr) == [
+        assert reach.program_folders(home, where.get, usr) == [
             home / "bin", real]
-        assert sandbox.program_folders(
+        assert reach.program_folders(
             home, {"git": "/usr/bin/git"}.get, usr) == []
         # The Python setup runs on, when it is under home: pyenv's, say.
         mine = home / ".pyenv" / "versions" / "3.14.0"
-        assert sandbox.program_folders(home, {}.get, mine) == [mine]
+        assert reach.program_folders(home, {}.get, mine) == [mine]
         # And under the other homes, all closed: Linuxbrew's, say.
         brew = tmp_path / "homes" / "linuxbrew" / ".linuxbrew" / "bin"
         found = {"gh": str(brew / "gh")}.get
-        assert sandbox.program_folders(home, found, usr) == []
-        assert sandbox.program_folders(home, found, usr,
+        assert reach.program_folders(home, found, usr) == []
+        assert reach.program_folders(home, found, usr,
                                        top=tmp_path / "homes") == [brew]
         # The install setup runs from, once: the hook runs it.
         tool = home / ".local" / "share" / "uv" / "tools" / "tigerharness"
-        assert sandbox.program_folders(home, {}.get, usr, tool, tool) == [
+        assert reach.program_folders(home, {}.get, usr, tool, tool) == [
             tool]
 
     def test_the_homes_are_where_logins_keep_them(self):
-        assert sandbox.homes(True) == Path("/Users")
-        assert sandbox.homes(False) == Path("/home")
+        assert reach.homes(True) == Path("/Users")
+        assert reach.homes(False) == Path("/home")
 
     def test_other_logins_open_homes_are_named(self, tmp_path):
         top = tmp_path / "homes"
@@ -5245,8 +5626,8 @@ class TestSandbox:
         def homes(own, top, programs):
             seen.append((own, programs))
             return [top / "ann b"]
-        monkeypatch.setattr(sandbox, "open_homes", homes)
-        monkeypatch.setattr(sandbox, "program_folders",
+        monkeypatch.setattr(reach, "open_homes", homes)
+        monkeypatch.setattr(reach, "program_folders",
                             lambda *a, **k: [brew])
         code, out = run(fake, cfg_path, "setup", "--repo", "owner/project",
                         "--name", "Sai", "--trust", OPERATOR[1])
@@ -6209,7 +6590,7 @@ class TestUsageLines:
                                                           cfg_path,
                                                           monkeypatch):
         followed = []
-        monkeypatch.setattr(usage, "follow", lambda pid, trust:
+        monkeypatch.setattr(usage, "follow", lambda pid, trust, beside:
                             followed.append(trust) or 0)
         # A folder that is no clone set up for a helper: no lines.
         assert helper.main(["usage", "--follow", "123"], env={},
@@ -6229,29 +6610,35 @@ class TestUsageLines:
     def test_start_runs_the_reader_then_becomes_claude(self, monkeypatch,
                                                        tmp_path):
         spawned, became = [], []
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
         out = io.StringIO()
         code = helper.main(
             ["start", "--permission-mode", "auto", "--continue"],
             env={"HOME": "/elsewhere", "PATH": "/bin"}, out=out,
             spawn=lambda argv, **kw: spawned.append((argv, kw)),
-            execv=lambda path, argv: became.append((path, argv)))
+            execv=lambda *a: became.append(a))
         [(argv, kw)] = spawned
         assert argv == [helper.program_path(), "helper", "usage", "--follow",
                         str(os.getpid())]
         assert kw["start_new_session"] is True
         assert kw["stdin"] == kw["stdout"] == kw["stderr"] == (
             subprocess.DEVNULL)
-        assert kw["env"] == {"HOME": str(github.real_home()), "PATH": "/bin"}
+        assert kw["env"] == {"HOME": str(github.real_home()), "PATH": "/bin",
+                             usage.BESIDE_ENV: "1"}
+        # A lost network does not end its work (ADR 0016), and it says that
+        # its watchers run outside its sandbox.
         assert became == [("/bin/claude", ["/bin/claude", "--permission-mode",
-                                           "auto", "--continue"])]
+                                           "auto", "--continue"], {
+            "HOME": "/elsewhere", "PATH": "/bin",
+            "CLAUDE_CODE_RETRY_WATCHDOG": "1",
+            "CLAUDE_CODE_MAX_RETRIES": "1000", usage.BESIDE_ENV: "1"})]
         # An exec that came back failed.
         assert code == 1 and out.getvalue() == ""
 
     def test_start_after_the_config_option_takes_no_options(
             self, monkeypatch, tmp_path):
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
         became = []
         out = io.StringIO()
@@ -6259,17 +6646,17 @@ class TestUsageLines:
                             "start"], env={}, out=out,
                            spawn=lambda *a, **k: None,
                            execv=lambda *a: became.append(a)) == 1
-        assert became == [("/bin/claude", ["/bin/claude"])]
+        assert [a[:2] for a in became] == [("/bin/claude", ["/bin/claude"])]
         assert helper.main(["--config", str(tmp_path / "none.json"),
                             "start", "--continue"], env={}, out=out) == 1
         assert len(became) == 1
 
     def test_start_says_what_kept_it_from_starting(self, monkeypatch):
         out = io.StringIO()
-        monkeypatch.setattr(usage.billing, "_claude_path", lambda: None)
+        monkeypatch.setattr(billing, "_claude_path", lambda: None)
         assert helper.main(["start"], env={}, out=out) == 1
         assert "claude is not on PATH" in out.getvalue()
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
 
         def no_reader(argv, **kw):
@@ -6283,7 +6670,7 @@ class TestUsageLines:
                 "or directory): without it the helper takes no work order. "
                 "Nothing was started.") in out.getvalue()
 
-        def no_claude(path, argv):
+        def no_claude(path, argv, env):
             raise PermissionError(13, "Permission denied")
         out = io.StringIO()
         assert helper.main(["start"], env={}, out=out,
@@ -6293,7 +6680,7 @@ class TestUsageLines:
 
     def test_start_on_a_login_with_no_password_entry_says_so(
             self, monkeypatch):
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
 
         def no_entry():
@@ -6306,14 +6693,14 @@ class TestUsageLines:
             "entry. Nothing was started.\n")
 
     def test_no_test_starts_a_real_process(self, monkeypatch):
-        monkeypatch.setattr(usage.billing, "_claude_path",
+        monkeypatch.setattr(billing, "_claude_path",
                             lambda: "/bin/claude")
         with pytest.raises(AssertionError, match="a real process"):
             helper.main(["start"], env={}, out=io.StringIO())
 
     def test_usage_follow_runs_the_reader(self, fake, cfg_path, monkeypatch):
         followed = []
-        monkeypatch.setattr(usage, "follow", lambda pid, trust:
+        monkeypatch.setattr(usage, "follow", lambda pid, trust, beside:
                             followed.append((pid, trust)) or 0)
         assert run(fake, cfg_path, "usage", "--follow", "123")[0] == 0
         assert followed == [(123, cfg_path)]

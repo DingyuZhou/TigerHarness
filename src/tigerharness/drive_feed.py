@@ -24,11 +24,11 @@ team with none) the first time drives turn a new tool off
 
 **Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
 start and the updates (:class:`Feed`), from a thread of its own beside the
-one that waits for ``claude``. ``drive-timer report``, the
+one that waits for the session. ``drive-timer report``, the
 ``ExecStopPost`` of every check and every drive, posts the rest
 (:func:`unit_ended`): systemd runs it however the drive ended,
 a kill included. The two meet in ``journal/.drive-feed/<task-id>.json``,
-which holds the Slack thread and, once ``claude`` has ended, its summary.
+which holds the Slack thread and, once the session has ended, its summary.
 
 **On or off.** The feed is on for a team whose ``configs/.env`` sets
 ``SLACK_NOTIFY_CHANNEL`` (and the bot token). With no log channel nothing
@@ -40,7 +40,7 @@ lines go there instead.
 **It never fails or slows a drive.** No function the drive timer calls
 here raises into it, and only threads of the feed's own talk to Slack, so
 the drive timer waits for Slack no longer than it chooses to: not at all
-while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
+while the session runs, :data:`JOIN_S` once it has ended (its slot is
 already free), and :data:`ENDED_S` in the report. (After a check of a
 team that works with helpers, the report then runs the lead's check,
 ``helpers.lead``, within a time limit of its own.) A post that Slack
@@ -48,6 +48,7 @@ refuses or does not answer is logged and gone; only a drive's first
 message is tried again, with the next update, and a line about the board,
 from the usage guard or about a task out of tries, at the next check.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -61,12 +62,14 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from . import usage_guard
+from . import shims, usage_guard, vendors
+from .vendors.answers import STOPPED
 
 if TYPE_CHECKING:
     from .journal.models import Status
     from .journal.paths import JournalPaths
     from .slack_bridge.notify import SlackNotifier
+    from .vendors.answers import Adapter
 
 log = logging.getLogger("tigerharness.drive_feed")
 
@@ -79,7 +82,7 @@ BOARD_FILE = ".board.json"
 #: each had had.
 TRIES_FILE = ".out-of-tries.json"
 #: And the tools drives have turned off, since nobody had reviewed them
-#: (:mod:`tigerharness.tool_check`), by name, with when a drive last did;
+#: (the adapter's answer ``look``), by name, with when a drive last did;
 #: ``drive-timer run`` writes it.
 TOOLS_OFF_FILE = ".tools-off.json"
 #: And which of them the team was told of, by name, with when; only the
@@ -95,6 +98,8 @@ AHEAD_S = 300.0
 #: newest :data:`TOOLS_SHOWN` by name.
 TOOLS_SHOWN_S = 7 * 24 * 3600.0
 TOOLS_SHOWN = 10
+#: The most new tools said in one line.
+TOOLS_TOLD_AT_ONCE = 10
 #: Seconds between a running drive's updates.
 EVERY_S = 600.0
 #: A post's socket timeout. It does not bound the post: that timeout is for
@@ -271,20 +276,21 @@ def _progress(paths: "JournalPaths", task: str) -> str:
 class Feed:
     """One running drive's side of the feed, for ``drive-timer run``.
 
-    ``claude``'s standard output goes to :attr:`out`, a temporary file
-    with no name, because its last line carries the session's closing
-    summary; with ``--output-format json`` that line is all there is.
+    The program's standard output goes to :attr:`out`, a temporary file
+    with no name, because the session's closing summary is in it.
     :meth:`finish` copies it on to the unit's log. Standard error is left
     alone.
     """
 
     def __init__(self, team_dir: Path, task: str, slack: "SlackNotifier", *,
                  invocation: str = "", every: float = EVERY_S,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 adapter: "Adapter | None" = None) -> None:
         from .journal.paths import JournalPaths
 
         self._paths = JournalPaths(root=team_dir / "journal")
         self._team, self._task, self._slack = team_dir.name, task, slack
+        self._adapter = adapter or vendors.of_drives(team_dir)
         self._every, self._clock = every, clock
         status = _status(self._paths, task)
         self._title = status.title if status else task
@@ -299,24 +305,28 @@ class Feed:
         self.out = tempfile.TemporaryFile(buffering=0)
 
     def start(self) -> None:
-        """Begin posting; ``claude`` runs. Call it with the stop signals
+        """Begin posting; the session runs. Call it with the stop signals
         blocked: the thread inherits that, so they stay the caller's.
         Never raises."""
         try:
             self._note()
             self._thread.start()
+            # Loads the code that reads the ending now: the drive may run
+            # for hours, and an update can change the files meanwhile.
+            _summary(self._adapter, b"")
         except Exception as exc:
             log.warning("drive feed: could not start: %r", exc)
 
     def finish(self) -> None:
-        """``claude`` has ended: stop posting, pass its output on to the
+        """The session has ended: stop posting, pass its output on to the
         log, and leave its summary for :func:`unit_ended`. Never raises."""
         self._stop.set()
         try:
-            self._note(summary=_summary(self._copy_output()))
+            self._note(summary=_summary(self._adapter,
+                                        self._copy_output()))
             if self._thread.ident is not None:  # it started
                 self._thread.join(JOIN_S)
-        except Exception as exc:  # output json cannot parse, say
+        except Exception as exc:  # output nobody can read, say
             log.warning("drive feed: at the drive's end: %r", exc)
 
     def _note(self, **found: Any) -> None:
@@ -370,22 +380,21 @@ class Feed:
             self._seen = text
 
 
-def _summary(output: bytes) -> str:
-    """The closing summary in ``claude -p --output-format json``'s output:
-    the ``result`` of the last line that has one."""
-    for line in reversed(output.splitlines()):
-        try:
-            data = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(data, dict) and isinstance(data.get("result"), str):
-            return data["result"].strip()
-    return ""
+def _summary(adapter: "Adapter", output: bytes) -> str:
+    """The closing summary in a drive's *output*, as its vendor's *adapter*
+    reads it (its answer ``events``); "" when there is none, or the vendor
+    has no such answer."""
+    events = shims.answer(adapter, "events")
+    said = [e.text for e in (events(output) if events else ())
+            if e.kind == "end"]
+    return said[-1] if said else ""
 
 
 def open_feed(team_dir: Path, task: str | None,
-              env: Mapping[str, str]) -> Feed | None:
-    """The feed of the drive about to start on *task*, or None: *task* is
+              env: Mapping[str, str],
+              adapter: "Adapter | None" = None) -> Feed | None:
+    """The feed of the drive about to start on *task* with the tool of
+    *adapter* (None: the team's own), or None: *task* is
     None (not a drive of the timer's), the team has no log channel, or the
     feed cannot be set up (logged)."""
     if task is None:
@@ -393,7 +402,8 @@ def open_feed(team_dir: Path, task: str | None,
     try:
         slack = _notifier(team_dir)
         return slack and Feed(team_dir, task, slack,
-                              invocation=env.get(INVOCATION_ENV, ""))
+                              invocation=env.get(INVOCATION_ENV, ""),
+                              adapter=adapter)
     except Exception as exc:
         log.warning("drive feed: off for %s: %s", task, _said(exc))
         return None
@@ -444,8 +454,9 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
     try:
         slack = _notifier(team_dir)
         if task is None:
-            usage_guard.tell(paths, team_dir.name,
-                             lambda text: _post_pause(slack, text))
+            usage_guard.for_each_plan(paths, lambda vendor: usage_guard.tell(
+                paths, team_dir.name, lambda text: _post_pause(slack, text),
+                vendor))
             _tell_tools_off(paths, team_dir.name, slack, now)
         if slack is None:
             return
@@ -476,8 +487,8 @@ def _record_path(paths: "JournalPaths", task: str) -> Path:
 
 def _record(paths: "JournalPaths", task: str,
             env: Mapping[str, str]) -> dict[str, Any]:
-    """What :class:`Feed` left of the drive that just ended; empty when no
-    ``claude`` ran (no slot was free, say) or the team has no feed. A
+    """What :class:`Feed` left of the drive that just ended; empty when
+    no session of its ran (no slot was free, say) or the team has no feed. A
     record of another run is an earlier drive's, left when the computer
     went down."""
     record = _read(_record_path(paths, task))
@@ -496,7 +507,7 @@ def drive_end(team_dir: Path, task: str | None, env: Mapping[str, str],
     from .journal.paths import JournalPaths
 
     if task is None:  # a unit from before parallel drives
-        return "", _ending(None, env, None)
+        return "", _ending(team_dir, None, env, None)
     paths = JournalPaths(root=team_dir / "journal")
     try:
         status = _status(paths, task)
@@ -505,10 +516,10 @@ def drive_end(team_dir: Path, task: str | None, env: Mapping[str, str],
         except (KeyError, TypeError):  # no feed, or a damaged record
             ran = None
         return (_safe(status.title, TITLE_MAX) if status else "",
-                _ending(status, env, ran, later))
+                _ending(team_dir, status, env, ran, later))
     except Exception as exc:  # a file edited by hand, say
         log.warning("drive feed: at the end of %s: %s", task, _said(exc))
-        return "", _ending(None, env, None)
+        return "", _ending(team_dir, None, env, None)
 
 
 def _drive_ended(team_dir: Path, paths: "JournalPaths", slack: "SlackNotifier",
@@ -517,7 +528,8 @@ def _drive_ended(team_dir: Path, paths: "JournalPaths", slack: "SlackNotifier",
     if not record:
         return
     _record_path(paths, task).unlink(missing_ok=True)
-    text = _ending(_status(paths, task), env, now - record["started"])
+    text = _ending(team_dir, _status(paths, task), env,
+                   now - record["started"])
     if record["summary"]:
         text += "\n" + _safe(record["summary"], SUMMARY_MAX)
     if not record["ts"]:  # Slack was down: no thread to reply in
@@ -532,7 +544,7 @@ _TASK_IS = {"pending": "not started", "in_progress": "not finished",
             "paused": "paused", "done": "done"}
 
 
-def _ending(status: "Status | None", env: Mapping[str, str],
+def _ending(team_dir: Path, status: "Status | None", env: Mapping[str, str],
             ran: float | None, later: bool = True) -> str:
     """How a drive ended, in one line: what became of its task, and first
     why, when the drive was stopped or failed. *ran* is None when nobody
@@ -541,12 +553,15 @@ def _ending(status: "Status | None", env: Mapping[str, str],
     from .journal.models import ABORTED_PREFIX, State
     from .journal.sweep import at_claim_cap, in_progress_class
 
-    why = _trouble(env)
+    why = _trouble(team_dir, env)
     task, after = "", ""
     if status:
         task = _TASK_IS[status.state.value]
         if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
             task = "aborted"
+        elif (status.state is State.PENDING and status.sessions
+                and status.after):  # `journal release --after`
+            task = "waiting for another task"
         elif status.state is State.PENDING and why and not (
                 status.stop_asked or status.after or at_claim_cap(status)):
             # Not after a clean end: a drive that starts nothing was told
@@ -573,13 +588,29 @@ def _ending(status: "Status | None", env: Mapping[str, str],
             + (f" The task is {task}.{after}" if task else ""))
 
 
-def _trouble(env: Mapping[str, str]) -> str:
+def ended_by_stop_signal(team_dir: Path, status: str,
+                         task: str | None = None) -> bool:
+    """Whether the exit *status* of the drive of *task*, as systemd says it,
+    is how its program ends when it catches a stop signal (the answer
+    ``ended`` of that task's adapter knows)."""
+    from .drive_timer import vendor_of_task
+
+    ended = shims.answer(vendor_of_task(team_dir, task), "ended")
+    return status.isdecimal() and ended(b"", int(status)).how == STOPPED
+
+
+def _trouble(team_dir: Path, env: Mapping[str, str]) -> str:
     """Why systemd says the drive ended, unless it ended by itself."""
+    from .drive_timer import drive_task
+    from .markers import DRIVE_ENV
+
     kind, code = env.get("SERVICE_RESULT", ""), env.get("EXIT_CODE", "")
     status = env.get("EXIT_STATUS", "")
-    # A stopped drive: SIGTERM ended claude, or claude caught it and exited
-    # 143 (measured), which systemd calls a failure.
-    if kind in ("success", "exit-code") and (code == "killed" or status == "143"):
+    task = drive_task(team_dir, env.get(DRIVE_ENV, ""))
+    # A stopped drive: SIGTERM ended its program, or the program caught it
+    # and exited by itself, which systemd calls a failure.
+    if kind in ("success", "exit-code") and (
+            code == "killed" or ended_by_stop_signal(team_dir, status, task)):
         return "Stopped"
     if kind == "success":
         return ""
@@ -677,7 +708,7 @@ def _tell_out_of_tries(paths: "JournalPaths", team: str) -> None:
 def tools_turned_off(team_dir: Path, names: tuple[str, ...],
                      now: float) -> None:
     """Record that a drive of *team_dir* turned the tools *names* off at
-    *now* (:func:`tigerharness.tool_check.check`), so the next check
+    *now* (the adapter's answer ``look``), so the next check
     tells the team of each new one (:func:`_tell_tools_off`). Drives that
     write at once may lose one's names: each later drive that turns the
     same tool off writes it again; and its own names are kept, however
@@ -713,20 +744,21 @@ def _tell_tools_off(paths: "JournalPaths", team: str,
     not (Sakuragi, attack 2 on this change, L1). ``drive-timer status``
     lists the tool all the same. Only a check calls this, and no two
     checks of a team overlap. Never raises."""
-    from .tool_check import OFF_MAX
-
     try:
         told = _tool_names(paths, TOOLS_TOLD_FILE, "told", now)
-        off = _still_off(paths, now)
+        off = _tool_names(paths, TOOLS_OFF_FILE, "off", now)
         new = sorted((name for name in off if name not in told),
-                     key=lambda name: (-off[name], name))[:OFF_MAX]
+                     key=lambda name: (-off[name], name))[:TOOLS_TOLD_AT_ONCE]
         slack = (slack or _dm_notifier()) if new else None
         if slack is None:
             return
         _save_tool_names(paths, TOOLS_TOLD_FILE, "told", told,
                          dict.fromkeys(new, now))
         one = len(new) == 1
-        text = (f"{team}: Claude Code offers the drives "
+        # A team has one vendor whose tool does this, or the team's own is it.
+        whose = next(v for v in _drives_vendors(paths)
+                     if v.new_tool is not None and v.new_tool(new[0]))
+        text = (f"{team}: {whose.title} offers the drives "
                 f"{'a new tool' if one else 'new tools'} nobody has "
                 f"reviewed: {', '.join(new)}. Each drive turns "
                 f"{'it' if one else 'them'} off and goes on as before, until "
@@ -744,7 +776,8 @@ def tools_off_text(team_dir: Path, now: float) -> str:
     from .journal.paths import JournalPaths
 
     try:
-        off = _still_off(JournalPaths(root=team_dir / "journal"), now)
+        off = _tool_names(JournalPaths(root=team_dir / "journal"),
+                          TOOLS_OFF_FILE, "off", now)
     except Exception as exc:
         return f"unknown: {_said(exc)}"
     recent = sorted((name for name, at in off.items()
@@ -760,15 +793,12 @@ def tools_off_text(team_dir: Path, now: float) -> str:
             f"{'it' if one else 'them'} off")
 
 
-def _still_off(paths: "JournalPaths", now: float) -> dict[str, float]:
-    """The record of the tools turned off, without those the installed
-    tigerharness has reviewed since."""
-    from .guard_check import DRIVE_TOOLS
-    from .tool_check import denies
-
-    return {name: at for name, at in
-            _tool_names(paths, TOOLS_OFF_FILE, "off", now).items()
-            if name not in DRIVE_TOOLS and not denies(name)}
+def _drives_vendors(paths: "JournalPaths") -> "list[Adapter]":
+    """The adapters that work the team's drives, its own first."""
+    team_dir = paths.root.parent
+    found = vendors.others(team_dir)
+    return [vendors.of_drives(team_dir),
+            *([] if isinstance(found, vendors.NoTool) else found)]
 
 
 def _tool_names(paths: "JournalPaths", record: str, key: str,
@@ -777,12 +807,15 @@ def _tool_names(paths: "JournalPaths", record: str, key: str,
     time, under *key*, the newest :data:`TOOLS_KEPT`. A drive can write
     it, so it is read bounded, as a regular file and through no link, the
     folder's included (:func:`_feed_folder`,
-    :func:`usage_guard._read_small`), and only a name of the shape of
-    Claude Code's own tools' is kept, with a time no later than *now* and
-    :data:`AHEAD_S` (NaN and infinity fail the bounds); none when there is
-    no record or it cannot be read."""
-    from .tool_check import _plain
-
+    :func:`usage_guard._read_small`), and only a name the vendor's program
+    may give a new tool, not reviewed since, is kept (the adapter's answer
+    ``new_tool``), with a time no later than *now* and :data:`AHEAD_S` (NaN
+    and infinity fail the bounds); none when there is no record or it
+    cannot be read."""
+    asked = [answer for v in _drives_vendors(paths)
+             if (answer := shims.answer(v, "new_tool")) is not None]
+    if not asked:
+        return {}
     try:
         folder = _feed_folder(paths, make=False)
         try:
@@ -800,7 +833,7 @@ def _tool_names(paths: "JournalPaths", record: str, key: str,
     if not isinstance(names, dict):
         return {}
     kept = {tool: float(at) for tool, at in names.items()
-            if _plain(tool) and isinstance(at, (int, float))
+            if any(new_tool(tool) for new_tool in asked) and isinstance(at, (int, float))
             and not isinstance(at, bool) and -2.0 ** 53 < at <= now + AHEAD_S}
     return dict(sorted(kept.items(), key=lambda kv: kv[1])[-TOOLS_KEPT:])
 

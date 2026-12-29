@@ -18,7 +18,7 @@ import pytest
 
 from tigerharness import billing
 from tigerharness.agent_sdk import CLIError
-from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
+from tigerharness.vendors.claude.claude_p import ClaudePBackend
 from tigerharness.helpers import lead, sort
 from tigerharness.helpers.github import GitHub, SetupError
 from tigerharness.helpers.helper import REFUSED, UNKNOWN
@@ -171,7 +171,7 @@ class TestClaudeSorter:
         def factory(name, cwd):
             made.append((name, cwd, list(Path(cwd).iterdir())))
             return backend
-        run = sort.claude_sorter(tmp_path, "haiku", factory=factory)
+        run = sort.model_sorter(tmp_path, "haiku", factory=factory)
         assert run(RULES, "the prompt") == GOOD
         assert subscription == [tmp_path]
         (name, cwd, inside), = made
@@ -192,7 +192,7 @@ class TestClaudeSorter:
         monkeypatch.setattr(billing, "billing_check", lambda team_dir: Found(
             "environment: ANTHROPIC_API_KEY"))
         made = []
-        run = sort.claude_sorter(tmp_path, factory=lambda *a, **k:
+        run = sort.model_sorter(tmp_path, factory=lambda *a, **k:
                                  made.append(a))
         with pytest.raises(sort.SortError, match="bill the API.*API_KEY"):
             run(RULES, "p")
@@ -207,7 +207,7 @@ class TestClaudeSorter:
     ])
     def test_no_answer_is_an_error(self, tmp_path, subscription, backend,
                                    said):
-        run = sort.claude_sorter(tmp_path, timeout=0.1,
+        run = sort.model_sorter(tmp_path, timeout=0.1,
                                  factory=lambda name, cwd: backend)
         with pytest.raises(sort.SortError, match=said):
             run(RULES, "p")
@@ -974,7 +974,8 @@ class TestNextSort:
                              "--title", "T")
         assert code == 0, out
         done = lead.check(ck(fake, cfg_path, root, now=NOON + 2 * HOUR))
-        assert done == ["issue #2: told, not taken",
+        # #2 is the roll call `send` opened: #1 took the first one's place.
+        assert done == ["issue #3: told, not taken",
                         f"issue #1: sorting task {task_of(root, 1)}"]
 
 

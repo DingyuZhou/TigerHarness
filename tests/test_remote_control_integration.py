@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.dismiss import build_team_plan
 from tigerharness.init import main as init_main
 
@@ -17,12 +18,12 @@ from .test_dismiss import _make_team, _write_index
 def _linux_with_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     claude = tmp_path / "claude"
     claude.write_text("")
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
     monkeypatch.setattr(rc, "find_claude", lambda: claude)
 
 
 def _unit() -> Path:
-    return rc.default_unit_dir() / "claude-rc-tigers.service"
+    return sd.default_unit_dir() / "claude-rc-tigers.service"
 
 
 def _argv(tmp_path: Path, *extra: str) -> list[str]:
@@ -36,7 +37,7 @@ class TestInit:
         sandbox_systemd_user: list[list[str]],
     ) -> None:
         assert init_main(_argv(tmp_path, "--yes")) == 0
-        assert rc.read_working_directory(_unit()) == (tmp_path / "tigers").resolve()
+        assert sd.read_working_directory(_unit()) == (tmp_path / "tigers").resolve()
         assert ["enable", "claude-rc-tigers.service"] in sandbox_systemd_user
         assert "enabled and running" in capsys.readouterr().out
 
@@ -98,7 +99,7 @@ class TestInit:
 class TestDismiss:
     def test_owned_unit_is_stopped_and_removed(self, tmp_path: Path) -> None:
         home = tmp_path / "home"
-        unit_dir = rc.default_unit_dir(home)
+        unit_dir = sd.default_unit_dir(home)
         unit_dir.mkdir(parents=True)
         root = tmp_path / "teams"
         root.mkdir()
@@ -121,7 +122,7 @@ class TestDismiss:
         """Phase 5: dismiss stops and removes the team's Remote Control
         unit (one reload) but only names the retired bridge's unit."""
         home = tmp_path / "home"
-        unit_dir = rc.default_unit_dir(home)
+        unit_dir = sd.default_unit_dir(home)
         unit_dir.mkdir(parents=True)
         root = tmp_path / "teams"
         root.mkdir()
@@ -148,7 +149,7 @@ class TestDismiss:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         home = tmp_path / "home"
-        unit_dir = rc.default_unit_dir(home)
+        unit_dir = sd.default_unit_dir(home)
         unit_dir.mkdir(parents=True)
         root = tmp_path / "teams"
         root.mkdir()

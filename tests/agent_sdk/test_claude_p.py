@@ -1,4 +1,4 @@
-"""Tests for ``agent_sdk.backends.claude_p``.
+"""Tests for ``vendors.claude.claude_p``.
 
 These exercise the working subprocess backend end-to-end via the fake-CLI
 fixtures defined in ``tests/conftest.py``. Internal helpers
@@ -38,7 +38,7 @@ from tigerharness.agent_sdk import (
     ToolUsePart,
     get_backend,
 )
-from tigerharness.agent_sdk.backends.claude_p import (
+from tigerharness.vendors.claude.claude_p import (
     ClaudePBackend,
     _ClaudePSession,
     _input_to_text,

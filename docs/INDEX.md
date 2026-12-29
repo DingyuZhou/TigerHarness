@@ -15,7 +15,11 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Know what TigerHarness is for, set up a first team with an AI's help, use it day to day | [README](../README.md) |
 | Look up a command, an install option, an extra or a setting (environment variable, `configs/.env` key) | [reference.md](reference.md) |
 | Stand up a **new team**, every step in full with a check per step; see the team folder's layout | [new-team-setup.md](new-team-setup.md) |
-| **Upgrade** to 0.8, from 0.7 (short) or from **0.6.x**, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [upgrading.md](upgrading.md) (its old name, [migrating-to-0.7.md](migrating-to-0.7.md), leads there) |
+| Set up a team on a **ChatGPT plan** (Codex), with no Claude account, and know what is different there | [codex-team.md](codex-team.md) |
+| Have **one teammate** of a team on Claude work on a ChatGPT plan (Codex), and take it back | [teammate-on-codex.md](teammate-on-codex.md) |
+| **Upgrade** to 0.9, from 0.8 or 0.7 (short) or from **0.6.x**, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [upgrading.md](upgrading.md) (its old name, [migrating-to-0.7.md](migrating-to-0.7.md), leads there) |
+| Know what an update brought that a team has to **switch on**, such as workers (`tigerharness whats-new`) | [upgrading.md](upgrading.md#switch-on-what-is-new) |
+| Move a team **from drives to workers**, and back | [remote-control.md](remote-control.md#from-drives-to-workers) |
 | Read what is new in the newest release (there is no CHANGELOG; releases are on GitHub) | [release-notes.md](release-notes.md) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
@@ -36,10 +40,14 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | See or change the memory and process limits of a team's phone sessions, or end a runaway in one | [remote-control.md](remote-control.md#memory-and-process-limits) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
 | Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
-| Know which model a persona runs on (the session's, or its agent file's `model:`, `inherit` by default; the roster names none), or pin one | [native-personas.md](native-personas.md#which-model-a-persona-uses) |
+| Know which AI and which model each teammate uses, in a chat, a drive or a worker (`tigerharness vendor team` lists it), or give one a model of its own (its agent file's `model:`) | [native-personas.md](native-personas.md#which-model-a-persona-uses) |
 | Bring an existing team current (`tigerharness init --refresh`): what it changes, and the leftovers it only names | [new-team-setup.md](new-team-setup.md#9-keep-the-team-current-init---refresh) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
+| Test what an AI vendor's tool can do, before it works alone (`tigerharness vendor test codex`) | [vendors.md](vendors.md#the-test) |
+| **Add an AI vendor** that TigerHarness does not know: from its hook and its terms to the pull request, with an example to copy | [add-a-vendor.md](add-a-vendor.md) |
+| See how AI vendors plug in: the core, the adapters, the shims, what a vendor's tool needs, and what works today | [vendors.md](vendors.md), and why: [adr/0019](adr/0019-any-ai-vendor-plugs-in.md) |
 | Report a bug in tigerharness (`tigerharness report`) | [reference.md](reference.md#commands) |
+| Let one team take the reports of the others on the same computer | [reference.md](reference.md#reports-between-teams-on-one-computer) |
 | Know what a session can do as you, what TigerHarness guards and what it leaves to you; report a vulnerability | [security.md](security.md) |
 | Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |
 | Work on this repository as an AI session, or from a second computer | [AGENTS.md](../AGENTS.md), then [adr/0015](adr/0015-several-computers-through-github.md) (proposed; the helper is `tigerharness helper` and the lead `tigerharness helpers` in [reference.md](reference.md#commands), with the repository's `helper-loop` skill); an order any free helper can do, and who is around: [adr/0016](adr/0016-orders-for-any-helper.md); a helper's notebook, and a team that leads or helps per project: [adr/0017](adr/0017-a-helpers-notebook-and-roles-per-project.md) (part 1 accepted); several projects on one computer, the helper's plugin, and a team that helps: [adr/0018](adr/0018-several-projects-and-a-team-that-helps.md) (accepted) |

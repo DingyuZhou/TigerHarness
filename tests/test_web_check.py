@@ -22,7 +22,11 @@ from pathlib import Path
 import pytest
 
 from tigerharness import guard_check as gc
+from tigerharness import hard_limits
 from tigerharness import web_check as wc
+
+#: Where the commands say the check is: its old place, which runs it.
+OLD = Path(hard_limits.__file__).resolve().with_name("web_check.py")
 
 PLAIN_PATH = "/usr/bin:/bin:/run/current-system/sw/bin"
 #: What a page planted, word for word: never in the check's answer.
@@ -345,7 +349,7 @@ def test_the_hook_is_this_file_run_alone(tmp_path: Path) -> None:
     copy = alone / "web_check.py"
     copy.write_text(Path(wc.__file__).read_text())
     python, *rest = shlex.split(gc.web_check_command())
-    assert rest == ["-I", str(Path(wc.__file__).resolve())]
+    assert rest == ["-I", str(OLD)]
     command = shlex.join([python, "-I", str(copy)])
     run = _run(command, json.dumps(_call("WebFetch")), alone)
     assert run.returncode == 2 and wc.WEB_ELSEWHERE in run.stderr
@@ -358,7 +362,7 @@ def test_a_web_check_whose_file_is_gone_blocks(tmp_path: Path,
     """No `|| true`: python exits 2 for a script that is not there, and
     Claude Code blocks a tool call on a hook's exit 2. Every tool of the
     drive is then blocked: loud, never open."""
-    monkeypatch.setattr(wc, "__file__", str(tmp_path / "gone.py"))
+    monkeypatch.setattr(hard_limits, "__file__", str(tmp_path / "gone.py"))
     run = _run(_hook(), json.dumps(_call("Bash")), tmp_path)
     assert run.returncode == 2
 
@@ -438,7 +442,7 @@ def _after_hook() -> str:
     [hook] = entry["hooks"]
     assert hook["type"] == "command" and set(hook) == {"type", "command"}
     assert shlex.split(hook["command"])[1:] == [
-        "-I", str(Path(wc.__file__).resolve()), "--after"]
+        "-I", str(OLD), "--after"]
     return hook["command"]
 
 
@@ -909,7 +913,7 @@ def _start_hook() -> str:
     [hook] = entry["hooks"]
     assert hook["type"] == "command" and set(hook) == {"type", "command"}
     assert shlex.split(hook["command"])[1:] == [
-        "-I", str(Path(wc.__file__).resolve()), "--start"]
+        "-I", str(OLD), "--start"]
     return hook["command"]
 
 

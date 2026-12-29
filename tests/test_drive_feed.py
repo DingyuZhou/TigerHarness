@@ -8,6 +8,7 @@ records its posts, or, in the end-to-end tests, a server on localhost
 from __future__ import annotations
 
 import http.server
+import importlib
 import json
 import os
 import signal
@@ -25,6 +26,7 @@ from tests.conftest import claude_shim, guard_team, signals_blocked
 from tigerharness import drive_feed as df
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
+from tigerharness import vendors
 from tigerharness.journal.models import ABORTED_PREFIX, State
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.slack_bridge import notify
@@ -170,7 +172,7 @@ def test_bold_is_slacks(text: str, shown: str) -> None:
     ('{"result": "a\u2028b"}'.encode(), "a\u2028b"),
 ])
 def test_summary(output: bytes, summary: str) -> None:
-    assert df._summary(output) == summary
+    assert df._summary(vendors.adapter("claude"), output) == summary
 
 
 @pytest.mark.parametrize("seconds, shown", [
@@ -485,6 +487,22 @@ def test_the_processes_end_while_a_post_hangs(
     assert df.JOIN_S + df.ENDED_S < 30
 
 
+def test_the_code_that_reads_the_ending_is_loaded_at_the_start(
+        team: Path, slack: Slack, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An update that lands while a drive runs changes the files under it:
+    code first loaded at the end would be another version's."""
+    feed, _ = _feed(team, slack)
+    name = "tigerharness.vendors.claude.events"
+    events = importlib.import_module(name)
+    # Both ways to the module, so that the first copy is back afterwards.
+    monkeypatch.setattr(sys.modules[events.__package__], "events", events)
+    monkeypatch.delitem(sys.modules, name)
+    feed.start()
+    loaded = name in sys.modules
+    feed.finish()
+    assert loaded
+
+
 def test_no_thread_to_be_had(team: Path, paths: JournalPaths, slack: Slack,
                              caplog: pytest.LogCaptureFixture,
                              monkeypatch: pytest.MonkeyPatch) -> None:
@@ -606,6 +624,17 @@ def test_an_ending_says_what_became_of_the_task(
     _task(paths, TASK, state=state, tray=tray, next_action=note)
     assert _ended(team, paths, slack, {})[0] == said
     assert slack.posts[0][1] == "ts0"
+
+
+def test_an_ending_of_a_task_that_waits_for_a_job(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    """``release --after`` puts a task that was worked back to pending."""
+    status = _task(paths, TASK, after=["20261209-221808-a-job"])
+    status.sessions = 1
+    paths.status_json(TASK).write_text(status.to_json())
+    assert _ended(team, paths, slack, {})[0] == (
+        "Waiting for another task after 10 min.")
 
 
 @pytest.mark.parametrize("env, said", [
@@ -1424,18 +1453,18 @@ def test_report_result_does_not_depend_on_the_feed(
 def test_status_says_whether_the_feed_is_on(team: Path, paths: JournalPaths,
                                             server: SlackServer) -> None:
     from tests.test_drive_timer_parallel import Systemd, _units
-    from tigerharness import remote_control as rc
+    from tigerharness import systemd as sd
 
     service = _units(team)
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert "status feed:  on, in the Slack channel SLACK_NOTIFY_CHANNEL names" in lines
     (team / "configs" / ".env").unlink()
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert any(line.startswith("status feed:  off:") for line in lines)
     service.write_text(f"WorkingDirectory={team}\nExecStart=/bin/claude -p x\n")
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert not any(line.startswith("status feed:") for line in lines)
     assert server.posts == []
@@ -1537,13 +1566,13 @@ def test_at_most_one_drives_worth_at_once(
 ) -> None:
     from tigerharness import tool_check as tc
 
-    names = tuple(f"New{chr(ord('A') + i)}" for i in range(tc.OFF_MAX + 2))
+    names = tuple(f"New{chr(ord('A') + i)}" for i in range(df.TOOLS_TOLD_AT_ONCE + 2))
     df.tools_turned_off(team, names, 100.0)
     _check(team)
     _check(team)
     said = [t.split("reviewed: ")[1].split(". ")[0].split(", ")
             for t in slack.texts]
-    assert [len(names) for names in said] == [tc.OFF_MAX, 2]
+    assert [len(names) for names in said] == [df.TOOLS_TOLD_AT_ONCE, 2]
     assert sorted(sum(said, [])) == sorted(names)
 
 
@@ -1689,9 +1718,9 @@ def test_status_lists_the_tools_turned_off_this_week(
     assert text.endswith(", Toolf and 5 more: nobody has reviewed them, so "
                          "each drive turns them off")
 
-    def broken(paths: JournalPaths, now: float) -> dict:
+    def broken(*args: object) -> dict:
         raise OSError("boom")
-    monkeypatch.setattr(df, "_still_off", broken)
+    monkeypatch.setattr(df, "_tool_names", broken)
     assert df.tools_off_text(team, now) == "unknown: OSError: boom"
 
 
@@ -1699,14 +1728,14 @@ def test_status_says_which_tools_drives_turn_off(
     team: Path, paths: JournalPaths, server: SlackServer,
 ) -> None:
     from tests.test_drive_timer_parallel import Systemd, _units
-    from tigerharness import remote_control as rc
+    from tigerharness import systemd as sd
 
     _units(team)
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert not any(line.startswith("tools off:") for line in lines)
     df.tools_turned_off(team, ("Teleport",), time.time())
-    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+    lines = dt.status(team, unit_dir=sd.default_unit_dir(),
                       runner=Systemd()).messages
     assert ("tools off:    Teleport: nobody has reviewed it, so each drive "
             "turns it off") in lines
@@ -1731,7 +1760,7 @@ def test_the_usage_guards_line_goes_first(
     from tigerharness import usage_guard
 
     monkeypatch.setattr(usage_guard, "tell",
-                        lambda paths, team, post: post("drives pause"))
+                        lambda paths, team, post, vendor: post("drives pause"))
     df.tools_turned_off(team, ("Teleport",), 100.0)
     _check(team)
     assert slack.texts[0] == "drives pause"

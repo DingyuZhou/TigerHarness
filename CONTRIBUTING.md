@@ -37,6 +37,12 @@ Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[too
 > second one deletes the first one's coverage files, which then fails
 > at, say, 36% with every test passing.
 
+> **Memory:** each process of a run, and what it starts, may take 1.5 GB
+> (`tests/conftest.py`, `cap_memory`), so a test or fixture that fills
+> memory for ever fails with a `MemoryError`, and the computer is safe. In
+> a thread, or in code that keeps running through a `MemoryError`, the run
+> may report it worse: a warning, or a crashed worker.
+
 > **Trap:** plain `uv run pytest` does NOT enforce the floor -- the
 > gate only fires with `--cov` (second command above). A green plain
 > run proves tests pass, not that coverage holds. CI runs the gated
@@ -48,6 +54,11 @@ Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[too
 > credentials, the drive and Remote Control unit markers, ...) before
 > each test, so you get CI's clean
 > result without any manual `env -u ...` dance.
+> Every run also starts from the same surroundings, on your computer and
+> in CI (`tests/one_computer.py`): the programs on its own list only, an
+> empty home folder, UTC, and folders listed in reverse order of name. A
+> test that needs another program gets "not found" until it is on that
+> list.
 
 ## Code review
 
@@ -63,21 +74,45 @@ by section ("standard §2").
 ```
 src/tigerharness/
     __init__.py              Top-level package
-    cli.py                   Unified CLI entry point (init / dismiss / journal / remote-control / drive-timer / ask / notify / memory export)
+    cli.py                   Unified CLI entry point (init / dismiss / journal / remote-control / drive-timer / ask / vendor / notify / memory export)
     init.py                  Project scaffolding (tigerharness init; --refresh brings a team current)
     dismiss.py               Symmetric teardown (tigerharness dismiss)
-    remote_control.py        The team's always-on Remote Control server: a systemd user unit
+    systemd.py               What tigerharness's systemd user units share (paths, quoting, the render stamp)
+    units.py                 `tigerharness units`: every timer and service that works in a team's folder
     drive_timer.py           Journal drive timer: systemd units gated by `journal due`
     drive_slots.py           The drive limit every team on a computer shares
     drive_feed.py            The drives' status feed in the Slack log channel
-    usage_guard.py           Pauses drives when the Claude plan is nearly used up
-    billing.py               Finds what would make a Claude Code session bill the API
+    usage_guard.py           Pauses drives when the AI plan is nearly used up
     hard_limits.py           The PreToolUse guard init copies into each team (standard library only)
-    board_watch.py           The SessionStart board watch init copies into each team (standard library only)
     stop_check.py            The PostToolUse stop check init copies into each team (standard library only)
-    ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
-    vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
-                             per-persona vendor resolution from configs/personas.yaml
+    ask.py                   `tigerharness ask`: one question to a vendor's tool, reading only
+    schedule.py              `tigerharness schedule`: tasks that repeat
+    whats_new.py             `tigerharness whats-new`: what an update brought that a team can switch on
+    work_hours.py            `journal hours`: when unattended work may run
+    board_message.py         The board in one Slack message
+    report.py                `tigerharness report`: a bug report, ready to post
+    local_reports.py         The same between two teams of one computer
+    markers.py               Whether this process runs in a drive or a worker
+    wait_loop.py             The wait that spends no tokens
+    vendor_trial.py          `tigerharness vendor`: the list, and the test that has a
+                             vendor's tool try each feature in a throwaway team
+    vendor_trial_hook.py     The hook of that test (standard library only)
+    vendors/                 AI vendors (ADR 0019): the list of adapters, and which
+                             vendor a persona is on (configs/personas.yaml)
+        answers.py           What an adapter answers
+        billing.py           The shape of a login check's answer; each vendor's check
+                             (what would bill an API) is <name>/billing.py
+        claude/, codex/      One vendor's own code each; nothing else imports them.
+                             Its agent_sdk backend is there too (claude_p.py,
+                             codex_exec.py). Claude's has the extras:
+                             remote_control.py (phone sessions), worker*.py,
+                             board_watch.py (the SessionStart hook init copies
+                             into each team; standard library only)
+    shims/                   Fill in for a feature a vendor's tool lacks
+    layout.py                Where a team's persona files, notebooks and skills are
+    team_text.py             What the files of every new team say (text only)
+    _moved.py                The small file a moved module leaves at its old path
+                             (board_watch.py, worker.py ... beside it are such files)
     memory_export.py         `tigerharness memory export`: 0.6.x tiger-memory stores ->
                              native agent-memory notebooks
     _create_once.py          Write a file only if it is not there yet
@@ -91,7 +126,9 @@ src/tigerharness/
         factory.py           get_backend / register_backend / list_backends
         retry.py             run_with_retry (exponential backoff)
         errors.py            Exception hierarchy
-        backends/            claude_p (claude -p), codex_exec (codex exec)
+        backends/            _base.py, what backends share; the backends
+                             themselves are the adapters'
+    helpers/                 Several computers on one project, through GitHub
     slack_bridge/            Outbound Slack (the package keeps its name for `python -m` callers)
         notify.py            Outbound DM/file CLI (`tigerharness notify`)
         notify_health.py     Transport-health sidecar for notify
@@ -107,6 +144,11 @@ src/tigerharness/
         board.py             journal/board.json: how many tasks at once
         owner.py             Which process holds a claim, and is it alive (/proc)
         lock.py              The per-task flock every state change holds
+        important.py         The important mark
+        limit.py             The limit on tasks at once, for drives and workers
+        cost.py              What a task cost
+        operator_words.py    The Operator's recorded words
+        final_check.py       `journal final-check`
         ids.py               Task ids
         paths.py             Journal root resolution (team root / TIGERHARNESS_JOURNAL_DIR)
         worklog.py           Persona-stamped worklog notes
@@ -121,6 +163,10 @@ tests/
     test_release_workflow.py The release and CI workflows (pins, the PyPI gate)
     test_board_watch.py      The board watch
     test_vendors.py          Vendor / policy resolution tests
+    test_adapters.py         What each adapter answers, and the shims
+    test_vendor_trial.py     The vendor test, on a stand-in tool (vendor_tool.py)
+    test_example_vendor.py   The example of a new vendor, added as its page says
+    test_core_names_no_vendor.py  The core names no vendor and imports no adapter
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
     test_docs_refs_guard.py  Docs cross-reference guard
@@ -128,10 +174,14 @@ tests/
 examples/
     tigers/                  Sample team written by `tigerharness init`
                              (regenerate after scaffold or skill changes; see "Examples" below)
+    vendor/                  A pretend AI tool and its adapter, to copy
+                             (docs/add-a-vendor.md; tests/test_example_vendor.py runs it)
     env.example              Standalone team configs/.env template (the notify bot token + user id)
 docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
+    vendors.md               AI vendors: the core, the adapters, the shims, the vendor test
+    add-a-vendor.md          A new AI vendor, from the example to the pull request
     new-team-setup.md        A new team, step by step, with a check per step
     agent_sdk.md             Agent SDK reference (backends, per-persona vendors)
     ask.md                   `tigerharness ask`: a second vendor's opinion
@@ -146,7 +196,7 @@ docs/
     release-notes.md         What is new in the newest release (the GitHub Release's text)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
-    adr/                     Architecture Decision Records 0001-0014
+    adr/                     Architecture Decision Records 0001-0019
                              (annotated list in docs/INDEX.md)
 ```
 
@@ -202,11 +252,19 @@ persona's notebook, which is why it is gitignored and removed here.
 5. Write a module README in `docs/<module>.md` and route it from
    `docs/INDEX.md` (`tests/test_docs_refs_guard.py` fails until you do).
 6. Run `uv run pytest -n auto --cov=tigerharness --cov-report=term-missing` and verify coverage.
-7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
-   (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
-   `src/tigerharness/agent_sdk/backends/`; everything else (`ask`,
-   `init`'s vendor menu and per-persona vendor note) resolves through
-   that module.
+7. A new **AI vendor** is one entry in `VENDORS`
+   (`src/tigerharness/vendors/__init__.py`) and a folder beside it, its
+   adapter. [docs/add-a-vendor.md](docs/add-a-vendor.md) goes through it, from
+   an example to copy to the pull request.
+8. Code that names a vendor goes into its adapter:
+   `tests/test_core_names_no_vendor.py` fails for a core file that does, and
+   lists the few that may, each with its reason.
+9. A new thing that **a team has to switch on** (a command to run, a line to
+   write) gets its line in `THINGS` (`src/tigerharness/whats_new.py`) and in the
+   table of [docs/upgrading.md](docs/upgrading.md#switch-on-what-is-new), in the
+   same change: an update tells each team from that list, once. Otherwise
+   nobody hears of it. `tests/test_whats_new.py` holds every line to a command
+   and a page that exist.
 
 ## Adding a custom persona
 
@@ -367,21 +425,21 @@ order:
 # 1. Bump the version in pyproject.toml (the only place it lives:
 #    tigerharness.__version__ reads the installed metadata, and uv.lock
 #    is not tracked).
-$EDITOR pyproject.toml          # e.g. 0.8.0 -> 0.8.1
+$EDITOR pyproject.toml          # e.g. 0.9.0 -> 0.9.1
 
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only
 
 # 3. Tag the merge commit (it must be on main). The tag name must match `v*`.
-git tag -a v0.8.1 -m "v0.8.1 -- short summary"
-git push origin v0.8.1          # this one tag, never --tags
+git tag -a v0.9.1 -m "v0.9.1 -- short summary"
+git push origin v0.9.1          # this one tag, never --tags
 
 # 4. Approve the run (the Operator): Actions -> the run -> Review
 #    deployments -> pypi -> Approve. Then watch it:
 # https://github.com/DingyuZhou/TigerHarness/actions/workflows/release.yml
 
 # 5. Once green, confirm on PyPI:
-curl -fsS https://pypi.org/pypi/tigerharness/0.8.1/json >/dev/null && echo OK
+curl -fsS https://pypi.org/pypi/tigerharness/0.9.1/json >/dev/null && echo OK
 
 # 6. Publish the release notes: on GitHub, Releases -> Draft a new release ->
 #    choose the tag, and paste them in.
@@ -399,7 +457,7 @@ sed '1,/^# /d' docs/release-notes.md
 
 A release that needs team-side steps also gets them in
 [docs/upgrading.md](docs/upgrading.md). The README and the docs name an install
-from PyPI (`'tigerharness[all]>=0.8'`): when `main` tells a newcomer to use
+from PyPI (`'tigerharness[all]>=0.9'`): when `main` tells a newcomer to use
 something that release lacks, release first, and raise the number.
 
 The workflow takes ~1-2 minutes. After it lands, downstream consumers
@@ -409,10 +467,10 @@ can bump with `uv lock --upgrade-package tigerharness` (or
 ### Versioning policy
 
 SemVer, in its 0.x form: tigerharness has not reached 1.0, so the minor
-number is the one that breaks. A downstream pin of `~=0.8.0` allows only
-`0.8.x`, which is the safe pin; `~=0.8` would also take a breaking 0.9.
+number is the one that breaks. A downstream pin of `~=0.9.0` allows only
+`0.9.x`, which is the safe pin; `~=0.9` would also take a breaking 0.10.
 
-- **Patch** (`0.8.x`): bug fixes, doc improvements, and new commands,
+- **Patch** (`0.9.x`): bug fixes, doc improvements, and new commands,
   flags or sub-packages that change nothing existing.
 - **Minor** (`0.x.0`): breaking changes to the CLI surface, the
   generated team layout, `status.json`, or the roster schema. A minor

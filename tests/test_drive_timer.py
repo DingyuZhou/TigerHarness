@@ -11,11 +11,13 @@ import pytest
 from tests.conftest import guard_team
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
+from tigerharness import systemd as sd
 from tigerharness.cli import main as cli_main
+from tigerharness.vendors.claude import command
 
 # Captured at import, before the autouse sandbox replaces them.
 _REAL_PROBE = dt._probe
-_REAL_GUARD_CHECK = dt._guard_programs_missing
+_REAL_GUARD_CHECK = command.guard_lacks
 
 
 def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
@@ -78,12 +80,12 @@ class Probe:
 
 @pytest.fixture
 def linux(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    monkeypatch.setattr(sd, "_is_linux", lambda: True)
 
 
 def _install(tmp_path: Path, team: Path, run: Recorder | None = None,
              **kw) -> dt.Result:
-    kw.setdefault("claude_bin", _claude(tmp_path))
+    kw.setdefault("program", _claude(tmp_path))
     kw.setdefault("tigerharness_bin", _th(tmp_path))
     kw.setdefault("path_env", "/p")
     kw.setdefault("unit_dir", tmp_path / "units")
@@ -98,7 +100,7 @@ WATCHER = "claude-drive-shohoku.path"
 TEMPLATE = "claude-drive-shohoku@.service"
 
 
-def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
+def _write_units(service: Path, *, team_dir: Path, program: Path,
                  tigerharness_bin: Path, path_env: str = "/p",
                  settings: dt.DriveSettings | None = None) -> Path:
     """Write the dispatcher *service* and its drive template beside it, as
@@ -109,7 +111,7 @@ def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
         drives=settings.drives))
     template = dt.template_path(service)
     template.write_text(dt.render_drive(
-        team_dir=team_dir, claude_bin=claude_bin,
+        team_dir=team_dir, program=program,
         tigerharness_bin=tigerharness_bin, path_env=path_env, settings=settings))
     return template
 
@@ -172,7 +174,7 @@ def test_read_settings_round_trip(tmp_path: Path) -> None:
                          max_turns=200, interval_min=15)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
     _write_units(service, team_dir=tmp_path / "My 100% Team",
-                 claude_bin=Path("/c$/claude"),
+                 program=Path("/c$/claude"),
                  tigerharness_bin=Path("/t/tigerharness"), settings=s)
     timer.write_text(dt.render_timer(team_dir=tmp_path, settings=s))
     assert dt.read_settings(service, timer) == s
@@ -182,12 +184,12 @@ def test_read_settings_round_trip(tmp_path: Path) -> None:
 def test_read_settings_round_trip_with_drives_off(tmp_path: Path) -> None:
     s = dt.DriveSettings(drives=dt.OFF)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
-    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+    _write_units(service, team_dir=tmp_path / "t", program=Path("/c"),
                  tigerharness_bin=Path("/t"), settings=s)
     assert dt.read_settings(service, timer) == s
     words = dt._exec_words(service, "ExecStart")
     assert words[2].endswith(" --drives off") and dt.dispatches(service)
-    _write_units(service, team_dir=tmp_path / "t", claude_bin=Path("/c"),
+    _write_units(service, team_dir=tmp_path / "t", program=Path("/c"),
                  tigerharness_bin=Path("/t"))
     assert dt.read_settings(service, timer).drives == dt.BACKUP
     # As the backup, the check runs the command it ran before workers.
@@ -205,7 +207,7 @@ def test_read_settings_round_trip_with_an_apostrophe(tmp_path: Path) -> None:
     s = dt.DriveSettings(model="opus[1m]", max_turns=3)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
     claude, th = tmp_path / "b$n" / "claude", team / ".venv" / "bin" / "tigerharness"
-    _write_units(service, team_dir=team, claude_bin=claude, tigerharness_bin=th,
+    _write_units(service, team_dir=team, program=claude, tigerharness_bin=th,
                  settings=s)
     timer.write_text(dt.render_timer(team_dir=team, settings=s))
     assert dt.read_settings(service, timer) == s
@@ -317,7 +319,7 @@ def test_render_drive_contents(tmp_path: Path) -> None:
     slot wrapper, named and prompted with its task (%i)."""
     team = tmp_path / "Shohoku"
     text = dt.render_drive(
-        team_dir=team, claude_bin=Path("/c/claude"),
+        team_dir=team, program=Path("/c/claude"),
         tigerharness_bin=Path("/v/bin/tigerharness"), path_env="/c:/usr/bin:/v/bin",
         settings=dt.DriveSettings())
     lines = text.splitlines()
@@ -349,7 +351,7 @@ def test_the_drive_prompt_names_the_instance_only_where_meant(tmp_path: Path) ->
     """%i is written raw in exactly the prompt, the session name and the
     description; every other % in the text is escaped."""
     text = dt.render_drive(
-        team_dir=tmp_path / "A 50% team", claude_bin=Path("/c%d/claude"),
+        team_dir=tmp_path / "A 50% team", program=Path("/c%d/claude"),
         tigerharness_bin=Path("/t"), path_env="/p", settings=dt.DriveSettings())
     body = text.split("\n", 1)[1]
     raw = [m for m in __import__("re").findall(r"(?<!%)%[a-zA-Z]", body.replace("%%", ""))]
@@ -359,7 +361,7 @@ def test_the_drive_prompt_names_the_instance_only_where_meant(tmp_path: Path) ->
 
 def test_render_service_optional_flags(tmp_path: Path) -> None:
     text = dt.render_drive(
-        team_dir=tmp_path, claude_bin=Path("/c"), tigerharness_bin=Path("/t"),
+        team_dir=tmp_path, program=Path("/c"), tigerharness_bin=Path("/t"),
         path_env="/p", settings=dt.DriveSettings(
             model="opus", max_budget_usd="3", max_turns=9))
     assert "--name drive-" in text
@@ -372,7 +374,7 @@ def test_render_service_escapes_and_quotes(tmp_path: Path) -> None:
                                 tigerharness_bin=Path("/v$/tigerharness"),
                                 path_env="/p%x")
     drive = dt.render_drive(
-        team_dir=team, claude_bin=Path("/a b/claude"),
+        team_dir=team, program=Path("/a b/claude"),
         tigerharness_bin=Path("/v$/tigerharness"), path_env="/p%x",
         settings=dt.DriveSettings())
     esc = str(team).replace("%", "%%")
@@ -392,7 +394,7 @@ def test_render_service_takes_a_claude_path_with_a_quote(tmp_path: Path) -> None
     where systemd refuses a quote; read back, it is the same path."""
     team = _team(tmp_path)
     service = tmp_path / dt.service_name(team)
-    template = _write_units(service, team_dir=team, claude_bin=Path("/o'neil/claude"),
+    template = _write_units(service, team_dir=team, program=Path("/o'neil/claude"),
                             tigerharness_bin=Path("/t"))
     assert '"/o\'neil/claude" -p ' in template.read_text()
     assert dt.read_installed_bins(service) == (Path("/o'neil/claude"), Path("/t"))
@@ -405,7 +407,7 @@ def test_the_report_runs_through_sh_with_systemds_variables(tmp_path: Path) -> N
     _exe(th).write_text(f'#!/bin/sh\nprintf "%s|" "$@" "$SERVICE_RESULT" > "{log}"\n'
                         "exit 7\n")
     service = dt.render_service(team_dir=team, tigerharness_bin=th, path_env="/p")
-    drive = dt.render_drive(team_dir=team, claude_bin=Path("/c"),
+    drive = dt.render_drive(team_dir=team, program=Path("/c"),
                             tigerharness_bin=th, path_env="/p",
                             settings=dt.DriveSettings())
     for text in (service, drive):
@@ -474,7 +476,7 @@ def test_render_service_rejects_breakout(bad: str) -> None:
         dt.render_service(team_dir=Path(bad), tigerharness_bin=Path("/t"),
                           path_env="/p")
     with pytest.raises(ValueError, match="cannot put"):
-        dt.render_drive(team_dir=Path(bad), claude_bin=Path("/c"),
+        dt.render_drive(team_dir=Path(bad), program=Path("/c"),
                         tigerharness_bin=Path("/t"), path_env="/p",
                         settings=dt.DriveSettings())
 
@@ -605,18 +607,18 @@ def test_reinstall_reads_the_binaries_back(
     and tigerharness the Operator installed with."""
     team = _team(tmp_path)
     claude, th = _claude(tmp_path), _th(tmp_path)
-    assert _install(tmp_path, team, claude_bin=claude, tigerharness_bin=th).ok
+    assert _install(tmp_path, team, program=claude, tigerharness_bin=th).ok
     _exe(team / ".venv" / "bin" / "tigerharness")
     monkeypatch.setattr(rc, "find_claude", lambda: _exe(tmp_path / "other" / "claude"))
     probe = Probe()
-    res = _install(tmp_path, team, claude_bin=None, tigerharness_bin=None,
+    res = _install(tmp_path, team, program=None, tigerharness_bin=None,
                    probe=probe)
     assert res.ok and not res.changed
     assert dt.read_installed_bins(tmp_path / "units" / SERVICE) == (claude, th)
     assert probe.calls[0][0] == str(th)
     # Named explicitly, a path wins.
     other = _exe(tmp_path / "v2" / "bin" / "tigerharness")
-    res = _install(tmp_path, team, claude_bin=None, tigerharness_bin=other,
+    res = _install(tmp_path, team, program=None, tigerharness_bin=other,
                    path_env="/p")
     assert res.changed
     assert dt.read_installed_bins(tmp_path / "units" / SERVICE) == (claude, other)
@@ -627,9 +629,9 @@ def test_reinstall_refuses_when_the_installed_claude_is_gone(
 ) -> None:
     team = _team(tmp_path)
     claude = _exe(tmp_path / "old" / "claude")
-    _install(tmp_path, team, claude_bin=claude)
+    _install(tmp_path, team, program=claude)
     claude.unlink()
-    res = _install(tmp_path, team, claude_bin=None)
+    res = _install(tmp_path, team, program=None)
     assert not res.ok and "is not an executable file any more" in res.messages[0]
     assert "--claude PATH" in res.messages[0]
 
@@ -695,7 +697,7 @@ def test_install_derives_path_with_the_tigerharness_dir_last(
     team = _team(tmp_path)
     claude, th = _claude(tmp_path), _th(tmp_path)
     monkeypatch.setenv("PATH", "/nix/store/x/bin:/opt/bin")
-    res = _install(tmp_path, team, path_env=None, claude_bin=claude,
+    res = _install(tmp_path, team, path_env=None, program=claude,
                    tigerharness_bin=th)
     assert res.ok
     assert (f'Environment="PATH={claude.parent}:/opt/bin:/usr/bin:/bin:'
@@ -811,14 +813,14 @@ def test_install_from_inside_the_drive_is_allowed(
 
 
 def test_install_refuses_non_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_is_linux", lambda: False)
+    monkeypatch.setattr(sd, "_is_linux", lambda: False)
     res = dt.install(_team(tmp_path), runner=Recorder())
     assert not res.ok and "systemd user units (Linux)" in res.messages[0]
 
 
 def test_install_without_systemctl(tmp_path: Path, linux: None,
                                    monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    monkeypatch.setattr(sd, "_have_systemctl", lambda: False)
     res = dt.install(_team(tmp_path))
     assert not res.ok and "systemctl not found" in res.messages[0]
 
@@ -836,7 +838,7 @@ def test_install_without_claude(tmp_path: Path, linux: None,
 
 
 def test_install_without_tigerharness(tmp_path: Path, linux: None) -> None:
-    res = dt.install(_team(tmp_path), claude_bin=_claude(tmp_path), runner=Recorder())
+    res = dt.install(_team(tmp_path), program=_claude(tmp_path), runner=Recorder())
     assert not res.ok and "tigerharness was not found" in res.messages[0]
 
 
@@ -869,7 +871,7 @@ def test_install_name_collision_and_force(tmp_path: Path, linux: None) -> None:
     res = _install(tmp_path, team, run)
     assert not res.ok and "already drives" in res.messages[0] and run.calls == []
     res = _install(tmp_path, team, run, force=True)
-    assert res.ok and rc.read_working_directory(units / SERVICE) == team.resolve()
+    assert res.ok and sd.read_working_directory(units / SERVICE) == team.resolve()
     # The other team's settings are not carried over.
     assert dt.current_settings(team, units) == dt.DriveSettings()
 
@@ -1029,7 +1031,7 @@ def test_install_refuses_when_the_guard_cannot_start(
     tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R-14: the guard fails open, and the drive bypasses permissions."""
-    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    monkeypatch.setattr(command, "guard_lacks", _REAL_GUARD_CHECK)
     team = _team(tmp_path)
     _guarded(team, HOOK)
     empty = tmp_path / "empty-bin"
@@ -1047,7 +1049,7 @@ def test_install_refuses_when_the_guard_cannot_start(
 
 def test_no_guard_no_python_check(tmp_path: Path, linux: None,
                                   monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    monkeypatch.setattr(command, "guard_lacks", _REAL_GUARD_CHECK)
     team = _team(tmp_path)
     assert _install(tmp_path, team, path_env=str(tmp_path / "nothing")).ok
 
@@ -1156,7 +1158,7 @@ def test_the_same_unstartable_script_is_named_once(tmp_path: Path) -> None:
 def test_install_refuses_a_script_hook_that_cannot_start(
     tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    monkeypatch.setattr(command, "guard_lacks", _REAL_GUARD_CHECK)
     team = _team(tmp_path)
     _guarded(team, SCRIPT_HOOK)
     script = _script(team, None)
@@ -1202,7 +1204,7 @@ def test_install_defaults_from_environment(
     monkeypatch.setattr(rc, "find_claude", lambda: claude)
     monkeypatch.delenv("USER", raising=False)
     res = dt.install(team, linger_dir=tmp_path)
-    assert res.ok and res.unit_path.parent == rc.default_unit_dir()
+    assert res.ok and res.unit_path.parent == sd.default_unit_dir()
     assert sandbox_systemd_user == [["daemon-reload"], ["enable", "--now", TIMER],
                                     ["start", WATCHER]]
     assert any(f"linger is off for {Path.home().name}" in m for m in res.messages)
@@ -1286,7 +1288,7 @@ def test_remove_nothing(tmp_path: Path) -> None:
 
 def test_remove_defaults(tmp_path: Path, sandbox_systemd_user: list[list[str]]) -> None:
     team = _team(tmp_path)
-    (rc.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
+    (sd.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
     assert dt.remove(team).changed
     assert sandbox_systemd_user[-1] == ["daemon-reload"]
 
@@ -1438,7 +1440,7 @@ def test_status_survives_systemctl_and_settings_trouble(tmp_path: Path) -> None:
 
 def test_status_defaults(tmp_path: Path, sandbox_systemd_user: list[list[str]]) -> None:
     team = _team(tmp_path)
-    (rc.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
+    (sd.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
     res = dt.status(team)
     assert res.ok and sandbox_systemd_user[0][:2] == ["show", TIMER]
     assert not any(m.startswith("last note") for m in res.messages)
@@ -1521,7 +1523,7 @@ def _systemd_says(monkeypatch: pytest.MonkeyPatch, job: str,
     def systemctl(args, timeout):
         asked.append([*args, timeout])
         return subprocess.CompletedProcess(args, code, f"{job}\n", "")
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     return asked
 
 
@@ -1564,7 +1566,7 @@ def test_report_tells_when_systemd_cannot_be_asked(
 ) -> None:
     def systemctl(args, timeout):
         raise error
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     assert _told(_team(tmp_path), EXITED_143)
 
 
@@ -1603,12 +1605,12 @@ def test_stop_drive_waits_longer_than_systemd_gives_a_drive(
     sandbox_systemd_user, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     waits: list[float] = []
-    record = rc._systemctl
+    record = sd._systemctl
 
     def systemctl(args, timeout):
         waits.append(timeout)
         return record(args)
-    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    monkeypatch.setattr(sd, "_systemctl", systemctl)
     assert dt.stop_drive(DRIVE_UNIT) == ""
     assert sandbox_systemd_user == [["stop", DRIVE_UNIT],
                                     ["reset-failed", DRIVE_UNIT]]
@@ -1723,8 +1725,8 @@ def test_report_of_a_drive_refused_for_its_command(
     """L1: the report looks at the drive's installed command too, so a
     drive refused for --safe-mode is never told as "nothing wrong now"."""
     team = guard_team(_team(tmp_path))
-    template = _write_units(rc.default_unit_dir() / SERVICE,
-                            team_dir=team.resolve(), claude_bin=_claude(tmp_path),
+    template = _write_units(sd.default_unit_dir() / SERVICE,
+                            team_dir=team.resolve(), program=_claude(tmp_path),
                             tigerharness_bin=_th(tmp_path))
     template.write_text("\n".join(
         edit(line) if line.startswith("ExecStart=") else line
@@ -2096,8 +2098,8 @@ def _installed_unit(tmp_path: Path, team: Path) -> Path:
     """The team's service in the sandboxed unit folder, as install writes
     it; returns the tigerharness its gate runs."""
     th = _th(tmp_path)
-    _write_units(rc.default_unit_dir() / SERVICE, team_dir=team.resolve(),
-                 claude_bin=_claude(tmp_path), tigerharness_bin=th)
+    _write_units(sd.default_unit_dir() / SERVICE, team_dir=team.resolve(),
+                 program=_claude(tmp_path), tigerharness_bin=th)
     return th
 
 
@@ -2166,12 +2168,12 @@ def test_report_gate_unknown_without_a_readable_unit(
 ) -> None:
     team = _team(tmp_path)
     if unit is not None:
-        (rc.default_unit_dir() / SERVICE).write_text("[Service]\n" + unit)
+        (sd.default_unit_dir() / SERVICE).write_text("[Service]\n" + unit)
     slack = FakeSlack()
     res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
     assert "(gate:unknown)" in res.messages[0]
     assert ("which tigerharness the gate runs cannot be read from "
-            f"{rc.default_unit_dir() / SERVICE}") in slack.sent[0]
+            f"{sd.default_unit_dir() / SERVICE}") in slack.sent[0]
 
 
 @pytest.mark.parametrize("work", [True, False])
@@ -2390,18 +2392,18 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
                      "--claude", "/c/claude", "--tigerharness", str(th),
                      "--model", "opus", "--interval", "12"]) == 0
     out, err = capsys.readouterr()
-    assert out.startswith(f"# {rc.default_unit_dir() / TEMPLATE}\n{dt.STAMP_PREFIX}")
+    assert out.startswith(f"# {sd.default_unit_dir() / TEMPLATE}\n{dt.STAMP_PREFIX}")
     # Each unit once, a blank line between them, none after the last.
     for name in (TEMPLATE, SERVICE, TIMER, WATCHER):
-        assert out.count(f"# {rc.default_unit_dir() / name}\n") == 1
-    assert f"\n\n# {rc.default_unit_dir() / SERVICE}\n" in out
-    assert f"\n\n# {rc.default_unit_dir() / TIMER}\n" in out
-    assert f"\n\n# {rc.default_unit_dir() / WATCHER}\n" in out
+        assert out.count(f"# {sd.default_unit_dir() / name}\n") == 1
+    assert f"\n\n# {sd.default_unit_dir() / SERVICE}\n" in out
+    assert f"\n\n# {sd.default_unit_dir() / TIMER}\n" in out
+    assert f"\n\n# {sd.default_unit_dir() / WATCHER}\n" in out
     assert out.endswith(f"PathChanged={team.resolve()}/journal/active\n")
     assert "--model opus" in out and "OnUnitInactiveSec=12min" in out
     assert f"{th.parent}\"" in out
     assert "# settings: model opus" in err
-    assert not (rc.default_unit_dir() / SERVICE).exists()
+    assert not (sd.default_unit_dir() / SERVICE).exists()
 
 
 def test_cli_show_finds_the_team_venv(tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -2457,7 +2459,7 @@ def test_cli_install_force_drops_hand_added_flags(
     base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
             "--tigerharness", str(_th(tmp_path))]
     assert dt.main([*base, "--max-turns", "5"]) == 0
-    service = rc.default_unit_dir() / TEMPLATE
+    service = sd.default_unit_dir() / TEMPLATE
     service.write_text(service.read_text().replace("--max-turns 5", "--max-turns 5 --verbose"))
     capsys.readouterr()
     assert dt.main(base) == 1
@@ -2484,7 +2486,7 @@ def test_cli_show_prints_what_a_reinstall_writes(
     capsys.readouterr()
     assert dt.main(["show", "--team-dir", str(team)]) == 0
     out = capsys.readouterr().out
-    installed = (rc.default_unit_dir() / SERVICE).read_text()
+    installed = (sd.default_unit_dir() / SERVICE).read_text()
     assert installed in out and "/elsewhere" not in out
 
 
@@ -2508,13 +2510,13 @@ def test_cli_install_sets_and_keeps_drives_off(
     base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
             "--tigerharness", str(_th(tmp_path))]
     assert dt.main([*base, "--drives", "off"]) == 0
-    assert "--drives off" in (rc.default_unit_dir() / SERVICE).read_text()
+    assert "--drives off" in (sd.default_unit_dir() / SERVICE).read_text()
     assert dt.main([*base, "--max-turns", "5"]) == 0
     assert dt.current_settings(team) == dt.DriveSettings(max_turns=5,
                                                           drives=dt.OFF)
     assert dt.main([*base, "--drives", "backup"]) == 0
     assert dt.current_settings(team).drives == dt.BACKUP
-    assert "--drives" not in (rc.default_unit_dir() / SERVICE).read_text()
+    assert "--drives" not in (sd.default_unit_dir() / SERVICE).read_text()
     capsys.readouterr()
     with pytest.raises(SystemExit):
         dt.main([*base, "--drives", "on"])
@@ -2532,7 +2534,7 @@ def test_cli_install_without_the_template_names_the_remedy(
     base = ["--team-dir", str(team), "--claude", str(_claude(tmp_path)),
             "--tigerharness", str(_th(tmp_path))]
     assert dt.main(["install", *base]) == 0
-    template = rc.default_unit_dir() / TEMPLATE
+    template = sd.default_unit_dir() / TEMPLATE
     template.unlink()
     capsys.readouterr()
     assert dt.main(["install", *base, *extra]) == 2
@@ -2556,7 +2558,7 @@ def test_cli_install_failure_goes_to_stderr(
 def test_cli_remove_status_report(tmp_path: Path, capsys: pytest.CaptureFixture[str],
                                   monkeypatch: pytest.MonkeyPatch) -> None:
     team = _team(tmp_path)
-    (rc.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
+    (sd.default_unit_dir() / SERVICE).write_text(f"WorkingDirectory={team}\n")
     assert cli_main(["dt", "status", "--team-dir", str(team)]) == 0
     assert "settings:" in capsys.readouterr().out
     monkeypatch.chdir(tmp_path)
@@ -2571,3 +2573,15 @@ def test_cli_remove_status_report(tmp_path: Path, capsys: pytest.CaptureFixture[
 def test_cli_help_lists_drive_timer(capsys: pytest.CaptureFixture[str]) -> None:
     cli_main(["--help"])
     assert "drive-timer (dt)" in capsys.readouterr().out
+
+
+def test_only_the_flag_of_the_teams_own_program_is_taken(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another vendor's program with this one's options could not work."""
+    show = ["show", "--team-dir", str(_team(tmp_path)), "--tigerharness", "/t"]
+    assert dt.main([*show, "--codex", "/c/tool"]) == 2
+    assert "run claude, not codex: pass --claude" in capsys.readouterr().err
+    monkeypatch.setattr(dt, "_cli", lambda team: "codex")
+    assert dt.main([*show, "--codex", "/c/tool"]) == 0
+    assert "/c/tool" in capsys.readouterr().out

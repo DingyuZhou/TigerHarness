@@ -46,8 +46,9 @@ from typing import Callable, Iterable
 
 from . import dismiss
 from . import drive_timer as dt
-from . import remote_control as rc
 from . import schedule
+from . import systemd as sd
+from . import vendors
 
 log = logging.getLogger("tigerharness.units")
 
@@ -316,9 +317,9 @@ class Systemd:
     """What is asked of systemd and its journal, and what could not be
     found out (``problems``)."""
 
-    def __init__(self, runner: rc.Runner | None = None,
+    def __init__(self, runner: sd.Runner | None = None,
                  journal: JournalRunner | None = None) -> None:
-        self.runner = runner or rc._systemctl
+        self.runner = runner or sd._systemctl
         self.journal = journal or _journalctl
         self.problems: list[str] = []
 
@@ -382,7 +383,7 @@ class Systemd:
         return found
 
     def next_run(self, timer: str) -> str:
-        result = rc.Result(ok=True)
+        result = sd.Result(ok=True)
         said = dt._next_run(self.runner, timer, result)
         self.problems += result.messages
         return said
@@ -429,13 +430,13 @@ class Survey:
 
 
 def survey(team_dir: Path, *, unit_dir: Path | None = None,
-           runner: rc.Runner | None = None,
+           runner: sd.Runner | None = None,
            journal: JournalRunner | None = None) -> Survey:
     """Every service that works in *team_dir*, or names it, with what
     starts it and how it is doing. Raises OSError when the unit folder
     cannot be listed."""
     team_dir = team_dir.resolve()
-    unit_dir = unit_dir or rc.default_unit_dir()
+    unit_dir = unit_dir or sd.default_unit_dir()
     systemd = Systemd(runner, journal)
     found = look(team_dir, unit_dir, systemd)
     systemd.problems += [f"cannot be read, so it may be the team's: {p}"
@@ -482,7 +483,8 @@ def _made_by(team_dir: Path, unit_dir: Path) -> dict[str, str]:
         *dismiss.memory_doctor_units_of(team_dir, unit_dir),
         *dismiss.bridge_units_of_root(team_dir, unit_dir)]}
     made.update((p.name, "tigerharness") for p in [
-        *rc.owned_units(team_dir, unit_dir),
+        *(p for server in vendors.having("phone")
+          for p in server.owned(team_dir, unit_dir)),
         *dt.owned_units(team_dir, unit_dir),
         *schedule.owned_units(team_dir, unit_dir)])
     return made
@@ -605,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: the unit files cannot be listed: {exc}",
               file=sys.stderr)
         return 1
-    if not rc._is_team_root(team_dir):
+    if not sd._is_team_root(team_dir):
         found.problems.insert(0, f"{team_dir} is not a team's folder (it has "
                                  f"no configs/personas.yaml)")
     if args.json:

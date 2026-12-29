@@ -14,6 +14,8 @@
   computer](add-a-computer.md#a-teams-computer).
 - **First time?** The [README](../README.md) is the short version, written
   so an AI can guide you through it.
+- **On a ChatGPT plan, with no Claude account?** Follow [A team on
+  ChatGPT](codex-team.md); this page is for Claude.
 - **Coming from 0.6 or 0.7?** Use [upgrading.md](upgrading.md).
 
 ## 1. Install
@@ -29,8 +31,8 @@ Install into the **teams root**, the folder your team folders will sit in:
 
 ```bash
 mkdir -p <teams-root> && cd <teams-root>
-uv init --bare
-uv add 'tigerharness[all]>=0.8'
+uv init --bare --no-workspace
+uv add 'tigerharness[all]>=0.9'
 ```
 
 Take `[all]`: its one package, PyYAML, reads the roster
@@ -65,7 +67,8 @@ to install the drive timer (default no). Flags answer up front:
 | `--dir DIR` | where to look for existing teams (default `.`) |
 | `--goal`, `--traits` | the charter's Mission sentence; traits recorded in the agent file for the persona to expand |
 | `--project FOLDER` | the folder the team works on, for `configs/repos.yaml` and the charter (step 3) |
-| `--vendor` | a new team's `default_vendor` (there is no model setting: see the agent file below) |
+| `--vendor` | a new team's `default_vendor`, `claude` or [`chatgpt`](codex-team.md) (there is no model setting: see the agent file below) |
+| `--no-trust` | with `--vendor chatgpt`: leave your own Codex settings alone ([more](codex-team.md#the-files-codex-reads)) |
 | `--no-slack` | skip `configs/.env` |
 | `--remote-control` / `--no-remote-control` | install the Remote Control server, or skip it (step 5) |
 | `--drive-timer` / `--no-drive-timer` | install the drive timer, or skip it (step 6) |
@@ -355,12 +358,12 @@ uv run tigerharness init --team <Team> --persona <Name2> --traits "<a few words>
 
 It writes `.claude/agents/<Name2>.md` and a roster entry. Add
 `aliases: [...]` to the entry to let the Operator use a nickname. The
-entry's commented `vendor:` line overrides the team default for code
-that picks a backend per persona
-([agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors)).
+entry's commented `vendor:` line has that persona's tasks run on another
+vendor's tool: set it, then run `init --refresh` yourself
+([One teammate on Codex](teammate-on-codex.md)).
 The persona's model is the `model:` line of its agent file (`inherit`:
-the calling session's). Claude drives the journal; to bring another
-vendor into a task, call it with `tigerharness ask codex` ([ask.md](ask.md)).
+the calling session's). To ask another vendor just one question, use
+`tigerharness ask codex` ([ask.md](ask.md)).
 
 **Change the default persona** in `configs/personas.yaml`, then point
 `autoMemoryDirectory` in `.claude/settings.local.json` at its notebook by
@@ -396,7 +399,7 @@ uv run tigerharness init --refresh --team-dir <team-folder>
 
 Upgrading from 0.6.x? Finish the
 [before-you-upgrade checklist](upgrading.md#at-a-glance) before
-you install 0.8; this refresh is that page's step 5.
+you install 0.9; this refresh is that page's step 5.
 
 It brings shipped files current and keeps your edits:
 
@@ -418,6 +421,9 @@ It brings shipped files current and keeps your edits:
   `.claude/agents/` already looks like that persona's; see
   [native-personas.md](native-personas.md#agent-files-from-init)), and
   `autoMemoryDirectory` if absent;
+- in a team with a teammate on another vendor, that vendor's files too, and
+  back again once the `vendor:` line is gone
+  ([what it writes](drive-timer.md#a-teammate-on-another-vendor));
 - the drive timer's units, if the team has them, settings kept; a unit
   edited by hand is named instead. A failed re-render exits 1.
 

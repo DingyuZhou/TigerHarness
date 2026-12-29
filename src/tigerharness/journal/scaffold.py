@@ -37,7 +37,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from tigerharness import shipped
+from tigerharness import layout, shipped
 from tigerharness.journal.ids import JournalIdError, new_task_id
 from tigerharness.journal.models import JournalModelError, Status
 from tigerharness.journal.operating_template import OPERATING_MD
@@ -438,7 +438,7 @@ def persona_file(team_root: Path, persona: str) -> Path | None:
         return None
     candidates = [team_root / "personas" / persona / "prompt.md"]
     if " " not in persona:  # an agent's name is one word
-        candidates.insert(0, team_root / ".claude" / "agents" / f"{persona}.md")
+        candidates.insert(0, layout.agent_file(team_root, persona))
     for path in candidates:
         if path.is_file():
             return path
