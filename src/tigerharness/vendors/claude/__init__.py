@@ -84,6 +84,7 @@ ADAPTER = Adapter(
     events=later(f"{__name__}.events", "events"),
     cost=later(f"{__name__}.cost", "cost"),
     stop_hook=later("tigerharness.stop_check", "answer"),
+    notebook=later(f"{__name__}.setup", "notebook"),
     phone=Phone(app="the Claude app",
                 main=later(f"{__name__}.remote_control", "main"),
                 owned=later(f"{__name__}.remote_control", "owned_units"),

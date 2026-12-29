@@ -74,8 +74,8 @@ from tigerharness.journal import (
     board, cost, deps, operator_words, owner as _owner, worklog,
 )
 from tigerharness import (
-    drive_timer, markers, shims, usage_guard, vendor_waits, vendors,
-    work_hours,
+    drive_timer, markers, notebooks, shims, usage_guard, vendor_waits,
+    vendors, work_hours,
 )
 from tigerharness._logging import ALSO_PRINTED
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
@@ -2140,7 +2140,12 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     for note in notes:
         # Also in the log: a worker's session claims, its helper reads.
         _log_progress(paths, status.id, f"goes on, having waited for {note}")
-    _print_claim(args, status, already_held=False, waited_for=notes)
+    earlier = notebooks.arrived(paths, status.persona,
+                                _owner.claiming_vendor, time.time())
+    if earlier and one:  # a worker's: its helper, not it, works the task
+        _log_progress(paths, status.id, f"notebook: {earlier}")
+    _print_claim(args, status, already_held=False, waited_for=notes,
+                 notebook=earlier)
     return 0
 
 
@@ -2288,10 +2293,13 @@ def _grandfathered_words(task_dir: Path,
 
 
 def _print_claim(args: argparse.Namespace, status: Status, *,
-                 already_held: bool, waited_for: Sequence[str] = ()) -> None:
+                 already_held: bool, waited_for: Sequence[str] = (),
+                 notebook: str = "") -> None:
     """Report a successful claim, fresh or one this session already held.
     Either way this session is the owner, so ``owner`` is set. *waited_for*:
-    a line for each job the task let go to wait for (:func:`_waited_line`)."""
+    a line for each job the task let go to wait for (:func:`_waited_line`).
+    *notebook*: what to know of notes that an earlier tool wrote
+    (:func:`tigerharness.notebooks.arrived`)."""
     assert status.owner is not None
     if getattr(args, "format", "text") == "json":
         print(json.dumps({
@@ -2304,6 +2312,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
             "already_held": already_held,
             "operator_words": _words_line(_paths_from_args(args), status.id),
             **({"waited_for": list(waited_for)} if waited_for else {}),
+            **({"notebook": notebook} if notebook else {}),
         }, indent=2))
         return
     if already_held:
@@ -2317,6 +2326,8 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     print(f"  operator:    {_words_line(_paths_from_args(args), status.id)}")
     for line in waited_for:
         print(f"  waited for:  {line}")
+    if notebook:
+        print(f"  notebook:    {notebook}")
     _print_stop_notice(_paths_from_args(args), status)
 
 

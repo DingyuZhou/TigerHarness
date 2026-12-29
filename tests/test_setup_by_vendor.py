@@ -9,7 +9,7 @@ import pytest
 
 from tests.test_codex_setup import Codex, codex  # noqa: F401 - the fixture
 from tigerharness import (
-    dismiss, drive_timer, init, next_drive, usage_guard, vendor_trial,
+    dismiss, drive_timer, init, next_drive, notebooks, usage_guard, vendor_trial,
     team_text, vendor_waits, vendors,
 )
 from tigerharness.agent_sdk.backends.codex_exec import _toml_string
@@ -466,5 +466,6 @@ def test_gitignore_names_that_vendors_files(team, capsys):
     assert [line for line in new if line.startswith("/")] == [
         f"/journal/{name}" for name in (
             next_drive.FILE, next_drive.FAILED_FILE, vendor_waits.FILE,
+            notebooks.FILE,
             usage_guard.file_of(usage_guard.PAUSE_FILE, "chatgpt"),
             usage_guard.file_of(due.REFUSAL_MARKER, "chatgpt"))]

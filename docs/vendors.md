@@ -63,11 +63,23 @@ feature here.
 | Safe reading of the web | A task that needs a page parks, and says so |
 | A way to hear "please stop" in the middle of a job | It hears it at its next journal command |
 | A live view of the job | Slack says when a job starts and ends, no more |
+| Loads a persona's notebook by itself | Shim: the job's prompt names the notebook's folder, to read first and to write in ([more](#a-personas-notebook)) |
 | The cost of a job in money | Tokens only |
 | Phone sessions and workers | Drives only: the timer starts each job |
 
 Each vendor pauses on its own limits: Claude at its usage line does not stop a
 team on another vendor.
+
+### A persona's notebook
+
+It is a folder of the team's, `.claude/agent-memory/<Name>/`, whatever tool the
+persona works on, so git keeps the notes with the team. A tool's own memory in
+your home folder does not count. When the roster moves a persona to another
+vendor, the folder stays. At their first claim there the notes get a copy beside
+it with the date in its name, unless git has them as they are, and the session is
+told once that an earlier tool wrote them and that it may rework them. Which
+vendor had them last is in `journal/.notebooks.json`. The copies are yours to
+delete.
 
 ## The test
 

@@ -167,8 +167,8 @@ _PARAGRAPH_BREAK_RE = re.compile(r"(\n(?:[ \t\r]*\n)+)")
 _DOCS_URL = "https://github.com/DingyuZhou/TigerHarness/blob/main/docs"
 
 #: What Claude Code accepts as an agent's name, and so the name of its
-#: file and notebook folder: one word of letters, digits, ``-`` and ``_``.
-_AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+#: file and notebook folder.
+_AGENT_NAME_RE = layout.PERSONA_NAME
 
 
 def _personas_yaml_header(team: str, *, vendor: str) -> str:

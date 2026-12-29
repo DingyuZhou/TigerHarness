@@ -121,7 +121,7 @@ since a result counts for that version alone.
 | the adapter is complete | what it names: `command`, `ready`, `setup` | `job.py`, `setup.py` |
 | plan limits, a live view, the cost | `limits`, `events`, `cost`: leave out what the tool does not have | `job.py` |
 
-Four more, where the tool needs them:
+Five more, where the tool needs them:
 
 - `login` names the login file, if two jobs must not use it at once (a login
   that the tool renews in place, say): TigerHarness then runs one at a time.
@@ -131,6 +131,10 @@ Four more, where the tool needs them:
   has it, by the session's id.
 - For such a tool, `ready` also asks `vendor_trial.refusal`: no job starts on a
   version that has not passed the test.
+- `notebook`, for a tool that loads a persona's notes from the team's folder by
+  itself: which folder, and what a job still has to be told. A tool that keeps
+  its notes under the user's home gives no answer (git would not keep them with
+  the team). Without one, a job's prompt names the folder.
 
 Two things that the test does not tell you:
 

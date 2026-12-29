@@ -36,7 +36,7 @@ from tigerharness import layout, shipped, vendors
 from tigerharness.init import (
     _AGENT_NAME_RE, _ChangedUnderUs, _install_hook_copy, _replace_file, _write_if_missing,
 )
-from tigerharness.vendors.answers import Refreshed
+from tigerharness.vendors.answers import Notebook, Refreshed
 
 log = logging.getLogger("tigerharness.vendors.claude.setup")
 
@@ -907,6 +907,20 @@ def loads(team_dir: Path, notebooks: Iterable[Path]) -> str:
             and any(_same_folder(value, n) for n in notebooks)):
         return ""
     return f"{SETTINGS_LOCAL.as_posix()} points {AUTO_MEMORY_KEY}"
+
+
+def notebook(team_dir: Path, persona: str) -> Notebook:
+    """Where Claude Code itself keeps *persona*'s notes, as the ``memory:``
+    line of their agent file says: ``project``, which ``init`` writes, or
+    ``local``. Nothing to tell a session: the team's rules and skills name
+    the folder, as before. (``user`` is a folder under the user's home, so
+    not an answer; the team's folder stands for it.)"""
+    from tigerharness import persona_model
+
+    folder = layout.notebook(team_dir, persona)  # refuses an odd name
+    if persona_model.line(team_dir, persona, "memory") == "local":
+        folder = layout.local_notebooks(team_dir) / folder.name
+    return Notebook(folder)
 
 
 def agent_note(name: str, text: str) -> str | None:

@@ -649,10 +649,12 @@ configs/.env
 #: another vendor: state files that only such a team has.
 _GITIGNORE_OTHER_VENDORS = """
 # With a teammate on another AI vendor: which task of each starts next, which
-# drive ended before it began, and what was told of each vendor's trouble.
+# drive ended before it began, what was told of each vendor's trouble, and
+# whose tool wrote each teammate's notes last.
 /journal/.next-drives.json
 /journal/.failed-starts.json
 /journal/.vendor-waits.json
+/journal/.notebooks.json
 """
 #: One for each such vendor.
 _GITIGNORE_OTHER_VENDOR = """
