@@ -82,10 +82,11 @@ What works differently from 0.8:
    since is then only in that commit.
    (Git does not hold the files of the first two lines. `journal/OPERATING.md`
    is set aside, not deleted: did your team write rules of its own into it? Copy
-   them from the dated copy beside it into the new one, after the refresh. "No
-   such file" only means that the team never had a task. `.codex/hooks.json` is
-   there only if somebody worked on Codex: it calls a program that 0.8 does not
-   have, and Codex would refuse every step of a chat in this folder.)
+   them from the dated copy beside it into the new one, after the refresh (from
+   the oldest copy, if you ran these lines more than once). "No such file" only
+   means that the team never had a task. `.codex/hooks.json` is there only if
+   somebody worked on Codex: it calls a program that 0.8 does not have, and Codex
+   would refuse every step of a chat in this folder.)
 
    ```bash
    mv journal/OPERATING.md "journal/OPERATING.md.$(date +%Y%m%d-%H%M%S)"
@@ -200,7 +201,8 @@ What works differently from 0.7:
    `AGENTS.md` back as they were before the update, and what you changed in them
    since is then only in that commit. `journal/OPERATING.md` is not in git, so it
    is set aside: did your team write rules of its own into it? Copy them from the
-   dated copy beside it into the new one, after the refresh.
+   dated copy beside it into the new one, after the refresh (from the oldest
+   copy, if you ran these lines more than once).
 
    ```bash
    mv journal/OPERATING.md "journal/OPERATING.md.$(date +%Y%m%d-%H%M%S)"
@@ -724,10 +726,10 @@ To go back to 0.6.2:
    and `.gitignore`; `:!.claude/agent-memory` keeps the notebooks as they
    are now, so nothing saved to them since is lost. `journal/OPERATING.md`
    is gitignored, so git cannot restore it, and 0.6.2 never replaces a
-   copy it did not ship; the next lines set 0.9's aside, under a name with
-   the date (copy any rule your team wrote into it from there), and write
-   0.6.2's (0.6.2 would otherwise write it only on the next
-   `journal new`). The refresh, run with 0.6.2, brings the skills and
+   copy it did not ship; the `mv` line sets 0.9's aside, under a name with
+   the date, and the line after it writes 0.6.2's (0.6.2 would otherwise write it
+   only on the next `journal new`). Did your team write rules of its own into
+   it? Copy them back from the oldest dated copy, after all these lines. The refresh, run with 0.6.2, brings the skills and
    `.gitignore` to 0.6.2's.
 5. Restore the rest the cutover removed. From git: `memories/`,
    `personas/<Name>/prompt.md`, the charter, `configs/slack-bridge.yaml`,
