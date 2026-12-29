@@ -508,6 +508,7 @@ def test_the_site_gets_a_small_environment_of_its_own(world, monkeypatch):
     assert ask(line, "test", branch="main")[0]
     got = json.loads((world.home / "site.log").read_text().splitlines()[0])
     assert got.pop("LC_CTYPE", None) in (None, "C.UTF-8")  # Python's own
+    got.pop("LD_LIBRARY_PATH", None)  # NixOS: set by what starts Python there
     assert got == {
         "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
         "LANG": "en_US.UTF-8", "MODE": "test",
@@ -524,7 +525,7 @@ def test_an_address_where_another_program_answers(world):
 
 
 @pytest.mark.parametrize(("command", "why"), [
-    (["false"], "the site did not start"),
+    ([sys.executable, "-c", ""], "the site did not start"),
     (["no-such-program"], "the site's command does not start")])
 def test_a_site_that_does_not_start(world, command, why):
     world.command, world.answers = command, ["yes"]

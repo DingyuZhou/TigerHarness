@@ -35,10 +35,10 @@ with it.
 
 ## A first try, in ten minutes
 
-You need a Mac with a [Lima](https://lima-vm.io) machine, such as one from
-[Add a computer](../../docs/add-a-computer.md), and this repository in the machine.
-Below, the machine is called `helper` and has the repository in
-`/home/tiger/TigerHarness`.
+You need a Mac with [Homebrew](https://brew.sh) and a [Lima](https://lima-vm.io)
+machine that runs, such as one from [Add a computer](../../docs/add-a-computer.md).
+Below, the machine is called `helper` and its user `tiger`, as that page makes it.
+`limactl list` shows yours.
 
 1. **Let Safari be driven.** Once for each Mac, in its Terminal:
 
@@ -55,13 +55,13 @@ Below, the machine is called `helper` and has the repository in
    not be able to write to it:
 
    ```sh
-   git clone https://github.com/DingyuZhou/TigerHarness.git ~/browser-line-program
+   git clone --branch develop https://github.com/DingyuZhou/TigerHarness.git ~/browser-line-program
    cd ~/browser-line-program/examples/browser-line
    python3 --version
    ```
 
-   You should see: `Python 3.11` or a higher number. If it is lower, run
-   `brew install python` and open a new Terminal window.
+   You should see: `Python 3.11` or a higher number. The Mac's own is `3.9`: then run
+   `brew install python`, open a new Terminal window, and do the last two lines again.
 
 3. **Make the site's database.** Its customers are invented:
 
@@ -71,22 +71,24 @@ Below, the machine is called `helper` and has the repository in
 
    You should see: `6 invented customers`.
 
-4. **Write the settings.** Copy the example and open the copy:
+4. **Give the machine its half,** a copy of its own:
+
+   ```sh
+   limactl shell --workdir /home/tiger helper git clone --branch develop https://github.com/DingyuZhou/TigerHarness.git browser-line-box
+   limactl shell --workdir / helper ls /home/tiger/browser-line-box/examples/browser-line/box
+   ```
+
+   You should see: `ask.py` and `hand.py`.
+
+   Then **write the settings.** Copy the example and open the copy:
 
    ```sh
    cp mac/settings.example.toml mac/settings.toml
    open -e mac/settings.toml
    ```
 
-   Change what is marked `CHANGE`, save, and check that the machine has the other
-   half:
-
-   ```sh
-   limactl shell --workdir / helper ls /home/tiger/TigerHarness/examples/browser-line/box
-   ```
-
-   You should see: `ask.py` and `hand.py`. If not, the repository there is older than
-   this example: `git pull` in it.
+   You should see: a small text file. With a machine called `helper` and its user
+   `tiger` it is right as it is. Else change what is marked `CHANGE`, and save.
 
 5. **Start the program**, and leave the window open:
 
@@ -100,7 +102,7 @@ Below, the machine is called `helper` and has the repository in
 
    ```sh
    limactl shell helper
-   cd /home/tiger/TigerHarness/examples/browser-line/box
+   cd /home/tiger/browser-line-box/examples/browser-line/box
    python3 ask.py test develop
    ```
 

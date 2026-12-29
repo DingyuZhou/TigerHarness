@@ -3,10 +3,10 @@
 
 [vm]
 way = "limactl"        # or "ssh"
-name = "helper"        # CHANGE: `limactl list` shows it; for ssh: user@address
-# CHANGE both if the machine keeps the project elsewhere. ask.py looks in
-# ~/browser-line unless it is told another folder.
-box = "/home/tiger/TigerHarness/examples/browser-line/box"
+name = "helper"        # CHANGE if `limactl list` shows another; ssh: user@address
+# CHANGE both if the machine's user is not tiger. ask.py looks in ~/browser-line
+# unless it is told another folder.
+box = "/home/tiger/browser-line-box/examples/browser-line/box"
 folder = "/home/tiger/browser-line"
 
 [site]
