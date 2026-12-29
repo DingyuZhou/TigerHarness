@@ -593,7 +593,8 @@ still works); it no longer does.
 - If it cannot read the board or save its record ten times in a row
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
-  empty tray.
+  empty tray; so does a file or a dangling link where `journal/` should
+  be, never as a team with no journal yet.
 - Drives can write the journal, so the watch reads each file in it
   without following a symlink in its last name or waiting on a FIFO, and
   at most 1 MiB of it (4 MiB of its own `reported.json`); anything else

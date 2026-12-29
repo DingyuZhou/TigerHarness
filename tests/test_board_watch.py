@@ -522,7 +522,7 @@ def test_a_journal_swapped_for_a_long_link_chain_never_kills_the_watch(
     monkeypatch.setattr(os.path, "realpath", realpath_3_12)
     aside = team / "journal-real"
 
-    def clock() -> float:  # read after journal.is_dir(), before the claim
+    def clock() -> float:  # read once the journal is there, before the claim
         if not journal.is_symlink():
             journal.rename(aside)
             journal.symlink_to(chain / "l0")
@@ -2122,6 +2122,34 @@ def test_failures_count_only_in_a_row(
     assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
     assert '- task 1, done: id "t1"' in out.getvalue()
     assert "could not read" not in out.getvalue()
+
+
+@pytest.mark.parametrize("put", ["a file", "a dangling link", "in a file"])
+def test_a_journal_that_is_no_folder_is_a_failed_read_not_an_empty_board(
+    tmp_path: Path, put: str,
+) -> None:
+    """Ryonan's report: a file at ``journal/`` (a restore gone wrong, say)
+    was taken for a team with no journal yet, so the watch waited its whole
+    time and then said "This is not an error"."""
+    team = tmp_path / "Fresh"
+    if put == "in a file":  # its place cannot even be looked at
+        team.touch()
+    else:
+        team.mkdir()
+        if put == "a file":
+            (team / "journal").touch()
+        else:
+            (team / "journal").symlink_to("gone")
+    out, clock = io.StringIO(), Clock()
+
+    def nap(seconds: float) -> None:
+        clock.now += seconds
+    assert bw.watch(team, run_for=bw.MAX_FAILURES * 2 * bw.POLL_SECONDS,
+                    out=out, clock=clock, sleep=nap, ticks=clock) == bw.FAULT
+    text = out.getvalue()
+    assert f"{bw.MAX_FAILURES} times in a row ([Errno " in text
+    assert str(team / "journal") in text
+    assert bw.NOT_AN_ERROR not in text
 
 
 def test_a_full_disk_prints_no_update_and_says_why(
