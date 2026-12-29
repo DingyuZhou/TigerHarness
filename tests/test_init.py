@@ -3320,7 +3320,12 @@ class TestRefreshJournalContract:
         out = self._refresh(tmp_path, capsys)
         assert op.read_text(encoding="utf-8") == "# our own contract\n"
         assert "Nothing to do" in out
-        assert "note: tigers/journal/OPERATING.md was edited" in out
+        note, = [line for line in out.splitlines()
+                 if "OPERATING.md was edited" in line]
+        assert note.startswith("note: tigers/journal/OPERATING.md")
+        # Git ignores the file: "delete it" would lose the team's own rules.
+        assert "rename it and run --refresh again" in note
+        assert "delete" not in note
 
     def test_journal_without_contract_gets_one(self, tmp_path: Path, capsys):
         from tigerharness.journal.operating_template import OPERATING_MD

@@ -514,8 +514,9 @@ def _print_contract_notes(
     lessons it could not add."""
     if operating == "hand-edited":
         where = _format_path(team_dir / "journal" / "OPERATING.md", search_root)
-        print(f"note: {where} was edited, so it was left as it is (delete "
-              f"it and run --refresh again to take the shipped version)")
+        print(f"note: {where} was edited, so it was left as it is (to take "
+              f"the shipped version, rename it and run --refresh again; git "
+              f"may not hold your copy)")
     for label in agents.stale:
         print(f"note: {_format_path(agents.path, search_root)} still has "
               f"{label}, reworded, so it was not replaced; update it by hand")
