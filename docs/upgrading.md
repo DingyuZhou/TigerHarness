@@ -80,12 +80,16 @@ What works differently from 0.8:
    folder holds now first: the next lines put the teammates' files and
    `AGENTS.md` back as they were before the update, and what you changed in them
    since is then only in that commit.
-   (Git does not hold the two files that `rm` deletes. The second is there only
-   if somebody worked on Codex: it calls a program that 0.8 does not have, and
-   Codex would refuse every step of a chat in this folder.)
+   (Git does not hold the files of the first two lines. `journal/OPERATING.md`
+   is set aside, not deleted: did your team write rules of its own into it? Copy
+   them from the dated copy beside it into the new one, after the refresh. "No
+   such file" only means that the team never had a task. `.codex/hooks.json` is
+   there only if somebody worked on Codex: it calls a program that 0.8 does not
+   have, and Codex would refuse every step of a chat in this folder.)
 
    ```bash
-   rm -f journal/OPERATING.md .codex/hooks.json
+   mv journal/OPERATING.md "journal/OPERATING.md.$(date +%Y%m%d-%H%M%S)"
+   rm -f .codex/hooks.json
    git checkout <your-commit> -- .claude AGENTS.md .gitignore ':!.claude/agent-memory'
    tigerharness init --refresh
    ```
@@ -190,14 +194,17 @@ What works differently from 0.7:
 
    (One install per teams folder: `uv add`, with the same words in quotes.)
 
-3. Put the team's files back from your own commit (the first two lines
-   delete what 0.9 wrote that 0.7 would leave), then refresh. Commit
+3. Put the team's files back from your own commit (the first three lines
+   take away what 0.9 wrote that 0.7 would leave), then refresh. Commit
    what the folder holds now first: the next lines put the teammates' files and
    `AGENTS.md` back as they were before the update, and what you changed in them
-   since is then only in that commit.
+   since is then only in that commit. `journal/OPERATING.md` is not in git, so it
+   is set aside: did your team write rules of its own into it? Copy them from the
+   dated copy beside it into the new one, after the refresh.
 
    ```bash
-   rm -r .claude/skills/worker .claude/skills/report-bug journal/OPERATING.md
+   mv journal/OPERATING.md "journal/OPERATING.md.$(date +%Y%m%d-%H%M%S)"
+   rm -r .claude/skills/worker .claude/skills/report-bug
    rm -f .codex/hooks.json
    git checkout <your-commit> -- .claude AGENTS.md .gitignore ':!.claude/agent-memory'
    tigerharness init --refresh
@@ -486,7 +493,7 @@ ones a 0.6.x team sees (any other note says what to do):
 |---|---|
 | a retired skill was left in place | you edited it; delete it once you no longer need it |
 | `AGENTS.md` still has a passage, reworded | edit it by hand (step 6) |
-| `journal/OPERATING.md` was edited | delete it and refresh again to take 0.9's, then re-apply any edit you still want |
+| `journal/OPERATING.md` was edited | git does not hold it, so keep a copy: rename it, refresh again to take 0.9's, then copy over any edit you still want |
 | `.claude/settings.json` runs the guard through an entry edited by hand (it prints the shipped entry) | put the shipped entry in its place under `hooks.PreToolUse`; until you do, no timer drive starts |
 | `.claude/settings.json` could not be merged (it prints the entries it could not add) | the file is a symlink, not a JSON object, or has an odd `hooks` shape: add them by hand, the guard's under `hooks.PreToolUse` (without it the hard limits do not apply, and no timer drive starts), the board watch's under `hooks.SessionStart` (without it sessions do not wake when a task finishes), the stop check's under `hooks.PostToolUse` (without it a session does not hear a stop) |
 | a persona name is not one word, or has no prompt to start from | write its agent file by hand, or rename it in the roster |
@@ -706,7 +713,8 @@ To go back to 0.6.2:
 
    ```bash
    git checkout <pre-upgrade> -- .claude AGENTS.md .gitignore ':!.claude/agent-memory'
-   rm -r .claude/skills/worker .claude/skills/report-bug journal/OPERATING.md
+   rm -r .claude/skills/worker .claude/skills/report-bug
+   mv journal/OPERATING.md "journal/OPERATING.md.$(date +%Y%m%d-%H%M%S)"
    uv run python -c 'from pathlib import Path; from tigerharness.journal.operating_template import OPERATING_MD; Path("journal/OPERATING.md").write_text(OPERATING_MD, encoding="utf-8")'
    uv run tigerharness init --refresh --team-dir <team>
    ```
@@ -716,7 +724,8 @@ To go back to 0.6.2:
    and `.gitignore`; `:!.claude/agent-memory` keeps the notebooks as they
    are now, so nothing saved to them since is lost. `journal/OPERATING.md`
    is gitignored, so git cannot restore it, and 0.6.2 never replaces a
-   copy it did not ship; the next two lines delete 0.9's and write
+   copy it did not ship; the next lines set 0.9's aside, under a name with
+   the date (copy any rule your team wrote into it from there), and write
    0.6.2's (0.6.2 would otherwise write it only on the next
    `journal new`). The refresh, run with 0.6.2, brings the skills and
    `.gitignore` to 0.6.2's.
