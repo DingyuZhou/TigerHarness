@@ -1,0 +1,27 @@
+# Copy this file to settings.toml, next to it, and change what is marked.
+# Only a person at the Mac writes here: it says what the machine may ask for.
+
+[vm]
+way = "limactl"        # or "ssh"
+name = "helper"        # CHANGE if `limactl list` shows another; ssh: user@address
+# CHANGE both if the machine's user is not tiger. ask.py looks in ~/browser-line
+# unless it is told another folder.
+box = "/home/tiger/browser-line-box/examples/browser-line/box"
+folder = "/home/tiger/browser-line"
+
+[site]
+repository = "https://github.com/DingyuZhou/TigerHarness.git"
+branches = ["develop"]                    # each by its full name
+folder = "examples/browser-line/site"     # where in the repository it starts
+command = ["python3", "app.py"]           # word by word: no shell reads it
+address = "http://localhost:3000"         # the only one the browser may visit
+database_variable = "SITE_DATABASE"
+database = "~/browser-line/customers.db"  # the only one the site may get
+
+# What else the site needs in its environment. It gets nothing of yours.
+[site.environment]
+
+[mac]
+folder = "~/browser-line"                 # the log, the commits, the yeses
+driver = "/usr/bin/safaridriver"
+minutes = 30                              # then a test ends by itself
