@@ -48,7 +48,8 @@ class Repository:
         git settings: a fetch may need their sign-in."""
         env = {k: v for k, v in os.environ.items()
                if k in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME",
-                        "SSH_AUTH_SOCK")}
+                        "SSH_AUTH_SOCK")
+               or k.lower() in ("https_proxy", "all_proxy", "no_proxy")}
         env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
                    GIT_ALLOW_PROTOCOL="https:ssh:file", LC_ALL="C")
         if not own:
