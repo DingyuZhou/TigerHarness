@@ -519,7 +519,7 @@ def test_a_team_gets_the_release_and_a_helper_develop():
             env={"PATH": os.environ["PATH"], "role": role}, check=True,
             capture_output=True, text=True).stdout.splitlines()[-1]
     assert said == {
-        "team": "tigerharness[all]>=0.8",
+        "team": "tigerharness[all]>=0.9",
         "helper": "tigerharness[all] @ git+https://github.com/"
                   "DingyuZhou/TigerHarness@develop"}
 

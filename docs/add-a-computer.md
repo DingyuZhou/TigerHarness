@@ -244,7 +244,7 @@ The machine may be closed and opened as you like: after a restart of the Mac,
   last line closes the worker chats: open new ones):
 
   ```sh
-  uv tool install --no-config --force 'tigerharness[all]>=0.8'
+  uv tool install --no-config --force 'tigerharness[all]>=0.9'
   tigerharness init --refresh --team-dir ~/teams/tigers
   systemctl --user restart claude-worker-tigers
   ```

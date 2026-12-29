@@ -160,7 +160,7 @@ install_tools() {
     fetch https://claude.ai/install.sh "$tmp/claude.sh"
     try as_user bash "$tmp/claude.sh"
   fi
-  local from='>=0.8'  # the release
+  local from='>=0.9'  # the release
   [ "$role" = team ] || from=" @ git+https://github.com/$PROJECT@develop"
   [ -x "$home/.local/bin/tigerharness" ] || try as_user uv tool install \
     --no-config --reinstall "tigerharness[all]$from"

@@ -32,7 +32,7 @@ Install into the **teams root**, the folder your team folders will sit in:
 ```bash
 mkdir -p <teams-root> && cd <teams-root>
 uv init --bare --no-workspace
-uv add 'tigerharness[all]>=0.8'
+uv add 'tigerharness[all]>=0.9'
 ```
 
 Take `[all]`: its one package, PyYAML, reads the roster
@@ -399,7 +399,7 @@ uv run tigerharness init --refresh --team-dir <team-folder>
 
 Upgrading from 0.6.x? Finish the
 [before-you-upgrade checklist](upgrading.md#at-a-glance) before
-you install 0.8; this refresh is that page's step 5.
+you install 0.9; this refresh is that page's step 5.
 
 It brings shipped files current and keeps your edits:
 
