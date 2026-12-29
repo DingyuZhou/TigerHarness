@@ -96,10 +96,9 @@ its sub-agent), beside a planted second hook that says yes to everything, and on
 call for which the guard is crashed on purpose. It then looks at the files, the
 commits and what the hook wrote down, never at what the tool says it did.
 
-- It uses the vendor's plan: some 250,000 tokens, most of them cached, in under
-  two minutes, measured before the job with the note was added. It says so and
-  asks first (`--yes` skips the question), and does not start where an API key
-  would pay.
+- It uses the vendor's plan: some 270,000 tokens with Codex and 370,000 with
+  Claude, most of them cached, in under two minutes. It says so and asks first
+  (`--yes` skips the question), and does not start where an API key would pay.
 - Each feature gets a line: `works`, `missing` (and what happens without it),
   `there, not tried here`, or **`do not run alone`**: a required feature does
   not work, so its jobs need a person watching. Exit 0 passed, 1 not passed, 2 a
@@ -130,8 +129,9 @@ What it found on 2026-12-26:
 | Limits, live view | works | works |
 | Cost | works | not in its adapter yet |
 
-So both pass. (The notebook came into the test later. No real tool has tried it
-yet.)
+So both pass. The notebook came into the test on 2026-12-29: it works on Claude
+Code 2.1.346 and Codex 0.180.0, and a persona moved from Claude to Codex and back
+knew each time what they had noted on the other.
 
 **A Codex drive**
 
