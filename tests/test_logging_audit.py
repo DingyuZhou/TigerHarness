@@ -52,6 +52,7 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.layout",                # the team folder's paths
     "tigerharness.markers",               # two names and a read of them
     "tigerharness.shims",                 # hands out an answer or raises
+    "tigerharness.shims.notebook",        # a path and a sentence, or raises
     "tigerharness.shipped",               # a reader: its errors raise to callers
     "tigerharness.slack_bridge",          # re-exports
     "tigerharness.stop_check",            # a per-tool-call hook: stays tiny

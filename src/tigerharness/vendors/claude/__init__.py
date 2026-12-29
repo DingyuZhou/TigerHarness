@@ -45,7 +45,7 @@ ADAPTER = Adapter(
                 agent_note=later(f"{__name__}.setup", "agent_note"),
                 leftovers=later(f"{__name__}.setup", "leftovers"),
                 left=later(f"{__name__}.setup", "left")),
-    trial=Trial(uses="two short jobs of under a minute, some 250,000 "
+    trial=Trial(uses="three short jobs, under two minutes and some 370,000 "
                      "tokens in all, most of them cached",
                 start=later(f"{__name__}.trial", "start"),
                 plant=later(f"{__name__}.trial", "plant")),
@@ -84,6 +84,7 @@ ADAPTER = Adapter(
     events=later(f"{__name__}.events", "events"),
     cost=later(f"{__name__}.cost", "cost"),
     stop_hook=later("tigerharness.stop_check", "answer"),
+    notebook=later(f"{__name__}.setup", "notebook"),
     phone=Phone(app="the Claude app",
                 main=later(f"{__name__}.remote_control", "main"),
                 owned=later(f"{__name__}.remote_control", "owned_units"),

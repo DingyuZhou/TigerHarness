@@ -106,7 +106,9 @@ when the vendor's CLI is not on `PATH`.
 │   ├── repos.yaml             # team_root and the project the team works on
 │   └── .env                   # Slack bot token for notify (unless --no-slack; gitignored)
 ├── charter/README.md          # mission, scope, write zones, conventions
-├── knowledge/README.md        # the team's reference notes
+├── knowledge/
+│   ├── README.md              # the team's reference notes
+│   └── team-lessons.md        # shared lessons, one line each; every session loads them
 └── skills/README.md           # team-made skills go here
 ```
 
@@ -414,6 +416,10 @@ It brings shipped files current and keeps your edits:
   command exactly as an older `init` wrote it becomes its `python3 -I`
   form; one edited by hand is left, with a note (for the guard, the note
   prints the shipped entry: no drive starts until it is back);
+- `knowledge/team-lessons.md`, the page of shared lessons, and the line of
+  `AGENTS.md` that loads it: added while there is no file of that name, and
+  never touched after that (to go without, leave the page empty rather than
+  delete it);
 - `configs/.env`: made private (mode 600) when group or others can read
   it; a symlink is left, with a note;
 - an agent file for each roster persona with only an old

@@ -9,7 +9,7 @@ import pytest
 
 from tests.test_codex_setup import Codex, codex  # noqa: F401 - the fixture
 from tigerharness import (
-    dismiss, drive_timer, init, next_drive, usage_guard, vendor_trial,
+    dismiss, drive_timer, init, next_drive, notebooks, usage_guard, vendor_trial,
     team_text, vendor_waits, vendors,
 )
 from tigerharness.agent_sdk.backends.codex_exec import _toml_string
@@ -458,6 +458,15 @@ def test_a_linked_sub_agent_file_is_left(team, tmp_path, capsys):
 # ----------------------------------------------------------- .gitignore
 
 
+@pytest.mark.parametrize("vendor, there", [("claude", False),
+                                           ("chatgpt", True)])
+def test_a_team_on_another_vendor_alone_ignores_whose_notes_they_are(
+        tmp_path, codex, vendor, there):  # noqa: F811
+    lines = (_team(tmp_path, vendor) / ".gitignore").read_text().splitlines()
+    assert (f"/journal/{notebooks.FILE}" in lines) is there
+    assert f"/journal/{next_drive.FILE}" not in lines
+
+
 def test_gitignore_names_that_vendors_files(team, capsys):
     before = (team / ".gitignore").read_text()
     _line(team, "chatgpt")
@@ -466,5 +475,6 @@ def test_gitignore_names_that_vendors_files(team, capsys):
     assert [line for line in new if line.startswith("/")] == [
         f"/journal/{name}" for name in (
             next_drive.FILE, next_drive.FAILED_FILE, vendor_waits.FILE,
+            notebooks.FILE,
             usage_guard.file_of(usage_guard.PAUSE_FILE, "chatgpt"),
             usage_guard.file_of(due.REFUSAL_MARKER, "chatgpt"))]

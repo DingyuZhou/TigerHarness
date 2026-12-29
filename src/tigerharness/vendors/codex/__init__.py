@@ -50,8 +50,8 @@ ADAPTER = Adapter(
             "agent_note", "leftovers", "trust", "persona_files",
             "left")}),
     trial=answers.Trial(
-        uses="two short jobs of under a minute, some 250,000 tokens in all, "
-             "most of them cached",
+        uses="three short jobs, under two minutes and some 270,000 tokens in "
+             "all, most of them cached",
         start=later(f"{__name__}.trial", "start"),
         plant=later(f"{__name__}.trial", "plant")),
     backend=later(f"{__name__}.codex_exec", "CodexExecBackend"),

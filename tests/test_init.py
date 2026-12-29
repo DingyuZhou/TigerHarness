@@ -3109,10 +3109,12 @@ class TestRefreshAgentsMd:
         return path
 
     def test_a_v062_file_becomes_the_current_template(self, tmp_path: Path):
-        from tigerharness.init import _AGENTS_MD, refresh_agents_md
+        from tigerharness.init import (
+            _AGENTS_MD, add_lessons, refresh_agents_md)
         team = tmp_path / "Shohoku"
         path = self._write(team, _AGENTS_MD_V062.format(team="Shohoku"))
         result = refresh_agents_md(team)
+        assert add_lessons(team).loaded
         assert path.read_text(encoding="utf-8") == _AGENTS_MD.format(
             team="Shohoku")
         assert len(result.replaced) == 9
@@ -3177,7 +3179,8 @@ class TestRefreshAgentsMd:
         (the v0.6.2 file plus the trial's loading rule, --driver sentence
         and its own Slack-drives line) comes out native-only, with one
         note: the Slack-drives line is the team's own decision."""
-        from tigerharness.init import _AGENTS_MD, refresh_agents_md
+        from tigerharness.init import (
+            _AGENTS_MD, _AGENTS_MD_LESSONS, refresh_agents_md)
         team = tmp_path / "Shohoku"
         path = self._write(team, _SHOHOKU_TRIAL_AGENTS_MD)
         result = refresh_agents_md(team)
@@ -3190,7 +3193,7 @@ class TestRefreshAgentsMd:
         current = _AGENTS_MD.format(team="Shohoku")
         start = current.index("**Loading a persona.**")
         end = current.index("## The operating manual")
-        assert current[start:end] in after
+        assert current[start:end].replace(_AGENTS_MD_LESSONS, "") in after
         assert "\"hi 彩子\"" in after  # the team's own line stays
 
     def test_no_marker_is_in_the_current_template(self):
@@ -3341,6 +3344,7 @@ class TestRefreshJournalContract:
         team = self._team(tmp_path, capsys)
         (team / "AGENTS.md").write_text(
             _AGENTS_MD_V062.format(team="tigers"), encoding="utf-8")
+        (team / "knowledge" / "team-lessons.md").unlink()  # newer than 0.6.2
         out = self._refresh(tmp_path, capsys)
         assert (team / "AGENTS.md").read_text(encoding="utf-8") == (
             _AGENTS_MD.format(team="tigers"))
