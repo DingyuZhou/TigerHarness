@@ -4,12 +4,53 @@
 [![Python](https://img.shields.io/pypi/pyversions/tigerharness.svg)](https://pypi.org/project/tigerharness/)
 [![License](https://img.shields.io/pypi/l/tigerharness.svg)](https://github.com/DingyuZhou/TigerHarness/blob/main/LICENSE)
 
-**Turn a folder into a team of AI teammates that works through your to-do
-list, checks its own work, and remembers what it learned.**
+## Build your dream AI team, and put it to work
 
-TigerHarness sits around [Claude Code](https://code.claude.com/docs). You
-write down what you want. The team picks it up, whether or not you are at
-the keyboard, and tells you when it is done or needs you.
+Name your teammates after your favorite anime or TV show, give each one a
+role, and hand them your to-do list. They plan, build, test each other's work,
+and message you only when they need you. You lead them from your phone.
+
+> **Our own team is Shohoku**, from the basketball anime *Slam Dunk*. Rukawa
+> builds it, Sakuragi tries to break it, Akagi has the last word, and Coach
+> Anzai talks to the boss.
+>
+> **TigerHarness is built by this team, led by one person, mostly from a
+> phone.** One afternoon that person asked in a chat: "Can one teammate always
+> run on another AI?" The same evening it was built, tested and in use.
+
+- **Different AIs that check each other.** Claude builds and ChatGPT's Codex
+  tests: as [one teammate in your team](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/teammate-on-codex.md),
+  or as [a team of its own](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md).
+  On its first day, our Codex team found seven real bugs that Claude's own
+  reviews had missed.
+- **A whole team for one monthly subscription.** It works on the Claude or
+  ChatGPT plan you already have, and before each job that runs by itself it
+  checks that you are not billed per use. Made for personal projects and small
+  teams.
+- **Your plan, shared your way.** Give your main team most of the plan and a
+  side project a little. A team that reaches its limit stops at a safe point,
+  and goes on by itself after the reset.
+- **Nobody checks their own work.** Another teammate, who did not write it,
+  tries to break it first.
+- **It works while you sleep, and nothing gets lost.** Tasks wait in a list. After
+  a crash or a closed window, the next session reads the log and goes on. Each
+  teammate keeps a notebook of what it learned.
+- **A room of its own.** Let the team live in [a virtual
+  machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer),
+  apart from your private files. It sees only what you put in there.
+- **It is yours.** Free, open source, plain files. Change the AI, and your team,
+  its tasks and its notes stay.
+
+*On our list next: AI models that run on your own computer, and teams on several
+computers that work together through GitHub. (We already build TigerHarness that
+second way.)*
+
+---
+
+TigerHarness sits around [Claude Code](https://code.claude.com/docs) or
+[Codex](https://github.com/openai/codex). You write down what you want. The team
+picks it up, whether or not you are at the keyboard, and tells you when it is
+done or needs you.
 
 **Want it set up? Let an AI do it.** You need a Linux computer and a paid
 Claude plan. (On a Mac, first make a small Linux machine in it, then go on
