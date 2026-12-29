@@ -107,7 +107,8 @@ Below, the machine is called `helper` and has the repository in
    You should see: nothing yet. It waits for you.
 
 7. **Say yes.** Back in the first window there is a question: which commit, who wrote
-   it, which files. Type `yes` and Enter.
+   it, which files. Type `yes` and Enter. (Nobody answers for 5 minutes? Then the
+   question is over. Ask again in the second window, and press Enter in the first.)
 
    You should see: a Safari window with a list of customers, and in the second window
    `commit ... of develop runs, and / is open`.
@@ -159,7 +160,8 @@ order. In a sandbox it also needs to write to the folder: name one it may write 
 
 For a site of your own, change `[site]` in `mac/settings.toml`: the repository, the
 branches by their full names, the folder, the command word by word, the address, and
-the database with the variable that carries it. If something is at that address
+the database with the variable that carries it. Have the command fail when its port is
+taken, not take the next one (`--strictPort`, says Vite). If something is at that address
 already, a test does not start. That is so on a Mac that shows a machine's port 3000
 ([a team's web page](../../docs/add-a-computer.md#see-the-projects-web-page)): give the
 site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the same in
@@ -170,6 +172,7 @@ site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the 
 - **One test:** `ask.py done`, or wait: it ends after `minutes`.
 - **All of it:** Ctrl-C in the program's window, or close that window. The site and
   Safari's window end too.
+- **After a no,** the program does not ask about that commit again until you restart it.
 - **It was killed by force** (`kill -9`), or the Mac crashed: the site may still run.
   `lsof -i :3000` names it, and `kill` with its number ends it.
 - **Take back every yes:** delete `~/browser-line/allowed.json`. The program asks again.
@@ -190,7 +193,8 @@ site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the 
   not start.
 - Safari opens a clean window of its own, without your sign-ins. When its page is not at
   the allowed address after a step, the test ends, and nothing of that page is handed
-  back. No file of the Mac goes into a page: `type` cannot fill a file field.
+  back, nor its address. No file of the Mac goes into a page: `type` cannot fill a file
+  field.
 
 ## What this does not protect
 
@@ -201,20 +205,33 @@ site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the 
   them, and a commit's author is only what the commit claims. Read the change with the
   command it prints, or say no. For code you would not run yourself, use a separate
   user account on the Mac, or none of this.
+- **The first yes covers the most.** There is nothing to compare with yet: the command
+  shows the site's folder, but the files outside it are in the commit too, and the site
+  can use them. What you let in then never shows up as a change later.
 - **A yes stays.** The machine can start that commit again, as often as it likes, until
   you take the yes back.
 - **The database check compares an address, not what the site does.** A commit can open
   another database that it can find.
-- **The address check looks after each step.** By then the other page has been asked for
-  once. A page may also load pictures, scripts and frames from anywhere, so what is in
-  the test's page can leave the Mac. A file it has Safari download lands in your
-  Downloads folder.
+- **The address check looks after each step**, and only at the page itself. By then the
+  other page has been asked for once.
+- **A page can reach further than the machine.** It may load pictures, scripts and frames
+  from anywhere: from the internet, from other programs on this Mac (`localhost:8080`) and
+  from your home network. What a frame shows is in the `picture`, and the machine gets it.
+  So a site with a hole that lets typed text become a script gives the machine a way round
+  the wall of step 9. While you test, stop what else serves pages on the Mac without a
+  password.
+- **A page can use Safari as any page can.** A click may overwrite your clipboard. A
+  download lands in your Downloads folder, and Safari opens some kinds by itself: turn off
+  **Open "safe" files after downloading** in its Settings, under **General**.
 - **Other programs on the Mac**, while a test runs: `safaridriver` and the site listen on
   the Mac's own address (`localhost`), as they always do. A machine that reaches that
   address can use both, without asking this program. Lima lets a machine do that unless
   its settings say `hostLoopback: false`, as [computer/lima.yaml](../../computer/lima.yaml)
   does. Step 9 checks it. With ssh to another kind of machine, check the same there.
 - **What the page shows, the machine sees.** Use a database with invented rows.
+- **Shared folders.** If the machine can write to a folder of the Mac, it must not be the
+  one with this program, nor `~/browser-line`: the list of your yeses is there.
+- **The time limit stands still while the Mac sleeps.**
 
 ## What it cannot do yet
 

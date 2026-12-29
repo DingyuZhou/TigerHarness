@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from line_requests import Failed, Refused, clean
-from line_vm import run
+from line_vm import run, small_environment
 
 #: The most a commit may hold.
 MOST_FILES = 50_000
@@ -46,10 +46,9 @@ class Repository:
              most: int = 20_000_000) -> bytes:
         """What git says to *words*. Only with *own* does it read the user's
         git settings: a fetch may need their sign-in."""
-        env = {k: v for k, v in os.environ.items()
-               if k in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME",
-                        "SSH_AUTH_SOCK")
-               or k.lower() in ("https_proxy", "all_proxy", "no_proxy")}
+        env = small_environment(
+            "SSH_AUTH_SOCK", "https_proxy", "HTTPS_PROXY", "all_proxy",
+            "ALL_PROXY", "no_proxy", "NO_PROXY")
         env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0",
                    GIT_ALLOW_PROTOCOL="https:ssh:file", LC_ALL="C")
         if not own:
@@ -102,21 +101,29 @@ class Repository:
             raise Refused(f"the commit has more than {MOST_BYTES} bytes")
         return files
 
-    def changes(self, commit: str, last: str | None) -> list[str]:
-        """What *commit* has that *last* had not, a line for each file."""
+    def nothing(self) -> str:
+        """The id of the empty tree, to compare a first commit with."""
+        return self._git("hash-object", "-t", "tree", "--stdin").decode(
+            "ascii").strip()
+
+    def changes(self, commit: str, last: str | None,
+                first: str) -> list[tuple[str, str]]:
+        """What *commit* has that *last* had not: what happened to a file, and
+        its path. Those in the folder *first* stand before the others."""
         new = self.files(commit)
         old = self.files(last) if last else {}
-        lines = []
-        for path in sorted(new.keys() | old.keys()):
+        found = []
+        for path in sorted(new.keys() | old.keys(), key=lambda p: (
+                not p.startswith(first.rstrip("/").encode() + b"/"), p)):
             if new.get(path) == old.get(path):
                 continue
             what = ("deleted" if path not in new else
                     "new" if path not in old else "changed")
             kind = {_LINK: " link", _MODULE: " submodule"}.get(
                 new[path].mode, "") if path in new else ""
-            lines.append(f"{what + kind:<8} "
-                         f"{clean(path.decode('utf-8', 'backslashreplace'))}")
-        return lines
+            found.append((what + kind,
+                          path.decode("utf-8", "backslashreplace")))
+        return found
 
     def about(self, commit: str) -> dict[str, str]:
         """Who says they made *commit*, when, and its first line."""
@@ -124,14 +131,14 @@ class Repository:
                         "%an <%ae>%x00%cn <%ce>%x00%cI%x00%s", commit, "--")
         words = out.decode("utf-8", "replace").rstrip("\n").split("\0")
         return dict(zip(("author", "committer", "date", "subject"),
-                        map(clean, words), strict=True))
+                        words, strict=True))
 
     def people(self, commit: str, last: str) -> tuple[int, list[str]]:
         """How many commits *commit* brings after *last*, and their authors."""
         out = self._git("log", "--no-show-signature", "-z",
                         "--format=%an <%ae>", f"{last}..{commit}", "--")
         names = [x for x in out.decode("utf-8", "replace").split("\0") if x]
-        return len(names), sorted({clean(x) for x in names})
+        return len(names), sorted(set(names))
 
     def write_out(self, commit: str, folder: Path) -> None:
         """Write the files of *commit* into the new *folder*. Links become

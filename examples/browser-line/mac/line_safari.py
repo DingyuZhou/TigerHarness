@@ -9,7 +9,6 @@ from __future__ import annotations
 import base64
 import http.client
 import json
-import os
 import socket
 import subprocess
 import threading
@@ -18,7 +17,7 @@ from collections.abc import Callable
 from urllib.parse import quote
 
 from line_requests import Failed, clean
-from line_vm import no_stop_yet, stop
+from line_vm import no_stop_yet, small_environment, stop
 
 #: The key WebDriver gives an element under.
 _ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
@@ -88,7 +87,8 @@ return window[key].splice(0);
 
 
 class Left(Exception):
-    """The page is no longer at the allowed address."""
+    """The page is no longer at the allowed address. The message says where
+    it is: that is for the Mac alone, for an address can hold a secret."""
 
 
 class Safari:
@@ -136,8 +136,8 @@ class Safari:
             raise Failed("the browser's answer makes no sense") from None
         if answer.status != 200:
             error = value if isinstance(value, dict) else {}
-            raise Failed(clean(f"the browser says: {error.get('error')}: "
-                               f"{error.get('message')}", 300))
+            raise Failed(clean(f"the browser says: {error.get('error')}"),
+                         str(error.get("message")))
         return value
 
     def _do(self, method: str, path: str, body: dict | None = None) -> object:
@@ -152,12 +152,11 @@ class Safari:
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             self._port = free.getsockname()[1]
-        env = {k: v for k, v in os.environ.items()
-               if k in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG")}
         try:
             with no_stop_yet():
                 self._process = subprocess.Popen(
-                    [self.driver, "-p", str(self._port)], env=env, cwd="/",
+                    [self.driver, "-p", str(self._port)],
+                    env=small_environment("LANG"), cwd="/",
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:

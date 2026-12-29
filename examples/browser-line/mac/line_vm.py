@@ -29,20 +29,39 @@ LOOK = 5
 _ID = re.compile(r"[0-9a-f]{16}")
 
 
+#: What ends this program: Ctrl-C, Ctrl-\\, a closed window, ``kill``.
+STOPS = (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM)
+
+
+def stop_now(*_: object) -> None:
+    """End the program, once: a second signal must not cut short what ends
+    the site."""
+    for number in STOPS:
+        signal.signal(number, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
+def small_environment(*more: str) -> dict[str, str]:
+    """The few variables that a program of the Mac needs, and *more*. Not the
+    rest: ssh may be set to send some along."""
+    return {k: v for k, v in os.environ.items()
+            if k in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", *more)}
+
+
 @contextlib.contextmanager
 def no_stop_yet() -> Iterator[None]:
     """Hold Ctrl-C and its like back for a moment: a program that was just
     started must be noted before this one may end, or nobody ends it."""
     came: list[int] = []
     before = {number: signal.signal(number, lambda n, _: came.append(n))
-              for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+              for number in STOPS}
     try:
         yield
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
         if came:
-            raise KeyboardInterrupt
+            stop_now()
 
 
 def stop(process: subprocess.Popen, patience: float = 0) -> None:
@@ -114,16 +133,18 @@ class Machine:
         there = ["python3", f"{self.box}/hand.py", verb, self.folder]
         if self.way == "limactl":
             return ["limactl", "shell", "--workdir", "/", self.name, *there]
-        # Whatever ~/.ssh/config says: no port, no keys and no screen of the
-        # Mac go along. (ssh hands one line to the shell over there.)
+        # Whatever ~/.ssh/config says: no port, keys, sign-in or screen of
+        # the Mac goes along. (ssh hands one line to the shell over there.)
         return ["ssh", "-T", "-o", "BatchMode=yes",
                 "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
                 "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no",
+                "-o", "GSSAPIDelegateCredentials=no", "-o", "Tunnel=no",
                 "--", self.name, shlex.join(there)]
 
     def _hand(self, verb: str, data: bytes = b"") -> object:
         code, out, err = run(self.words(verb), seconds=LOOK + 25, most=65536,
-                             data=data)
+                             data=data, env=small_environment(
+                                 "SSH_AUTH_SOCK", "LIMA_HOME"))
         lines = [x for x in out.splitlines() if x.startswith(MARK)]
         if code or not lines:
             why = err.decode("utf-8", "replace").strip().splitlines()

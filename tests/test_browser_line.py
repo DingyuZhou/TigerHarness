@@ -108,7 +108,7 @@ class World:
                         self.database], check=True, capture_output=True)
         self.command = [sys.executable, "app.py", "--port", str(self.port)]
         self.environment: dict[str, str] = {}
-        self.answers: list[bool] = []
+        self.answers: list[str | None] = []
         self.lines: list[browser_line.Line] = []
 
     def commit(self, message: str) -> str:
@@ -168,13 +168,14 @@ class World:
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """A `World` whose person at the Mac says what ``world.answers`` has, and
-    then no."""
+    """A `World` whose person at the Mac types what ``world.answers`` has (or
+    is away, at None), and then no."""
     made = World(tmp_path)
     monkeypatch.setenv("PATH", f"{made.bin}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.delenv("SITE_DATABASE", raising=False)
-    monkeypatch.setattr(browser_line, "typed_yes",
-                        lambda _: made.answers.pop(0) if made.answers else False)
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(browser_line, "typed", lambda *_: made.answers.pop(0)
+                        if made.answers else "no")
     yield made
     for line in made.lines:
         line.end("the test's own end")
@@ -189,7 +190,7 @@ def ask(line: browser_line.Line, do: str, **fields: str) -> tuple[bool, str]:
 @pytest.fixture
 def running(world):
     """The program with a test of ``main`` that runs."""
-    world.answers = [True]
+    world.answers = ["yes"]
     line = world.line()
     ok, said = ask(line, "test", branch="main")
     assert ok, said + world.log()
@@ -249,7 +250,9 @@ def test_after_many_refusals_the_program_stops(world, monkeypatch):
     assert "stopped" in world.log().splitlines()[-1]
 
 
-def test_the_screen_and_the_log_show_no_escape_codes(world, capsys):
+def test_the_screen_and_the_log_show_no_escape_codes(
+        world, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "300")
     line = world.line()
     line.handle(json.dumps({"do": f"{ESCAPE}\u202e\u0301\ud800"}))
     for told in (capsys.readouterr().out, world.log()):
@@ -263,7 +266,7 @@ def test_the_screen_and_the_log_show_no_escape_codes(world, capsys):
 
 def test_a_branch_that_the_settings_do_not_name(world):
     git(world.origin, "branch", "other")
-    world.answers = [True]
+    world.answers = ["yes"]
     ok, said = ask(world.line(), "test", branch="other")
     assert not ok and "not in the settings" in said
     assert not (world.home / "commits.git").exists()
@@ -271,11 +274,11 @@ def test_a_branch_that_the_settings_do_not_name(world):
 
 def test_no_yes_no_start_and_no_second_question(world, capsys):
     line = world.line()
-    world.answers = [False, True]
+    world.answers = ["y", "yes"]
     for why in ("did not say yes", "said no to this commit"):
         ok, said = ask(line, "test", branch="main")
         assert not ok and why in said
-    assert world.answers == [True]
+    assert world.answers == ["yes"]
     assert "written by: Ada <ada@example.com>" in capsys.readouterr().out
     assert not (world.home / "allowed.json").exists()
     assert not (world.driver / "calls").exists()
@@ -297,6 +300,73 @@ def test_a_yes_is_for_one_command(world, running):
     assert not ok and "did not say yes" in said
 
 
+def test_nobody_answers_and_the_next_question_is_told_apart(world, capsys):
+    """Else a yes meant for the commit they read about could go to a later
+    one, whose question looks the same."""
+    line = world.line()
+    world.answers = [None]
+    ok, said = ask(line, "test", branch="main")
+    assert not ok and "nobody at the Mac answered in 5 minutes" in said
+    second = world.commit("the site")
+    capsys.readouterr()
+    world.answers = [None]  # still away: the new question stays unseen
+    assert "nobody at the Mac" in ask(line, "test", branch="main")[1]
+    shown = capsys.readouterr().out
+    assert (f"The question about commit {world.first[:12]} is over. A new one "
+            f"is about ANOTHER COMMIT, {second[:12]}.") in shown
+    assert "NEW:" not in shown
+    world.answers = ["yes", "yes"]  # the first is only an Enter
+    ok, said = ask(line, "test", branch="main")
+    assert ok and second[:12] in said and world.answers == []
+    assert "is about ANOTHER COMMIT" in capsys.readouterr().out
+
+
+def test_a_commit_cannot_paint_a_question_of_its_own(world, running, capsys):
+    """A long name went on in the next row of the Terminal, and could look
+    like the program's own lines there."""
+    ask(running, "done")
+    capsys.readouterr()
+    fake = "NEW: the machine asks to run commit 3f1c"
+    for n in range(5):
+        (world.origin / "site" / f"z{n}{' ' * 60}{fake}{' ' * 90}x").write_text("")
+    (world.origin / "site" / ("\u3164" * 60)).write_text("")
+    (world.origin / "site" / ("\u4e16" * 70)).write_text("")
+    world.commit("typo" + " " * 70 + fake)
+    ask(running, "test", branch="main")
+    rows = capsys.readouterr().out.splitlines()
+    theirs = [x for x in rows if re.match(r" +(new  |what:)", x)]
+    assert len(theirs) == 8
+    for row in theirs:
+        assert "  " not in re.sub(r"^ +(new|what:) +", "", row), row
+        assert len(row) + row.count("\u4e16") <= 80  # that one is two wide
+        assert "\u3164" not in row
+    assert [x for x in rows if x.startswith("NEW:")] == [
+        x for x in rows if x.startswith("NEW: the machine asks to run commit "
+                                        f"{running.asked}")]
+    assert rows[-3:-1] == [f"    from commit {running.asked}",
+                         "    with 7 files changed"]
+
+
+def test_the_first_question_shows_the_site_and_how_to_read_it(world, capsys):
+    """The files of the site stand before the many others."""
+    for n in range(browser_line.LISTED):
+        (world.origin / f"a{n}").write_text("somewhere-else")
+    world.commit("more")
+    line = world.line()
+    ask(line, "test", branch="main")
+    rows = [x.strip() for x in capsys.readouterr().out.splitlines()]
+    first = rows.index("45 files in it, those in site first:") + 1
+    assert rows[first:first + 6] == [
+        f"new      site/{x}" for x in ("SPOILERS.md", "app.py", "fill.py",
+                                       "page.css", "page.js")] + ["new      a0"]
+    assert "with 45 files in it, 5 of them not shown" in rows
+    command = next(x for x in rows if x.startswith("git --git-dir="))
+    read = subprocess.run(["sh", "-c", command.replace("less", "cat")],
+                          capture_output=True, text=True, check=True).stdout
+    assert '+    """Serve until stopped."""' in read
+    assert "somewhere-else" not in read
+
+
 def test_the_question_shows_what_changed_and_nothing_a_commit_draws(
         world, running, capsys):
     ask(running, "done")
@@ -314,21 +384,22 @@ def test_the_question_shows_what_changed_and_nothing_a_commit_draws(
     assert set(shown) - {"\n"} == {c for c in set(shown) if c.isprintable()}
     assert f"commit {new}" in shown
     assert f"({last[:12]}): 1, by:\n    Ada <ada@example.com>\n" in shown
-    assert "files that changed: 44" in shown
+    assert "  44 files changed, those in site first:\n" in shown
     for line in ("changed  site/app.py", "deleted  site/fill.py",
                  "new link site/away",
                  r"new      site/\x1b[2J\x1b]0;gone\x07\nNo files changed"):
         assert f"    {line}\n" in shown
     assert "AND 4 MORE, NOT SHOWN HERE" in shown
+    assert "with 44 files changed, 4 of them not shown\n" in shown
 
 
 def test_the_commit_on_the_screen_is_the_one_that_runs(world, monkeypatch):
     """The branch moves between the yes and the checkout."""
-    def yes(_):
+    def yes(*_):
         (world.origin / "site" / "app.py").write_text("raise SystemExit(7)")
         world.commit("moved")
-        return True
-    monkeypatch.setattr(browser_line, "typed_yes", yes)
+        return "yes"
+    monkeypatch.setattr(browser_line, "typed", yes)
     line = world.line()
     ok, said = ask(line, "test", branch="main")
     assert ok and world.first[:12] in said
@@ -389,7 +460,7 @@ def test_a_file_is_never_written_over_or_through_a_link(tmp_path):
 @pytest.mark.parametrize("most", ["MOST_FILES", "MOST_BYTES"])
 def test_a_commit_that_is_too_big_is_refused(world, monkeypatch, most):
     monkeypatch.setattr(line_git, most, 3)
-    world.answers = [True]
+    world.answers = ["yes"]
     ok, said = ask(world.line(), "test", branch="main")
     assert not ok and said.startswith("refused: the commit has more than 3")
 
@@ -402,7 +473,7 @@ def test_git_runs_nothing_that_the_users_settings_name_after_the_fetch(
     home.mkdir()
     (home / ".gitconfig").write_text("[log]\n\tshowSignature = nonsense\n")
     monkeypatch.setenv("HOME", str(home))
-    world.answers = [True]
+    world.answers = ["yes"]
     ok, said = ask(world.line(), "test", branch="main")
     assert ok, said
 
@@ -417,11 +488,11 @@ def test_another_database_address_does_not_start(world, monkeypatch, where):
         world.environment = {"SITE_DATABASE": other}
     else:
         monkeypatch.setenv("SITE_DATABASE", other)
-    world.answers = [True]
+    world.answers = ["yes"]
     ok, said = ask(world.line(), "test", branch="main")
     assert not ok and "database address" in said
     assert "secret" not in said + world.log()
-    assert world.answers == [True], "it asked for a yes first"
+    assert world.answers == ["yes"], "it asked for a yes first"
 
 
 def test_the_site_gets_a_small_environment_of_its_own(world, monkeypatch):
@@ -432,7 +503,7 @@ def test_the_site_gets_a_small_environment_of_its_own(world, monkeypatch):
         "def main() -> int:", "def main() -> int:\n"
         "    print(json.dumps(dict(os.environ)), file=sys.stderr)"))
     world.commit("tell")
-    world.answers = [True]
+    world.answers = ["yes"]
     line = world.line()
     assert ask(line, "test", branch="main")[0]
     got = json.loads((world.home / "site.log").read_text().splitlines()[0])
@@ -446,7 +517,7 @@ def test_the_site_gets_a_small_environment_of_its_own(world, monkeypatch):
 
 def test_an_address_where_another_program_answers(world):
     with socket.create_server(("127.0.0.1", world.port)):
-        world.answers = [True]
+        world.answers = ["yes"]
         ok, said = ask(world.line(), "test", branch="main")
     assert not ok and "another program is at" in said
     assert not (world.home / "site.log").exists()
@@ -456,7 +527,7 @@ def test_an_address_where_another_program_answers(world):
     (["false"], "the site did not start"),
     (["no-such-program"], "the site's command does not start")])
 def test_a_site_that_does_not_start(world, command, why):
-    world.command, world.answers = command, [True]
+    world.command, world.answers = command, ["yes"]
     line = world.line()
     ok, said = ask(line, "test", branch="main")
     assert not ok and why in said
@@ -478,6 +549,10 @@ def test_the_steps_in_the_browser(world, running):
     assert ask(running, "console") == (True, "nothing")
     assert ask(running, "click", target="Nope") == (
         False, "it did not work: nothing on this page is called Nope")
+    assert ask(running, "click", target="Edit") == (
+        False, "it did not work: 6 on this page are called Edit: say which "
+               "with css:...")
+    assert len(world.calls("/click")) == 1
     assert ask(running, "done")[0]
     assert ask(running, "text") == (
         False, "it did not work: no test runs now: ask for one with test "
@@ -512,21 +587,23 @@ def test_a_page_somewhere_else_is_closed_and_not_shown(
     fields = {"target": "Save"} if do == "click" else {}
     ok, said, picture = running.handle(json.dumps({"do": do, **fields}))
     assert not ok and not picture and "Alva" not in said
-    assert not [x for x in (world.driver / "calls").read_text().splitlines()
-                if "/click" in x]
+    assert not world.calls("/click")
     assert "the page went to" in world.log()
     assert all(map(gone, pids))
 
 
 def test_a_step_that_leads_away_gives_nothing(world, running):
-    """Fine before the step, elsewhere after it."""
+    """Fine before the step, elsewhere after it. Where, only the Mac hears:
+    an address can hold a secret."""
     page = running.safari
     given = page._read
-    page._read = lambda: (given(), world.plan(url="https://evil.example/"))[0]
+    where = "http://localhost:1/?token=secret"
+    page._read = lambda: (given(), world.plan(url=where))[0]
     ok, said = ask(running, "text")
-    assert (ok, said) == (False, "the page went to https://evil.example/, "
-                                 "which is not allowed: closed")
+    assert (ok, said) == (False, "the page went to an address that is not "
+                                 "allowed: closed")
     assert running.safari is None
+    assert where in world.log()
 
 
 def test_a_page_that_leaves_by_itself_is_closed(world, running):
@@ -552,7 +629,9 @@ def test_a_browser_that_answers_nonsense(world, running, plan):
     world.plan(**plan)
     ok, said = ask(running, "picture" if "screenshot" in plan else "text")
     assert not ok and said.startswith("it did not work: ")
-    assert "\x1b" not in said
+    if "broken" in plan:  # it may be about a page elsewhere
+        assert said.endswith("the browser says: unknown error")
+        assert r"(it \x1b[2Jbroke)" in world.log()
 
 
 def test_a_browser_that_hangs(world, running):
@@ -625,7 +704,7 @@ def test_what_the_site_started_ends_too(world):
     world.command = ["sh", "-c",
                      f"sleep 300 & echo $! >&2; exec {sys.executable} app.py "
                      f"--port {world.port}"]
-    world.answers = [True]
+    world.answers = ["yes"]
     line = world.line()
     assert ask(line, "test", branch="main")[0]
     child = int((world.home / "site.log").read_text().splitlines()[0])
@@ -633,6 +712,16 @@ def test_what_the_site_started_ends_too(world):
     assert gone(child)
 
 
+@pytest.fixture
+def signals():
+    """The test may change what signals do."""
+    before = {number: signal.getsignal(number) for number in line_vm.STOPS}
+    yield
+    for number, handler in before.items():
+        signal.signal(number, handler)
+
+
+@pytest.mark.usefixtures("signals")
 def test_ctrl_c_waits_until_a_new_program_is_noted():
     noted = []
     with pytest.raises(KeyboardInterrupt):
@@ -640,6 +729,15 @@ def test_ctrl_c_waits_until_a_new_program_is_noted():
             os.kill(os.getpid(), signal.SIGINT)
             noted.append(1)
     assert noted == [1]
+
+
+@pytest.mark.usefixtures("signals")
+def test_only_the_first_signal_ends_the_program():
+    """A second one would cut short what ends the site."""
+    with pytest.raises(KeyboardInterrupt):
+        line_vm.stop_now()
+    for number in line_vm.STOPS:
+        os.kill(os.getpid(), number)
 
 
 # The connection.
@@ -652,8 +750,20 @@ def test_nothing_from_the_machine_reaches_a_shell(tmp_path):
     assert words[-1] == "python3 /a/box/hand.py take /b"
     assert words[-3:-1] == ["--", "me@vm"]
     for option in ("ClearAllForwardings=yes", "ForwardAgent=no",
-                   "ForwardX11=no", "BatchMode=yes"):
+                   "ForwardX11=no", "BatchMode=yes", "Tunnel=no",
+                   "GSSAPIDelegateCredentials=no"):
         assert words[words.index(option) - 1] == "-o"
+
+
+def test_the_connection_carries_none_of_the_users_variables(
+        world, monkeypatch):
+    """ssh's own settings may send some along."""
+    monkeypatch.setenv("MY_TOKEN", "secret")
+    script(world.bin / "limactl", f"env > {world.folder}/env\n"
+           "echo 'browser-line: null'")
+    assert world.line().machine.take() is None
+    got = (world.folder / "env").read_text()
+    assert "PATH=" in got and "secret" not in got
 
 
 @pytest.mark.parametrize(("says", "why"), [
@@ -871,7 +981,8 @@ class Terminal:
         os.write(self.keys, keys.encode())
 
 
-@pytest.mark.parametrize("end", ["ctrl-c", "window"])
+@pytest.mark.parametrize("end", ["ctrl-c", "ctrl-\\", "window",
+                                 "two signals"])
 def test_the_whole_chain(world, tmp_path, end):
     terminal = Terminal(world)
     try:
@@ -881,7 +992,7 @@ def test_the_whole_chain(world, tmp_path, end):
         asked = subprocess.Popen(
             [sys.executable, EXAMPLE / "box" / "ask.py", "--folder", world.vm,
              "test", "main"], stdout=subprocess.PIPE, text=True)
-        terminal.until("anything else for no: ")
+        terminal.until("anything else for no:")
         time.sleep(0.3)
         assert asked.poll() is None and not (world.driver / "calls").exists()
         terminal.type("yes\n")
@@ -898,13 +1009,18 @@ def test_the_whole_chain(world, tmp_path, end):
         done = box("open", "//evil", folder=world.vm, cwd=tmp_path)
         assert done.returncode == 1 and "refused: path" in done.stderr
         driver = int((world.driver / "driver.pid").read_text())
-        if end == "ctrl-c":
-            terminal.type("\x03")
-            terminal.until("the test is over: the program stops")
-        else:
+        if end == "window":
             os.close(terminal.keys)
-        assert terminal.program.wait(20) == (0 if end == "ctrl-c" else
-                                             terminal.program.returncode)
+            terminal.program.wait(20)
+        elif end == "two signals":  # both there when it looks
+            for number in (signal.SIGSTOP, signal.SIGHUP, signal.SIGTERM,
+                           signal.SIGCONT):
+                terminal.program.send_signal(number)
+            assert terminal.program.wait(20) == 0
+        else:
+            terminal.type("\x03" if end == "ctrl-c" else "\x1c")
+            terminal.until("the test is over: the program stops")
+            assert terminal.program.wait(20) == 0
         assert gone(driver)
         assert not browser_line.someone_at(f"http://localhost:{world.port}")
         assert "the test is over: the program stops" in world.log()

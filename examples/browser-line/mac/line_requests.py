@@ -14,6 +14,8 @@ LONGEST = 8192
 
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 _PATH = re.compile(r"/[!-~]{0,1999}")
+#: Letters, says Unicode, that show as nothing or as a space.
+_BLANK = "\u115f\u1160\u2800\u3164\uffa0"
 
 
 class Refused(Exception):
@@ -36,14 +38,39 @@ def printable(text: str) -> bool:
 
 
 def clean(text: str, limit: int = 200) -> str:
-    """*text* as one harmless line for the Terminal and the log: what could
-    move the cursor, change colours, turn the writing around or sit on top of
-    other letters is written out (``\\x1b``)."""
+    """*text* as one harmless line: what could move the cursor, change
+    colours, turn the writing around, sit on top of other letters or look like
+    empty space is written out (``\\x1b``)."""
     shown = "".join(
         c if c.isprintable() and unicodedata.category(c)[0] != "M"
+        and c not in _BLANK
         else c.encode("unicode_escape").decode("ascii")
         for c in text[:limit])
+    shown = shown.replace("  ", " \\x20")
     return shown[:limit] + ("..." if max(len(text), len(shown)) > limit else "")
+
+
+def _columns(text: str) -> int:
+    return sum(1 if unicodedata.east_asian_width(c) in ("Na", "N", "H") else 2
+               for c in text)
+
+
+def fit(text: str, room: int) -> str:
+    """*text*, cleaned, in at most *room* columns: a longer one would go on in
+    the next row, and could look like a line of this program there. Its middle
+    goes, for a path says most at its end."""
+    text = clean(text, 1000)
+    if _columns(text) <= room:
+        return text
+    head = tail = ""
+    for one, other in zip(text, reversed(text)):
+        if _columns(head + one + tail) > room - 3:
+            break
+        head += one
+        if _columns(head + other + tail) > room - 3:
+            break
+        tail = other + tail
+    return f"{head}...{tail}"
 
 
 def is_branch(text: str) -> bool:

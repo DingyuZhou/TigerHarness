@@ -35,9 +35,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from line_git import Repository
-from line_requests import Failed, Refused, clean, is_branch, read
+from line_requests import Failed, Refused, clean, fit, is_branch, read
 from line_safari import Left, Safari
-from line_vm import Machine, no_stop_yet, stop
+from line_vm import STOPS, Machine, no_stop_yet, stop, stop_now
 
 #: How long the question for a yes waits, in seconds.
 QUESTION = 300
@@ -167,30 +167,31 @@ class Book:
         self.path = folder / "log.txt"
 
     def tell(self, text: str) -> None:
-        """One line, with the time."""
-        now = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
-        line = f"{now}  {clean(text, 1000)}"
+        """One line, with the time. The screen gets what fits in a row."""
+        now = f"{datetime.now():%Y-%m-%d %H:%M:%S}  "
         with open(self.path, "a", encoding="utf-8",
                   opener=lambda p, f: os.open(p, f, 0o600)) as log:
-            log.write(f"{line}\n")
-        print(line, flush=True)
+            log.write(f"{now}{clean(text, 1000)}\n")
+        self.show(now, text)
 
     @staticmethod
-    def show(text: str = "") -> None:
-        """One line for the screen alone."""
-        print(clean(text, 1000), flush=True)
+    def show(own: str = "", theirs: str = "") -> None:
+        """For the screen alone: words of this program or of the settings, as
+        they are, and then others', never past the end of the row."""
+        room = shutil.get_terminal_size().columns - len(own) - 1
+        print(own + fit(theirs, max(room, 10)), flush=True)
 
 
-def typed_yes(seconds: float) -> bool:
-    """Whether the person at the keyboard types yes, the whole word, in time.
-    Keys typed before the question do not count."""
+def typed(question: str, seconds: float) -> str | None:
+    """What the person at the keyboard types after *question*, or None when
+    nothing comes in time. Keys typed before it do not count."""
     keys = sys.stdin.fileno()
     termios.tcflush(keys, termios.TCIFLUSH)
-    print("Type yes to run it, anything else for no: ", end="", flush=True)
+    print(question, end=" ", flush=True)
     if not select.select([keys], [], [], seconds)[0]:
-        print("(no answer)", flush=True)
-        return False
-    return os.read(keys, 1024).strip() == b"yes"
+        print("(no answer in time: this question is over)", flush=True)
+        return None
+    return os.read(keys, 1024).decode("utf-8", "replace").strip()
 
 
 class Allowed:
@@ -235,6 +236,8 @@ class Line:
                                   settings.folder / "commits.git")
         self.allowed = Allowed(settings.folder, settings)
         self.said_no: set[str] = set()
+        self.asked = ""  # the commit of the last question
+        self.away = False  # nobody answered it
         self.refused = 0
         self.site: subprocess.Popen | None = None
         self.safari: Safari | None = None
@@ -244,41 +247,66 @@ class Line:
     # One test: the commit, the yes, the site, the browser.
 
     def ask(self, commit: str, branch: str) -> bool:
-        """Show *commit* to the person at the Mac, and whether they said
-        yes."""
-        show, git = self.book.show, self.commits
+        """Show *commit* to the person at the Mac, and whether they said yes.
+        `Failed` when nobody answers. What the commit says is never the end of
+        a question, and never more than a row."""
+        show, git, folder = (self.book.show, self.commits,
+                             self.settings.site_folder)
+        if self.away:
+            # Whoever comes back may take the new question for that one.
+            show()
+            show(f"The question about commit {self.asked[:12]} is over. A new "
+                 "one is about "
+                 + ("the same commit." if commit == self.asked else
+                    f"ANOTHER COMMIT, {commit[:12]}."))
+            self._typed("Press Enter to see it:")
+        self.asked = commit  # from here on it is the one they saw
         last = next((c for c in reversed(self.allowed.commits())
                      if git.has(c)), None)
-        about, changes = git.about(commit), git.changes(commit, last)
+        about, changes = git.about(commit), git.changes(commit, last, folder)
         show()
         show(f"NEW: the machine asks to run commit {commit}")
         show(f"  of branch {branch} of {self.settings.repository}")
-        show(f"  written by: {about['author']}   (a commit's names are only a "
-             "claim)")
-        show(f"  put in by:  {about['committer']}, {about['date']}")
-        show(f"  it says:    {about['subject']}")
+        show("  What the commit says about itself, true or not:")
+        show("    written by: ", about["author"])
+        show("    put in by:  ", about["committer"])
+        show("    when:       ", about["date"])
+        show("    what:       ", about["subject"])
         if last:
             count, people = git.people(commit, last)
             show(f"  commits since the last one you allowed ({last[:12]}): "
                  f"{count}, by:")
             for name in people[:10]:
-                show(f"    {name}")
+                show("    ", name)
             if len(people) > 10:
                 show(f"    AND {len(people) - 10} MORE PEOPLE")
-        show(f"  files that {'changed' if last else 'it has'}: {len(changes)}")
-        for line in changes[:LISTED]:
-            show(f"    {line}")
-        if len(changes) > LISTED:
-            show(f"    AND {len(changes) - LISTED} MORE, NOT SHOWN HERE")
-        reading = f"git --git-dir={shlex.quote(str(git.folder))}"
-        show("  To read it first, in another Terminal window:")
-        show(f"    {reading} diff --text {last} {commit} | cat -v | less"
-             if last else
-             f"    {reading} ls-tree -r --name-only {commit} | cat -v | less")
+        many = f"{len(changes)} files {'changed' if last else 'in it'}"
+        show(f"  {many}, those in {folder} first:")
+        for what, path in changes[:LISTED]:
+            show(f"    {what:<8} ", path)
+        hidden = len(changes) - LISTED
+        if hidden > 0:
+            show(f"    AND {hidden} MORE, NOT SHOWN HERE")
+        reading = f"git --git-dir={shlex.quote(str(git.folder))} diff --text"
+        show("  To read what is in them, in another Terminal window:")
+        show(f"    {reading} {last or git.nothing()} {commit}"
+             f"{'' if last else f' -- {folder}'} | cat -v | less")
         show("If you say yes, this runs on this Mac with all your rights:")
-        show(f"    {shlex.join(self.settings.command)}   (in "
-             f"{self.settings.site_folder})")
-        return typed_yes(QUESTION)
+        show(f"    {shlex.join(self.settings.command)}   (in {folder})")
+        show(f"    from commit {commit}")
+        show(f"    with {many}"
+             + (f", {hidden} of them not shown" if hidden > 0 else ""))
+        return self._typed("Type yes to run it, anything else for no:") == "yes"
+
+    def _typed(self, question: str) -> str:
+        """The person's answer; `Failed` when there is none."""
+        self.away = True
+        answer = typed(question, QUESTION)
+        if answer is None:
+            raise Failed("nobody at the Mac answered in "
+                         f"{QUESTION // 60} minutes: ask again")
+        self.away = False
+        return answer
 
     def begin(self, branch: str) -> str:
         """Start *branch*'s commit and a browser on it."""
@@ -401,18 +429,19 @@ class Line:
                 for k in request if k != "do")])
             said, picture = self.do(request)
             ok = True
-            self.book.tell(f"{asked}  ->  ok")
+            self.book.tell(f"{asked} -> ok")
         except Refused as refused:
             said = f"refused: {refused}"
             self.refused += 1
         except Left as left:
-            said = f"the page went to {left}, which is not allowed: closed"
+            said = "the page went to an address that is not allowed: closed"
+            why = f" ({left})"
             self.end(f"the page went to {left}")
         except Failed as failed:
             said = f"it did not work: {failed}"
             why = f" ({failed.why})" if failed.why else ""
         if not ok:
-            self.book.tell(f"{clean(asked, 300)}  ->  {said}{why}")
+            self.book.tell(f"{clean(asked, 300)} -> {said}{why}")
         return ok, said, picture
 
     def serve(self) -> None:
@@ -435,10 +464,6 @@ class Line:
                 time.sleep(3)
         self.book.tell(f"{MOST_REFUSED} requests were not allowed: stopped. "
                        "Read the log before you start this again.")
-
-
-def _stop_now(*_: object) -> None:
-    raise KeyboardInterrupt
 
 
 def main() -> int:
@@ -468,13 +493,13 @@ def main() -> int:
             print("It runs already, in another Terminal window.",
                   file=sys.stderr)
             return 2
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            signal.signal(number, _stop_now)
+        for number in STOPS:
+            signal.signal(number, stop_now)
         # Asleep (Ctrl-Z), it could not end a test whose time is up.
         signal.signal(signal.SIGTSTP, signal.SIG_IGN)
         line = Line(settings)
-        line.book.tell(f"looking for requests in {settings.name}; Ctrl-C "
-                       "stops this, the site and the browser")
+        line.book.tell(f"looking for requests in {settings.name} (Ctrl-C "
+                       "ends it all)")
         try:
             line.serve()
             return 1
@@ -487,7 +512,7 @@ def main() -> int:
             return 1
         finally:
             # Nothing may cut this short: it is what ends the site.
-            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            for number in STOPS:
                 signal.signal(number, signal.SIG_IGN)
             with contextlib.suppress(OSError):  # the Terminal may be gone
                 print(flush=True)
