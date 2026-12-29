@@ -136,7 +136,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Collection, Mapping, Sequence
 
-from . import _version, markers, one_login, persona_model, shims, vendors
+from . import (
+    _version, markers, notebooks, one_login, persona_model, shims, vendors,
+)
 from ._logging import ALSO_PRINTED
 from . import systemd as sd
 from .journal.models import Status
@@ -2835,6 +2837,22 @@ def _on_its_model(team_dir: Path, unit: str, adapter: Adapter,
     return words(**{**values, "model": model})
 
 
+def _with_notebook(team_dir: Path, unit: str, adapter: Adapter,
+                   argv: list[str]) -> list[str]:
+    """*argv* with what *adapter*'s sessions are told of the notebook of the
+    task's persona (:func:`tigerharness.notebooks.told`) at the end of the
+    prompt; as it is when there is nothing to tell, or no such prompt in it
+    (somebody edited the unit)."""
+    task = drive_task(team_dir, unit)
+    status = _task_of(team_dir, task)
+    if status is None or task is None or status.persona is None:
+        return argv
+    said = notebooks.told(team_dir, adapter, status.persona)
+    prompt = PROMPT.replace("{task}", task)
+    return [f"{word} {said}" if said and word == prompt else word
+            for word in argv]
+
+
 def _for_a_teammate(team_dir: Path, unit: str, also: Collection[str],
                     ) -> tuple[Adapter, list[str]] | int | None:
     """In the drive's *unit*, when its task's persona works on another vendor
@@ -2937,6 +2955,7 @@ def run_drive(
             adapter, argv = found_for
         else:
             argv = _on_its_model(team_dir, unit, adapter, argv)
+        argv = _with_notebook(team_dir, unit, adapter, argv)
     # Before the slot: a drive that waits here holds nobody else's up.
     try:
         turn = one_login.take(

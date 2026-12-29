@@ -112,6 +112,7 @@ until they have moved (the end of step B).
 | `events` | what a running job is doing | optional |
 | `cost` | a session's tokens, and their price | optional |
 | `stop_hook` | tells a running session to stop | optional |
+| `notebook` | which folder in the team's holds a persona's notes, and what the prompt of an unattended session says of it. A folder under the user's home is no answer: git would not keep it with the team (added 2026-12-29, after 0.9.0) | optional |
 | `phone`, `workers` | the servers that hold sessions open: their command, whose a unit is, the check's duties | optional |
 | `web`, `subagents`, `board_watch` | the other extras | optional |
 

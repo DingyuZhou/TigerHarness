@@ -41,13 +41,13 @@ from .github import (
     PING_HEAD, ROLL_CALL, TEXT_MAX, Config, Gone, Refused, SetupError, TooLong,
     Unknown,
     has_line, has_mark, leaks, mark, marked_names, numbered, numbered_mark,
-    same_name,
+    read_runs, same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
     NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _copied, _did, _is_stamp,
     _names_this_computer, _review, _task_files, Slow, _seconds, _stamp,
-    for_order, names_order, past_limit, repo_readable, resume_argv,
+    for_order, issue_link, names_order, note_back, past_limit, repo_readable, resume_argv,
     write_state,
 )
 
@@ -624,7 +624,12 @@ def follow(ck: Check, data: dict[str, Any], number: int,
         how = "gave it back" if st.state == "returned" else "lost it"
         del data["sent"][str(number)]
         _did(ck, data, f"issue #{number}: {helper.name} {how}")
-        task["note"] = f"helper {helper.name} {how} in issue #{number}; "
+        reason = ""
+        if st.state == "returned":
+            note_back(ck, data, number, rec, helper)
+            reason = f" (its reason: {issue_link(ck.cfg.repo, number)})"
+        task["note"] = (f"helper {helper.name} {how} in issue #{number}"
+                        f"{reason}; ")
         return None
     if st.state == "open":
         # The board took the task back: its order goes, and the next
@@ -1039,6 +1044,7 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                     "line": what, "day": day, "v2": v2, "account": h.account,
                     "hears": has_mark(post.text, HEARS_HEAD, name),
                     "answer": numbered(post.text, ANSWER_HEAD, name) or 0}
+                own[h.name].update(read_runs(post.text, name))
                 moved = numbered(post.text, MOVED_HEAD, name)
                 if moved:
                     own[h.name]["moved"] = moved

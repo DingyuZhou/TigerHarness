@@ -2285,7 +2285,7 @@ class TestRollCall:
                          once_a_day=True)
         assert json.loads((working / "roll-call.json").read_text()) == {
             "line": "waiting", "day": "2026-12-17", "here": HERE_HEAD,
-            "answered": 0}
+            "answered": 0, "runs": {}}
 
     def test_a_helper_updated_today_writes_v2_at_once(self, fake, cfg,
                                                       tmp_path):

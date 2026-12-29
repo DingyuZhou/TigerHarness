@@ -9,7 +9,12 @@ layout but that vendor's adapter's.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
+
+#: What may name a persona's agent file and notebook folder: one word of
+#: letters, digits, ``-`` and ``_``. Claude Code accepts no other agent.
+PERSONA_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 #: Relative to the team root.
 AGENTS = ".claude/agents"
@@ -31,6 +36,15 @@ def agent_file(team_dir: Path, persona: str) -> Path:
 def notebooks(team_dir: Path) -> Path:
     """The folder with one notebook, a folder, per persona."""
     return team_dir / NOTEBOOKS
+
+
+def notebook(team_dir: Path, persona: str) -> Path:
+    """*persona*'s notebook, there or not. The name may come from a file a
+    session wrote, so ``ValueError`` for one that is no
+    :data:`PERSONA_NAME`: it could lead out of the folder."""
+    if not PERSONA_NAME.fullmatch(persona):
+        raise ValueError(f"{persona!r} cannot name a persona's notebook")
+    return notebooks(team_dir) / persona
 
 
 def local_notebooks(team_dir: Path) -> Path:

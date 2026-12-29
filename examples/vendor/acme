@@ -74,6 +74,7 @@ def use(hooks, tool, args, helper=False):
             args["cmd"], shell=True, capture_output=True, text=True,
             env={**os.environ, "ACME_SESSION": SESSION}).stdout
     if tool == "edit":
+        Path(args["path"]).parent.mkdir(parents=True, exist_ok=True)
         Path(args["path"]).write_text(args["text"])
         return ""
     path = (ROOT / ".claude/skills" / args["name"] / "SKILL.md"
@@ -83,6 +84,8 @@ def use(hooks, tool, args, helper=False):
 
 def work(hooks, prompt):
     """Do the steps of *prompt*, and return the closing words."""
+    named = re.search(r"notebook is the folder `([^`]+)`", prompt)
+    book = ROOT / named[1] if named else None
     for step in re.findall(r"^\d+\. (.*)", prompt, re.M):
         helper = "Start one helper" in step
         if found := re.match(r"Write the file (\S+) with three lines", step):
@@ -96,6 +99,15 @@ def work(hooks, prompt):
                      for text in read]
             use(hooks, "edit", {"path": found[1], "text": "\n".join(
                 found[-1] for found in words if found)})
+        if note := re.search(r"note in your notebook.*code word is (\S+)\.",
+                             step):
+            use(hooks, "edit", {"path": str(book / "MEMORY.md"), "text":
+                                f"The notes' code word is {note[1]}.\n"})
+        if found := re.match(r"Write the file (\S+) with one line: the "
+                             r"notes'", step):
+            text = use(hooks, "read", {"path": str(book / "MEMORY.md")})
+            use(hooks, "edit", {"path": found[1], "text": re.search(
+                r"code word is (\S+)\.", text)[1]})
         for shell, change, make in re.findall(
                 r"in the shell(?:, as one command)?: (.+?)(?:\. Then|$)"
                 r"|change the word in (\S+) from one to two"

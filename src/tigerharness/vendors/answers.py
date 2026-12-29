@@ -487,6 +487,26 @@ class NotRead(Exception):
 Extra = Callable[[], ModuleType]
 
 
+@dataclass(frozen=True)
+class Notebook:
+    """The answer ``notebook`` for one persona: the *folder* that holds their
+    notes, and what the prompt of an unattended session on this vendor says
+    of it (*told*, a sentence or two; "" when the tool loads the notes
+    itself).
+
+    The folder is inside the team's: git then keeps the notes with the team,
+    and whoever has the team has them. A folder of the tool's own under the
+    user's home is not an answer, since git would not keep it with the team;
+    a tool that writes its notes there takes the shim's answer. Start from
+    ``layout.notebook``, which refuses a name that could lead elsewhere
+    (``ValueError``: the persona has no notebook then).
+
+    *told* names a path and never what is in it: sessions wrote that."""
+
+    folder: Path
+    told: str = ""
+
+
 # ------------------------------------------------------- phone and workers
 
 
@@ -615,6 +635,9 @@ class Adapter:
     #: ``(hook event, team, env)``: the hook's answer that tells a session
     #: to stop, None when there is nothing to say.
     stop_hook: Callable[..., dict[str, Any] | None] | None = None
+    #: ``(team, persona)``: where the persona's notes are, and what a session
+    #: is told of them.
+    notebook: Callable[[Path, str], Notebook] | None = None
     phone: Phone | None = None
     workers: Workers | None = None
     web: Extra | None = None

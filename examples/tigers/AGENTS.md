@@ -46,6 +46,13 @@ Adopting a persona here sets voice and role. When you drive the journal,
 pass that persona's name as `--driver` to `journal claim` and `release`,
 so the drive is recorded as that persona's.
 
+## What the team has learned
+
+The next line stands for the page of lessons that every teammate needs. When a
+piece of work teaches one, improve that page in the same commit.
+
+@knowledge/team-lessons.md
+
 ## The operating manual lives elsewhere
 
 This bootstrap is deliberately thin. For the team's mission, scope,

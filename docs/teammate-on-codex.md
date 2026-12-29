@@ -113,6 +113,10 @@ again with her findings once she is done. Nobody has to stay in a chat for that.
   always the AI it is called from. So a colleague gives them a job, or asks a
   question that only needs reading (`tigerharness ask codex`).
 - **No web pages:** a task that needs one asks you.
+- **Their notebook stays where it is,** `.claude/agent-memory/nora/`: Codex loads
+  none by itself, so each job is told to read it first. Notes that git does not
+  have get a dated copy before the first job on another tool
+  ([more](vendors.md#a-personas-notebook)).
 - **Their model** is Codex's default, or the one you name in the `model:` line of
   `.claude/agents/nora.md`, such as `gpt-6.2-sol`
   ([which ones there are](codex-team.md#every-day)).

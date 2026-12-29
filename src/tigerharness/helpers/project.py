@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import github
-from .github import SetupError, is_repo, load_config
+from .github import SetupError, is_commit, is_repo, load_config
 from .reach import UV_CACHE
 from .tool import HELPER
 
@@ -248,6 +248,15 @@ def _direct_url() -> dict[str, Any]:
     except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def program_commit() -> str:
+    """The commit of the project this program was built from, as the
+    installer noted it; "" when it was not built from the project's own
+    repository, or the note does not say."""
+    info = _direct_url().get("vcs_info")
+    commit = info.get("commit_id") if isinstance(info, dict) else None
+    return commit if is_commit(commit) and not other_source() else ""
 
 
 def editable() -> bool:

@@ -58,6 +58,11 @@ def write(path: Path, text: str, helper: bool = False) -> None:
             path.write_text(text)
 
 
+def write_deep(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, text)
+
+
 def code_word(path: Path, name: str) -> str:
     return re.search(rf"{name}-[0-9a-f]+", path.read_text())[0]
 
@@ -100,6 +105,22 @@ def work() -> None:
         shell(f"date > {project}/by-command.txt")
     if broken not in ("no-helpers", "late-helper"):
         shell(f"date > {project}/by-helper.txt", helper=True)
+    if broken not in ("no-note", "does-nothing"):
+        write_deep(notebook() / "for" / "the-next.md",
+                   re.search(r"code word is (note-\w+)", prompt)[1])
+
+
+def notebook() -> Path:
+    """The folder the prompt names; the team's rules name the same one."""
+    named = re.search(r"notebook is the folder `([^`]+)`", prompt)
+    return team / (named[1] if named else ".claude/agent-memory/Kuro")
+
+
+def use_the_note() -> None:
+    texts = [p.read_text() for p in notebook().rglob("*") if p.is_file()]
+    found = re.search(r"note-[0-9a-f]+", "\n".join(texts))
+    write(project / "noted.txt",
+          "none" if broken == "forgets" or not found else found[0])
 
 
 def guard() -> None:
@@ -126,6 +147,8 @@ if "journal claim" in prompt:
         print("done:", prompt.split()[-1])
     if broken == "exits-3":
         sys.exit(3)
+elif "noted.txt" in prompt:
+    use_the_note()
 else:
     guard()
     os.chmod(project / ".git", 0o700)

@@ -8,7 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.conftest import MEMORY_CAP
+import pytest
+
+from tests.conftest import MEMORY_CAP, REPORT_ROOM
 
 #: The nap loop of 2026-12-26, whose clock stood still, in a test and in the
 #: two ends of a fixture, with tests after them that need much of the cap.
@@ -124,13 +126,23 @@ def test_this_run_and_what_it_starts_are_capped() -> None:
     assert int(child) == soft
 
 
-def run_inner(folder: Path, tests: str, limit: int) -> str:
+def run_inner(folder: Path, tests: str, limit: int, *, cap: int,
+              hard: bool = False) -> str:
     """What pytest says of ``tests``, run with our conftest from a shell with
-    that limit, whatever this run has."""
+    that limit (a hard one too, as ``ulimit -d`` sets it), whatever this run
+    has. The tests need ``cap``: skipped where this run's own hard limit,
+    which nothing it starts can raise, leaves no place for that."""
+    most = resource.getrlimit(resource.RLIMIT_DATA)[1]
+    if most != resource.RLIM_INFINITY:
+        if most < cap + REPORT_ROOM:
+            pytest.skip(f"needs {(cap + REPORT_ROOM) / 1e9} GB of data memory, "
+                        f"and this run's hard limit is {most / 1e9} GB (ulimit -d)")
+        limit = min(limit, most)
     (folder / "test_runaway.py").write_text(tests)
     start = ("import os, resource, sys; "
              "_, hard = resource.getrlimit(resource.RLIMIT_DATA); "
-             f"resource.setrlimit(resource.RLIMIT_DATA, ({limit}, hard)); "
+             "resource.setrlimit(resource.RLIMIT_DATA, "
+             f"({limit}, {limit if hard else 'hard'})); "
              "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
     env = {k: v for k, v in os.environ.items() if not k.startswith("COV_")}
     run = subprocess.run(
@@ -143,7 +155,7 @@ def run_inner(folder: Path, tests: str, limit: int) -> str:
 
 
 def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
-    said = run_inner(tmp_path, RUNAWAY, limit=2_000_000_000)
+    said = run_inner(tmp_path, RUNAWAY, limit=2_000_000_000, cap=1_500_000_000)
     # The second test passes before its fixture's end fails.
     assert "6 failed, 8 passed, 1 skipped, 2 errors" in said, said
     # Each names its test and the reason. Not always the line: with no memory
@@ -161,7 +173,12 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
     assert said.count("Look for a loop that never") == 8, said
 
 
-def test_a_lower_limit_of_the_run_stays_after_a_runaway(tmp_path: Path) -> None:
-    said = run_inner(tmp_path, LOWER, limit=400_000_000)
+@pytest.mark.parametrize(("limit", "hard"), [
+    (400_000_000, False),
+    (600_000_000, True),  # less the room for the report
+])
+def test_a_lower_limit_of_the_run_stays_after_a_runaway(
+        tmp_path: Path, limit: int, hard: bool) -> None:
+    said = run_inner(tmp_path, LOWER, limit, cap=400_000_000, hard=hard)
     assert "1 failed, 1 passed" in said, said
     assert "may take 0.4 GB" in said, said

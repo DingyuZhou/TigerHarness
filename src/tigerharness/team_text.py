@@ -149,6 +149,22 @@ instead, where Claude Code (and Codex, through `.agents/skills`) discover
 skills.
 """
 
+#: The page of lessons that every session loads, from the team's root, and the
+#: section of AGENTS.md that loads it. ``init --refresh`` puts both into a team
+#: without the page (:func:`tigerharness.init.add_lessons`), the section before
+#: ``_AGENTS_MD_MANUAL``.
+_LESSONS_PAGE = "knowledge/team-lessons.md"
+_AGENTS_MD_LESSONS = """\
+## What the team has learned
+
+The next line stands for the page of lessons that every teammate needs. When a
+piece of work teaches one, improve that page in the same commit.
+
+@knowledge/team-lessons.md
+
+"""
+_AGENTS_MD_MANUAL = "## The operating manual lives elsewhere\n"
+
 # AGENTS.md: the vendor-neutral agent bootstrap auto-loaded at session
 # start. Codex/Cursor/etc. read it as AGENTS.md directly; Claude Code loads
 # it via the CLAUDE.md import below. Deliberately thin -- it sets the
@@ -205,7 +221,7 @@ Adopting a persona here sets voice and role. When you drive the journal,
 pass that persona's name as `--driver` to `journal claim` and `release`,
 so the drive is recorded as that persona's.
 
-## The operating manual lives elsewhere
+""" + _AGENTS_MD_LESSONS + _AGENTS_MD_MANUAL + """\
 
 This bootstrap is deliberately thin. For the team's mission, scope,
 permissions, and conventions, read **`charter/README.md`** -- the operating
@@ -243,6 +259,21 @@ capabilities, not products. When a skill says:
   `drive-journal` skill in one.
 - **the agent app**: the interactive Claude Code or Codex session a human
   is sitting in -- the subscription rail.
+"""
+
+_TEAM_LESSONS = """\
+# Team lessons
+
+What every teammate should know before starting work. `AGENTS.md` loads this
+page into every session, so every line costs a little each time: keep it short.
+
+A lesson is one line: what to do, then the reason. Commit it together with the
+change that taught it. Improve a line that is already here before you add
+another, and take out one that no longer holds. What only you need goes into
+your own notebook.
+
+## Lessons
+
 """
 
 # Passages of AGENTS.md that a release shipped and a later one changed:
@@ -592,6 +623,8 @@ Top-down, with a clear entry point:
   read INDEX first, then drill into the topic they need.
 - `<topic>.md` -- one file per topic. Keep each under ~200 lines;
   if it grows, split it and add a topic-local TOC.
+- `team-lessons.md` -- the exception: `../AGENTS.md` loads it into every
+  session. One line per lesson, and short.
 
 ## How to use
 
@@ -653,6 +686,12 @@ _GITIGNORE_OTHER_VENDORS = """
 /journal/.next-drives.json
 /journal/.failed-starts.json
 /journal/.vendor-waits.json
+"""
+#: For a team with anybody on another vendor than the one every team had first
+#: (:mod:`tigerharness.notebooks`): all of it, or a teammate.
+_GITIGNORE_NOTEBOOKS = """
+# Whose tool wrote each teammate's notes last.
+/journal/.notebooks.json
 """
 #: One for each such vendor.
 _GITIGNORE_OTHER_VENDOR = """

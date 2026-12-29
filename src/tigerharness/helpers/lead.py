@@ -69,10 +69,10 @@ from . import hours as hours_
 from . import project as project_
 
 from .github import (
-    NAME_MAX, ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX,
+    NAME_MAX, ORDER_END, ORDER_HEAD, RUNS_PARTS, TAKEN_HEAD, TEXT_MAX,
     Config, GitHub, Gone, SetupError, TooLong, Unknown, _fold, account,
-    bounded, clean, find_order, has_line, has_mark, is_login, is_name,
-    is_repo, leaks, mark, same_name, too_long_at,
+    bounded, clean, find_order, has_line, has_mark, is_commit, is_login,
+    is_name, is_repo, leaks, mark, same_name, too_long_at,
 )
 from .helper import PRIORITIES, REFUSED, UNKNOWN, _post, branch, standing
 from .sort import Sorter, model_sorter, next_sort
@@ -109,7 +109,8 @@ LOCK_FILE = "lock"
 #: what stops it (:func:`told_path`). An earlier version kept it in
 #: ``.helpers/record-told``: that file is left alone, and not read.
 RECORD_TOLD_PREFIX = "helpers-record-told-"
-REASON_MAX = 200
+#: How many orders given back the record keeps for ``helpers status``.
+BACK_MAX = 10
 #: How long one check may take, how long each call to GitHub in it, and
 #: the time no new action is started without: a few calls and a Slack
 #: message. The drive timer's report runs the check after its own lines,
@@ -1131,6 +1132,7 @@ ROLL_LINE_FIELDS: Fields = {
     "v2": (_is_bool, True), "account": (_is_number, True),
     "at": (_is_stamp, False), "hears": (_is_bool, False),
     "moved": (_is_number, False),
+    **{name: (is_commit, False) for name in RUNS_PARTS},
     "answer": (lambda v: type(v) is int and v >= 0, False)}
 
 #: The lead's last knock at a helper (:mod:`.knock`): its number, when,
@@ -1164,6 +1166,9 @@ LIST_FIELDS: dict[str, Fields] = {
                   "issue": (_is_number, True), "at": (_is_stamp, True)},
     "tell": {"text": (_is_text, True), "tried": (_is_stamp, False),
              "log": (_is_bool, False)},
+    # Orders helpers gave back, for `helpers status` (note_back).
+    "back": {"issue": (_is_number, True), "helper": (_is_helper, True),
+             "task": (_is_task, True), "at": (_is_stamp, True)},
 }
 
 
@@ -1596,6 +1601,13 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                       f"the board. To send it all the same, for when that "
                       f"computer is back: add --anyway.", file=out)
                 return REFUSED
+        from . import version
+        # What it last said in the roll call, which `silent` just read.
+        seen = data.get("roll", {}).get("seen", {}).get(helper.name, {})
+        older = version.warn(helper.name, version.runs(
+            version.Project(gh), cfg.repo, seen))
+        if older:
+            print(older, file=out)
         if not _paused(root, task_id, journal):
             print(f"Task {task_id} is not paused: a session may still work "
                   f"on it, and was asked to stop. Send it again once it is "
@@ -2366,13 +2378,8 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
         from .choose import follow
         return follow(ck, data, number, rec, helper, issue)
     if rec.get("resumed") and helper is not None:
-        # Its task is back on the board already; only the message is
-        # left, and it goes out even when the reason cannot be read.
-        try:
-            raw: list[dict[str, Any]] | None = _comments(ck, number, issue)
-        except LongThread:
-            raw = None
-        return _returned(ck, data, number, rec, helper, raw)
+        # Its task is back on the board already; only the message is left.
+        return _returned(ck, data, number, rec, helper)
     if issue["state"] == "closed" or helper is None:
         return _ended(ck, data, number, rec, "was closed" if helper
                       else "has a helper no longer in the list")
@@ -2383,7 +2390,7 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     st = standing([_post(issue)] + [_post(c) for c in raw], view,
                   helper.account)
     if st.state == "returned":
-        return _returned(ck, data, number, rec, helper, raw)
+        return _returned(ck, data, number, rec, helper)
     if st.state == "none" and rec.get("moving"):  # by this lead
         return _moved(ck, data, number, rec, helper)
     if st.state == "none":
@@ -2450,13 +2457,27 @@ def resume_argv(ck: Check, task: str, why: str) -> list[str]:
     return argv
 
 
+def issue_link(repo: str, number: int) -> str:
+    return f"https://github.com/{repo}/issues/{number}"
+
+
+def note_back(ck: Check, data: dict[str, Any], number: int,
+              rec: dict[str, Any], helper: Known) -> None:
+    """Keep that *helper* gave back the order *rec*, for ``helpers
+    status``: the newest :data:`BACK_MAX`."""
+    back = data.setdefault("back", [])
+    back.append({"issue": number, "helper": helper.name,
+                 "task": rec["task"], "at": _stamp(ck.now)})
+    del back[:-BACK_MAX]
+
+
 def _returned(ck: Check, data: dict[str, Any], number: int,
-              rec: dict[str, Any], helper: Known,
-              raw: list[dict[str, Any]] | None) -> None:
+              rec: dict[str, Any], helper: Known) -> None:
     """The helper gave the order back: its task goes back on the board,
-    and the Operator hears why, quoted as the helper's words, or that it
-    cannot be read when *raw*, the issue's comments, is None (too many).
-    A message that did not go out is tried again, the resume is not."""
+    and the log channel hears so, with a link to the issue, where the
+    reason stands: the helper's words are text from outside, and are not
+    quoted. A message that did not go out is tried again, the resume is
+    not."""
     ck.go()
     if not rec.get("resumed"):
         if rec.get("resume_failed") or ck.journal(
@@ -2467,20 +2488,13 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
                           f"{rec['task']} could not be resumed (is it still "
                           f"paused?)")
         rec["resumed"] = True
+        note_back(ck, data, number, rec, helper)
         _did(ck, data, f"issue #{number}: returned, task {rec['task']} "
                        f"resumed")
-    why = ""
-    for comment in raw or []:
-        post = _post(comment)
-        if (post.author == helper.account
-                and has_mark(post.text, RETURNED_HEAD, helper.name)):
-            why = " ".join(clean(post.text).split("\n", 1)[-1].split())
-    reason = ("Its reason cannot be read: the issue's comment list is too "
-              "long to read." if raw is None else "Its reason, in the "
-              f"helper's words: {_slack_safe(json.dumps(why[:REASON_MAX]))}")
     if ck.tell(rec, "returned", f"Helper {helper.name} gave back the work "
                f"order in issue #{number}. Task {rec['task']} is back on the "
-               f"board. {reason}", routine=True):
+               f"board. Its reason is in the issue: "
+               f"{issue_link(ck.cfg.repo, number)}", routine=True):
         del data["sent"][str(number)]
         _did(ck, data, f"issue #{number}: told, returned")
 

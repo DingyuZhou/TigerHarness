@@ -64,6 +64,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
@@ -77,10 +78,10 @@ from .github import (
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
     SetupError, has_line, TooLong, Unknown, account, clean, find_order,
     gh_token, has_mark, is_branch, is_login, is_name, is_repo, leaks,
-    load_config, mark, names_helper, numbered, numbered_mark, same_name,
-    too_long_at, usage_lines, write_config,
+    load_config, mark, names_helper, numbered, numbered_mark, runs_mark,
+    same_name, too_long_at, usage_lines, write_config,
 )
-from .tool import HELPER, PLAN, PROGRAM, TITLE
+from .tool import HELPER, PLAN, PROGRAM, TITLE, settings_path
 
 log = logging.getLogger("tigerharness.helpers.helper")
 
@@ -398,8 +399,9 @@ def write_roll_call(ctx: Context, line: str, today: str,
                     moved: int = 0) -> bool:
     """Put this helper's *line* and the UTC day *today* in its one comment
     in the roll call, with the last knock it *answered* (0: none), how many
-    minutes ago its order's work *moved* then (0: not said), and that it
-    answers knocks (:data:`.github.HEARS_HEAD`); False when there is no roll call. The comment is
+    minutes ago its order's work *moved* then (0: not said), that it
+    answers knocks (:data:`.github.HEARS_HEAD`), and what it runs
+    (:attr:`Context.runs`); False when there is no roll call. The comment is
     found first: when that read fails (Unknown), nothing is written, so a
     second comment is never made."""
     number = find_roll_call(ctx.gh, ctx.cfg)
@@ -411,6 +413,12 @@ def write_roll_call(ctx: Context, line: str, today: str,
         body += "\n" + numbered_mark(ANSWER_HEAD, ctx.cfg.helper, answered)
     if moved:
         body += "\n" + numbered_mark(MOVED_HEAD, ctx.cfg.helper, moved)
+    runs = runs_mark(ctx.cfg.helper, ctx.runs)
+    # A short private word can stand in a commit id by chance: the line
+    # that says the helper is there must not wait for that.
+    if runs and not leaks(runs, ctx.cfg.private_words, secrets,
+                          ctx.cfg.other_words):
+        body += "\n" + runs
     hits = leaks(body, ctx.cfg.private_words, secrets,
                  ctx.cfg.other_words)
     if hits:
@@ -450,9 +458,10 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     if ctx.working is None:
         return True
     memory = ctx.working / "roll-call.json"  # where a session may write
-    # The marker's version too: a helper updated today writes v2 at once.
+    # The marker's version and what it runs too: a helper updated today
+    # says so at once.
     record = {"line": line, "day": today(), "here": here_head(),
-              "answered": knock or _answered(memory)}
+              "answered": knock or _answered(memory), "runs": ctx.runs}
     try:
         before = read_note(memory)
     except (OSError, ValueError, RecursionError):
@@ -519,6 +528,53 @@ PACKAGE = Path(__file__).resolve().parents[1]
 #: and with no uv settings from the folder it runs in (ADR 0015, rule 9).
 INSTALL = ("uv tool install --no-config --reinstall "
            f"'tigerharness[all] @ git+{project.PROJECT_URL}@develop'")
+
+
+#: The one command that brings a helper up to date (``helper update
+#: --all``), as a shell script: its first step replaces the program that
+#: started it, so none of that program's code may run after it. Its
+#: words: the new program's path (the old one's) and the clone. Each step
+#: is a command of its own, of the newest program; the first that fails
+#: ends it, and running it again is always safe. The order is the
+#: page's (docs/add-a-computer.md): the program first, whose ``update``
+#: then checks git's files in the clone before any git runs there.
+UPDATE_ALL = f"""\
+program=$1 clone=$2
+say() {{ printf '\\n== %s\\n' "$1"; }}
+stop() {{
+  printf '\\nSTOPPED at step %s of 4. %s\\n' "$1" "$2" >&2
+  exit 1
+}}
+again="Then run it again:
+  cd '$clone' && tigerharness helper update --all"
+up=$(command -v helper-up || :)
+session=$(basename "$clone" | tr -c '[:alnum:]\\n' _)
+if [ -n "$up" ] && tmux has-session -t "=$session" 2> /dev/null; then
+  echo "The helper is still open: helper-up shows it. End it there with
+/exit, then run this again. Nothing was done." >&2
+  exit 1
+fi
+say 'Step 1 of 4: the newest program'
+(cd / && {INSTALL}) || stop 1 "The new program was
+not installed: the lines above say why (often the network was away).
+$again
+If tigerharness is not found then, run this line first:
+  {INSTALL}"
+cd "$clone" || stop 2 "The folder $clone cannot be opened."
+say "Step 2 of 4: the project's files"
+"$program" helper update || stop 2 "The program is
+new, the clone is as it was. Do what the lines above say.
+$again"
+say "Step 3 of 4: the helper's setup, as before"
+"$program" helper setup --again || stop 3 "The program and
+the clone are new, but setup did not finish. Do what the lines above say.
+$again"
+say 'Step 4 of 4: the helper starts'
+if [ -n "$up" ]; then "$up" "$clone"; else
+  "$program" helper start --permission-mode auto 'start the helper loop'
+fi || stop 4 "All is up to date, but the helper
+did not start, or ended with an error. Start it as you did before."
+"""
 
 
 def program_path() -> str:
@@ -680,6 +736,16 @@ class Context:
     #: The checkout ``take`` runs in, noted in the lease: the order's
     #: worktree is one of its clone's (the helper-loop skill).
     checkout: str = ""
+    _runs: dict[str, str] | None = None
+
+    @property
+    def runs(self) -> dict[str, str]:
+        """The commits this helper runs (:data:`.github.RUNS_PARTS`), read
+        once: an install that replaces the program on the disk does not
+        change what this process runs."""
+        if self._runs is None:
+            self._runs = what_runs()
+        return self._runs
 
     def _whoami(self) -> None:
         number, login = account(self.gh)
@@ -705,6 +771,20 @@ class Context:
         if not self._login:
             self._whoami()
         return self._login
+
+
+def what_runs() -> dict[str, str]:
+    """The commit this program was built from and the one the clone it
+    runs in is on, for the lead (:mod:`.version`); what cannot be told is
+    left out."""
+    from . import notebook as nb
+    try:
+        clone = base.head(nb.clone_root())
+    except (SetupError, Unknown, OSError) as exc:
+        log.info("helper: the clone's commit cannot be told: %s", exc)
+        clone = ""
+    return {name: commit for name, commit in (
+        ("program", project.program_commit()), ("clone", clone)) if commit}
 
 
 class LockError(SetupError, OSError):
@@ -2910,6 +2990,50 @@ def hook(config: Path | None, out: TextIO,
     return 0
 
 
+def update_all(ctx: Context, folder: Path, clone: Path,
+               env: dict[str, str],
+               execv: Callable[[str, list[str], dict[str, str]], object]
+               ) -> int:
+    """``helper update --all``: bring the helper up to date and start it
+    again (:data:`UPDATE_ALL`), in this terminal, once nothing of it
+    runs: no wait or take holds a lock in the project's *folder*, and no
+    order is in progress. *env* holds the helper's GitHub sign-in. Returns
+    only when it could not start."""
+    from . import moving as mv
+    problem = install_problem(clone)
+    if problem:
+        print(f"{problem} Nothing was done.", file=ctx.out)
+        return REFUSED
+    # uv's own place, for a terminal that does not look there.
+    env = {**env, "PATH": os.pathsep.join(
+        [env.get("PATH") or os.defpath,
+         str(github.real_home() / ".local" / "bin")])}
+    if shutil.which("uv", path=env["PATH"]) is None:
+        print("`uv` is not found, which installs the new program: "
+              "docs/add-a-computer.md, \"By hand\", says where to get it. "
+              "Nothing was done.", file=ctx.out)
+        return REFUSED
+    with mv.held(folder) as free:
+        if not free:
+            print("The helper still runs. End its session first (/exit), "
+                  "then run this again. Nothing was done.", file=ctx.out)
+            return REFUSED
+        held = holding(ctx, 0, False, mark=False)
+    if held:
+        number, take = held
+        print(f"The helper has an order in progress, in issue #{number}"
+              + (" (its note here cannot be read)" if not take else "")
+              + f". Start the helper again and let it finish, or give the "
+                f"order back with `tigerharness helper return {number} --why "
+                f"\"...\"`; then run this again. Nothing was done.",
+              file=ctx.out)
+        return REFUSED
+    ctx.out.flush()
+    execv("/bin/sh", ["sh", "-c", UPDATE_ALL, "helper-update",
+                      program_path(), str(clone)], env)
+    return REFUSED  # only a stand-in for execv comes back
+
+
 def _clone_problem(repo: str, root: Path, clone: Path,
                    run: Callable[..., subprocess.CompletedProcess],
                    forget_old: bool = False) -> str:
@@ -3509,10 +3633,14 @@ def _parser() -> argparse.ArgumentParser:
                              "login's own home; `wait` takes no other)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("setup", help="write the trust file")
-    p.add_argument("--repo", required=True, help="the project, owner/name")
-    p.add_argument("--name", required=True, help="this helper's name")
-    p.add_argument("--trust", action="append", required=True,
+    p.add_argument("--repo", help="the project, owner/name")
+    p.add_argument("--name", help="this helper's name")
+    p.add_argument("--trust", action="append",
                    metavar="LOGIN", help="an account whose orders count")
+    p.add_argument("--again", action="store_true",
+                   help="set this clone up as its trust file says already, "
+                        "in place of --repo, --name and --trust: after an "
+                        "update")
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
     _line_flags(p)
@@ -3538,10 +3666,15 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("where", help="print the folder of this clone's "
                                  "project: its trust file, locks and "
                                  "working files")
-    sub.add_parser("update", help="the Operator, in a terminal, with no "
-                                  "session in this clone: bring it to the "
-                                  "project's base branch as GitHub has it "
-                                  "now, once git's files here are checked")
+    p = sub.add_parser("update", help="the Operator, in a terminal, with no "
+                                      "session in this clone: bring it to "
+                                      "the project's base branch as GitHub "
+                                      "has it now, once git's files here are "
+                                      "checked")
+    p.add_argument("--all", action="store_true",
+                   help="all it takes to bring the helper up to date, once "
+                        "it has ended: the newest program, this clone, setup "
+                        "again, and the helper's start")
     p = sub.add_parser("wait", help="wait for a work order, and print it")
     p.add_argument("--minutes", type=float, default=None,
                    help="end after this long (default: wait until an order "
@@ -3668,6 +3801,13 @@ def _here() -> str:
         return ""
 
 
+def _set_up(given: Path | None) -> Config:
+    """The trust file ``setup --again`` reads: the one *given*, else the
+    one of the clone it runs in."""
+    from . import notebook as nb
+    return load_config(given or project.trust_file(nb.clone_root()))
+
+
 def _trust_here() -> Path | None:
     """The trust file of the clone this command runs in, or None when it
     is no clone set up for a helper: for the reader, which then asks as
@@ -3757,8 +3897,19 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             lines = _given_lines(args, out)
             if lines is None:
                 return REFUSED
+            if not args.again and not (args.repo and args.name
+                                       and args.trust):
+                print("Give --repo, --name and --trust, or, in a clone that "
+                      "is set up already, --again. Nothing was written.",
+                      file=out)
+                return REFUSED
+            before = _set_up(given) if args.again else None
             gh = GitHub(token(), api) if api else GitHub(token())
-            return setup(gh, given, args.repo, args.name, args.trust,
+            if before:
+                args.repo, args.name = before.repo, before.helper
+                args.trust = [account(gh, f"/user/{number}")[1]
+                              for number in sorted(before.trusted_ids)]
+            code = setup(gh, given, args.repo, args.name, args.trust,
                          args.private_word, out, ask, args.notebook,
                          HELPER.folder(env), base=args.base,
                          replace_helper=args.replace,
@@ -3766,6 +3917,14 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          move_anyway=args.move_anyway,
                          clone=clone() if clone else None, env=env, mac=mac,
                          lines=lines)
+            if before and code == 0 and _set_up(given).login != "own":
+                # Else `update --all` starts a helper that takes no order.
+                print("The helper would take no work order: it waits only on "
+                      "a login that is its alone (the first question). Run "
+                      "this again and answer y, or give the helper a login "
+                      "of its own.", file=out)
+                return REFUSED
+            return code
         from . import notebook as nb
         if args.cmd == "update":
             # In the clone's top, as the page says: before the git commands
@@ -3810,6 +3969,19 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         if args.cmd == "where":
             print(path.parent, file=out)
             return 0
+        if args.cmd == "update" and args.all:
+            top = nb.clone_root()
+            # The helper's own sign-in, which a terminal may not name.
+            env = {**env, "GH_CONFIG_DIR": str(HELPER.gh_folder(
+                env, HELPER.read(settings_path(top)), top,
+                github.real_home()))}
+            secret = token() if token is not gh_token else gh_token(
+                partial(subprocess.run, env=env))
+            ctx = Context(load(path), GitHub(secret, api) if api
+                          else GitHub(secret), out,
+                          working=path.with_name("working"))
+            return update_all(ctx, path.parent, top, env,
+                              execv or usage._execv)
         if args.cmd == "update":
             cfg = load_config(path)
             made = base.update(nb.clone_root(), cfg.repo, cfg.base)
