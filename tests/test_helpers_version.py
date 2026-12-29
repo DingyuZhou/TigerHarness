@@ -73,7 +73,7 @@ def commits(fake, monkeypatch):
         OLD: ("2026-12-10", {CODE: "1", "README.md": "1",
                              ".claude/skills/x.md": "1"}),
         NEW: ("2026-12-17", {CODE: "1", "README.md": "2",
-                             ".claude/skills/x.md": "1", "docs/new.md": "1"}),
+                             ".claude/skills/x.md": "1", "new.txt": "1"}),
     }
     fake.develop = NEW
     return fake.commits
