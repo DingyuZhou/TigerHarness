@@ -54,10 +54,13 @@ if TYPE_CHECKING:
 one_computer.list_backwards()
 
 
-#: The most data memory one process of a run may take, in bytes, and what it
-#: may take on top once a test ran into that, for the report. The whole suite
-#: takes 0.3 GB a process at its peak (2026-12-27, under coverage).
+#: The most data memory one process of a run may take, in bytes (less when the
+#: run was started with less), and what it may take on top once a test ran into
+#: that, for the report. The whole suite takes 0.3 GB a process at its peak
+#: (2026-12-27, under coverage).
 MEMORY_CAP = 1_500_000_000
+if resource.getrlimit(resource.RLIMIT_DATA)[0] != resource.RLIM_INFINITY:
+    MEMORY_CAP = min(MEMORY_CAP, resource.getrlimit(resource.RLIMIT_DATA)[0])
 REPORT_ROOM = 200_000_000
 
 
@@ -76,11 +79,10 @@ def cap_memory() -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
 
 
-def memory_errors(error: BaseException) -> Iterator[MemoryError]:
-    """The ``MemoryError`` it is, those in the group it is (pytest groups the
-    errors of a teardown in which more than one fixture failed), and those
-    any of them came after: with no memory left, the way out of a test may
-    run into a second one, and only the first knows the test's frames."""
+def errors_behind(error: BaseException) -> Iterator[BaseException]:
+    """The error itself, those in the group it is (pytest groups the errors of
+    a teardown in which more than one fixture failed), and those any of them
+    came after."""
     left: list[BaseException | None] = [error]
     seen = set()
     while left:
@@ -88,9 +90,8 @@ def memory_errors(error: BaseException) -> Iterator[MemoryError]:
         if one is None or id(one) in seen:
             continue
         seen.add(id(one))
-        if isinstance(one, MemoryError):
-            yield one
-        elif isinstance(one, BaseExceptionGroup):
+        yield one
+        if isinstance(one, BaseExceptionGroup):
             left += one.exceptions
         left += (one.__context__, one.__cause__)
 
@@ -103,16 +104,19 @@ def room_to_report() -> Iterator[None]:
     what it filled is let go: the report holds the error, the error its
     frames, and they the list, so the next test would start with no memory
     left (Python 3.14, 2026-12-27). Any error may have come after a
-    ``MemoryError``: code that wraps what it catches makes it another."""
+    ``MemoryError``: code that wraps what it catches makes it another, and
+    ``pytest.fail`` is no ``Exception``. Each of them can hold the list: with
+    no memory left the way out may fail too, and only the first error knows
+    the test's frames; a thread's error does not, only the test's own does."""
     try:
         yield
-    except Exception as error:
+    except BaseException as error:
         soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
         if hard == resource.RLIM_INFINITY:  # before anything that needs some
             resource.setrlimit(resource.RLIMIT_DATA,
                                (MEMORY_CAP + REPORT_ROOM, hard))
-        errors = list(memory_errors(error))
-        if not errors:
+        errors = list(errors_behind(error))
+        if not any(isinstance(one, MemoryError) for one in errors):
             resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
             raise
         for one in errors:
