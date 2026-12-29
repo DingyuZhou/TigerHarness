@@ -31,7 +31,7 @@ command.
    - a checkout of the project: `git checkout v0.9.0` in it, then `uv sync` in
      the teams folder.
 
-   **Check:** `tigerharness --version` says `0.9.0` (from a checkout, a commit
+   **Check:** `tigerharness --version` says `0.9.0` or newer (from a checkout, a commit
    follows).
 2. **Refresh each team**, and do what its notes say: `tigerharness init
    --refresh --team-dir <team>`. If the folder is in git, commit what changed.
@@ -128,7 +128,7 @@ your way back.
      v0.9.0` in it, then `uv sync` in the teams folder.
 
    **Check:** `tigerharness --version` (`uv run tigerharness --version` in a
-   teams folder) says `0.9.0` (from a checkout, a commit follows).
+   teams folder) says `0.9.0` or newer (from a checkout, a commit follows).
 
 3. **Refresh each team**, and do what its notes say:
 

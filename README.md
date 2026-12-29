@@ -8,28 +8,29 @@
 
 Name your teammates after your favorite anime or TV show, give each one a
 role, and hand them your to-do list. They plan, build, test each other's work,
-and message you only when they need you. You lead them from your phone.
+and message you when they need you. On Claude, you can lead them from your
+phone.
 
 > **Our own team is Shohoku**, from the basketball anime *Slam Dunk*. Rukawa
 > builds it, Sakuragi tries to break it, Akagi has the last word, and Coach
 > Anzai talks to the boss.
 >
 > **TigerHarness is built by this team, led by one person, mostly from a
-> phone.** One afternoon that person asked in a chat: "Can one teammate always
-> run on another AI?" The same evening it was built, tested and in use.
+> phone.** One afternoon that person asked in a chat whether one teammate could
+> always run on another AI. The same evening it was built, tested and in use.
 
 - **Different AIs that check each other.** Claude builds and ChatGPT's Codex
   tests: as [one teammate in your team](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/teammate-on-codex.md),
   or as [a team of its own](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md).
   On its first day, our Codex team found seven real bugs that Claude's own
-  reviews had missed.
+  reviews had missed. (For both AIs you need both plans.)
 - **A whole team for one monthly subscription.** It works on the Claude or
-  ChatGPT plan you already have, and before each job that runs by itself it
-  checks that you are not billed per use. Made for personal projects and small
-  teams.
-- **Your plan, shared your way.** Give your main team most of the plan and a
-  side project a little. A team that reaches its limit stops at a safe point,
-  and goes on by itself after the reset.
+  ChatGPT plan you already have. Before each job that runs by itself, it checks
+  that the job uses your plan and not a pay-per-use key. Made for personal
+  projects and small teams.
+- **One plan, several teams.** Let a side project stop once 25% of the plan is
+  used, and your main team at 75%. A team that reaches its limit stops at a safe
+  point, and goes on by itself after the reset.
 - **Nobody checks their own work.** Another teammate, who did not write it,
   tries to break it first.
 - **It works while you sleep, and nothing gets lost.** Tasks wait in a list. After
@@ -37,9 +38,12 @@ and message you only when they need you. You lead them from your phone.
   teammate keeps a notebook of what it learned.
 - **A room of its own.** Let the team live in [a virtual
   machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer),
-  apart from your private files. It sees only what you put in there.
+  apart from your computer. It cannot open your private files.
 - **It is yours.** Free, open source, plain files. Change the AI, and your team,
   its tasks and its notes stay.
+
+You need a Linux computer (or a small Linux machine on your Mac, which one
+command sets up) and a paid Claude or ChatGPT plan.
 
 *On our list next: AI models that run on your own computer, and teams on several
 computers that work together through GitHub. (We already build TigerHarness that
