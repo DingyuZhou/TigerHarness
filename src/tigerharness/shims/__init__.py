@@ -14,11 +14,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from tigerharness.vendors.answers import OPTIONAL, REQUIRED, Adapter
+from tigerharness.vendors.answers import OPTIONAL, REQUIRED, Adapter, later
 
-#: The shims there are, by feature: ``"events": later(__name__ + ".events",
-#: "events")``. A feature with no shim is one the team goes without.
-SHIMS: dict[str, Callable[..., Any]] = {}
+#: The shims there are, by feature. One with no shim is one the team goes
+#: without.
+SHIMS: dict[str, Callable[..., Any]] = {
+    "notebook": later(f"{__name__}.notebook", "notebook"),
+}
 #: The features whose shim the core asks by its own name, since it does not
 #: answer in the adapter's shape: ``shims/<feature>.py``.
 OWN_SHAPE = ("limits",)

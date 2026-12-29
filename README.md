@@ -550,7 +550,7 @@ what is running, and how much of your plan is used.
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
 | Give a teammate another model | The `model:` line in `.claude/agents/<name>.md`. [Which AI and which model each teammate uses](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md#which-model-a-persona-uses) |
-| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. Then open new chats. ([The upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md) has more; from 0.6 or 0.7, read it first.) |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. Then open new chats. (If `uv` says that the version is pinned, use `uv tool install --force 'tigerharness[all]>=0.9'` in place of the first command. [The upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md) has more; from 0.6 or 0.7, read it first.) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run
 `git init` in the team's folder. Secrets are already ignored.

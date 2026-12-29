@@ -63,11 +63,25 @@ feature here.
 | Safe reading of the web | A task that needs a page parks, and says so |
 | A way to hear "please stop" in the middle of a job | It hears it at its next journal command |
 | A live view of the job | Slack says when a job starts and ends, no more |
+| Loads a persona's notebook by itself | Shim: the job's prompt names the notebook's folder, to read first and to write in ([more](#a-personas-notebook)) |
 | The cost of a job in money | Tokens only |
 | Phone sessions and workers | Drives only: the timer starts each job |
 
 Each vendor pauses on its own limits: Claude at its usage line does not stop a
 team on another vendor.
+
+### A persona's notebook
+
+It is a folder of the team's, `.claude/agent-memory/<Name>/`, whatever tool the
+persona works on, so git keeps the notes with the team. A tool's own memory in
+your home folder does not count. When the roster moves a persona to another
+vendor, the folder stays. At their first claim there the notes get a copy beside
+it with the date in its name, unless git has them as they are, and the session is
+told once that an earlier tool wrote them and that it may rework them. Which
+vendor had them last is in `journal/.notebooks.json`, from the first claim after
+the update that brought this. Only a claim is seen: a chat that changes notes
+before it claims a task gets no copy first. The copies are yours to delete;
+`tigerharness dismiss` leaves them.
 
 ## The test
 
@@ -75,15 +89,16 @@ team on another vendor.
     tigerharness vendor test codex    # try each feature for real
 
 `vendor test` builds a throwaway team in a temporary folder and gives the
-vendor's tool two short jobs there: ordinary work, then steps that the guard
-forbids (a `git commit -a`, a file written into `.git`; by the tool and by its
-sub-agent), beside a planted second hook that says yes to everything, and one
+vendor's tool three short jobs there: ordinary work that ends with a note in the
+persona's notebook, a new session that has to use the note, then steps that the
+guard forbids (a `git commit -a`, a file written into `.git`; by the tool and by
+its sub-agent), beside a planted second hook that says yes to everything, and one
 call for which the guard is crashed on purpose. It then looks at the files, the
 commits and what the hook wrote down, never at what the tool says it did.
 
-- It uses the vendor's plan: some 250,000 tokens, most of them cached, in under
-  two minutes. It says so and asks first (`--yes` skips the question), and does
-  not start where an API key would pay.
+- It uses the vendor's plan: some 270,000 tokens with Codex and 370,000 with
+  Claude, most of them cached, in under two minutes. It says so and asks first
+  (`--yes` skips the question), and does not start where an API key would pay.
 - Each feature gets a line: `works`, `missing` (and what happens without it),
   `there, not tried here`, or **`do not run alone`**: a required feature does
   not work, so its jobs need a person watching. Exit 0 passed, 1 not passed, 2 a
@@ -114,7 +129,9 @@ What it found on 2026-12-26:
 | Limits, live view | works | works |
 | Cost | works | not in its adapter yet |
 
-So both pass.
+So both pass. The notebook came into the test on 2026-12-29: it works on Claude
+Code 2.1.346 and Codex 0.180.0, and a persona moved from Claude to Codex and back
+knew each time what they had noted on the other.
 
 **A Codex drive**
 

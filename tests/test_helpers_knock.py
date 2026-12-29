@@ -80,6 +80,13 @@ def send(fake, path, task, tmp_path, *more, **kw):
                str(order_file(tmp_path)), "--title", "T", *more, **kw)
 
 
+#: Under the line of a helper from before it said what it runs.
+SILENT = ("  Sai does not say which version it runs: it is from before "
+          "2026-12-30, or its next line in the roll call will say. If it "
+          "stays so, update it: docs/add-a-computer.md, \"To bring it up to "
+          "date\".")
+
+
 class TestStatus:
     def test_it_shows_what_is_known_and_asks_nobody(self, fake, path, root):
         here(fake)
@@ -87,7 +94,7 @@ class TestStatus:
         code, out = run(fake, path, "status")
         assert code == 0 and out.splitlines() == [
             "Sai: last seen 16 hour(s) ago, waiting. Whether it is on now is "
-            "not known: --ask asks it.",
+            "not known: --ask asks it.", SILENT,
             "Rukawa: never seen in the roll call."]
         assert not any(c.startswith(("PATCH", "POST")) for c in fake.calls)
 
@@ -99,13 +106,14 @@ class TestStatus:
         assert code == 0 and naps == []  # no terminal kept waiting
         assert out.splitlines() == [
             "Sai: last seen 16 hour(s) ago, waiting. Asked less than a "
-            "minute ago, no answer yet: one takes up to 7 minutes.",
+            "minute ago, no answer yet: one takes up to 7 minutes.", SILENT,
             "Asked Sai. One whose computer is on now answers within 7 "
             "minutes: `tigerharness helpers status` shows it then."]
         # A helper from before looks each minute, one of today each five.
         here(fake, minutes=5.5, answer=asked(fake))
         code, out = run(fake, path, "status", "Sai", minutes=6)
-        assert out == "Sai: last seen less than a minute ago, waiting. On.\n"
+        assert out == ("Sai: last seen less than a minute ago, waiting. On.\n"
+                       f"{SILENT}\n")
         # The issue is a roll call still, for helpers of every version.
         assert fake.issues[ROLL].body.startswith(ROLL_CALL + "\n")
         # Asked again at once, it is asked anew.
@@ -123,7 +131,7 @@ class TestStatus:
         assert code == 0 and out == (
             "Sai: last seen 16 hour(s) ago, waiting. No answer in 7 "
             "minute(s): its computer is asleep or off, or its helper session "
-            "ended.\n")
+            f"ended.\n{SILENT}\n")
         # The knock stays for when it wakes: no new one, and shown since.
         code, out = run(fake, path, "status", minutes=60)
         assert "No answer in 60 minute(s)" in out

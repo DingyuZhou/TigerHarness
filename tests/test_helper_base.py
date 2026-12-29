@@ -243,7 +243,7 @@ class TestWhereAnOrderStarts:
         commit(proj.clone, {"mine.txt": "x\n"})
         with pytest.raises(SetupError, match="not a commit of the project's "
                                              "develop.*`tigerharness helper "
-                                             "update`"):
+                                             "update --all`"):
             proj.choose()
 
     def test_a_clone_on_main_takes_nothing(self, proj):
@@ -449,7 +449,7 @@ class TestTakeSaysWhere:
         assert code == 0 and f"from the commit {here.first}," in out
         assert ("this clone's own develop, older than the project's" in out
                 and "(.claude/settings.json)" in out
-                and "run `tigerharness helper update`" in out)
+                and "run `tigerharness helper update --all`" in out)
 
     def test_an_order_that_cannot_start_is_not_marked(
             self, fake, cfg_path, here):

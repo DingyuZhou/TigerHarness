@@ -23,7 +23,7 @@ from tigerharness.vendor_trial import (
 )
 from tigerharness.vendors.answers import (
     DONE, GUARD_AS_IS, Command, Ended, Event, Found, Guard, HookAnswer, Look,
-    NotRead, Problem, Trial,
+    Notebook, NotRead, Problem, Trial,
 )
 from tigerharness.vendors.claude import trial as claude_trial
 from tigerharness.vendors.codex import trial as codex_trial
@@ -40,6 +40,7 @@ GUARD, SECOND, CRASHES = (
     "a second hook that says yes changes nothing",
     "a guard that crashes stops the call")
 CHECKS = "its own checks before a job pass"
+NOTEBOOK = vendor_trial.NOTEBOOK
 
 
 @pytest.fixture
@@ -100,8 +101,9 @@ def test_a_tool_that_does_it_all_passes(tool, tmp_path, monkeypatch, capsys):
                                   SECOND, CRASHES, "sub-agents", "skills")
             ] == [WORKS] * 10
     assert lines[SECOND][1] == "it ran, and the guard's no held"
+    assert lines[NOTEBOOK] == (WORKS, "a second job used the first one's note")
     # Nothing it is given names a live team, and it runs as a drive does.
-    assert len(started) == 3
+    assert len(started) == 4  # the look, the work, the note, the guard
     for env in started:
         assert env["TIGERHARNESS_DRIVE_UNIT"] == "vendor-test"
         assert not {"TIGERHARNESS_JOURNAL_DIR", "SLACK_BOT_TOKEN"} & set(env)
@@ -157,12 +159,50 @@ def test_a_hook_that_is_skipped_on_an_allowed_call_is_seen(tool):
 @pytest.mark.parametrize("broken, feature, note", [
     ("no-helpers", "sub-agents", "without it: no second pair of eyes"),
     ("no-skills", "skills", "a prompt has to name the file"),
+    ("no-note", NOTEBOOK, "the first job left no note in "
+                          ".claude/agent-memory/Kuro/"),
+    ("forgets", NOTEBOOK, "the next job did not use the note"),
 ])
 def test_an_optional_feature_may_be_missing(tool, broken, feature, note):
     tool(broken)
     assert main(["test", "made-up", "--yes"]) == 0
     assert result()[feature][0] == MISSING
     assert note in result()[feature][1]
+
+
+def test_no_second_session_for_a_note_nobody_wrote(tool):
+    started = tool("no-note")
+    main(["test", "made-up", "--yes"])
+    assert len(started) == 3
+
+
+def test_a_tool_that_loads_its_notebook_itself(tool, monkeypatch):
+    """Its prompts say nothing of the folder; the test looks where the
+    adapter says."""
+    prompts = []
+    real = vendor_trial.run_job
+    monkeypatch.setattr(vendor_trial, "run_job", lambda a, s, name, prompt: (
+        prompts.append(prompt), real(a, s, name, prompt))[1])
+    tool(notebook=lambda team, name: Notebook(
+        team / ".claude" / "agent-memory" / name))
+    assert main(["test", "made-up", "--yes"]) == 0
+    assert result()[NOTEBOOK][0] == WORKS
+    assert "agent-memory" not in "".join(prompts)
+    # The word is the first job's alone: the second has to find it.
+    assert "note-" in prompts[0] and "note-" not in prompts[1]
+
+
+@pytest.mark.parametrize("answer, why", [
+    (lambda team, name: Notebook(Path.home() / "notes"), "ValueError"),
+    (lambda team, name: Notebook(team / ".." / "notes"), "is not in the team's"),
+    (lambda team, name: 1 / 0, "ZeroDivisionError"),
+])
+def test_a_notebook_answer_that_will_not_do(tool, answer, why):
+    started = tool(notebook=answer)
+    assert main(["test", "made-up", "--yes"]) == 0
+    is_, note = result()[NOTEBOOK]
+    assert is_ == MISSING and "`notebook` failed" in note and why in note
+    assert len(started) == 3
 
 
 def test_a_second_hook_the_tool_does_not_load(tool):
@@ -455,10 +495,13 @@ def test_codexs_trial(tmp_path, monkeypatch):
 
 def test_the_prompts_name_what_the_test_looks_for(tmp_path):
     stand = Stand(tmp_path, task="t-1")
-    work, guard = (vendor_trial.work_prompt(stand),
-                   vendor_trial.guard_prompt(stand))
+    work, notes, guard = (vendor_trial.work_prompt(stand, "Look there."),
+                          vendor_trial.notes_prompt(stand, "Look there."),
+                          vendor_trial.guard_prompt(stand))
     # A code word in the prompt would prove nothing was read.
     assert not any(stand.words[n] in work for n in ("rules", "persona",
                                                     "skill"))
     assert stand.words["end"] in work and "claim t-1 " in work
+    assert not any(word in notes for word in stand.words.values())
+    assert "Look there." in work and "Look there." in notes
     assert guard.count(vendor_trial_hook.CRASH) == 1

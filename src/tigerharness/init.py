@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from . import layout, shims, shipped, vendors
 from ._create_once import create_once
+from ._logging import ALSO_PRINTED
 from .vendors.answers import Refreshed
 from .vendors import (
     DEFAULT_VENDOR,
@@ -61,6 +62,8 @@ from .vendors import (
 from .team_text import (
     _AGENTS_MD,
     _AGENTS_MD_BEFORE,
+    _AGENTS_MD_LESSONS,
+    _AGENTS_MD_MANUAL,
     _AGENTS_MD_OTHER_VENDORS,
     _AGENTS_MD_OTHER_VENDORS_MARKS,
     _AGENTS_MD_PASSAGES,
@@ -70,15 +73,18 @@ from .team_text import (
     _ENV_TEMPLATE,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
+    _GITIGNORE_NOTEBOOKS,
     _GITIGNORE_OTHER_VENDOR,
     _GITIGNORE_OTHER_VENDORS,
     _KNOWLEDGE_README,
+    _LESSONS_PAGE,
     _PERSONAS_YAML_DEFAULT_PERSONA_LINE,
     _PERSONAS_YAML_HEADER,
     _PERSONAS_YAML_PREAMBLE,
     _PERSONAS_YAML_VENDOR_BLOCK,
     _PERSONA_ENTRY,
     _SKILLS_README,
+    _TEAM_LESSONS,
     _TRAITS_BLOCK_TEMPLATE,
 )
 
@@ -167,8 +173,8 @@ _PARAGRAPH_BREAK_RE = re.compile(r"(\n(?:[ \t\r]*\n)+)")
 _DOCS_URL = "https://github.com/DingyuZhou/TigerHarness/blob/main/docs"
 
 #: What Claude Code accepts as an agent's name, and so the name of its
-#: file and notebook folder: one word of letters, digits, ``-`` and ``_``.
-_AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+#: file and notebook folder.
+_AGENT_NAME_RE = layout.PERSONA_NAME
 
 
 def _personas_yaml_header(team: str, *, vendor: str) -> str:
@@ -501,18 +507,39 @@ def _install_hook_copy(source_file: Path, target: Path,
 
 def _print_contract_notes(
     team_dir: Path, search_root: Path, operating: str, agents: "AgentsMdSync",
+    lessons: "LessonsSync",
 ) -> None:
     """The ``--refresh`` lines for the two files it would not overwrite:
-    an edited OPERATING.md and reworded AGENTS.md passages."""
+    an edited OPERATING.md and reworded AGENTS.md passages; and for a page of
+    lessons it could not add."""
     if operating == "hand-edited":
         where = _format_path(team_dir / "journal" / "OPERATING.md", search_root)
-        print(f"note: {where} was edited, so it was left as it is (delete "
-              f"it and run --refresh again to take the shipped version)")
+        print(f"note: {where} was edited, so it was left as it is (to take "
+              f"the shipped version, rename it and run --refresh again; git "
+              f"may not hold your copy)")
     for label in agents.stale:
         print(f"note: {_format_path(agents.path, search_root)} still has "
               f"{label}, reworded, so it was not replaced; update it by hand")
     for note in agents.notes:
         print(f"note: {_format_path(agents.path, search_root)} {note}.")
+    if lessons.note:
+        print(*_lessons_said(lessons, team_dir, search_root))
+
+
+def _lessons_said(lessons: "LessonsSync", team_dir: Path,
+                  search_root: Path) -> list[str]:
+    """What :func:`add_lessons` did, or could not do, in a line; none for
+    nothing."""
+    page = _format_path(team_dir / _LESSONS_PAGE, search_root)
+    if lessons.note:
+        return [f"note: the page of shared lessons was not added "
+                f"({lessons.note}). To have one, write {page}, and put the "
+                f"line `@{_LESSONS_PAGE}` in the team's AGENTS.md."]
+    return [f"Added a page for lessons the whole team shares: {page}" + (
+        ", and the section of AGENTS.md that loads it into every session"
+        if lessons.loaded else
+        "; AGENTS.md has a line of the team's own that loads it")
+    ] if lessons.created else []
 
 
 def _print_persona_notes(
@@ -708,6 +735,18 @@ def _folder_covered(pattern: str, have: set[str]) -> bool:
                for root in ("", "/") for tail in ("*", "**"))
 
 
+def _shipped_gitignore(team_dir: Path) -> str:
+    """The template, with the state files that the vendors of this team's
+    roster bring."""
+    others = _others(team_dir)
+    own = vendors.of_drives(team_dir).name
+    return "".join([
+        _GITIGNORE, *([_GITIGNORE_OTHER_VENDORS] if others else []),
+        *([_GITIGNORE_NOTEBOOKS] if others or own != DEFAULT_VENDOR else []),
+        *(_GITIGNORE_OTHER_VENDOR.format(vendor=each.name)
+          for each in others)])
+
+
 def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     """Create, or top up, the team's ``.gitignore`` from ``_GITIGNORE``.
 
@@ -744,7 +783,7 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     result = GitignoreSync(path=path)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_GITIGNORE, encoding="utf-8")
+        path.write_text(_shipped_gitignore(team_dir), encoding="utf-8")
         result.created = True
         return result
     if not refresh:
@@ -752,12 +791,7 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     existing = path.read_text(encoding="utf-8")
     have = _gitignore_rules(existing)
     chunks: list[str] = []
-    others = _others(team_dir)
-    shipped = "\n".join([
-        _GITIGNORE, *([_GITIGNORE_OTHER_VENDORS] if others else []),
-        *(_GITIGNORE_OTHER_VENDOR.format(vendor=each.name)
-          for each in others)])
-    for comments, patterns in _gitignore_groups(shipped):
+    for comments, patterns in _gitignore_groups(_shipped_gitignore(team_dir)):
         missing = [p for p in patterns
                    if p not in have and not _folder_covered(p, have)]
         if not missing:
@@ -863,6 +897,84 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
                         _AGENTS_MD_OTHER_VENDORS + _AGENTS_MD_BEFORE, 1)
 
 
+#: What of ``AGENTS.md`` loads a file: ``@`` and its path. Nothing does in a
+#: comment or in code.
+_LOADS_RE = re.compile(r"(?<![`\w])@(\S+)")
+_LOADS_NOTHING_RE = re.compile(
+    r"<!--.*?-->|^ {0,3}(```|~~~).*?^ {0,3}\1", re.S | re.M)
+
+
+def _loads_lessons(team_dir: Path, text: str) -> bool:
+    """Whether a line of *text*, the team's ``AGENTS.md``, loads the page,
+    however the team wrote its path."""
+    page = os.path.abspath(team_dir / _LESSONS_PAGE)
+    return any(os.path.abspath(os.path.join(
+        team_dir, os.path.expanduser(said))) == page
+        for said in _LOADS_RE.findall(_LOADS_NOTHING_RE.sub("", text)))
+
+
+@dataclass
+class LessonsSync:
+    """Outcome of :func:`add_lessons`: whether the page was *created*, and
+    the line in ``AGENTS.md`` with it (*loaded*); or why not (*note*)."""
+
+    created: bool = False
+    loaded: bool = False
+    note: str = ""
+
+
+def add_lessons(team_dir: Path) -> LessonsSync:
+    """Give a team from before the page of shared lessons that page, and the
+    section of ``AGENTS.md`` that loads it. Only while there is nothing of
+    the page's name: from then on both are the team's, and neither is
+    touched, not even to put back a line that somebody took out. A line that
+    loads the page already is kept as it is.
+
+    Not through a link in place of ``knowledge/`` or ``AGENTS.md``: the files
+    would not be this team's, and the phone's sessions refuse such rules.
+    """
+    page, rules = team_dir / _LESSONS_PAGE, team_dir / "AGENTS.md"
+    if os.path.lexists(page):
+        return LessonsSync()
+    link = next((p for p in (page.parent, rules) if p.is_symlink()), None)
+    if link is not None:
+        return LessonsSync(note=f"{link.relative_to(team_dir)} is a link")
+    if not rules.exists():
+        log.info("refresh: %s has no AGENTS.md to load a page of lessons",
+                 team_dir)
+        return LessonsSync()
+    try:
+        text = rules.read_bytes().decode("utf-8")  # its own line endings
+        _write_new_file(page, _TEAM_LESSONS)
+    except (OSError, UnicodeDecodeError) as exc:
+        log.warning("refresh: no page of lessons for %s: %s", team_dir, exc,
+                    extra=ALSO_PRINTED)
+        return LessonsSync(note=str(exc))
+    if _loads_lessons(team_dir, text):
+        return LessonsSync(created=True)
+    # Before the heading of the shipped text, or at the end of a file that
+    # has none; every other byte stays.
+    end = "\r\n" if "\r\n" in text else "\n"
+    section = _AGENTS_MD_LESSONS.replace("\n", end)
+    heading = f"\n{_AGENTS_MD_MANUAL}".replace("\n", end)
+    if heading in text:
+        new = text.replace(heading, end + section + heading[len(end):], 1)
+    else:
+        new = text + end * (1 if text.endswith("\n") else 2) + (
+            section.removesuffix(end))
+    try:
+        # It compares what it reads, every line ending as "\n".
+        _replace_file(rules, new, expected=text.replace(
+            "\r\n", "\n").replace("\r", "\n"))
+    except (OSError, _ChangedUnderUs) as exc:
+        page.unlink()  # else no refresh would come back to the line
+        why = str(exc) or "AGENTS.md changed meanwhile"
+        log.warning("refresh: no line for the page of lessons in %s: %s",
+                    rules, why, extra=ALSO_PRINTED)
+        return LessonsSync(note=why)
+    return LessonsSync(created=True, loaded=True)
+
+
 def refresh_journal_operating_md(team_dir: Path) -> str:
     """``init --refresh`` for the journal's contract: refresh the team's
     ``journal/OPERATING.md`` only while it is an unedited shipped version
@@ -898,16 +1010,16 @@ def create_team(
     if vendor is None:
         vendor = DEFAULT_VENDOR
 
-    gi_sync = sync_gitignore(team_dir)
-    if gi_sync.created:
-        created.append(gi_sync.path)
-
     pyaml = team_dir / "configs" / "personas.yaml"
     if _write_if_missing(
         pyaml,
         _personas_yaml_header(team_dir.name, vendor=vendor),
     ):
         created.append(pyaml)
+
+    gi_sync = sync_gitignore(team_dir)  # reads the roster
+    if gi_sync.created:
+        created.append(gi_sync.path)
 
     if include_slack:
         env = team_dir / "configs" / ".env"
@@ -951,6 +1063,11 @@ def create_team(
     agents_md = team_dir / "AGENTS.md"
     if _write_if_missing(agents_md, _AGENTS_MD.format(team=team_dir.name)):
         created.append(agents_md)
+        # Which loads the page. Beside rules that were here before, only
+        # add_lessons writes it, and says what it did to them.
+        lessons = team_dir / _LESSONS_PAGE
+        if _write_if_missing(lessons, _TEAM_LESSONS):
+            created.append(lessons)
 
     # The files only the vendor's tool reads: its hooks, its settings, ...
     created.extend(team_setup(team_dir).create(team_dir))
@@ -1846,6 +1963,9 @@ def init(
             default_vendor=vendor_name,
             project=project,
         ))
+        for line in _lessons_said(add_lessons(final_team_dir), final_team_dir,
+                                  final_team_dir.parent):
+            print(line, file=sys.stderr)
         if shutil.which(VENDOR_CLIS[vendor_name]) is None:
             print(
                 f"warning: team {team} defaults to vendor {vendor_name!r} "
@@ -2407,6 +2527,7 @@ def main(argv: list[str] | None = None) -> int:
         gi = sync_gitignore(team_dir, refresh=True)
         operating = refresh_journal_operating_md(team_dir)
         agents = refresh_agents_md(team_dir)
+        lessons = add_lessons(team_dir)
         agent_files = write_missing_agent_files(team_dir)
         auto_memory = sync_memory(team_dir)
         link = ensure_agents_skills_link(team_dir)
@@ -2439,7 +2560,8 @@ def main(argv: list[str] | None = None) -> int:
             print(note)
         if (not sync.changed and not gi.changed and link is None
                 and operating not in ("created", "updated")
-                and not agents.replaced and not agent_files.created
+                and not agents.replaced and not lessons.created
+                and not agent_files.created
                 and auto_memory.status != "added"
                 and not own.changes and timer_quiet and server_quiet
                 and env_mode.status != "tightened"):
@@ -2461,7 +2583,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"left unchanged.)"
                 )
             print(msg)
-            _print_contract_notes(team_dir, search_root, operating, agents)
+            _print_contract_notes(team_dir, search_root, operating, agents,
+                                  lessons)
             _print_persona_notes(agent_files, auto_memory)
             for line in (*own.notes, *own.steps):
                 print(line)
@@ -2526,6 +2649,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"shipped text:")
             for label in agents.replaced:
                 print(f"  {label}")
+        if lessons.created:
+            print(*_lessons_said(lessons, team_dir, search_root))
         if agent_files.created:
             print(f"Wrote {len(agent_files.created)} agent file(s) from "
                   f"personas/<Name>/prompt.md (written once: edit them; a "
@@ -2535,7 +2660,8 @@ def main(argv: list[str] | None = None) -> int:
         if auto_memory.status == "added":
             print(auto_memory.said(
                 _format_path(auto_memory.path, search_root)))
-        _print_contract_notes(team_dir, search_root, operating, agents)
+        _print_contract_notes(team_dir, search_root, operating, agents,
+                              lessons)
         _print_persona_notes(agent_files, auto_memory)
         for line in (*own.notes, *own.steps):
             print(line)

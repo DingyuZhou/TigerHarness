@@ -96,13 +96,13 @@ Start with the three answers that the test itself needs, `find`, `billing` and
 Then go round:
 
 1. `uv run tigerharness vendor test acme --keep`. It builds a throwaway team,
-   gives your tool two short jobs, looks at what happened, and prints one line
+   gives your tool three short jobs, looks at what happened, and prints one line
    for each feature. This uses a little of your plan.
 2. Take the first line that says **do not run alone**, write the answer it
    needs, and put its line back. (The last of them lists what is missing.)
 3. When you cannot tell why, look in the folder that `--keep` left:
-   `work.out` and `guard.out` hold what the tool said, `work.jsonl` and
-   `guard.jsonl` each call its hook saw.
+   `work.out`, `notes.out` and `guard.out` hold what the tool said, and the
+   `.jsonl` files of the same names each call its hook saw.
 
 Look at the first line of the result too: it must show your tool's version,
 since a result counts for that version alone.
@@ -119,9 +119,10 @@ since a result counts for that version alone.
 | lets the journal see whether its job still runs | `session` (a job that ends in the same moment as its claim can fail this by chance: run it again) | `session.py` |
 | its own checks before a job pass (there once you have `ready`) | `ready` | `job.py` |
 | the adapter is complete | what it names: `command`, `ready`, `setup` | `job.py`, `setup.py` |
+| a persona's notebook | none, if a prompt that names the folder is enough; else `notebook` | |
 | plan limits, a live view, the cost | `limits`, `events`, `cost`: leave out what the tool does not have | `job.py` |
 
-Four more, where the tool needs them:
+Five more, where the tool needs them:
 
 - `login` names the login file, if two jobs must not use it at once (a login
   that the tool renews in place, say): TigerHarness then runs one at a time.
@@ -131,6 +132,10 @@ Four more, where the tool needs them:
   has it, by the session's id.
 - For such a tool, `ready` also asks `vendor_trial.refusal`: no job starts on a
   version that has not passed the test.
+- `notebook`, for a tool that loads a persona's notes from the team's folder by
+  itself: which folder, and what a job still has to be told. A tool that keeps
+  its notes under the user's home gives no answer (git would not keep them with
+  the team). Without one, a job's prompt names the folder.
 
 Two things that the test does not tell you:
 

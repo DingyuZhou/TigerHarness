@@ -58,6 +58,8 @@ def test_the_example_passes_the_vendor_test(checkout):
     assert done.returncode == 0, done.stdout + done.stderr
     assert "Acme 1.2.0\n" in done.stdout
     assert "sub-agents: works" in done.stdout
+    assert ("a persona's notebook: works (a second job used the first one's "
+            "note)" in done.stdout)
     assert "a guard that crashes stops the call: works" in done.stdout
     assert "(it ran, and the guard's no held)" in done.stdout
     said = run(checkout, "-m", "tigerharness.cli", "vendor", "list").stdout
