@@ -17,8 +17,10 @@ when, between that commit and ``develop`` now,
   orders start from the older files.
 
 What a helper says of itself is text from outside: only a commit id of 40
-hex digits is taken from it, never shown before GitHub's API knows it as
-a commit of the project, and the day shown is GitHub's.
+hex digits is taken from it, never shown before GitHub's API finds it
+under the project, and the day shown is that commit's. (GitHub also finds
+a fork's commits there, the helper's own too: a helper that lies about
+itself can choose the day, and gains nothing.)
 """
 from __future__ import annotations
 

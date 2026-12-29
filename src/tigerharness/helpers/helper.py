@@ -3909,7 +3909,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 args.repo, args.name = before.repo, before.helper
                 args.trust = [account(gh, f"/user/{number}")[1]
                               for number in sorted(before.trusted_ids)]
-            return setup(gh, given, args.repo, args.name, args.trust,
+            code = setup(gh, given, args.repo, args.name, args.trust,
                          args.private_word, out, ask, args.notebook,
                          HELPER.folder(env), base=args.base,
                          replace_helper=args.replace,
@@ -3917,6 +3917,14 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          move_anyway=args.move_anyway,
                          clone=clone() if clone else None, env=env, mac=mac,
                          lines=lines)
+            if before and code == 0 and _set_up(given).login != "own":
+                # Else `update --all` starts a helper that takes no order.
+                print("The helper would take no work order: it waits only on "
+                      "a login that is its alone (the first question). Run "
+                      "this again and answer y, or give the helper a login "
+                      "of its own.", file=out)
+                return REFUSED
+            return code
         from . import notebook as nb
         if args.cmd == "update":
             # In the clone's top, as the page says: before the git commands

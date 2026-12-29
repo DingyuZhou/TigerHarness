@@ -535,12 +535,12 @@ class TestUpdateAll:
 
 
 class TestSetupAgain:
-    def setup(self, fake, trust, monkeypatch, *argv):
+    def setup(self, fake, trust, monkeypatch, *argv, ask=lambda q: "y"):
         monkeypatch.setattr(helper, "install_problem", lambda clone: "")
         out = io.StringIO()
         code = helper.main(
             ["--config", str(trust), "setup", *argv], env={}, out=out,
-            api=fake.url, token=lambda: TOKEN, ask=lambda q: "y",
+            api=fake.url, token=lambda: TOKEN, ask=ask,
             terminal=lambda: True, clone=notebook.clone_root, mac=False)
         return code, out.getvalue()
 
@@ -555,6 +555,12 @@ class TestSetupAgain:
         assert code == 0, out
         assert load_config(trust) == before
         assert "a-stranger (account 666)" in out
+
+    def test_a_login_not_the_helpers_alone_ends_the_update_there(
+            self, bot, trust, clone, monkeypatch):
+        code, out = self.setup(bot, trust, monkeypatch, "--again",
+                               ask=lambda q: "n" if "alone" in q else "y")
+        assert code == helper.REFUSED and "would take no work order" in out
 
     def test_without_it_the_names_are_needed(self, bot, trust, clone,
                                              monkeypatch):

@@ -129,10 +129,12 @@ It installs the newest program, checks git's files in the clone and brings the
 clone to the project's `develop`, does the setup again (it asks its two
 questions: `y` to each, if what it shows is right), and starts the helper. At
 the first step that fails it stops and says what to do; to run it again is
-always safe. While the helper runs, or an order is in progress, it refuses, and
-nothing is changed.
+always safe. While the helper waits for work, or an order is in progress, it
+refuses, and nothing is changed. On a computer set up by hand it cannot see every
+open session, so end the helper's first. It starts the helper in auto mode: if
+yours needs `--ask`, `/exit`, then start it as you did before.
 
-**It says `unrecognized arguments: --all`?** The program is from before
+**It says `unrecognized arguments: --all`, or `invalid choice: 'update'`?** The program is from before
 2026-12-30. Run this line once, then the one above:
 
 ```sh
