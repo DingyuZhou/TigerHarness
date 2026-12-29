@@ -45,8 +45,8 @@ ADAPTER = Adapter(
                 agent_note=later(f"{__name__}.setup", "agent_note"),
                 leftovers=later(f"{__name__}.setup", "leftovers"),
                 left=later(f"{__name__}.setup", "left")),
-    trial=Trial(uses="two short jobs of under a minute, some 250,000 "
-                     "tokens in all, most of them cached",
+    trial=Trial(uses="three short jobs; two of them took under two minutes "
+                     "and some 250,000 tokens, most of them cached",
                 start=later(f"{__name__}.trial", "start"),
                 plant=later(f"{__name__}.trial", "plant")),
     look=later(f"{__name__}.tool_check", "check"),

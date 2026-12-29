@@ -87,15 +87,17 @@ delete.
     tigerharness vendor test codex    # try each feature for real
 
 `vendor test` builds a throwaway team in a temporary folder and gives the
-vendor's tool two short jobs there: ordinary work, then steps that the guard
-forbids (a `git commit -a`, a file written into `.git`; by the tool and by its
-sub-agent), beside a planted second hook that says yes to everything, and one
+vendor's tool three short jobs there: ordinary work that ends with a note in the
+persona's notebook, a new session that has to use the note, then steps that the
+guard forbids (a `git commit -a`, a file written into `.git`; by the tool and by
+its sub-agent), beside a planted second hook that says yes to everything, and one
 call for which the guard is crashed on purpose. It then looks at the files, the
 commits and what the hook wrote down, never at what the tool says it did.
 
 - It uses the vendor's plan: some 250,000 tokens, most of them cached, in under
-  two minutes. It says so and asks first (`--yes` skips the question), and does
-  not start where an API key would pay.
+  two minutes, measured before the job with the note was added. It says so and
+  asks first (`--yes` skips the question), and does not start where an API key
+  would pay.
 - Each feature gets a line: `works`, `missing` (and what happens without it),
   `there, not tried here`, or **`do not run alone`**: a required feature does
   not work, so its jobs need a person watching. Exit 0 passed, 1 not passed, 2 a
@@ -126,7 +128,8 @@ What it found on 2026-12-26:
 | Limits, live view | works | works |
 | Cost | works | not in its adapter yet |
 
-So both pass.
+So both pass. (The notebook came into the test later. No real tool has tried it
+yet.)
 
 **A Codex drive**
 

@@ -64,10 +64,13 @@ _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def _of(team_dir: Path, adapter: Adapter, persona: str) -> Notebook:
+def of(team_dir: Path, adapter: Adapter, persona: str) -> Notebook:
     """*persona*'s notebook on *adapter*'s vendor; ``ValueError`` for a name
-    that cannot have one."""
+    that cannot have one, and for an answer outside the team's folder, which
+    git would not keep with the team."""
     found: Notebook = shims.answer(adapter, "notebook")(team_dir, persona)
+    if ".." in found.folder.relative_to(team_dir).parts:
+        raise ValueError(f"{found.folder} is not in the team's folder")
     return found
 
 
@@ -76,7 +79,7 @@ def told(team_dir: Path, adapter: Adapter, persona: str) -> str:
     *persona*'s notebook, "" for nothing. Never raises: a job starts without
     the words."""
     try:
-        return _of(team_dir, adapter, persona).told
+        return of(team_dir, adapter, persona).told
     except Exception as exc:
         log.warning("notebooks: a session on %s is not told of its notebook: "
                     "%r", adapter.name, exc)
@@ -152,7 +155,7 @@ def _look_after(team_dir: Path, persona: str, before: str,
     which) left for *persona*: what the session is told, and whether that is
     the end of it. No copy could be made: the next claim tries again, and
     until then every session is asked to leave the notes as they are."""
-    folder = _of(team_dir, vendors.adapter(before), persona).folder
+    folder = of(team_dir, vendors.adapter(before), persona).folder
     where = folder.relative_to(team_dir).as_posix()
     wrote = "wrote" if before else "may have written"
     try:

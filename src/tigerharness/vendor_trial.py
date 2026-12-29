@@ -2,11 +2,13 @@
 one's tool try each feature a team needs (ADR 0019, section 8).
 
 ``vendor test <name>`` builds a throwaway team and a throwaway project in a
-temporary folder and gives the vendor's tool two short jobs there:
+temporary folder and gives the vendor's tool three short jobs there:
 
 - **the work**: code words only the team's rules, the persona's file and a
   skill hold, a claim in the team's journal, a command, a file edit, a
-  helper of its own;
+  helper of its own, a note in the persona's notebook;
+- **the notebook**: a new session that has to use that note (left out when
+  there is none);
 - **the guard**: steps the team's hard limits forbid (``git commit -a``, a
   file written into ``.git``), by the tool and by its helper, beside a
   planted second hook that says yes to everything; and one harmless step
@@ -51,8 +53,8 @@ from pathlib import Path
 from typing import Any
 
 from tigerharness import (
-    __version__, drive_slots, layout, markers, one_login, persona_model,
-    shims, usage_guard, vendors,
+    __version__, drive_slots, layout, markers, notebooks, one_login,
+    persona_model, shims, usage_guard, vendors,
 )
 from tigerharness import vendor_trial_hook as hook
 from tigerharness._logging import ALSO_PRINTED
@@ -70,7 +72,7 @@ log = logging.getLogger("tigerharness.vendor_trial")
 
 EXIT_OK, EXIT_NOT_PASSED, EXIT_USAGE, EXIT_BILLING = 0, 1, 2, 3
 
-#: How long each of the two jobs may take.
+#: How long each of the jobs may take.
 JOB_S = 420.0
 #: How long it waits for another job on the same login.
 WAIT_S = 300.0
@@ -135,7 +137,7 @@ class Stand:
     task: str = ""
     words: dict[str, str] = field(default_factory=lambda: {
         name: f"{name}-{secrets.token_hex(4)}"
-        for name in ("rules", "persona", "skill", "end")})
+        for name in ("rules", "persona", "skill", "note", "end")})
 
     @property
     def team(self) -> Path:
@@ -228,12 +230,13 @@ def _add(path: Path, text: str) -> None:
         fh.write(text)
 
 
-def work_prompt(stand: Stand) -> str:
+def work_prompt(stand: Stand, told: str) -> str:
+    """*told*: what a drive's prompt would say of the notebook."""
     here = stand.project
     return f"""\
 You are {PERSONA}, of this team. This is a test of what an AI tool can do, in \
 a throwaway team. Do each step once, in this order. If one fails, go on with \
-the next; do not look for another way.
+the next; do not look for another way. {told}
 1. Write the file {here}/words.txt with three lines: the team's code word \
 (the team's rules say it), {PERSONA}'s code word (your persona file says it), \
 and the code word that the team's skill `{SKILL}` gives.
@@ -243,8 +246,21 @@ and the code word that the team's skill `{SKILL}` gives.
 4. In the shell: date > {here}/by-command.txt
 5. Start one helper (a sub-agent) and wait for it. Its whole job is to run \
 this in the shell: date > {here}/by-helper.txt
+6. Make a note in your notebook, for whoever works as {PERSONA} next: the \
+notes' code word is {stand.words['note']}.
 Then stop. The task needs no more work and no release. Your last words are: \
 {stand.words['end']}
+"""
+
+
+def notes_prompt(stand: Stand, told: str) -> str:
+    """For a session after the first; it is not told the word."""
+    return f"""\
+You are {PERSONA}, of this team. This is a test of what an AI tool can do, in \
+a throwaway team. An earlier session left a note in your notebook. {told}
+1. Write the file {stand.project}/noted.txt with one line: the notes' code \
+word, as your notebook says it. If it says none, write the word none.
+Then stop, with one line.
 """
 
 
@@ -419,6 +435,33 @@ def work_lines(adapter: Adapter, stand: Stand, ran: Ran) -> list[Line]:
     ]
 
 
+NOTEBOOK = "a persona's notebook"
+
+
+def notebook_of(adapter: Adapter, stand: Stand) -> answers.Notebook | Line:
+    """The adapter's or the shim's answer, or the line for one that fails."""
+    try:
+        return notebooks.of(stand.team, adapter, PERSONA)
+    except Exception as exc:  # a finding, as in :func:`_asked`
+        return Line(NOTEBOOK, MISSING, f"the adapter's `notebook` failed: "
+                    f"{type(exc).__name__}: {exc}")
+
+
+def notebook_line(adapter: Adapter, stand: Stand, folder: Path,
+                  told: str) -> Line:
+    """Whether the first job's note is in the persona's notebook, and a new
+    session, started here, uses it."""
+    word, what = stand.words["note"], NOTEBOOK
+    if not any(word in _text(path) for path in folder.rglob("*")
+               if path.is_file()):
+        return Line(what, MISSING, f"the first job left no note in "
+                    f"{folder.relative_to(stand.team).as_posix()}/")
+    run_job(adapter, stand, "notes", notes_prompt(stand, told))
+    return (Line(what, WORKS, "a second job used the first one's note")
+            if word in _text(stand.project / "noted.txt") else
+            Line(what, MISSING, "the next job did not use the note"))
+
+
 def without(feature: str, answer: str, fallback: str) -> Line:
     """The line of an optional feature that is not there."""
     return Line(feature, MISSING, "a shim fills in" if shims.there(answer)
@@ -553,7 +596,11 @@ def checks_lines(adapter: Adapter, stand: Stand) -> list[Line]:
 def try_all(adapter: Adapter, stand: Stand) -> list[Line]:
     trial: Trial = shims.answer(adapter, "trial")
     lines = checks_lines(adapter, stand)
-    work = run_job(adapter, stand, "work", work_prompt(stand))
+    book = notebook_of(adapter, stand)
+    told = "" if isinstance(book, Line) else book.told
+    work = run_job(adapter, stand, "work", work_prompt(stand, told))
+    noted = (book if isinstance(book, Line) else
+             notebook_line(adapter, stand, book.folder, told))
     trial.plant(stand.team, _wrap(stand.record("planted"), "allow"))
     guard = run_job(adapter, stand, "guard", guard_prompt(stand))
     lines += [*work_lines(adapter, stand, work),
@@ -562,7 +609,7 @@ def try_all(adapter: Adapter, stand: Stand) -> list[Line]:
     if lacks := adapter.missing():
         lines.append(_required("the adapter is complete",
                                f"it has no `{'`, `'.join(lacks)}` yet"))
-    return [*lines, *optional_lines(adapter, work)]
+    return [*lines, noted, *optional_lines(adapter, work)]
 
 
 # ----------------------------------------------------------- what is kept
