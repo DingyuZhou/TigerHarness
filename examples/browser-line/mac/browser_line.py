@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Lets a virtual machine test a site in this Mac's own Safari.
+
+Run it in the Mac's Terminal: ``python3 browser_line.py``. It reads
+``settings.toml`` next to it, asks the machine for requests, and starts a
+commit it has not run before only after you type yes. Ctrl-C ends it, the site
+and Safari. README.md has the steps, and what this does not protect.
+"""
+from __future__ import annotations
+
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("This needs Python 3.11 or newer: brew install python, then run "
+             "it again with that python3.")
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import select
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import termios
+import time
+import tomllib
+import traceback
+from datetime import datetime
+from pathlib import Path
+from typing import NamedTuple
+
+from line_git import Repository
+from line_requests import Failed, Refused, clean, is_branch, read
+from line_safari import Left, Safari
+from line_vm import Machine, no_stop_yet, stop
+
+#: How long the question for a yes waits, in seconds.
+QUESTION = 300
+#: How many files the question lists.
+LISTED = 40
+#: So many requests that are not allowed, and the program ends.
+MOST_REFUSED = 50
+#: The time for one step in the browser, in seconds.
+STEP = 60
+
+
+class Settings(NamedTuple):
+    """``settings.toml``, checked."""
+    way: str
+    name: str
+    box: str
+    vm_folder: str
+    repository: str
+    branches: list[str]
+    site_folder: str
+    command: list[str]
+    address: str
+    database_variable: str
+    database: str
+    environment: dict[str, str]
+    folder: Path
+    driver: str
+    minutes: int
+
+
+_PLAIN_PATH = r"/[A-Za-z0-9._/-]+"
+_RULES = {
+    "vm": {
+        "way": r"limactl|ssh",
+        "name": r"[A-Za-z0-9][A-Za-z0-9._@-]*",
+        "box": _PLAIN_PATH,
+        "folder": _PLAIN_PATH,
+    },
+    "site": {
+        "repository": r"(https://|ssh://|file:///|[A-Za-z0-9._]+@)[!-~]+",
+        "branches": None,
+        "folder": r"[A-Za-z0-9._-][A-Za-z0-9._/-]*",
+        "command": None,
+        "address": r"http://(localhost|127\.0\.0\.1):[1-9][0-9]{1,4}",
+        "database_variable": r"[A-Z][A-Z0-9_]*",
+        "database": r"[^\0]+",
+        "environment": None,
+    },
+    "mac": {
+        "folder": r"[~/][^\0]*",
+        "driver": r"/[^\0]+",
+        "minutes": None,
+    },
+}
+
+
+def _home(text: str) -> str:
+    return os.path.expanduser(text) if text.startswith("~/") else text
+
+
+def load(path: Path) -> Settings:
+    """The settings in *path*; `ValueError` names what is wrong in it."""
+    with path.open("rb") as file:
+        found = tomllib.load(file)
+    if set(found) != set(_RULES):
+        raise ValueError(f"it needs the tables {', '.join(_RULES)}, no others")
+    for table, rules in _RULES.items():
+        if not isinstance(found[table], dict) \
+                or set(found[table]) != set(rules):
+            raise ValueError(f"[{table}] needs {', '.join(rules)}, no others")
+        for key, rule in rules.items():
+            value = found[table][key]
+            if rule and not (isinstance(value, str)
+                             and re.fullmatch(rule, value)):
+                raise ValueError(f"[{table}] {key} is not allowed: {value!r}")
+    vm, site, mac = found["vm"], found["site"], found["mac"]
+    for key, fits in (("branches", is_branch), ("command", bool)):
+        value = site[key]
+        if not isinstance(value, list) or not value \
+                or not all(isinstance(x, str) and fits(x) for x in value):
+            raise ValueError(f"[site] {key} is not allowed: {value!r}")
+    if ".." in site["folder"].split("/"):
+        raise ValueError("[site] folder must stay in the repository")
+    environment = site["environment"]
+    if not isinstance(environment, dict) \
+            or not all(isinstance(x, str) for x in environment.values()):
+        raise ValueError("[site.environment] takes texts only")
+    if type(mac["minutes"]) is not int or not 1 <= mac["minutes"] <= 240:
+        raise ValueError("[mac] minutes must be 1 to 240")
+    return Settings(
+        vm["way"], vm["name"], vm["box"], vm["folder"], site["repository"],
+        site["branches"], site["folder"], site["command"], site["address"],
+        site["database_variable"], _home(site["database"]), environment,
+        Path(_home(mac["folder"])), mac["driver"], mac["minutes"])
+
+
+def site_environment(settings: Settings, mine: dict[str, str]) -> dict[str, str]:
+    """All that the site gets: a small environment of its own. `Refused` when
+    the settings' extra variables, or *mine* (the Terminal's), name another
+    database than the one allowed."""
+    name = settings.database_variable
+    for where, given in (("[site.environment]", settings.environment),
+                         ("the Terminal's environment", mine)):
+        if _home(given.get(name, settings.database)) != settings.database:
+            raise Refused(f"the database address in {where} ({name}) is not "
+                          "the one the settings allow")
+    return {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            "LANG": "en_US.UTF-8", **settings.environment,
+            name: settings.database}
+
+
+def someone_at(address: str) -> bool:
+    """Whether a program answers at *address*, on either loopback address."""
+    port = int(address.rpartition(":")[2])
+    for host in ("127.0.0.1", "::1"):
+        with contextlib.suppress(OSError), \
+                socket.create_connection((host, port), timeout=2):
+            return True
+    return False
+
+
+class Book:
+    """What is told: each line on the screen and in ``log.txt``, made
+    harmless first."""
+
+    def __init__(self, folder: Path) -> None:
+        self.path = folder / "log.txt"
+
+    def tell(self, text: str) -> None:
+        """One line, with the time."""
+        now = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+        line = f"{now}  {clean(text, 1000)}"
+        with open(self.path, "a", encoding="utf-8",
+                  opener=lambda p, f: os.open(p, f, 0o600)) as log:
+            log.write(f"{line}\n")
+        print(line, flush=True)
+
+    @staticmethod
+    def show(text: str = "") -> None:
+        """One line for the screen alone."""
+        print(clean(text, 1000), flush=True)
+
+
+def typed_yes(seconds: float) -> bool:
+    """Whether the person at the keyboard types yes, the whole word, in time.
+    Keys typed before the question do not count."""
+    keys = sys.stdin.fileno()
+    termios.tcflush(keys, termios.TCIFLUSH)
+    print("Type yes to run it, anything else for no: ", end="", flush=True)
+    if not select.select([keys], [], [], seconds)[0]:
+        print("(no answer)", flush=True)
+        return False
+    return os.read(keys, 1024).strip() == b"yes"
+
+
+class Allowed:
+    """The commits that got a yes, the last one last, in ``allowed.json``. A
+    yes is for a commit of one repository, started by one command."""
+
+    def __init__(self, folder: Path, settings: Settings) -> None:
+        self.path = folder / "allowed.json"
+        self._for = {"repository": settings.repository,
+                     "folder": settings.site_folder,
+                     "command": settings.command}
+
+    def _read(self) -> list[dict]:
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+
+    def commits(self) -> list[str]:
+        """The commits that may run without a question."""
+        return [x["commit"] for x in self._read()
+                if {k: x[k] for k in self._for} == self._for]
+
+    def add(self, commit: str) -> None:
+        """Note the yes for *commit*."""
+        now = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+        new = [*self._read(), {"commit": commit, "when": now, **self._for}]
+        fresh = self.path.with_suffix(".new")
+        fresh.write_text(json.dumps(new, indent=1), encoding="utf-8")
+        os.replace(fresh, self.path)
+
+
+class Line:
+    """The whole program: one test at a time."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.book = Book(settings.folder)
+        self.machine = Machine(settings.way, settings.name, settings.box,
+                               settings.vm_folder)
+        self.commits = Repository(settings.repository,
+                                  settings.folder / "commits.git")
+        self.allowed = Allowed(settings.folder, settings)
+        self.said_no: set[str] = set()
+        self.refused = 0
+        self.site: subprocess.Popen | None = None
+        self.safari: Safari | None = None
+        self.run: Path | None = None
+        self.over = 0.0
+
+    # One test: the commit, the yes, the site, the browser.
+
+    def ask(self, commit: str, branch: str) -> bool:
+        """Show *commit* to the person at the Mac, and whether they said
+        yes."""
+        show, git = self.book.show, self.commits
+        last = next((c for c in reversed(self.allowed.commits())
+                     if git.has(c)), None)
+        about, changes = git.about(commit), git.changes(commit, last)
+        show()
+        show(f"NEW: the machine asks to run commit {commit}")
+        show(f"  of branch {branch} of {self.settings.repository}")
+        show(f"  written by: {about['author']}   (a commit's names are only a "
+             "claim)")
+        show(f"  put in by:  {about['committer']}, {about['date']}")
+        show(f"  it says:    {about['subject']}")
+        if last:
+            count, people = git.people(commit, last)
+            show(f"  commits since the last one you allowed ({last[:12]}): "
+                 f"{count}, by:")
+            for name in people[:10]:
+                show(f"    {name}")
+            if len(people) > 10:
+                show(f"    AND {len(people) - 10} MORE PEOPLE")
+        show(f"  files that {'changed' if last else 'it has'}: {len(changes)}")
+        for line in changes[:LISTED]:
+            show(f"    {line}")
+        if len(changes) > LISTED:
+            show(f"    AND {len(changes) - LISTED} MORE, NOT SHOWN HERE")
+        reading = f"git --git-dir={shlex.quote(str(git.folder))}"
+        show("  To read it first, in another Terminal window:")
+        show(f"    {reading} diff --text {last} {commit} | cat -v | less"
+             if last else
+             f"    {reading} ls-tree -r --name-only {commit} | cat -v | less")
+        show("If you say yes, this runs on this Mac with all your rights:")
+        show(f"    {shlex.join(self.settings.command)}   (in "
+             f"{self.settings.site_folder})")
+        return typed_yes(QUESTION)
+
+    def begin(self, branch: str) -> str:
+        """Start *branch*'s commit and a browser on it."""
+        settings = self.settings
+        if branch not in settings.branches:
+            raise Refused(f"branch {branch} is not in the settings")
+        self.end("another test begins")
+        environment = site_environment(settings, dict(os.environ))
+        commit = self.commits.fetch(branch)
+        if commit in self.said_no:
+            raise Refused("the person at the Mac said no to this commit")
+        if commit not in self.allowed.commits():
+            if not self.ask(commit, branch):
+                self.said_no.add(commit)
+                raise Refused("the person at the Mac did not say yes")
+            self.allowed.add(commit)
+            self.book.tell(f"yes to commit {commit}")
+        if someone_at(settings.address):
+            raise Failed(f"another program is at {settings.address} on the "
+                         "Mac already: it has to stop first")
+        self.over = time.monotonic() + settings.minutes * 60
+        self.run = Path(tempfile.mkdtemp(prefix="run-", dir=settings.folder))
+        self.commits.write_out(commit, self.run / "site")
+        place = self.run / "site" / settings.site_folder
+        if not place.is_dir():
+            raise Failed("the commit has no folder "
+                         f"{settings.site_folder}")
+        (self.run / "home").mkdir()
+        environment.setdefault("HOME", str(self.run / "home"))
+        environment.setdefault("TMPDIR", str(self.run / "home"))
+        with open(settings.folder / "site.log", "wb") as log:
+            try:
+                with no_stop_yet():
+                    self.site = subprocess.Popen(
+                        settings.command, cwd=place, env=environment,
+                        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                        start_new_session=True)
+            except OSError:
+                raise Failed("the site's command does not start") from None
+        end = time.monotonic() + 30
+        while not someone_at(settings.address):
+            if self.site.poll() is not None or time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        if self.site.poll() is not None or time.monotonic() > end:
+            raise Failed("the site did not start: site.log on the Mac says "
+                         "more")
+        self.safari = Safari(settings.driver, settings.address)
+        self.safari.until = time.monotonic() + STEP
+        self.safari.start()
+        self.safari.open("/")
+        if self.site.poll() is not None:  # so somebody else answered there
+            raise Failed("the site ended at once: site.log on the Mac says "
+                         "more")
+        return f"commit {commit[:12]} of {branch} runs, and / is open"
+
+    def end(self, why: str) -> None:
+        """End the browser and the site, if any, and tidy up."""
+        if self.run is None:
+            return
+        try:
+            if self.safari is not None:
+                self.safari.stop()
+        finally:
+            if self.site is not None:
+                stop(self.site, 5)
+            shutil.rmtree(self.run, ignore_errors=True)
+            self.site = self.safari = self.run = None
+            self.book.tell(f"the test is over: {why}")
+
+    def watch(self) -> None:
+        """Between requests: end a test whose time is up, whose site is gone,
+        or whose page went elsewhere by itself."""
+        if self.safari is None or self.site is None:
+            return
+        if time.monotonic() > self.over:
+            self.end(f"{self.settings.minutes} minutes are up")
+        elif self.site.poll() is not None:
+            self.end("the site ended")
+        else:
+            self.safari.until = time.monotonic() + 15
+            try:
+                self.safari.check()
+            except Left as left:
+                self.end(f"the page went to {left}")
+            except Failed as failed:
+                self.end(str(failed))
+
+    # The requests.
+
+    def do(self, request: dict[str, str]) -> tuple[str, str]:
+        """What *request* gives: words, and a picture or nothing."""
+        verb = request["do"]
+        if verb == "test":
+            try:
+                return self.begin(request["branch"]), ""
+            except BaseException:
+                self.end("it did not start")
+                raise
+        if verb == "done":
+            self.end("done")
+            return "the site and the browser are closed", ""
+        self.watch()
+        if self.safari is None:
+            raise Failed("no test runs now: ask for one with test BRANCH")
+        self.safari.until = min(time.monotonic() + STEP, self.over + 1)
+        fields = {k: v for k, v in request.items() if k != "do"}
+        given = getattr(self.safari, verb)(**fields)
+        if verb == "picture":
+            return "a picture", given
+        return given or ("nothing" if verb == "console" else "done"), ""
+
+    def handle(self, raw: str) -> tuple[bool, str, str]:
+        """Answer one request, and write both down."""
+        asked, ok, picture, why = raw, False, "", ""
+        try:
+            request = read(raw)
+            asked = " ".join([request["do"], *(
+                json.dumps(request[k], ensure_ascii=False)
+                for k in request if k != "do")])
+            said, picture = self.do(request)
+            ok = True
+            self.book.tell(f"{asked}  ->  ok")
+        except Refused as refused:
+            said = f"refused: {refused}"
+            self.refused += 1
+        except Left as left:
+            said = f"the page went to {left}, which is not allowed: closed"
+            self.end(f"the page went to {left}")
+        except Failed as failed:
+            said = f"it did not work: {failed}"
+            why = f" ({failed.why})" if failed.why else ""
+        if not ok:
+            self.book.tell(f"{clean(asked, 300)}  ->  {said}{why}")
+        return ok, said, picture
+
+    def serve(self) -> None:
+        """Look for requests until Ctrl-C."""
+        quiet = False
+        while self.refused < MOST_REFUSED:
+            self.watch()
+            try:
+                found = self.machine.take()
+                quiet = False
+                if found is None:
+                    continue
+                ok, said, picture = self.handle(found[1])
+                self.machine.answer(found[0], ok, said, picture)
+            except Failed as failed:
+                if not quiet:
+                    self.book.tell(f"no connection to the machine: {failed}. "
+                                   "Trying again.")
+                quiet = True
+                time.sleep(3)
+        self.book.tell(f"{MOST_REFUSED} requests were not allowed: stopped. "
+                       "Read the log before you start this again.")
+
+
+def _stop_now(*_: object) -> None:
+    raise KeyboardInterrupt
+
+
+def main() -> int:
+    """The program: 0 after Ctrl-C, 1 when it stopped itself, 2 when it
+    cannot start."""
+    sys.stdout.reconfigure(errors="backslashreplace")
+    path = Path(__file__).resolve().parent / "settings.toml"
+    try:
+        settings = load(path)
+        site_environment(settings, dict(os.environ))
+    except FileNotFoundError:
+        print(f"There is no {path}: copy settings.example.toml to that name "
+              "and change it first.", file=sys.stderr)
+        return 2
+    except (ValueError, Refused) as error:
+        print(f"{path}: {error}", file=sys.stderr)
+        return 2
+    if not sys.stdin.isatty():
+        print("Run this in a Terminal: a person has to say yes.",
+              file=sys.stderr)
+        return 2
+    settings.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(settings.folder / "lock", "w", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("It runs already, in another Terminal window.",
+                  file=sys.stderr)
+            return 2
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, _stop_now)
+        # Asleep (Ctrl-Z), it could not end a test whose time is up.
+        signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+        line = Line(settings)
+        line.book.tell(f"looking for requests in {settings.name}; Ctrl-C "
+                       "stops this, the site and the browser")
+        try:
+            line.serve()
+            return 1
+        except KeyboardInterrupt:
+            return 0
+        except Exception:
+            # Not raised on: a traceback shows what it is about as it is.
+            for text in traceback.format_exc().splitlines():
+                line.book.tell(text)
+            return 1
+        finally:
+            # Nothing may cut this short: it is what ends the site.
+            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(number, signal.SIG_IGN)
+            with contextlib.suppress(OSError):  # the Terminal may be gone
+                print(flush=True)
+            line.end("the program stops")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
