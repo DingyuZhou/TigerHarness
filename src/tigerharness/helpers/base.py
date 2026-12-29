@@ -105,6 +105,12 @@ def _commit(text: str, what: str) -> str:
     return found
 
 
+def head(clone: Path, run: Run = subprocess.run) -> str:
+    """The commit the clone is on."""
+    return _commit(_git(run, clone, "rev-parse", "--verify", "HEAD^{commit}"),
+                   "this clone's HEAD")
+
+
 def _have(run: Run, clone: Path, commit: str) -> bool:
     try:
         _git(run, clone, "cat-file", "-e", f"{commit}^{{commit}}")
@@ -182,7 +188,8 @@ def setting_problem(clone: Path) -> str:
 #: (:func:`update`). A command, not git's lines: git run outside the
 #: sandbox must not trust what a session wrote in the clone's ``.git``.
 UPDATE_LINE = ("stop the helper, then in a terminal in this clone run "
-               "`tigerharness helper update`, and start the helper again")
+               "`tigerharness helper update --all`, which also brings its "
+               "program up to date and starts the helper again")
 
 
 #: The most entries :func:`links_problem` looks at.
@@ -312,8 +319,7 @@ def choose(clone: Path, repo: str, base: str, fork: str = "",
     problem = setting_problem(clone)
     if problem:
         raise SetupError(problem)
-    here = _commit(_git(run, clone, "rev-parse", "--verify", "HEAD^{commit}"),
-                   "this clone's HEAD")
+    here = head(clone, run)
     newest = remote_tip(run, clone, upstream_url(repo), base)
     if not newest:
         raise Unknown(f"the project's {base} was not found on GitHub")

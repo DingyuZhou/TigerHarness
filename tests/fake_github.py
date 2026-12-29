@@ -108,6 +108,11 @@ class FakeGitHub:
     after_post: object = None
     #: Pull requests by number: title, body, head, base, draft, author.
     prs: dict[int, dict] = field(default_factory=dict)
+    #: Commits by id, of any repository: the day, and each file's content.
+    commits: dict[str, tuple[str, dict[str, str]]] = field(
+        default_factory=dict)
+    #: The commit ``develop`` is on ("": there is no such branch).
+    develop: str = ""
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -166,6 +171,21 @@ class FakeGitHub:
                 "updated_at": pull.updated, "body": None, "merged_at": None,
                 **self.pull_extra.get(n, {})}
 
+    def _git(self, what: str) -> tuple[int, object]:
+        kind, _, name = what.partition("/")
+        if kind == "ref" and name == "heads/develop" and self.develop:
+            return 200, {"object": {"sha": self.develop, "type": "commit"}}
+        if name in self.commits:
+            day, files = self.commits[name]
+            if kind == "commits":
+                return 200, {"sha": name,
+                             "committer": {"date": f"{day}T05:09:40Z"}}
+            return 200, {"truncated": False, "tree": [
+                {"path": "src", "type": "tree", "sha": day},
+                *({"path": p, "type": "blob", "sha": text}
+                  for p, text in files.items())]}
+        return 404, {"message": "Not Found"}
+
     def answer(self, method: str, path: str, query: dict, body: dict | None,
                ) -> tuple[int, object]:
         page = int(query.get("page", ["1"])[0])
@@ -177,6 +197,8 @@ class FakeGitHub:
         base = f"/repos/{self.repo}"
         parts = path[len(base):].strip("/").split("/") \
             if path.startswith(base) else []
+        if method == "GET" and "/git/" in path:
+            return self._git(path.split("/git/", 1)[1])
         if method == "GET" and path == "/user":
             return 200, {"id": self.me[0], "login": self.me[1]}
         if method == "GET" and path.startswith("/user/"):

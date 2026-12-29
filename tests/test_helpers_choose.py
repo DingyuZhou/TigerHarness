@@ -988,8 +988,10 @@ class TestNotTaken:
         assert check(fake, path, root, 5, slack=slack) == [
             f"issue #{ISSUE}: Sai gave it back", sent_to(task, "Rukawa")]
         assert slack.said == [f"Task {task} (P2): helper Sai gave it back in "
-                              f"issue #{ISSUE}; the order went to helper "
-                              f"Rukawa, in issue #{ISSUE}."]
+                              f"issue #{ISSUE} (its reason: https://github.com"
+                              f"/owner/project/issues/{ISSUE}); the order went "
+                              f"to helper Rukawa, in issue #{ISSUE}."]
+        assert [b["helper"] for b in state(root)["back"]] == ["Sai"]
 
     def test_an_order_withdrawn_by_hand_goes_to_the_next_helper(
             self, fake, path, root, task, tmp_path):
