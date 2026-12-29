@@ -12,6 +12,8 @@ Top-down, with a clear entry point:
   read INDEX first, then drill into the topic they need.
 - `<topic>.md` -- one file per topic. Keep each under ~200 lines;
   if it grows, split it and add a topic-local TOC.
+- `team-lessons.md` -- the exception: `../AGENTS.md` loads it into every
+  session. One line per lesson, and short.
 
 ## How to use
 
