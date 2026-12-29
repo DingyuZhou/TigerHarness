@@ -73,6 +73,7 @@ from .team_text import (
     _ENV_TEMPLATE,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
+    _GITIGNORE_NOTEBOOKS,
     _GITIGNORE_OTHER_VENDOR,
     _GITIGNORE_OTHER_VENDORS,
     _KNOWLEDGE_README,
@@ -521,10 +522,23 @@ def _print_contract_notes(
     for note in agents.notes:
         print(f"note: {_format_path(agents.path, search_root)} {note}.")
     if lessons.note:
-        print(f"note: the page of shared lessons was not added "
-              f"({lessons.note}). To have one, write "
-              f"{_format_path(team_dir / _LESSONS_PAGE, search_root)}, and "
-              f"put the line `@{_LESSONS_PAGE}` in the team's AGENTS.md.")
+        print(*_lessons_said(lessons, team_dir, search_root))
+
+
+def _lessons_said(lessons: "LessonsSync", team_dir: Path,
+                  search_root: Path) -> list[str]:
+    """What :func:`add_lessons` did, or could not do, in a line; none for
+    nothing."""
+    page = _format_path(team_dir / _LESSONS_PAGE, search_root)
+    if lessons.note:
+        return [f"note: the page of shared lessons was not added "
+                f"({lessons.note}). To have one, write {page}, and put the "
+                f"line `@{_LESSONS_PAGE}` in the team's AGENTS.md."]
+    return [f"Added a page for lessons the whole team shares: {page}" + (
+        ", and the section of AGENTS.md that loads it into every session"
+        if lessons.loaded else
+        "; AGENTS.md has a line of the team's own that loads it")
+    ] if lessons.created else []
 
 
 def _print_persona_notes(
@@ -720,6 +734,18 @@ def _folder_covered(pattern: str, have: set[str]) -> bool:
                for root in ("", "/") for tail in ("*", "**"))
 
 
+def _shipped_gitignore(team_dir: Path) -> str:
+    """The template, with the state files that the vendors of this team's
+    roster bring."""
+    others = _others(team_dir)
+    own = vendors.of_drives(team_dir).name
+    return "".join([
+        _GITIGNORE, *([_GITIGNORE_OTHER_VENDORS] if others else []),
+        *([_GITIGNORE_NOTEBOOKS] if others or own != DEFAULT_VENDOR else []),
+        *(_GITIGNORE_OTHER_VENDOR.format(vendor=each.name)
+          for each in others)])
+
+
 def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     """Create, or top up, the team's ``.gitignore`` from ``_GITIGNORE``.
 
@@ -756,7 +782,7 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     result = GitignoreSync(path=path)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_GITIGNORE, encoding="utf-8")
+        path.write_text(_shipped_gitignore(team_dir), encoding="utf-8")
         result.created = True
         return result
     if not refresh:
@@ -764,12 +790,7 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     existing = path.read_text(encoding="utf-8")
     have = _gitignore_rules(existing)
     chunks: list[str] = []
-    others = _others(team_dir)
-    shipped = "\n".join([
-        _GITIGNORE, *([_GITIGNORE_OTHER_VENDORS] if others else []),
-        *(_GITIGNORE_OTHER_VENDOR.format(vendor=each.name)
-          for each in others)])
-    for comments, patterns in _gitignore_groups(shipped):
+    for comments, patterns in _gitignore_groups(_shipped_gitignore(team_dir)):
         missing = [p for p in patterns
                    if p not in have and not _folder_covered(p, have)]
         if not missing:
@@ -875,10 +896,20 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
                         _AGENTS_MD_OTHER_VENDORS + _AGENTS_MD_BEFORE, 1)
 
 
-#: A line that loads the page, however the team wrote it; one in backquotes
-#: loads nothing.
-_LOADS_LESSONS_RE = re.compile(
-    rf"(?<![`\w])@(?:\S*/)?{re.escape(_LESSONS_PAGE)}\b")
+#: What of ``AGENTS.md`` loads a file: ``@`` and its path. Nothing does in a
+#: comment or in code.
+_LOADS_RE = re.compile(r"(?<![`\w])@(\S+)")
+_LOADS_NOTHING_RE = re.compile(
+    r"<!--.*?-->|^ {0,3}(```|~~~).*?^ {0,3}\1", re.S | re.M)
+
+
+def _loads_lessons(team_dir: Path, text: str) -> bool:
+    """Whether a line of *text*, the team's ``AGENTS.md``, loads the page,
+    however the team wrote its path."""
+    page = os.path.abspath(team_dir / _LESSONS_PAGE)
+    return any(os.path.abspath(os.path.join(
+        team_dir, os.path.expanduser(said))) == page
+        for said in _LOADS_RE.findall(_LOADS_NOTHING_RE.sub("", text)))
 
 
 @dataclass
@@ -912,24 +943,28 @@ def add_lessons(team_dir: Path) -> LessonsSync:
                  team_dir)
         return LessonsSync()
     try:
-        text = rules.read_text(encoding="utf-8")
+        text = rules.read_bytes().decode("utf-8")  # its own line endings
         _write_new_file(page, _TEAM_LESSONS)
     except (OSError, UnicodeDecodeError) as exc:
         log.warning("refresh: no page of lessons for %s: %s", team_dir, exc,
                     extra=ALSO_PRINTED)
         return LessonsSync(note=str(exc))
-    if _LOADS_LESSONS_RE.search(text):
+    if _loads_lessons(team_dir, text):
         return LessonsSync(created=True)
     # Before the heading of the shipped text, or at the end of a file that
     # has none; every other byte stays.
-    heading = f"\n{_AGENTS_MD_MANUAL}"
+    end = "\r\n" if "\r\n" in text else "\n"
+    section = _AGENTS_MD_LESSONS.replace("\n", end)
+    heading = f"\n{_AGENTS_MD_MANUAL}".replace("\n", end)
     if heading in text:
-        new = text.replace(heading, f"\n{_AGENTS_MD_LESSONS}{heading[1:]}", 1)
+        new = text.replace(heading, end + section + heading[len(end):], 1)
     else:
-        gap = "\n" if text.endswith("\n") else "\n\n"
-        new = f"{text}{gap}{_AGENTS_MD_LESSONS.rstrip()}\n"
+        new = text + end * (1 if text.endswith("\n") else 2) + (
+            section.removesuffix(end))
     try:
-        _replace_file(rules, new, expected=text)
+        # It compares what it reads, every line ending as "\n".
+        _replace_file(rules, new, expected=text.replace(
+            "\r\n", "\n").replace("\r", "\n"))
     except (OSError, _ChangedUnderUs) as exc:
         page.unlink()  # else no refresh would come back to the line
         why = str(exc) or "AGENTS.md changed meanwhile"
@@ -974,16 +1009,16 @@ def create_team(
     if vendor is None:
         vendor = DEFAULT_VENDOR
 
-    gi_sync = sync_gitignore(team_dir)
-    if gi_sync.created:
-        created.append(gi_sync.path)
-
     pyaml = team_dir / "configs" / "personas.yaml"
     if _write_if_missing(
         pyaml,
         _personas_yaml_header(team_dir.name, vendor=vendor),
     ):
         created.append(pyaml)
+
+    gi_sync = sync_gitignore(team_dir)  # reads the roster
+    if gi_sync.created:
+        created.append(gi_sync.path)
 
     if include_slack:
         env = team_dir / "configs" / ".env"
@@ -1019,9 +1054,6 @@ def create_team(
     knowledge = team_dir / "knowledge" / "README.md"
     if _write_if_missing(knowledge, _KNOWLEDGE_README.format(team=team_dir.name)):
         created.append(knowledge)
-    lessons = team_dir / _LESSONS_PAGE
-    if _write_if_missing(lessons, _TEAM_LESSONS):
-        created.append(lessons)
 
     # AGENTS.md: the always-loaded entry point, for every vendor (Claude
     # Code loads it through the CLAUDE.md its adapter writes) and every
@@ -1030,6 +1062,11 @@ def create_team(
     agents_md = team_dir / "AGENTS.md"
     if _write_if_missing(agents_md, _AGENTS_MD.format(team=team_dir.name)):
         created.append(agents_md)
+        # Which loads the page. Beside rules that were here before, only
+        # add_lessons writes it, and says what it did to them.
+        lessons = team_dir / _LESSONS_PAGE
+        if _write_if_missing(lessons, _TEAM_LESSONS):
+            created.append(lessons)
 
     # The files only the vendor's tool reads: its hooks, its settings, ...
     created.extend(team_setup(team_dir).create(team_dir))
@@ -1925,6 +1962,9 @@ def init(
             default_vendor=vendor_name,
             project=project,
         ))
+        for line in _lessons_said(add_lessons(final_team_dir), final_team_dir,
+                                  final_team_dir.parent):
+            print(line, file=sys.stderr)
         if shutil.which(VENDOR_CLIS[vendor_name]) is None:
             print(
                 f"warning: team {team} defaults to vendor {vendor_name!r} "
@@ -2609,10 +2649,7 @@ def main(argv: list[str] | None = None) -> int:
             for label in agents.replaced:
                 print(f"  {label}")
         if lessons.created:
-            print(f"Added a page for lessons the whole team shares: "
-                  f"{_format_path(team_dir / _LESSONS_PAGE, search_root)}"
-                  + (", and the section of AGENTS.md that loads it into every "
-                     "session" if lessons.loaded else ""))
+            print(*_lessons_said(lessons, team_dir, search_root))
         if agent_files.created:
             print(f"Wrote {len(agent_files.created)} agent file(s) from "
                   f"personas/<Name>/prompt.md (written once: edit them; a "

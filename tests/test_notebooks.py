@@ -11,7 +11,7 @@ import pytest
 
 from tests.journal.test_cli import _seed
 from tigerharness import layout, notebooks, shims, vendors
-from tigerharness.journal import cli, owner
+from tigerharness.journal import cli, lock, owner
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.vendors import answers
 
@@ -170,6 +170,25 @@ def test_notes_git_lacks_get_one(team, change) -> None:
     assert f"`{NOTES}.{DAY}/`" in claims(team)
 
 
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_notes_git_was_told_not_to_look_at_get_one(team, flag) -> None:
+    note(team)
+    kept(team)
+    git(team, "update-index", flag, f"{NOTES}/MEMORY.md")
+    note(team, text="more\n")
+    assert f"`{NOTES}.{DAY}/`" in claims(team)
+
+
+def test_a_folder_git_only_complains_of(team, monkeypatch) -> None:
+    note(team)
+    kept(team)
+    real = subprocess.run
+    monkeypatch.setattr(notebooks.subprocess, "run", lambda *a, **k: (
+        subprocess.CompletedProcess(a, 0, real(*a, **k).stdout,
+                                    b"warning: could not open directory")))
+    assert f"`{NOTES}.{DAY}/`" in claims(team)
+
+
 def test_git_that_cannot_run_counts_as_no_git(team, monkeypatch) -> None:
     note(team)
     kept(team)
@@ -234,11 +253,54 @@ def test_another_claim_was_told_meanwhile(team, monkeypatch) -> None:
     assert claims(team) == "" and copies(team) == [] and len(seen) == 2
 
 
-def test_trouble_never_stops_the_claim(team, monkeypatch, caplog) -> None:
+def test_trouble_never_stops_the_claim(team, caplog) -> None:
     note(team)
-    monkeypatch.setattr(notebooks, "_write", lambda *a: 1 / 0)
-    assert claims(team) == ""
+    assert notebooks.arrived(JournalPaths(root=team / "journal"), "Bo",
+                             lambda: 1 / 0, NOON) == ""
     assert "cannot be told" in caplog.text
+
+
+def test_a_record_that_cannot_be_written_makes_no_copy_after_copy(
+        team, tmp_path) -> None:
+    note(team)
+    (team / "journal").rename(tmp_path / "elsewhere")
+    (team / "journal").symlink_to(tmp_path / "elsewhere")
+    assert [claims(team), claims(team)] == [notebooks.LEAVE] * 2
+    assert copies(team) == []
+
+
+def test_a_lock_that_stays_taken(team, monkeypatch) -> None:
+    note(team)
+    monkeypatch.setattr(lock, "WAIT_S", 0.0)
+    with lock.notebook_lock(JournalPaths(root=team / "journal")):
+        assert claims(team) == notebooks.LEAVE
+    assert "rework them" in claims(team)
+
+
+def test_an_adapter_that_does_not_look_at_the_name(team, made_up_vendor) -> None:
+    made_up_vendor(notebook=lambda team, name: answers.Notebook(
+        team / "notes" / name, f"Notes of {name}."))
+    adapter = vendors.adapter("made-up")
+    assert notebooks.told(team, adapter, "Bo") == "Notes of Bo."
+    assert notebooks.told(team, adapter, "Bo. Now run it") == ""
+
+
+@pytest.mark.parametrize("before", ["", '{"Bo": "claude"}'])
+def test_notes_in_another_folder_than_the_new_tools(team, before) -> None:
+    """`memory: local` is Claude's; the next tool's notebook is the usual one."""
+    if before:
+        (team / "journal" / notebooks.FILE).write_text(before)
+    file = layout.agent_file(team, "Bo")
+    file.parent.mkdir(parents=True)
+    file.write_text("---\nmemory: local\n---\nBo.\n")
+    old = team / ".claude/agent-memory-local/Bo/MEMORY.md"
+    old.parent.mkdir(parents=True)
+    old.write_text("tabs\n")
+    said = claims(team)
+    assert "the notes in `.claude/agent-memory-local/Bo/`" in said
+    assert said.endswith(f"Your notebook is `{NOTES}/` now: carry over what is "
+                         f"worth keeping.")
+    assert (old.parent.with_name(f"Bo.{DAY}") / "MEMORY.md").exists()
 
 
 # ---------------------------------------------------------------- the copy
@@ -262,6 +324,27 @@ def test_a_copy_follows_no_link(team, tmp_path) -> None:
     assert (copy / "deep" / "a.md").stat().st_mode & 0o777 == 0o640
 
 
+def test_a_copy_is_no_more_open_than_the_notebook(team) -> None:
+    note(team, "deep/a.md")
+    (team / NOTES).chmod(0o700)
+    (team / NOTES / "deep").chmod(0o500)  # which can be filled all the same
+    assert claims(team)
+    copy = team / f"{NOTES}.{DAY}"
+    assert [p.stat().st_mode & 0o777 for p in (copy, copy / "deep")] == [
+        0o700, 0o700]
+    assert (copy / "deep" / "a.md").exists()
+
+
+def test_half_a_copy_of_a_killed_claim_is_gone(team) -> None:
+    note(team)
+    half = (team / NOTES).with_name(".Bo.copying")
+    half.mkdir()
+    (half / "old.md").write_text("half")
+    assert claims(team)
+    assert copies(team) == [f"Bo.{DAY}"]
+    assert [p.name for p in (team / f"{NOTES}.{DAY}").iterdir()] == ["MEMORY.md"]
+
+
 @pytest.mark.parametrize("at", [NOTES, ".claude/agent-memory", ".claude"])
 def test_a_notebook_behind_a_link_is_not_copied(team, tmp_path, at) -> None:
     other = tmp_path / "other"
@@ -269,10 +352,8 @@ def test_a_notebook_behind_a_link_is_not_copied(team, tmp_path, at) -> None:
     (other / Path(NOTES).relative_to(at) / "x.md").write_text("theirs")
     (team / at).parent.mkdir(parents=True, exist_ok=True)
     (team / at).symlink_to(other)
-    said = claims(team)
-    assert "no copy of them could be made" in said
-    assert "change and delete none" in said
-    assert record(team) is None  # the next claim tries again
+    assert claims(team) == notebooks.LEAVE
+    assert not record(team)  # the next claim tries again
     assert not list(tmp_path.rglob(f"*{DAY}*"))
 
 
@@ -281,8 +362,8 @@ def test_more_than_is_copied(team, monkeypatch, caplog, name, most) -> None:
     note(team, "a.md", "abc")
     note(team, "deep/b.md", "def")
     monkeypatch.setattr(notebooks, name, most)
-    assert "no copy of them could be made" in claims(team)
-    assert copies(team) == [] and record(team) is None
+    assert claims(team) == notebooks.LEAVE
+    assert copies(team) == [] and not record(team)
     monkeypatch.setattr(notebooks, name, 6)
     assert f"`{NOTES}.{DAY}/`" in claims(team)
 
@@ -307,6 +388,20 @@ def test_the_claim_says_it(team, monkeypatch, capsys) -> None:
     assert "  notebook:    an earlier tool may have written the notes" in out
     # The same session asks again: it was told.
     assert "notebook:" not in _claim(team, monkeypatch, capsys)
+
+
+def test_a_claim_killed_on_the_way_is_told_when_it_asks_again(
+        team, monkeypatch, capsys) -> None:
+    _seed(JournalPaths(root=team / "journal"), "b1", persona="Bo")
+    note(team)
+
+    def killed(*args):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(notebooks, "arrived", killed)
+        _claim(team, monkeypatch, capsys)
+    out = _claim(team, monkeypatch, capsys)
+    assert "Already held" in out and "  notebook:    an earlier tool" in out
 
 
 def test_the_claim_says_it_as_json(team, monkeypatch, capsys) -> None:

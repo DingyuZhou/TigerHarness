@@ -2004,7 +2004,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
             if status.owner == me:
                 # Already ours: not a new attempt, so nothing changes.
                 log.info("claim: %s already held by this session", status.id)
-                _print_claim(args, status, already_held=True)
+                _print_claim(args, status, already_held=True,
+                             notebook=_about_notes(paths, status, one))
                 return 0
             log.warning("claim refused: %s %s (held by %s)", args.task_id,
                         klass, _owner.describe(status.owner),
@@ -2140,12 +2141,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     for note in notes:
         # Also in the log: a worker's session claims, its helper reads.
         _log_progress(paths, status.id, f"goes on, having waited for {note}")
-    earlier = notebooks.arrived(paths, status.persona,
-                                _owner.claiming_vendor, time.time())
-    if earlier and one:  # a worker's: its helper, not it, works the task
-        _log_progress(paths, status.id, f"notebook: {earlier}")
     _print_claim(args, status, already_held=False, waited_for=notes,
-                 notebook=earlier)
+                 notebook=_about_notes(paths, status, one))
     return 0
 
 
@@ -2882,6 +2879,17 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 _CUT_OFF = ("cut off mid-step by `tigerharness journal stop --now`: before "
             "going on, check the working tree for uncommitted edits against "
             "the tail of progress.md")
+
+
+def _about_notes(paths: JournalPaths, status: Status, one: bool) -> str:
+    """What the claim of *status* says of notes that an earlier tool wrote
+    (:func:`tigerharness.notebooks.arrived`). In a worker (*one*) the task's
+    log says it too: its helper works the task, and reads that."""
+    said = notebooks.arrived(paths, status.persona, _owner.claiming_vendor,
+                             time.time())
+    if said and one:
+        _log_progress(paths, status.id, f"notebook: {said}")
+    return said
 
 
 def _log_progress(paths: JournalPaths, task_id: str, line: str) -> None:

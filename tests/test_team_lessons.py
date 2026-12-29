@@ -113,14 +113,71 @@ def test_what_a_person_changed_in_the_page_and_the_rules_stays(team, capsys):
     assert both(team) == before
 
 
-@pytest.mark.parametrize("line", [LINE, f"- @./{LINE[1:]}", "@~/tigers/"
-                                  + LINE[1:]])
-def test_a_line_that_is_there_is_not_added_again(older, line):
+@pytest.mark.parametrize("line", [LINE, f"- @./{LINE[1:]}", "@{page}",
+                                  "@~/tigers/" + LINE[1:]])
+def test_a_line_that_is_there_is_not_added_again(older, line, monkeypatch,
+                                                 capsys):
+    monkeypatch.setenv("HOME", str(older.parent))
+    rules = older / "AGENTS.md"
+    text = f"# Ours\n\n{line.format(page=page(older))}\n"
+    rules.write_text(text)
+    assert "AGENTS.md has a line of the team's own that loads it" in refresh(
+        older, capsys)
+    assert rules.read_text() == text
+    assert page(older).read_text() == _TEAM_LESSONS
+
+
+@pytest.mark.parametrize("line", [
+    "`@knowledge/team-lessons.md`", "@knowledge/team-lessons.md.bak",
+    "@docs/knowledge/team-lessons.md", "me@knowledge/team-lessons.md",
+    "@../cubs/knowledge/team-lessons.md",
+    "<!--\n@knowledge/team-lessons.md\n-->",
+    "```\n@knowledge/team-lessons.md\n```",
+    "~~~ text\n@knowledge/team-lessons.md\n~~~"])
+def test_a_line_that_loads_something_else_or_nothing(older, line):
     rules = older / "AGENTS.md"
     rules.write_text(f"# Ours\n\n{line}\n")
-    assert add_lessons(older) == LessonsSync(created=True)
-    assert rules.read_text() == f"# Ours\n\n{line}\n"
-    assert page(older).read_text() == _TEAM_LESSONS
+    assert add_lessons(older) == LessonsSync(created=True, loaded=True)
+    assert rules.read_text().startswith(f"# Ours\n\n{line}\n\n## What the")
+
+
+@pytest.mark.parametrize("own_words", [False, True])
+def test_the_files_own_line_endings_stay(older, own_words):
+    rules = older / "AGENTS.md"
+    before = (b"# Ours\r\n" if own_words else
+              rules.read_bytes().replace(b"\n", b"\r\n"))
+    rules.write_bytes(before)
+    assert add_lessons(older).loaded
+    after = rules.read_bytes()
+    section = _AGENTS_MD_LESSONS.encode().replace(b"\n", b"\r\n")
+    assert after.count(b"\n") == after.count(b"\r\n")
+    assert after == (before + b"\r\n" + section[:-2] if own_words else
+                     _AGENTS_MD.format(team="tigers").encode().replace(
+                         b"\n", b"\r\n"))
+
+
+def test_init_where_a_project_has_its_own_page(tmp_path):
+    own = page(tmp_path / "tigers")
+    own.parent.mkdir(parents=True)
+    own.write_text("- ours\n")
+    assert init.main(["--dir", str(tmp_path), "--persona", "chief",
+                      "--team", "tigers", "--yes"]) == 0
+    assert own.read_text() == "- ours\n"
+    assert LINE in (tmp_path / "tigers" / "AGENTS.md").read_text().splitlines()
+
+
+def test_init_where_a_project_has_its_own_rules(tmp_path, capsys):
+    """Whose words stay, and which load the page from the start."""
+    team = tmp_path / "tigers"
+    team.mkdir()
+    (team / "AGENTS.md").write_text("# Our project\n")
+    assert init.main(["--dir", str(tmp_path), "--persona", "chief",
+                      "--team", "tigers", "--yes"]) == 0
+    said = capsys.readouterr()
+    assert "Added a page for lessons the whole team shares" in said.err
+    text = (team / "AGENTS.md").read_text()
+    assert text.startswith("# Our project\n") and LINE in text.splitlines()
+    assert page(team).read_text() == _TEAM_LESSONS
 
 
 @pytest.mark.parametrize("text", [

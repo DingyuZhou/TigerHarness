@@ -78,8 +78,10 @@ your home folder does not count. When the roster moves a persona to another
 vendor, the folder stays. At their first claim there the notes get a copy beside
 it with the date in its name, unless git has them as they are, and the session is
 told once that an earlier tool wrote them and that it may rework them. Which
-vendor had them last is in `journal/.notebooks.json`. The copies are yours to
-delete.
+vendor had them last is in `journal/.notebooks.json`, from the first claim after
+the update that brought this. Only a claim is seen: a chat that changes notes
+before it claims a task gets no copy first. The copies are yours to delete;
+`tigerharness dismiss` leaves them.
 
 ## The test
 
