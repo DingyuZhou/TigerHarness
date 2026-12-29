@@ -129,7 +129,7 @@ def test_a_line_that_is_there_is_not_added_again(older, line, monkeypatch,
 
 @pytest.mark.parametrize("line", [
     "`@knowledge/team-lessons.md`", "@knowledge/team-lessons.md.bak",
-    "@docs/knowledge/team-lessons.md", "me@knowledge/team-lessons.md",
+    "@cubs/knowledge/team-lessons.md", "me@knowledge/team-lessons.md",
     "@../cubs/knowledge/team-lessons.md",
     "<!--\n@knowledge/team-lessons.md\n-->",
     "```\n@knowledge/team-lessons.md\n```",
