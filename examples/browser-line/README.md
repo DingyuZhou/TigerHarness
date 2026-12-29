@@ -35,10 +35,14 @@ with it.
 
 ## A first try, in ten minutes
 
-You need a Mac with [Homebrew](https://brew.sh) and a [Lima](https://lima-vm.io)
-machine that runs, such as one from [Add a computer](../../docs/add-a-computer.md).
-Below, the machine is called `helper` and its user `tiger`, as that page makes it.
-`limactl list` shows yours.
+You need a Mac with [Homebrew](https://brew.sh) (git comes with it) and a
+[Lima](https://lima-vm.io) machine, such as one from
+[Add a computer](../../docs/add-a-computer.md). Below, the machine is called `helper`
+and its user `tiger`, as that page makes it. `limactl list` shows the name, and must
+say `Running` (else: `limactl start helper`). `limactl shell --workdir / helper whoami`
+shows the user. Has yours other names? Change them in the lines below too.
+
+Did you do a step before? Then `already exists` or `is there already` is fine: go on.
 
 1. **Let Safari be driven.** Once for each Mac, in its Terminal:
 
@@ -46,10 +50,10 @@ Below, the machine is called `helper` and its user `tiger`, as that page makes i
    safaridriver --enable
    ```
 
-   You should see: a question for your password, then nothing. If a later step says
-   that remote automation is off, open Safari's Settings, **Advanced**, tick **Show
-   features for web developers**, and under **Developer** tick **Allow remote
-   automation**.
+   You should see: a question for your Mac's password (nothing shows while you type),
+   then nothing. If step 7 says `session not created`, open Safari's Settings,
+   **Advanced**, tick **Show features for web developers**, under **Developer** tick
+   **Allow remote automation**, and ask again as in step 6.
 
 2. **Get this example on the Mac.** This copy is what you trust, so the machine must
    not be able to write to it:
@@ -62,6 +66,7 @@ Below, the machine is called `helper` and its user `tiger`, as that page makes i
 
    You should see: `Python 3.11` or a higher number. The Mac's own is `3.9`: then run
    `brew install python`, open a new Terminal window, and do the last two lines again.
+   (Still `3.9`? `brew info python` shows at its end what to do.)
 
 3. **Make the site's database.** Its customers are invented:
 
@@ -96,24 +101,45 @@ Below, the machine is called `helper` and its user `tiger`, as that page makes i
    python3 mac/browser_line.py
    ```
 
-   You should see: `looking for requests in helper`.
+   You should see: `looking for requests in helper`, and no more lines in the next half
+   minute. `no connection to the machine`? In another window,
+   `tail -3 ~/browser-line/log.txt` says why. If the machine is off,
+   `limactl start helper`: the program tries again by itself.
 
-6. **Ask for a test.** In a second Terminal window:
+6. **Ask for a test.** Open a second Terminal window, and go into the machine:
 
    ```sh
-   limactl shell helper
-   cd /home/tiger/browser-line-box/examples/browser-line/box
+   limactl shell --workdir /home/tiger/browser-line-box/examples/browser-line/box helper
+   ```
+
+   You should see: the machine's own prompt. Only then:
+
+   ```sh
    python3 ask.py test develop
    ```
 
-   You should see: nothing yet. It waits for you.
+   You should see: nothing yet. It waits for you. `Nobody is there`? Then look at the
+   first window: the program of step 5 has to run there, without `no connection`.
 
-7. **Say yes.** Back in the first window there is a question: which commit, who wrote
-   it, which files. Type `yes` and Enter. (Nobody answers for 5 minutes? Then the
-   question is over. Ask again in the second window, and press Enter in the first.)
+7. **Say yes.** Back in the first window comes a question, the first time after up to
+   a few minutes: which commit, who wrote it, which files. It is longer than the
+   window, so scroll up. The first time it counts all files of the project, about 800;
+   the site is the few on top. The command under `To read what is in them` shows
+   what they say (space goes on, `q` ends). Then type the whole word `yes`, in small
+   letters, and Enter.
 
    You should see: a Safari window with a list of customers, and in the second window
-   `commit ... of develop runs, and / is open`.
+   `commit ... of develop runs, and / is open`. Do not click in that Safari window
+   yourself.
+
+   - Anything else than `yes` is a no, and it stays one. Typed it wrong? Ctrl-C in the
+     first window, start step 5's command again, and ask again.
+   - Nobody answers for 5 minutes? Then the question is over. Ask again in the second
+     window, and press Enter in the first.
+   - `another program is at http://localhost:3000`? A machine set up for a team shows
+     its web page there. In `mac/settings.toml` write
+     `command = ["python3", "app.py", "--port", "3100"]` and
+     `address = "http://localhost:3100"`, then step 5 and 6 again, and `3100` in step 9.
 
 8. **Use it**, in the second window:
 
@@ -125,22 +151,38 @@ Below, the machine is called `helper` and its user `tiger`, as that page makes i
    python3 ask.py console
    ```
 
-   You should see: Safari does each step, `text` prints the page, and `first.png` is
-   there. `console` says `nothing`: no error so far.
+   You should see: Safari does each step (the click puts Bodo's data in the form, in
+   place of Gerda), `text` prints the page, and `console` says `nothing`: no error so
+   far. `no test runs now`? The 30 minutes are up: ask again as in step 6.
 
-9. **Check the wall.** The site is on now, for the Mac alone. The machine must not
-   reach it. In the second window:
+   The picture is in the machine. To see it, in a third Terminal window, on the Mac:
 
    ```sh
-   curl -m 5 http://host.lima.internal:3000/
+   limactl copy helper:/home/tiger/browser-line-box/examples/browser-line/box/first.png ~/Desktop/
    ```
 
-   You should see: an error. If you see a page, the machine reaches programs that run
-   on the Mac for the Mac: read "What this does not protect" before you go on.
+9. **Check the wall.** The site is on now, for the Mac alone, and the machine must not
+   reach it. First on the Mac, in the third window:
+
+   ```sh
+   curl -m 5 http://localhost:3000/
+   ```
+
+   You should see: the text of a page. So the site is on. Then in the second window, in
+   the machine (`192.168.5.2` is the Mac, seen from a Lima machine):
+
+   ```sh
+   curl -m 5 http://192.168.5.2:3000/
+   ```
+
+   You should see: `curl: (7)` or `curl: (28)`: no connection. If you see the page, the
+   machine reaches programs that run on the Mac for the Mac: stop here, and read "What
+   this does not protect". Another number tested nothing.
 
 10. **End it.** `python3 ask.py done` in the second window, then Ctrl-C in the first.
 
-    You should see: Safari's window closes, and `the test is over: done`.
+    You should see: Safari's window closes, and `the test is over: done`. `exit` leaves
+    the machine, which goes on running.
 
 ## The requests
 
@@ -175,11 +217,22 @@ site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the 
 - **All of it:** Ctrl-C in the program's window, or close that window. The site and
   Safari's window end too.
 - **After a no,** the program does not ask about that commit again until you restart it.
-- **It was killed by force** (`kill -9`), or the Mac crashed: the site may still run.
-  `lsof -i :3000` names it, and `kill` with its number ends it.
-- **Take back every yes:** delete `~/browser-line/allowed.json`. The program asks again.
-- **Remove it:** delete `~/browser-line` and `~/browser-line-program`, and turn off
-  **Allow remote automation** in Safari.
+- **It was killed by force** (`kill -9`): the site and Safari's driver may still run.
+  `lsof -nP -iTCP:3000 -sTCP:LISTEN` shows the site, and `kill` with the number under
+  `PID` ends it. `pkill safaridriver` ends the driver. The commit's files stay in
+  `~/browser-line/run-...` until you delete them.
+- **`git fetch failed` again and again?** `tail -3 ~/browser-line/log.txt` says why. If it
+  names a `.lock` file, `rm -rf ~/browser-line/commits.git`: the next test fetches anew.
+- **Take back every yes:** `rm ~/browser-line/allowed.json`. The program asks again.
+- **Remove it:** end the program. Then, on the Mac, this deletes the example's two folders
+  there, and its two in the machine:
+
+  ```sh
+  rm -rf ~/browser-line ~/browser-line-program
+  limactl shell --workdir / helper rm -rf /home/tiger/browser-line /home/tiger/browser-line-box
+  ```
+
+  And turn off **Allow remote automation** in Safari's Settings, under **Developer**.
 
 ## What this protects
 
@@ -230,6 +283,8 @@ site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the 
   address can use both, without asking this program. Lima lets a machine do that unless
   its settings say `hostLoopback: false`, as [computer/lima.yaml](../../computer/lima.yaml)
   does. Step 9 checks it. With ssh to another kind of machine, check the same there.
+  And use a machine that shows none of its ports on the Mac by itself (Lima: `plain: true`,
+  as that file has it): else the machine may put a page of its own at the site's address.
 - **What the page shows, the machine sees.** Use a database with invented rows.
 - **Shared folders.** If the machine can write to a folder of the Mac, it must not be the
   one with this program, nor `~/browser-line`: the list of your yeses is there.
@@ -247,4 +302,7 @@ site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the 
   presses.
 - No `alert` or `confirm` boxes, no file fields, no Enter key, one test at a time, and
   branches only by their full names.
+- A site that needs its packages installed first (`node_modules`) does not start by
+  itself: each test gets a new folder with the commit's files alone, an empty home
+  folder, and 30 seconds until the site must answer.
 - Commits with submodules, or that need links between files, do not run as they should.

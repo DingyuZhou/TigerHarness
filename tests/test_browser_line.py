@@ -435,6 +435,41 @@ def test_links_and_attributes_of_a_commit_do_nothing(world):
         world.origin / "site/app.py", os.X_OK)
 
 
+def test_a_site_folder_of_another_case_gets_no_question(world, capsys):
+    """A Mac would run it, and the command to read it would show nothing."""
+    git(world.origin, "mv", "site", "Site")
+    world.commit("another case")
+    world.answers = ["yes"]
+    ok, said = ask(world.line(), "test", branch="main")
+    assert not ok and "has no folder site" in said
+    assert world.answers == ["yes"] and "NEW:" not in capsys.readouterr().out
+
+
+def test_a_site_may_be_the_whole_repository(world):
+    line = world.line()
+    commit = line.commits.fetch("main")
+    assert line.commits.holds(commit, ".")
+    assert len(line.commits.changes(commit, None, ".")) == 5
+
+
+def test_a_copy_that_was_left_half_made_is_mended(world):
+    (world.home / "commits.git").mkdir()
+    assert world.line().commits.fetch("main") == world.first
+
+
+def test_a_site_that_ends_at_once_is_not_the_one_that_answered(
+        world, monkeypatch):
+    """Somebody else is at its address then."""
+    def opened(safari, _):
+        line.site.kill()
+        line.site.wait()
+    monkeypatch.setattr(line_safari.Safari, "open", opened)
+    world.answers = ["yes"]
+    line = world.line()
+    ok, said = ask(line, "test", branch="main")
+    assert not ok and "the site ended at once" in said and line.run is None
+
+
 def test_names_that_a_mac_takes_for_one_are_refused(world):
     (world.origin / "Site").mkdir()
     (world.origin / "Site" / "other.py").write_text("x")

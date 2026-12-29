@@ -69,8 +69,8 @@ class Repository:
     def fetch(self, branch: str) -> str:
         """The id of the commit *branch* is at now. *branch* is one of the
         settings' own."""
-        if not self.folder.exists():
-            self._git("init", "--quiet", "--bare")
+        # Each time: it mends a copy that a Ctrl-C left half made.
+        self._git("init", "--quiet", "--bare")
         self._git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
                   "--no-write-fetch-head", "--", self.url,
                   f"+refs/heads/{branch}:{_ASKED}", own=True, seconds=180)
@@ -101,6 +101,10 @@ class Repository:
             raise Refused(f"the commit has more than {MOST_BYTES} bytes")
         return files
 
+    def holds(self, commit: str, folder: str) -> bool:
+        """Whether *commit* has files in *folder*, by its exact name."""
+        return any(_in(path, folder) for path in self.files(commit))
+
     def nothing(self) -> str:
         """The id of the empty tree, to compare a first commit with."""
         return self._git("hash-object", "-t", "tree", "--stdin").decode(
@@ -114,7 +118,7 @@ class Repository:
         old = self.files(last) if last else {}
         found = []
         for path in sorted(new.keys() | old.keys(), key=lambda p: (
-                not p.startswith(first.rstrip("/").encode() + b"/"), p)):
+                not _in(p, first), p)):
             if new.get(path) == old.get(path):
                 continue
             what = ("deleted" if path not in new else
@@ -170,6 +174,11 @@ class Repository:
                        given.read(file.size),
                        0o700 if file.mode == "100755" else 0o600)
                 given.read(1)
+
+
+def _in(path: bytes, folder: str) -> bool:
+    """Whether *path* is in *folder*; ``.`` is the whole repository."""
+    return folder == "." or path.startswith(folder.encode() + b"/")
 
 
 def _refuse_bad_names(paths: dict[bytes, File]) -> None:

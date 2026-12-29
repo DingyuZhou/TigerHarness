@@ -117,7 +117,7 @@ def run(words: list[str], *, seconds: float, most: int, data: bytes = b"",
         return code, bytes(said[process.stdout]), bytes(said[process.stderr])
     finally:
         if process.poll() is None:
-            stop(process)
+            stop(process, 2)  # git takes its lock files away
         process.stdout.close()
         process.stderr.close()
 

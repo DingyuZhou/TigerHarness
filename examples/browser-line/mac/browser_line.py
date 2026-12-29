@@ -129,7 +129,8 @@ def load(path: Path) -> Settings:
         raise ValueError("[mac] minutes must be 1 to 240")
     return Settings(
         vm["way"], vm["name"], vm["box"], vm["folder"], site["repository"],
-        site["branches"], site["folder"], site["command"], site["address"],
+        site["branches"], os.path.normpath(site["folder"]), site["command"],
+        site["address"],
         site["database_variable"], _home(site["database"]), environment,
         Path(_home(mac["folder"])), mac["driver"], mac["minutes"])
 
@@ -318,6 +319,10 @@ class Line:
         commit = self.commits.fetch(branch)
         if commit in self.said_no:
             raise Refused("the person at the Mac said no to this commit")
+        if not self.commits.holds(commit, settings.site_folder):
+            # Asked before the yes, by git's exact names: a Mac's disk takes
+            # Site for site, and the command to read it would show nothing.
+            raise Failed(f"the commit has no folder {settings.site_folder}")
         if commit not in self.allowed.commits():
             if not self.ask(commit, branch):
                 self.said_no.add(commit)
@@ -331,9 +336,6 @@ class Line:
         self.run = Path(tempfile.mkdtemp(prefix="run-", dir=settings.folder))
         self.commits.write_out(commit, self.run / "site")
         place = self.run / "site" / settings.site_folder
-        if not place.is_dir():
-            raise Failed("the commit has no folder "
-                         f"{settings.site_folder}")
         (self.run / "home").mkdir()
         environment.setdefault("HOME", str(self.run / "home"))
         environment.setdefault("TMPDIR", str(self.run / "home"))

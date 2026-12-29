@@ -19,8 +19,9 @@ from hand import opened
 
 #: How long the Mac's program has to take a request, in seconds.
 TAKEN = 20
-#: How long the answer may take: ``test`` waits for a person's yes.
-WAIT = {"test": 600}
+#: How long the answer may take: ``test`` waits for the Mac to fetch the commit
+#: (3 minutes at most) and for a person, who may have two questions (5 each).
+WAIT = {"test": 900}
 USUAL_WAIT = 90
 
 
