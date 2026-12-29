@@ -57,11 +57,15 @@ one_computer.list_backwards()
 #: The most data memory one process of a run may take, in bytes (less when the
 #: run was started with less), and what it may take on top once a test ran into
 #: that, for the report. The whole suite takes 0.3 GB a process at its peak
-#: (2026-12-27, under coverage).
+#: (2026-12-27, under coverage). A hard limit (``ulimit -d`` sets one) cannot
+#: be raised, so the cap leaves the room below it.
 MEMORY_CAP = 1_500_000_000
-if resource.getrlimit(resource.RLIMIT_DATA)[0] != resource.RLIM_INFINITY:
-    MEMORY_CAP = min(MEMORY_CAP, resource.getrlimit(resource.RLIMIT_DATA)[0])
 REPORT_ROOM = 200_000_000
+SOFT, HARD = resource.getrlimit(resource.RLIMIT_DATA)
+if SOFT != resource.RLIM_INFINITY:
+    MEMORY_CAP = min(MEMORY_CAP, SOFT)
+if HARD != resource.RLIM_INFINITY:
+    MEMORY_CAP = min(MEMORY_CAP, max(HARD - REPORT_ROOM, HARD // 2))
 
 
 def cap_memory() -> None:
@@ -112,9 +116,11 @@ def room_to_report() -> Iterator[None]:
         yield
     except BaseException as error:
         soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-        if hard == resource.RLIM_INFINITY:  # before anything that needs some
-            resource.setrlimit(resource.RLIMIT_DATA,
-                               (MEMORY_CAP + REPORT_ROOM, hard))
+        room = MEMORY_CAP + REPORT_ROOM
+        if hard != resource.RLIM_INFINITY and hard < room:
+            room = hard
+        # Before anything that needs some.
+        resource.setrlimit(resource.RLIMIT_DATA, (room, hard))
         errors = list(errors_behind(error))
         if not any(isinstance(one, MemoryError) for one in errors):
             resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
@@ -135,7 +141,7 @@ def room_to_report() -> Iterator[None]:
 
 @pytest.hookimpl(wrapper=True, trylast=True)
 def pytest_runtest_setup() -> Generator[None, object, object]:
-    if resource.getrlimit(resource.RLIMIT_DATA)[0] == MEMORY_CAP + REPORT_ROOM:
+    if resource.getrlimit(resource.RLIMIT_DATA)[0] > MEMORY_CAP:
         # The test before had the room. Out of memory, Python may leave the
         # frame that holds the list out of the error (3.14): this finds it.
         gc.collect()
