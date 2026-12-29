@@ -486,6 +486,43 @@ ANSWER_HEAD = "<!-- tigerharness:answer v1 helper="
 #: minutes ago the work moved, as its ``n``.
 MOVED_HEAD = "<!-- tigerharness:moved v1 helper="
 NUMBER_MAX = 999_999
+#: In a helper's roll-call comment: the commit its program was built from,
+#: and the one its clone is on, ``<head><helper> program=<id> clone=<id>
+#: -->`` (:mod:`.version`). Either may be missing; an older helper writes
+#: no such line, and an older lead does not read it.
+RUNS_HEAD = "<!-- tigerharness:runs v1 helper="
+RUNS_PARTS = ("program", "clone")
+
+
+def is_commit(value: Any) -> bool:
+    """Is *value* a commit id, as git writes one on GitHub?"""
+    return (isinstance(value, str) and len(value) == 40
+            and set(value) <= set("0123456789abcdef"))
+
+
+def runs_mark(helper: str, runs: dict[str, str]) -> str:
+    """The marker line that says what *helper* runs, by
+    :data:`RUNS_PARTS`; "" when it says nothing."""
+    said = "".join(f" {name}={runs[name]}" for name in RUNS_PARTS
+                   if is_commit(runs.get(name)))
+    return f"{RUNS_HEAD}{helper}{said}{_MARK_TAIL}" if said else ""
+
+
+def read_runs(text: str, helper: str) -> dict[str, str]:
+    """What the last :data:`RUNS_HEAD` line for *helper* in *text*,
+    outside a fenced code block, says it runs. Any word in it that is not
+    a known name and a commit id is dropped."""
+    found: dict[str, str] = {}
+    for line, outside in _lines(text):
+        if not (outside and line.startswith(RUNS_HEAD)
+                and line.endswith(_MARK_TAIL)):
+            continue
+        name, *words = line[len(RUNS_HEAD):-len(_MARK_TAIL)].split(" ")
+        if is_name(name) and same_name(name, helper):
+            pairs = (word.partition("=") for word in words)
+            found = {key: value for key, _sep, value in pairs
+                     if key in RUNS_PARTS and is_commit(value)}
+    return found
 
 
 def numbered_mark(head: str, helper: str, n: int) -> str:

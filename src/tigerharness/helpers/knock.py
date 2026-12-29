@@ -20,12 +20,13 @@ import copy
 import logging
 from typing import Any, Callable, TextIO
 
+from . import version
 from .choose import ROLL_BODY, read_roll
 from .github import OFF_LINE, PING_HEAD, Unknown, numbered, numbered_mark
 from .helper import QUICK_S, REFUSED, _post
 from .lead import (
-    Check, Known, _locked, _seconds, _signed_in, _stamp, read_state,
-    write_state,
+    Check, Known, _locked, _seconds, _signed_in, _stamp, issue_link,
+    read_state, write_state,
 )
 from .usage import _ago
 
@@ -54,6 +55,8 @@ STUCK_MIN = 30
 #: Two looks further apart than this: the lead was away itself, or could
 #: not read the roll call, so the helper's silence starts over.
 GAP_S = 2700.0
+#: How long ``helpers status`` shows an order that was given back.
+BACK_S = 7 * 24 * 3600.0
 
 
 def _asked(ck: Check, data: dict[str, Any], name: str,
@@ -305,6 +308,20 @@ def _working(ck: Check, entry: dict[str, Any]) -> str:
     return f"Working: its work moved in the last {moved} minute(s)."
 
 
+def _gave_back(ck: Check, data: dict[str, Any], h: Known) -> list[str]:
+    """The orders helper *h* gave back within :data:`BACK_S`, whose task
+    was not sent out again since. The reason is text from outside: where
+    it stands, not what it says."""
+    out = {rec["task"] for rec in data["sent"].values()
+           if not rec.get("resumed")} | set(data.get("any", {}))
+    return [f"{h.name} gave back the order in issue #{b['issue']} "
+            f"{_ago(max(ck.now - _seconds(b['at']), 0))} (task {b['task']}). "
+            f"Its reason is there: {issue_link(ck.cfg.repo, b['issue'])}"
+            for b in data.get("back", [])
+            if b["helper"] == h.name and b["task"] not in out
+            and ck.now - _seconds(b["at"]) < BACK_S]
+
+
 def status(ck: Check, name: str | None, ask: bool, out: TextIO,
            clock: Callable[[], float]) -> int:
     """Show each helper, or helper *name*: when it was last seen, on what,
@@ -335,8 +352,15 @@ def status(ck: Check, name: str | None, ask: bool, out: TextIO,
                     if _asked(ck, data, h.name, entry) is None:
                         _knock(ck, data, h.name, entry)
                     asked.append(h.name)
+        looked = version.Project(ck.gh)
         for h in helpers:
-            print(_describe(ck, data, h, roll.get(h.name)), file=out)
+            entry = roll.get(h.name)
+            print(_describe(ck, data, h, entry), file=out)
+            if entry is not None:
+                found = version.runs(looked, ck.cfg.repo, entry)
+                print(f"  {version.describe(h.name, found)}", file=out)
+            for line in _gave_back(ck, data, h):
+                print(f"  {line}", file=out)
         if asked:
             print(f"Asked {', '.join(asked)}. One whose computer is on now "
                   f"answers within {ANSWER_S / 60:g} minutes: `tigerharness "

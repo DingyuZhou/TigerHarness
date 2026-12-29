@@ -460,10 +460,8 @@ class TestSend:
         lead.check(ck(fake, cfg_path, root, slack=slack))
         assert ("GET /repos/owner/project/issues/1/comments"
                 not in fake.calls[start:])
-        if resumed:  # its message goes out, its reason unread, and it ends
-            assert slack.said[0].endswith(
-                "Its reason cannot be read: the issue's comment list is too "
-                "long to read.")
+        if resumed:  # its message goes out, and it ends
+            assert slack.said[0].endswith("project/issues/1")
             assert lead.read_state(root)["sent"] == {}
         else:
             assert "failing_since" in lead.read_state(root)["sent"]["1"]
@@ -995,7 +993,11 @@ class TestCheck:
             "--journal-dir", str(root), "resume", task, "--by",
             "the helpers check (helper Sai gave back the work order in "
             "issue #1)"]]
-        assert "needs &lt;https://x|Linux&gt;" in slack.said[0]
+        # Where the reason is, never its words: they are text from outside.
+        assert slack.said == [
+            f"Helper Sai gave back the work order in issue #1. Task {task} is "
+            f"back on the board. Its reason is in the issue: "
+            f"https://github.com/owner/project/issues/1"]
         assert lead.read_state(root)["sent"] == {}
 
     # 2026-12-24: the Operator's DM only for what waits for them.
@@ -1268,40 +1270,6 @@ class TestCheck:
         assert looked == [["GET /repos/owner/project/issues/1"],
                           ["GET /repos/owner/project/issues/2"]]
 
-    def test_a_returned_orders_comments_that_fail_once_are_read_again(
-            self, fake, cfg_path, root, task, tmp_path):
-        """Only too many comments send its message without the reason."""
-        sent(fake, cfg_path, task, tmp_path)
-        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
-        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
-                     + "\nReturned by helper Sai: no time")
-        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
-        fake.fail_on["GET /repos/owner/project/issues/1/comments"] = ["500"]
-        slack = Slack()
-        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == []
-        assert slack.said == [] and "1" in lead.read_state(root)["sent"]
-        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
-            "issue #1: told, returned"]
-        assert slack.said[0].endswith(
-            'in the helper\'s words: "Returned by helper Sai: no time"')
-
-    def test_a_returned_order_with_too_many_comments_is_told_and_ends(
-            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
-        sent(fake, cfg_path, task, tmp_path)
-        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
-        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
-                     + "\nReturned by helper Sai: no time")
-        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
-        monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
-        monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
-        slack = Slack()
-        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
-            "issue #1: told, returned"]
-        assert slack.said[0].endswith(
-            f"Task {task} is back on the board. Its reason cannot be read: "
-            f"the issue's comment list is too long to read.")
-        assert lead.read_state(root)["sent"] == {}
-
     def test_a_returned_orders_message_outlives_its_issue(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -1313,8 +1281,8 @@ class TestCheck:
         slack = Slack()
         assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
             "issue #1: told, returned"]
-        assert "no time" in slack.said[0] and "still paused" not in (
-            slack.said[0])
+        assert "back on the board" in slack.said[0]
+        assert "still paused" not in slack.said[0]
 
     def test_pull_requests_come_before_the_orders(self, fake, cfg_path,
                                                   root, task, tmp_path):

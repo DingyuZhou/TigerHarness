@@ -172,9 +172,9 @@ What works differently from 0.7:
   a condition goes in `--say`, without `--ok`.
 - **A task's `status.json` edited by hand** to something odd now stops the
   queue, with a message naming the task and the field.
-- **A second computer that helps** (`tigerharness helper`): run its setup
-  again after the update ([add-a-computer.md](add-a-computer.md#on-a-mac), "To
-  bring it up to date").
+- **A second computer that helps** (`tigerharness helper`) does not update
+  itself: one line there does it
+  ([add-a-computer.md](add-a-computer.md#to-bring-it-up-to-date)).
 
 **Back to 0.7**, from a terminal, in the team's folder:
 

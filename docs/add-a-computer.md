@@ -97,14 +97,8 @@ limactl shell --start helper helper-up
   that waits for work orders, `helper-loop`, is in TigerHarness's own repository
   only, so in a clone of another project the helper would be set up and then
   have no loop to start.
-- To bring it up to date, end it first (`/exit`), then in the machine:
-
-  ```sh
-  uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
-  cd ~/TigerHarness && tigerharness helper update
-  helper-connect Kim
-  helper-up
-  ```
+- To bring it up to date, end it first (`/exit`), then one line in the machine:
+  see [To bring it up to date](#to-bring-it-up-to-date).
 
 - Usage lines, hours, and what to do when something goes wrong: the parts after
   [step 8](#8-start-the-loop). Run their lines in the machine, in the
@@ -116,6 +110,39 @@ programs that serve the Mac alone. It does reach the internet and, like any
 device on your Wi-Fi, the other devices at home and what the Mac shares with
 them: on a Mac with private files, leave File Sharing and Remote Login off
 (System Settings, General, Sharing).
+
+### To bring it up to date
+
+A helper does not update itself, and nobody can do it from afar: its program
+holds it to its rules, so only a person at that computer changes it. On the
+lead's computer, `tigerharness helpers status` says what each helper runs and
+when an update is worth doing.
+
+End the helper first (`/exit` in its session). Then, in the machine (or, on a
+computer set up [by hand](#by-hand), in a terminal of the helper's login):
+
+```sh
+cd ~/TigerHarness && tigerharness helper update --all
+```
+
+It installs the newest program, checks git's files in the clone and brings the
+clone to the project's `develop`, does the setup again (it asks its two
+questions: `y` to each, if what it shows is right), and starts the helper. At
+the first step that fails it stops and says what to do; to run it again is
+always safe. While the helper runs, or an order is in progress, it refuses, and
+nothing is changed.
+
+**It says `unrecognized arguments: --all`?** The program is from before
+2026-12-30. Run this line once, then the one above:
+
+```sh
+uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
+```
+
+**When is it worth doing?** When a file that the helper's own commands are made
+of changed since its install, or one in the clone that the sandbox keeps a
+session from writing (all under `.claude/`, and the like): until the update, its
+orders start from the older files. Other landings ask for none.
 
 ## Change it to fit you
 
@@ -443,13 +470,10 @@ a branch checked out here never changes the program the helper runs
 ([ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md)). If the shell
 cannot find `tigerharness`, run the `export PATH=...` line that `uv` printed,
 and `uv tool update-shell` for later terminals. To update later, stop the loop
-(**To stop**, at the end), run the last line again, then `tigerharness helper
-update` in this folder, then step 3's command again (in a terminal where step
-1's `export` line ran): a newer version may change what setup writes. Not the
-two `git` lines: a session that worked here may have written git's files under
-`.git` so that git, run here outside the sandbox, writes files of its choosing.
-`update` checks those files first, then brings the clone to the project's
-`develop`.
+(**To stop**, at the end), then run the one line of [To bring it up to
+date](#to-bring-it-up-to-date), not the lines above: a session that worked here
+may have written git's files under `.git` so that git, run here outside the
+sandbox, writes files of its choosing. That line checks those files first.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
 `DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup` and
@@ -719,7 +743,10 @@ the name, every helper.
 of over 30 minutes ago, waits up to seven minutes for the answer, and sends
 nothing when none comes (`--anyway` sends the order for when that computer is
 back). A helper installed before 2026-12-27
-cannot say so: `too old to answer` (update it).
+cannot say so: `too old to answer` (update it). `status` also says what each
+helper runs and when [an update](#to-bring-it-up-to-date) is worth doing, and
+which orders it gave back in the last week, with a link to the reason; `send
+--to Kim` warns when Kim is older than `develop`, and sends all the same.
 
 **It goes offline in the middle of a job?** While a job is out, the lead asks by
 itself about every 20 minutes, and `helpers status` says which it is:
@@ -854,9 +881,7 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
 - **`take` says git could not reach GitHub, though GitHub's API answered.**
   Claude Code's sandbox sends git through its own proxy, and git must sign in
   to it at once. The newest `tigerharness` tells git so; an older one does not.
-  Update it as step 2 says ("To update later": its last line, `tigerharness
-  helper update`, then step 3's command), and start the loop again (step 8). A
-  clone where `git config --local http.proxyAuthMethod basic` was run works
+  [Bring it up to date](#to-bring-it-up-to-date). A clone where `git config --local http.proxyAuthMethod basic` was run works
   either way; that line can stay. If `take` still says so, do as the line
   above says.
 - **Step 3 says the account can write to the project.** Start over, as step 3
@@ -882,8 +907,8 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   session continues the order from its branch.
 - **`take` says this clone is not on a commit of the project's `develop`.**
   Claude Code starts each order's worktree from this clone's commit. Stop the
-  loop (**To stop**), then in this folder run `tigerharness helper update`, and
-  start the loop again (step 8).
+  loop (**To stop**), then in this folder run `tigerharness helper update
+  --all`, which starts it again.
 - **`take` says the order works from this clone's own `develop`, older than the
   project's.** The project changed files since that the sandbox keeps a
   session from writing (under `.claude/`, and the like), so the order starts

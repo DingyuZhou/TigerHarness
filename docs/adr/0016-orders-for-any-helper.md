@@ -254,6 +254,16 @@ held, the most urgent first and the older first among equals:
   - It edits its one comment, which notifies nobody.
   - When the read of the roll call fails, it writes nothing, so it never makes a second
     comment.
+- **What it runs** (2026-12-29): a last line in that comment, `<!-- tigerharness:runs
+  v1 helper=<name> program=<commit> clone=<commit> -->` on one line, names the commit
+  its program was built from and the one its clone is on, since the version number
+  stays the same for weeks of `develop`. The lead takes two ids of 40 hex digits from
+  it and nothing else, shows one only once GitHub knows it as a commit of the project,
+  and compares its files with `develop`'s: an update is worth doing when a file the
+  helper's commands are made of differs (`PROGRAM` in `helpers/version.py`), or, in the
+  clone, one the sandbox keeps, since orders then start from the older files. Only a
+  person on that computer updates it (`tigerharness helper update --all`): the program
+  holds the helper to its rules.
 - **How the lead reads it:**
   - It reads only the comments of the accounts in its list.
   - It keeps the last one it could read for each helper, also across a new roll
