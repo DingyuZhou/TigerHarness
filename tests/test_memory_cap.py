@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import resource
 import subprocess
 import sys
@@ -73,6 +74,15 @@ def test_told_with_pytest_fail():
 def test_after_the_told():
     bytearray(1_000_000_000)
 
+def test_told_with_pytest_skip():
+    try:
+        naps_for_ever()
+    except MemoryError:
+        pytest.skip("no naps here")
+
+def test_after_the_skipped():
+    bytearray(1_000_000_000)
+
 def test_in_a_thread():
     mine = bytearray(700_000_000)  # in no frame of the thread's error
     with ThreadPoolExecutor(1) as pool:
@@ -124,7 +134,7 @@ def run_inner(folder: Path, tests: str, limit: int) -> str:
              "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
     env = {k: v for k, v in os.environ.items() if not k.startswith("COV_")}
     run = subprocess.run(
-        [sys.executable, "-c", start, "-m", "pytest", "-q", "-rN", "-p", "no:xdist",
+        [sys.executable, "-c", start, "-m", "pytest", "-q", "-rs", "-p", "no:xdist",
          "-p", "no:cacheprovider", "-p", "tests.conftest",
          f"--rootdir={folder}", str(folder / "test_runaway.py")],
         cwd=Path(__file__).parent.parent, env=env, capture_output=True,
@@ -135,7 +145,7 @@ def run_inner(folder: Path, tests: str, limit: int) -> str:
 def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
     said = run_inner(tmp_path, RUNAWAY, limit=2_000_000_000)
     # The second test passes before its fixture's end fails.
-    assert "6 failed, 7 passed, 2 errors" in said, said
+    assert "6 failed, 8 passed, 1 skipped, 2 errors" in said, said
     # Each names its test and the reason. Not always the line: with no memory
     # left, Python may not get to note where it was (3.14).
     for name in ("_ ERROR at setup of test_in_a_fixture _",
@@ -146,7 +156,9 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
                  "_ test_told_with_pytest_fail _",
                  "_ test_in_a_thread _"):
         assert name in said, said
-    assert said.count("Look for a loop that never") == 7, said
+    # A skip is said to be in the test, not in pytest's own file.
+    assert re.search(r"SKIPPED \[1\] \S*test_runaway\.py:\d+: no naps here", said), said
+    assert said.count("Look for a loop that never") == 8, said
 
 
 def test_a_lower_limit_of_the_run_stays_after_a_runaway(tmp_path: Path) -> None:

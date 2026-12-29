@@ -120,7 +120,12 @@ def room_to_report() -> Iterator[None]:
             resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
             raise
         for one in errors:
-            traceback.clear_frames(one.__traceback__)
+            for frame, _ in traceback.walk_tb(one.__traceback__):
+                # Not pytest.skip's own and its like: pytest reads this name
+                # there, and leaves them out of where it says a test stopped.
+                if "__tracebackhide__" not in frame.f_code.co_varnames:
+                    with contextlib.suppress(RuntimeError):  # it still runs
+                        frame.clear()
         error.add_note(
             f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
             "(tests/conftest.py, cap_memory). Look for a loop that never "
