@@ -115,7 +115,8 @@ class Project:
             raise Unknown("a commit with no date") from None
 
     def files(self, commit: str) -> dict[str, str]:
-        """Each file of *commit*, and the id of what it holds."""
+        """Each file of *commit*: its mode (executable or not) and the id
+        of what it holds. A change of either makes git write the file."""
         if commit not in self._files:
             answer = self.gh.call("GET", f"/repos/{PROJECT}/git/trees/"
                                          f"{commit}", {"recursive": "1"})
@@ -123,7 +124,7 @@ class Project:
             if not isinstance(tree, list) or answer.get("truncated"):
                 raise Unknown("a commit's files: not all in the answer")
             self._files[commit] = {
-                e["path"]: e.get("sha", "") for e in tree
+                e["path"]: f"{e.get('mode')} {e.get('sha')}" for e in tree
                 if isinstance(e, dict) and isinstance(e.get("path"), str)
                 and e.get("type") != "tree"}
         return self._files[commit]

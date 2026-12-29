@@ -533,20 +533,21 @@ INSTALL = ("uv tool install --no-config --reinstall "
 #: The one command that brings a helper up to date (``helper update
 #: --all``), as a shell script: its first step replaces the program that
 #: started it, so none of that program's code may run after it. Its
-#: words: the new program's path (the old one's) and the clone. Each step
-#: is a command of its own, of the newest program; the first that fails
-#: ends it, and running it again is always safe. The order is the
-#: page's (docs/add-a-computer.md): the program first, whose ``update``
-#: then checks git's files in the clone before any git runs there.
+#: words: the new program's path (the old one's), the clone, and the clone
+#: quoted for a shell, for the line a person pastes. Each step is a
+#: command of its own, of the newest program; the first that fails ends
+#: it, and running it again is always safe. The order is the page's
+#: (docs/add-a-computer.md): the program first, whose ``update`` then
+#: checks git's files in the clone before any git runs there.
 UPDATE_ALL = f"""\
-program=$1 clone=$2
+program=$1 clone=$2 quoted=$3
 say() {{ printf '\\n== %s\\n' "$1"; }}
 stop() {{
   printf '\\nSTOPPED at step %s of 4. %s\\n' "$1" "$2" >&2
   exit 1
 }}
 again="Then run it again:
-  cd '$clone' && tigerharness helper update --all"
+  cd $quoted && tigerharness helper update --all"
 up=$(command -v helper-up || :)
 session=$(basename "$clone" | tr -c '[:alnum:]\\n' _)
 if [ -n "$up" ] && tmux has-session -t "=$session" 2> /dev/null; then
@@ -3030,7 +3031,8 @@ def update_all(ctx: Context, folder: Path, clone: Path,
         return REFUSED
     ctx.out.flush()
     execv("/bin/sh", ["sh", "-c", UPDATE_ALL, "helper-update",
-                      program_path(), str(clone)], env)
+                      program_path(), str(clone), shlex.quote(str(clone))],
+          env)
     return REFUSED  # only a stand-in for execv comes back
 
 
