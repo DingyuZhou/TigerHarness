@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import resource
 import subprocess
 import sys
@@ -13,10 +14,11 @@ from tests.conftest import MEMORY_CAP
 #: two ends of a fixture, with tests after them that need much of the cap.
 RUNAWAY = """\
 import resource
+from concurrent.futures import ThreadPoolExecutor
 import pytest
 
-def naps_for_ever(limit=1_500_000_000):
-    assert resource.getrlimit(resource.RLIMIT_DATA)[0] == limit
+def naps_for_ever():
+    assert resource.getrlimit(resource.RLIMIT_DATA)[0] == 1_500_000_000
     naps, now = [], 0.0
     while now < 1:
         naps.append(1.5 * len(naps))
@@ -29,9 +31,6 @@ def at_setup():
 def at_teardown():
     yield
     naps_for_ever()
-
-def test_a_clock_that_stands_still():
-    naps_for_ever(limit=400_000_000)
 
 def test_in_a_fixture(at_setup):
     pass
@@ -66,6 +65,33 @@ def test_at_the_cap_wrapped():
 def test_after_the_wrapped():
     bytearray(1_000_000_000)
 
+def test_told_with_pytest_fail():
+    try:
+        naps_for_ever()
+    except MemoryError:
+        pytest.fail("no naps")
+
+def test_after_the_told():
+    bytearray(1_000_000_000)
+
+def test_told_with_pytest_skip():
+    try:
+        naps_for_ever()
+    except MemoryError:
+        pytest.skip("no naps here")
+
+def test_after_the_skipped():
+    bytearray(1_000_000_000)
+
+def test_in_a_thread():
+    mine = bytearray(700_000_000)  # in no frame of the thread's error
+    with ThreadPoolExecutor(1) as pool:
+        error = pool.submit(bytearray, 900_000_000).exception()
+    raise RuntimeError("no naps") from error
+
+def test_after_the_thread():
+    bytearray(1_000_000_000)
+
 @pytest.fixture
 def limit_after_a_failure():
     yield
@@ -73,6 +99,19 @@ def limit_after_a_failure():
 
 def test_that_fails_under_its_cap(limit_after_a_failure):
     assert False
+"""
+
+#: In a run started with less than the cap.
+LOWER = """\
+import resource
+
+def test_a_clock_that_stands_still():
+    naps = []
+    while True:
+        naps.append(1.5 * len(naps))
+
+def test_after_it():
+    assert resource.getrlimit(resource.RLIMIT_DATA)[0] == 400_000_000
 """
 
 
@@ -85,30 +124,44 @@ def test_this_run_and_what_it_starts_are_capped() -> None:
     assert int(child) == soft
 
 
-def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
-    """The first under a lower limit of the run's own, which the cap leaves;
-    the others have the cap."""
-    (tmp_path / "test_runaway.py").write_text(RUNAWAY)
-    low = ("import os, resource, sys; "
-           "_, hard = resource.getrlimit(resource.RLIMIT_DATA); "
-           "resource.setrlimit(resource.RLIMIT_DATA, (400_000_000, hard)); "
-           "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
+def run_inner(folder: Path, tests: str, limit: int) -> str:
+    """What pytest says of ``tests``, run with our conftest from a shell with
+    that limit, whatever this run has."""
+    (folder / "test_runaway.py").write_text(tests)
+    start = ("import os, resource, sys; "
+             "_, hard = resource.getrlimit(resource.RLIMIT_DATA); "
+             f"resource.setrlimit(resource.RLIMIT_DATA, ({limit}, hard)); "
+             "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
     env = {k: v for k, v in os.environ.items() if not k.startswith("COV_")}
     run = subprocess.run(
-        [sys.executable, "-c", low, "-m", "pytest", "-q", "-rN", "-p", "no:xdist",
+        [sys.executable, "-c", start, "-m", "pytest", "-q", "-rs", "-p", "no:xdist",
          "-p", "no:cacheprovider", "-p", "tests.conftest",
-         f"--rootdir={tmp_path}", str(tmp_path / "test_runaway.py")],
+         f"--rootdir={folder}", str(folder / "test_runaway.py")],
         cwd=Path(__file__).parent.parent, env=env, capture_output=True,
         text=True, timeout=120)
-    # The third test passes before its fixture's end fails.
-    assert "5 failed, 5 passed, 2 errors" in run.stdout, run.stdout + run.stderr
+    return run.stdout + run.stderr
+
+
+def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
+    said = run_inner(tmp_path, RUNAWAY, limit=2_000_000_000)
+    # The second test passes before its fixture's end fails.
+    assert "6 failed, 8 passed, 1 skipped, 2 errors" in said, said
     # Each names its test and the reason. Not always the line: with no memory
     # left, Python may not get to note where it was (3.14).
-    for name in ("_ test_a_clock_that_stands_still _",
-                 "_ ERROR at setup of test_in_a_fixture _",
+    for name in ("_ ERROR at setup of test_in_a_fixture _",
                  "_ ERROR at teardown of test_in_its_end _",
                  "_ test_at_the_cap _",
                  "_ test_at_the_cap_twice _",
-                 "_ test_at_the_cap_wrapped _"):
-        assert name in run.stdout, run.stdout
-    assert run.stdout.count("Look for a loop that never") == 6, run.stdout
+                 "_ test_at_the_cap_wrapped _",
+                 "_ test_told_with_pytest_fail _",
+                 "_ test_in_a_thread _"):
+        assert name in said, said
+    # A skip is said to be in the test, not in pytest's own file.
+    assert re.search(r"SKIPPED \[1\] \S*test_runaway\.py:\d+: no naps here", said), said
+    assert said.count("Look for a loop that never") == 8, said
+
+
+def test_a_lower_limit_of_the_run_stays_after_a_runaway(tmp_path: Path) -> None:
+    said = run_inner(tmp_path, LOWER, limit=400_000_000)
+    assert "1 failed, 1 passed" in said, said
+    assert "may take 0.4 GB" in said, said
