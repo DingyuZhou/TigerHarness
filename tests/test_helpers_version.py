@@ -133,6 +133,15 @@ class TestStatus:
         assert ("worth doing: its orders start from those older files. Once"
                 in self.status(fake, path))
 
+    @pytest.mark.parametrize("executable_in", [NEW, OLD])
+    def test_a_kept_file_made_executable_or_not_asks_for_one(
+            self, fake, path, root, commits, executable_in):
+        """The same content, another mode: an order's start differs."""
+        fake.executable = {executable_in: {".claude/skills/x.md"}}
+        says(fake, root, program=OLD, clone=OLD)
+        assert ("worth doing: its orders start from those older files. Once"
+                in self.status(fake, path))
+
     def test_a_commit_the_project_does_not_have_is_not_shown(
             self, fake, path, root, commits):
         says(fake, root, program=OTHER)
@@ -453,9 +462,29 @@ class TestUpdateAll:
         _code, _out, ran = self.go(bot, trust, programs, monkeypatch)
         assert ran.returncode == 1 and len(self.log(programs)) == calls
         assert f"STOPPED at step {step} of 4." in ran.stderr
-        assert step == 4 or (f"Then run it again:\n  cd '{clone}' && "
+        assert step == 4 or (f"Then run it again:\n  cd {clone} && "
                              f"tigerharness helper update --all") in ran.stderr
         assert step != 1 or helper.INSTALL in ran.stderr
+
+    @pytest.mark.parametrize("fails", [
+        "uv-install", "tigerharness-update", "tigerharness-setup"])
+    @pytest.mark.parametrize("name", [
+        "Kim's Tiger Harness", 'a "b" $HOME `id` \\n %s'])
+    def test_the_line_to_run_again_works_in_any_folder(
+            self, bot, trust, clone, programs, monkeypatch, tmp_path, fails,
+            name):
+        odd = tmp_path / name
+        clone.rename(odd)
+        monkeypatch.setattr(notebook, "clone_root", lambda run=None: odd)
+        (programs / f"fail-{fails}").touch()
+        _code, _out, ran = self.go(bot, trust, programs, monkeypatch)
+        again = ran.stderr.split("Then run it again:\n")[1].splitlines()[0]
+        (programs / "log").unlink()
+        (programs / f"fail-{fails}").unlink()
+        subprocess.run(["/bin/sh", "-c", again], check=True, cwd="/", env={
+            "PATH": f"{programs}:{os.environ['PATH']}"})
+        assert self.log(programs) == [
+            f"tigerharness helper update --all|{odd}|"]
 
     def test_a_helper_still_open_in_tmux_stops_it(
             self, bot, trust, clone, programs, monkeypatch):

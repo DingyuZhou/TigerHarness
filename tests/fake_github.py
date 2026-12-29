@@ -111,6 +111,8 @@ class FakeGitHub:
     #: Commits by id, of any repository: the day, and each file's content.
     commits: dict[str, tuple[str, dict[str, str]]] = field(
         default_factory=dict)
+    #: The files of a commit that are executable, by its id.
+    executable: dict[str, set[str]] = field(default_factory=dict)
     #: The commit ``develop`` is on ("": there is no such branch).
     develop: str = ""
 
@@ -180,9 +182,11 @@ class FakeGitHub:
             if kind == "commits":
                 return 200, {"sha": name,
                              "committer": {"date": f"{day}T05:09:40Z"}}
+            runs = self.executable.get(name, ())
             return 200, {"truncated": False, "tree": [
-                {"path": "src", "type": "tree", "sha": day},
-                *({"path": p, "type": "blob", "sha": text}
+                {"path": "src", "type": "tree", "mode": "040000", "sha": day},
+                *({"path": p, "type": "blob", "sha": text,
+                   "mode": "100755" if p in runs else "100644"}
                   for p, text in files.items())]}
         return 404, {"message": "Not Found"}
 
