@@ -58,7 +58,7 @@ one_computer.list_backwards()
 #: run was started with less), and what it may take on top once a test ran into
 #: that, for the report. The whole suite takes 0.3 GB a process at its peak
 #: (2026-12-27, under coverage). A hard limit (``ulimit -d`` sets one) cannot
-#: be raised, so the cap leaves the room below it.
+#: be raised, so the cap leaves the room below it (half of a very low one).
 MEMORY_CAP = 1_500_000_000
 REPORT_ROOM = 200_000_000
 SOFT, HARD = resource.getrlimit(resource.RLIMIT_DATA)
