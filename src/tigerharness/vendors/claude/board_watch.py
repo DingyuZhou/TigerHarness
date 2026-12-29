@@ -413,6 +413,21 @@ def _read_finished(task_dir: Path, tray: str) -> Finished | None:
     )
 
 
+def _is_there(journal: Path) -> bool:
+    """Whether there is something to read at *journal*: False only when
+    nothing is there (a team before its first task). A file or a dangling
+    link in its place, or a place that cannot be looked at, counts as
+    there: reading it then fails, and the watch says so (Ryonan's report:
+    ``is_dir`` took a file there for a team with no journal yet)."""
+    try:
+        os.lstat(journal)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _task_dirs(journal: Path, tray: str) -> list[Path] | None:
     """The task folders in *tray*, or None when the tray does not exist.
     Any other error listing it is raised: read as empty, it would make
@@ -1308,7 +1323,7 @@ def watch(
                         log.info("board watch for %s ended with its session",
                                  team)
                         break
-                    if journal.is_dir():
+                    if _is_there(journal):
                         try:
                             if need_lock:
                                 with _state(journal) as state:
