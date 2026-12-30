@@ -39,7 +39,8 @@ try {
     send(PointerEvent, "pointerup", 0);
     send(MouseEvent, "mouseup", 0);
   }
-  one.click();
+  // What is drawn (SVG) has no click() of its own.
+  if (one.click) one.click(); else send(PointerEvent, "click", 0);
 } finally { removeEventListener("click", hear, true); }
 return got ? "clicked" : "unheard";
 """
