@@ -2035,6 +2035,25 @@ def test_safaris_scripts_in_a_real_browser(real, traps, tmp_path):
         page.stop()
 
 
+def test_a_page_that_chrome_has_not_painted_yet(world, real):
+    """Chrome drops keys and clicks for one for half a second, so that no
+    person clicks what they do not see. A window that is new, on a busy
+    computer, is such a page for a moment; one without colour is it for sure."""
+    world.mac = {"chrome": real[0], "window": "shown" if real[1] else "hidden"}
+    app = world.origin / "site" / "app.py"
+    app.write_text(app.read_text().replace(
+        "<body>", '<body style="opacity: 0">'))
+    world.commit("no colour")
+    line = started(world, browser="chrome")
+    said = []
+    for _ in range(5):
+        assert ask(line, "open", path="/")[0]
+        said.append(ask(line, "type", target="Name", text="Gerda Pinfold"))
+        assert ask(line, "open", path="/")[0]
+        said.append(ask(line, "click", target="Edit Bodo Marrowick"))
+    assert said == [(True, "done")] * 10
+
+
 def test_the_example_in_a_real_chrome(world, real):
     """The steps of the README's second try."""
     program, shown = real
