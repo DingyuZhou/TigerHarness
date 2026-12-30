@@ -144,6 +144,40 @@ def test_after_them():
     assert "reversed" not in PLUGGY
 """
 
+#: Memory is gone while pytest notes the test's error in ``sys``: it fails half
+#: way with a ``MemoryError`` that knows nothing of the test, and its next call
+#: does not take the half note back.
+HALF_NOTED = """\
+import sys
+from _pytest import runner
+
+class Noting:
+    def __getattr__(self, name):
+        return getattr(sys, name)
+    def __delattr__(self, name):
+        delattr(sys, name)
+    def __setattr__(self, name, value):
+        if name != "last_traceback":
+            return setattr(sys, name, value)
+        runner.sys = sys
+        bare = MemoryError()
+        try:
+            raise bare
+        finally:
+            bare.__context__ = None
+
+def test_at_the_cap():
+    naps = [0.0] * 150_000_000
+    for name in ("last_type", "last_value", "last_traceback", "last_exc"):
+        vars(sys).pop(name, None)
+    runner.sys = Noting()
+    raise MemoryError
+
+def test_after_it():
+    assert runner.sys is sys
+    bytearray(1_000_000_000)
+"""
+
 #: A thread whose error nobody asks for: pytest words it after the test.
 IN_A_THREAD = """\
 from threading import Thread
@@ -242,6 +276,13 @@ def test_a_runaway_that_leaves_not_a_byte_does_not_end_the_run(
                  "_ ERROR at teardown of test_in_its_end _"):
         assert name in said, said
     assert said.count("Look for a loop that never") == 3, said
+
+
+def test_what_only_pytests_own_note_of_the_error_holds_is_let_go(
+        tmp_path: Path) -> None:
+    said = run_inner(tmp_path, HALF_NOTED, limit=2_000_000_000,
+                     cap=1_500_000_000)
+    assert "1 failed, 1 passed" in said, said
 
 
 def test_a_runaway_thread_does_not_end_the_run(tmp_path: Path) -> None:

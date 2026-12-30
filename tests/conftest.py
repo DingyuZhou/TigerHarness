@@ -39,6 +39,7 @@ import os
 import resource
 import shutil
 import signal
+import sys
 import traceback
 from typing import TYPE_CHECKING
 
@@ -84,7 +85,7 @@ def cap_memory() -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
 
 
-def errors_behind(error: BaseException) -> Iterator[BaseException]:
+def errors_behind(error: BaseException | None) -> Iterator[BaseException]:
     """The error itself, those in the group it is (pytest groups the errors of
     a teardown in which more than one fixture failed), and those any of them
     came after."""
@@ -129,6 +130,11 @@ def with_room_to_report(step: "Callable[..., None]") -> "Callable[..., None]":
             if not any(isinstance(one, MemoryError) for one in errors):
                 resource.setrlimit(resource.RLIMIT_DATA, before)
                 raise
+            # Pytest notes a test's error in ``sys``, too, and it may be the
+            # only one that still knows the test's frames: a ``MemoryError``
+            # Python raises with nothing left comes without the one before.
+            errors += errors_behind(getattr(sys, "last_value", None))
+            errors += errors_behind(getattr(sys, "last_exc", None))
             for one in errors:
                 for frame, _ in traceback.walk_tb(one.__traceback__):
                     # Not pytest.skip's own and its like: pytest reads this
