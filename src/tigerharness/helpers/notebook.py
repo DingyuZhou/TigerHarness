@@ -869,12 +869,14 @@ def _ended(working: Path, holders: list[dict[str, Any]],
     def checked(h: dict[str, Any]) -> int:
         try:
             lease = read_note(lease_path(working, h["issue"]))
-            at = lease["at"] if lease["session"] == h["session"] else 0
+            if lease["session"] != h["session"]:
+                return 0
+            at = lease.get("at")
         except (OSError, ValueError, RecursionError, KeyError, TypeError):
             return 0
-        if type(at) is not int or not at:
-            return 0
-        return int(time.time()) if watched(working, h["issue"]) else at
+        if watched(working, h["issue"]):
+            return int(time.time())
+        return at if type(at) is int else 0
     return [h for h in holders if holder(
         {**h, "at": max(h["at"], checked(h))}, mine) == "ended"]
 

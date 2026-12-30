@@ -1434,9 +1434,10 @@ class TestContinue:
     def test_who_held_a_lease_is_read_when_it_can_be(self, tmp_path):
         path = tmp_path / "lease.json"
         assert helper._held_by(path) == {}
-        for text, held in (("{", {}), ("[]", {}), ('{"at": 1}', {}),
+        for text, held in (("{", {}), ("[]", {}), ('{"take": 1}', {}),
+                           ('{"at": "soon"}', {}),
                            ('{"pid": 7, "session": "s", "at": 1}',
-                            {"pid": 7, "session": "s"})):
+                            {"pid": 7, "session": "s", "at": 1})):
             path.write_text(text)
             assert helper._held_by(path) == held
 

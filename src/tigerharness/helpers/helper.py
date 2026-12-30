@@ -1500,16 +1500,19 @@ def _offer(ctx: Context, orders: list[Waiting], session: str, now: float,
 
 def _held_by(path: Path) -> dict[str, Any]:
     """The session the lease at *path* names (its ``pid`` and
-    ``session``), or nothing when it names none or cannot be read. A
-    session can write it: what is no number, or no text, is left out."""
+    ``session``), and when that last checked its order (``at``: the
+    notebook's turn is judged by it, also once the order is over and its
+    sub-agent still runs), or nothing when it names none or cannot be read.
+    A session can write it: what is no number, or no text, is left out."""
     try:
         data = read_note(path)
     except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(data, dict):
         return {}
-    return {key: data[key] for key, kind in (("pid", int), ("session", str))
-            if type(data.get(key)) is kind}
+    return {key: data[key] for key, kind in (
+        ("pid", int), ("session", str), ("at", int))
+        if type(data.get(key)) is kind}
 
 
 def _another(working: Path, number: int, session: str) -> str:

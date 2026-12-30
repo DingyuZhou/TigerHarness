@@ -236,6 +236,32 @@ class TestTheLock:
         runs.close()
         assert "continue it" in b.looks()[1]
 
+    @pytest.mark.parametrize("watches", [True, False])
+    def test_an_order_that_is_over_keeps_its_turn_at_the_notebook(
+            self, fake, cfg_path, boxed, watches):
+        """Another session's wait finds the order over and marks its lease,
+        while its sub-agent, on it for longer than a lease's age, is about
+        to return: the folder it reads stays, and `after` still ends its
+        turn (a refusal there stops that session's loop)."""
+        a, b = boxed("a"), boxed("b")
+        fake.issue(4, OPERATOR[0], order("Order 4."))
+        fake.issue(5, OPERATOR[0], order("Order 5."))
+        assert a.run("take", "4")[0] == 0
+        assert a.run("notebook", "before", "4")[0] == 0
+        later(cfg_path)
+        runs = watcher(cfg_path, 4) if watches else None
+        if not watches:
+            assert a.run("check", "4")[0] == 0
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "open")]
+        assert "Order 5." in b.looks()[1]
+        assert lease(cfg_path, 4)["finished"] is True
+        assert b.run("take", "5")[0] == 0
+        assert b.run("notebook", "before", "5")[0] == 0
+        assert notebook.reading_folder(working(cfg_path), 4).is_dir()
+        assert a.run("notebook", "after", "4")[0] == 0
+        if runs:
+            runs.close()
+
     def test_an_old_lease_of_no_issue_is_dead(self, tmp_path):
         path = helper.lease_path(tmp_path, 4)
         helper.write_lease(path, {"issue": "x", "take": 1, "pid": 1, "at": 1})
