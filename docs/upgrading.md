@@ -27,11 +27,11 @@ command.
    - one command for the whole computer: `uv tool install --force
      'tigerharness[all]>=0.9'`;
    - one install per teams folder, in that folder: `uv add
-     'tigerharness[all]>=0.9'` (you pin an exact version? `==0.9.1`);
-   - a checkout of the project: `git checkout v0.9.1` in it, then `uv sync` in
+     'tigerharness[all]>=0.9'` (you pin an exact version? `==1.0.0`);
+   - a checkout of the project: `git checkout v1.0.0` in it, then `uv sync` in
      the teams folder.
 
-   **Check:** `tigerharness --version` says `0.9.1` or newer (from a checkout, a commit
+   **Check:** `tigerharness --version` says `1.0.0` or newer (from a checkout, a commit
    follows).
 2. **Refresh each team**, and do what its notes say: `tigerharness init
    --refresh --team-dir <team>`. If the folder is in git, commit what changed.
@@ -130,10 +130,10 @@ your way back.
      ```
 
    - a checkout of the project, installed in editable mode: `git checkout
-     v0.9.1` in it, then `uv sync` in the teams folder.
+     v1.0.0` in it, then `uv sync` in the teams folder.
 
    **Check:** `tigerharness --version` (`uv run tigerharness --version` in a
-   teams folder) says `0.9.1` or newer (from a checkout, a commit follows).
+   teams folder) says `1.0.0` or newer (from a checkout, a commit follows).
 
 3. **Refresh each team**, and do what its notes say:
 
@@ -422,8 +422,8 @@ exporter before installing 0.9:
 
 ```bash
 cd <team>
-uvx --from 'tigerharness[all]==0.9.1' tigerharness memory export --dry-run
-uvx --from 'tigerharness[all]==0.9.1' tigerharness memory export
+uvx --from 'tigerharness[all]==1.0.0' tigerharness memory export --dry-run
+uvx --from 'tigerharness[all]==1.0.0' tigerharness memory export
 ```
 
 After the upgrade the same commands are `tigerharness memory export`.
@@ -453,16 +453,16 @@ near-duplicates; treat topic notes as history
 
 ## Upgrade
 
-- **A pinned install:** `uv add 'tigerharness[all]==0.9.1'` in the teams
+- **A pinned install:** `uv add 'tigerharness[all]==1.0.0'` in the teams
   root (or edit the pin and run `uv sync`); with pip,
-  `pip install -U 'tigerharness[all]==0.9.1'`. The `[memory]` and
+  `pip install -U 'tigerharness[all]==1.0.0'`. The `[memory]` and
   `[anthropic]` extras are gone; pip warns about them and installs
   without them.
 - **One install for the whole computer:** `uv tool install --force
   'tigerharness[all]>=0.9'`, or `pipx install --force 'tigerharness[all]>=0.9'`. The commands below are then
   `tigerharness ...`, without `uv run`.
 - **An editable install:** check out 0.9 in the checkout (`git checkout
-  v0.9.1`, or merge it), then
+  v1.0.0`, or merge it), then
   run `uv sync` in the teams root so the venv drops the bridge's
   dependencies and the `tiger-memory` script (`ls .venv/bin/tiger-memory`
   should then find nothing).

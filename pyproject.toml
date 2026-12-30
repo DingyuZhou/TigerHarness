@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "TigerHarness"
-version = "0.9.1"
+version = "1.0.0"
 description = "Build your dream AI team and put it to work: teammates on Claude or ChatGPT that work through your to-do list, check each other, and message you when they need you."
 readme = "README.md"
 license = "MIT"
