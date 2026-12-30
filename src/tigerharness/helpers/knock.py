@@ -489,6 +489,11 @@ def status(ck: Check, name: str | None, ask: bool, out: TextIO,
             if entry is not None:
                 found = version.runs(looked, ck.cfg.repo, entry)
                 print(f"  {version.describe(h.name, found)}", file=out)
+                for what, says in (("failed", version.failed),
+                                   ("renewed", version.renewed)):
+                    said = entry.get(what) and says(looked, h.name, entry)
+                    if said:
+                        print(f"  {said}", file=out)
             for line in _gave_back(ck, data, h):
                 print(f"  {line}", file=out)
         if asked:

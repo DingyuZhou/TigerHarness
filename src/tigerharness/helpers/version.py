@@ -1,10 +1,12 @@
 """What a helper runs, and whether an update is worth doing.
 
-Two things on a helper's computer can be old, and nothing updates either
-by itself: its **program** (``tigerharness``, built from the project's
-``develop`` on the day of its install) and its **clone** of the project,
-whose files an order starts from when the project changed one the sandbox
-keeps a session from writing (:func:`.base.choose`). The version number
+Two things on a helper's computer can be old, until somebody updates it, or
+it renews itself where the Operator allowed that (:mod:`.renew`, which asks
+the same rule): its **program** (``tigerharness``, built from the project's
+``develop`` on the day of its install) and its **clone** of the project.
+An order gets the project's newest files whatever the clone is on, but
+those the sandbox keeps a session from writing, which stay as the clone
+has them (:func:`.base.fresh`). The version number
 says too little: it stays the same for weeks of ``develop``. So the helper
 names the commit of each in its roll-call comment
 (:data:`.github.RUNS_HEAD`), and the lead looks both up on GitHub.
@@ -14,7 +16,7 @@ when, between that commit and ``develop`` now,
 
 - a file the helper's program is made of differs (:data:`PROGRAM`), or
 - a file the sandbox keeps differs, for the clone: until the update, its
-  orders start from the older files.
+  sessions follow the older ones (its skills, its ``AGENTS.md``).
 
 What a helper says of itself is text from outside: only a commit id of 40
 hex digits is taken from it, never shown before GitHub's API finds it
@@ -30,22 +32,24 @@ from datetime import date
 from typing import Any, Callable
 
 from .github import GitHub, Gone, Unknown, is_commit
-from .project import PROJECT_URL
+from .project import PROJECT_REPO
 from .tool import HELPER
 from .usage import VENDOR
 
 log = logging.getLogger("tigerharness.helpers.version")
 
 #: The project the helper's program is built from, and its branch.
-PROJECT = PROJECT_URL.removeprefix("https://github.com/")
+PROJECT = PROJECT_REPO
 BRANCH = "develop"
 #: The code a helper's commands run: a file, or a folder with ``/`` at the
-#: end. Not the lead's own (``lead``, ``choose``, ``knock``, ``sort`` and
-#: this file), nor what the whole package shares and a helper hardly uses.
+#: end. Not the lead's own (``lead``, ``choose``, ``knock`` and ``sort``),
+#: nor what the whole package shares and a helper hardly uses.
 PROGRAM = (
     *(f"src/tigerharness/helpers/{name}.py" for name in (
         "base", "github", "helper", "hours", "moving", "notebook",
-        "project", "reach", "sandbox", "tool", "usage")),
+        "pinned", "project", "reach", "renew", "sandbox", "tool", "usage",
+        "version")),
+    "src/tigerharness/helpers/pins.txt",
     "src/tigerharness/usage_guard.py",
     "src/tigerharness/wait_loop.py",
     *(f"src/tigerharness/vendors/{VENDOR}/{name}.py" for name in (
@@ -84,12 +88,15 @@ class Runs:
 
 class Project:
     """The commits of :data:`PROJECT` this command asked GitHub for, each
-    read once."""
+    read once, and its *branch*, whose newest is *tip* where that is
+    known."""
 
-    def __init__(self, gh: GitHub) -> None:
+    def __init__(self, gh: GitHub, branch: str = BRANCH, tip: str = ""
+                 ) -> None:
         self.gh = gh
+        self.branch = branch
         self._files: dict[str, dict[str, str]] = {}
-        self._tip = ""
+        self._tip = tip
 
     def _get(self, path: str) -> dict[str, Any]:
         answer = self.gh.call("GET", f"/repos/{PROJECT}/git/{path}")
@@ -99,10 +106,10 @@ class Project:
 
     def tip(self) -> str:
         if not self._tip:
-            held = self._get(f"ref/heads/{BRANCH}").get("object")
+            held = self._get(f"ref/heads/{self.branch}").get("object")
             tip = held.get("sha") if isinstance(held, dict) else None
             if not is_commit(tip):
-                raise Unknown(f"{BRANCH}: no commit in the answer")
+                raise Unknown(f"{self.branch}: no commit in the answer")
             self._tip = tip
         return self._tip
 
@@ -131,7 +138,7 @@ class Project:
 
     def part(self, commit: str, counts: Callable[[str], bool]) -> Part:
         """*commit*, and whether a file that *counts* differs in
-        :data:`BRANCH` now. What GitHub does not say stays unknown: this
+        the branch now. What GitHub does not say stays unknown: this
         never stops the command that asks."""
         day = ""
         try:
@@ -173,7 +180,7 @@ def _what(found: Runs) -> str:
 def _why(found: Runs) -> str:
     return " and ".join(why for part, why in (
         (found.program, "the program's own code changed since"),
-        (found.clone, "its orders start from those older files")) if
+        (found.clone, "its sessions follow the older rules and skills there")) if
         part is not None and part.old)
 
 
@@ -197,12 +204,42 @@ def describe(name: str, found: Runs | None) -> str:
     return said + "No update is needed: nothing it runs has changed since."
 
 
+def _shown(project: Project, commit: str) -> str:
+    try:
+        return Part(commit, project.day(commit)).shown()
+    except Unknown:
+        return Part(commit).shown()
+
+
+def renewed(project: Project, name: str, said: dict[str, Any]) -> str:
+    """Of helper *name*, whose roll-call line (*said*) names the commit it
+    ``renewed`` itself to last; "" once a person installed another."""
+    if said.get("program") != said["renewed"]:
+        return ""
+    return (f"{name} renewed itself to the version "
+            f"{_shown(project, said['renewed'])}: nothing to do. When it did "
+            f"so, and from which: `tigerharness helper renew`, in its clone "
+            f"on that computer.")
+
+
+def failed(project: Project, name: str, said: dict[str, Any]) -> str:
+    """Of helper *name*, whose roll-call line (*said*) names the commit its
+    own renewal ``failed`` on."""
+    commit = said["failed"]
+    now = ("it could not go back to the one from before"
+           if said.get("program") == commit else
+           "it runs the one from before, and does not try that commit again")
+    return (f"{name} tried to renew itself to the version "
+            f"{_shown(project, commit)}, which failed there: {now}. Why: "
+            f"`tigerharness helper renew`, in its clone on that computer.")
+
+
 def warn(name: str, found: Runs | None) -> str:
     """Before an order goes to helper *name*: that it is older than what
     the order starts from; "" when it is not, or does not say."""
     if found is None or not found.old:
         return ""
     return (f"Note: {name} is older than {BRANCH}: it runs {_what(found)}, "
-            f"and {_why(found)}. An order that needs newer code will come "
+            f"and {_why(found)}. An order that needs newer code may come "
             f"back. To update it first, once the helper has ended, in its "
             f"clone on that computer: `{UPDATE}`.")

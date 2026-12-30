@@ -26,6 +26,8 @@ in a thread is data, and none of it is printed.
   Code with the reader of the plan usage beside it (:mod:`.usage`): at
   or past a line, ``wait`` offers no order, ``take`` takes none, and
   ``check`` stops the work in hand at a safe point.
+- ``update`` brings the helper up to date, by a person; where the person
+  allowed it (``renew``), ``start`` does it by itself (:mod:`.renew`).
 - ``take`` and ``return`` answer an order with a marked comment; ``check``
   says whether the order still stands before a pull request opens.
 - ``watch`` answers the lead's pings while an order is worked (ADR 0016):
@@ -69,9 +71,10 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Callable, Iterator, NamedTuple, TextIO
+from typing import (
+    Any, Callable, Iterator, NamedTuple, Sequence, TextIO)
 
-from . import base, github, hours, project, reach, usage
+from . import base, github, hours, pinned, project, reach, renew, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -534,7 +537,8 @@ INSTALL = ("uv tool install --no-config --reinstall "
 
 #: The one command that brings a helper up to date (``helper update
 #: --all``), as a shell script: its first step replaces the program that
-#: started it, so none of that program's code may run after it. Its
+#: runs it (:func:`install_newest`), so none of that program's code may run
+#: after it. Its
 #: words: the new program's path (the old one's), the clone, and the clone
 #: quoted for a shell, for the line a person pastes. Each step is a
 #: command of its own, of the newest program; the first that fails ends
@@ -558,7 +562,7 @@ if [ -n "$up" ] && tmux has-session -t "=$session" 2> /dev/null; then
   exit 1
 fi
 say 'Step 1 of 4: the newest program'
-(cd / && {INSTALL}) || stop 1 "The new program was
+"$program" helper update --program || stop 1 "The new program was
 not installed: the lines above say why (often the network was away).
 $again
 If tigerharness is not found then, run this line first:
@@ -777,9 +781,9 @@ class Context:
 
 
 def what_runs() -> dict[str, str]:
-    """The commit this program was built from and the one the clone it
-    runs in is on, for the lead (:mod:`.version`); what cannot be told is
-    left out."""
+    """The commit this program was built from, the one the clone it runs
+    in is on, and those a renewal failed on and made last
+    (:mod:`.renew`), for the lead (:mod:`.version`); what cannot be told is left out."""
     from . import notebook as nb
     try:
         clone = base.head(nb.clone_root())
@@ -787,7 +791,9 @@ def what_runs() -> dict[str, str]:
         log.info("helper: the clone's commit cannot be told: %s", exc)
         clone = ""
     return {name: commit for name, commit in (
-        ("program", project.program_commit()), ("clone", clone)) if commit}
+        ("program", project.program_commit()), ("clone", clone),
+        ("failed", renew.last("failing")),
+        ("renewed", renew.last("renewed"))) if commit}
 
 
 class LockError(SetupError, OSError):
@@ -1267,6 +1273,9 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         sleep(LOCK_RETRY_S)
         held = _lock(lock_path)
     try:
+        if ctx.working is not None:  # for `start`, which may end this one
+            write_lease(ctx.working / renew.WAITING,
+                        {"pid": mine[0], "session": mine[1]})
         stop_own_watchers(ctx.working, session)
         every = ctx.cfg.every_minutes * 60.0
         windows = [hours.parse(h) for h in ctx.cfg.hours]
@@ -1475,12 +1484,32 @@ def start_lines(cfg: Config, start: base.Start) -> list[str]:
     """What ``take`` says of the commit an order starts from."""
     if start.commit == start.newest:
         return [f"It is the project's {cfg.base} as GitHub has it now."]
+    when = (f"right after `git switch --detach {start.commit}`, before the "
+            f"merge" if start.tip else "right after its branch is made")
     return [f"It is this clone's own {cfg.base}, older than the project's, "
             f"which has changed files since that the sandbox keeps a session "
-            f"from writing ({start.shown()}): the order works from the "
-            f"older one. Tell the Operator in a line, once: to bring this "
-            f"clone up to date when no order is in progress, "
-            f"{base.UPDATE_LINE}."]
+            f"from writing ({start.shown()}). So one more step, in the "
+            f"order's worktree, {when}: `{program()} helper fresh`. It "
+            f"brings every other file to the project's newest commit, "
+            f"{start.newest}, and leaves those as they are. An order that is "
+            f"about one of those files cannot be done here: return it with "
+            f"`helper return`, naming the file."]
+
+
+def fresh_lines(cfg: Config, made: base.Fresh) -> list[str]:
+    """What ``fresh`` says of the worktree it made."""
+    said = [f"This worktree is on {made.commit}, the project's {cfg.base} as "
+            f"GitHub has it now: the order's start commit from here on."]
+    if made.kept:
+        said.append(
+            f"The sandbox keeps a session from writing some files that "
+            f"changed: they stay here as this clone has them, older. git "
+            f"leaves them out of `git status` and of your commits; one that "
+            f"the project removed shows as a new file. Never add one: the "
+            f"push is refused. Tests that read them may fail here and pass "
+            f"on GitHub. If the order is about one of them, stop, and answer "
+            f"which: {base.shown(made.kept, len(made.kept))}.")
+    return said
 
 
 def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
@@ -1644,8 +1673,10 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
     name = branch(number, st.takes)
     start = where(ctx, name)  # nothing is noted for one that cannot go on
     _lease(ctx, number, (pid, session), st.takes)
+    first = ", take the step below," if start.kept else ""
     how = (f"which holds work already: start it again from the commit "
-           f"{start.commit} and merge its last commit, {start.tip}, into it"
+           f"{start.commit}{first} and merge its last commit, {start.tip}, "
+           f"into it"
            if start.tip else
            f"which holds no commit yet: start it from the commit "
            f"{start.commit}, as a new order")
@@ -2545,17 +2576,17 @@ def _diff_texts(base: str, head: str,
 SUBMODULE = "160000"
 
 
-def _submodules(base: str, head: str,
-                run: Callable[..., subprocess.CompletedProcess],
-                held: tuple[str, ...] = ()) -> Iterator[str]:
-    """``commit <c>, <path>`` for each submodule a commit of *head* adds or
-    moves, of the commits neither *base* nor the remote holds (*held*, as
-    :func:`_diff_texts` reads it). Git
-    pushes such a submodule's own commits along (``--recurse-submodules``),
-    which no scan of this repository reads. A merge counts where it
-    differs from every parent, as git reads it then; one that takes a
-    parent's submodule as it is does not."""
-    log = _git(run, "log", "--root", "--raw", "-c", "--ignore-submodules=none",
+def _changes(base: str, head: str,
+             run: Callable[..., subprocess.CompletedProcess],
+             held: tuple[str, ...] = ()) -> Iterator[tuple[str, str, str]]:
+    """``(commit, new mode, path)`` for each path a commit of *head*
+    changes, of the commits neither *base* nor the remote holds (*held*, as
+    :func:`_diff_texts` reads it). A merge counts where it differs from
+    every parent, as git reads it then; what it takes from a parent as it
+    is does not."""
+    # Both names of a rename: the one it leaves changes too.
+    log = _git(run, "log", "--root", "--raw", "-c", "--no-renames",
+               "--ignore-submodules=none",
                "--format=%x00%h", head, "--ignore-missing",
                *([f"^{base}"] if base else []), "--stdin",
                stdin=_excluded(held))
@@ -2567,8 +2598,29 @@ def _submodules(base: str, head: str,
             # ":old new ..." for one parent, "::p1 p2 new ..." for two.
             parents = len(row) - len(row.lstrip(":"))
             meta, _, path = row.partition("\t")
-            if meta.lstrip(":").split(" ")[parents] == SUBMODULE:
-                yield f"commit {commit}, {path}"
+            yield commit, meta.lstrip(":").split(" ")[parents], path
+
+
+def _submodules(base: str, head: str,
+                run: Callable[..., subprocess.CompletedProcess],
+                held: tuple[str, ...] = ()) -> Iterator[str]:
+    """``commit <c>, <path>`` for each submodule a new commit adds or moves
+    (:func:`_changes`). Git pushes such a submodule's own commits along
+    (``--recurse-submodules``), which no scan of this repository reads."""
+    for commit, mode, path in _changes(base, head, run, held):
+        if mode == SUBMODULE:
+            yield f"commit {commit}, {path}"
+
+
+def _kept(base: str, head: str,
+          run: Callable[..., subprocess.CompletedProcess],
+          held: tuple[str, ...] = ()) -> Iterator[str]:
+    """``commit <c>, <path>`` for each file the sandbox keeps a session
+    from writing (the adapter's ``keeps``) that a new commit changes
+    (:func:`_changes`)."""
+    for commit, _mode, path in _changes(base, head, run, held):
+        if HELPER.keeps(path.strip('"')):  # git quotes an odd name
+            yield f"commit {commit}, {path}"
 
 
 #: What git gives a pre-push hook for a ref it deletes, or one the remote
@@ -2598,6 +2650,14 @@ def read_push(lines: str) -> tuple[list[tuple[str, str]], str]:
         ranges.append(("" if parts[3].strip("0") == "" else parts[3],
                        parts[1]))
     return ranges, "\n".join(names)
+
+
+def order_pushes(sent: str) -> list[tuple[str, str]]:
+    """``(base, head)``, as :func:`read_push` reads them, for each order's
+    branch a push sends (:func:`branch`)."""
+    return read_push("\n".join(
+        row for row in sent.split("\n")
+        if base.ORDER_BRANCH.fullmatch(row.rsplit(" ", 3)[-2:][0])))[0]
 
 
 #: The forms of a GitHub repository's address a helper pushes to:
@@ -2661,11 +2721,16 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          out: TextIO, secrets: tuple[str, ...],
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
          stdin: TextIO | None = None, refs: str = "",
-         held: tuple[str, ...] = ()) -> int:
+         held: tuple[str, ...] = (),
+         orders: Sequence[tuple[str, str]] = ()) -> int:
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
     or a private word, and no such commit changes a submodule; 1, and
-    where, when something does."""
+    where, when something does. Nor may a commit of *orders*, those of
+    the ranges that are an order's branch, change a file the sandbox keeps
+    a session from writing: the order's worktree may hold an older copy of
+    it (:func:`.base.fresh`), which would undo what the project changed. A
+    branch the Operator asked for directly may."""
     texts: list[tuple[str, str, int]] = ([("the ref names", refs, 1)]
                                          if refs else [])
     for p in paths:
@@ -2688,6 +2753,12 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
         hits += [f"{where}: a submodule changes; a helper's push changes "
                  f"none (ADR 0015, rule 5)"
                  for where in _submodules(base, head, run, held)]
+    for base, head in orders:
+        hits += [f"{where}: an order changes no file the sandbox keeps a "
+                 f"session from writing (ADR 0015, rule 9): take it out of "
+                 f"the commit, or, if the order is about it, stop and answer "
+                 f"which file"
+                 for where in _kept(base, head, run, held)]
     for hit in hits:
         print(hit, file=out)
     if hits:
@@ -3038,6 +3109,64 @@ def update_all(ctx: Context, folder: Path, clone: Path,
     return REFUSED  # only a stand-in for execv comes back
 
 
+def install_newest(env: dict[str, str], out: TextIO,
+                   run: Callable[..., subprocess.CompletedProcess]
+                   = subprocess.run) -> int:
+    """``helper update --program``, the first step of ``update --all``:
+    the project's newest commit, installed as a renewal does
+    (:func:`.pinned.install`), noted first as one of ours
+    (:func:`.project.other_source`). uv's own words go to the terminal."""
+    env = pinned.small_env(env)
+
+    def step(what: str, argv: list[str], cwd: Path,
+             more: dict[str, str]) -> None:
+        code = run(argv, env={**env, **more}, cwd=cwd).returncode
+        if code:
+            raise SetupError(f"{what} ended with exit code {code}")
+    try:
+        why = pinned.uv_problem(env, run)
+        if why:
+            raise SetupError(why)
+        tip = base.remote_tip(run, Path("/"), f"{project.PROJECT_URL}.git",
+                              "develop", fetch=False)
+        if not tip:
+            raise SetupError("the project's develop was not found on GitHub")
+        print(f"The project's newest commit is {tip}.", file=out, flush=True)
+        renew.write_state(installed=sorted(
+            {tip, project.program_commit()} - {""}))
+        pinned.install(tip, step)
+    except (OSError, SetupError, Unknown) as exc:
+        print(f"tigerharness helper: {exc}", file=out)
+        return REFUSED
+    return 0
+
+
+#: Setup's questions: whether the login is the helper's alone, and, with
+#: the places it names, whether to write.
+OWN_LOGIN = ("Is this computer login the helper's alone: no person's own "
+             "work, passwords, GitHub sign-in or company files on it? [y/N] ")
+WRITE_THIS = "Write this to"
+
+
+def as_before(before: Config, out: TextIO) -> Callable[[str], str] | None:
+    """How ``setup --again --unattended`` answers setup's questions: as the
+    trust file *before* says the person did. None, said, when it does not
+    say that a renewal is allowed and that the login is the helper's
+    alone. A question it does not know has no answer: setup then writes
+    nothing, since nobody was asked."""
+    if (before.renew, before.login) != ("yes", "own"):
+        print("--unattended is for the renewal the person at this computer "
+              "allowed (`tigerharness helper renew on`), and this helper's "
+              "trust file does not say so. Nothing was written.", file=out)
+        return None
+
+    def answer(question: str) -> str:
+        if question == OWN_LOGIN or question.startswith(f"{WRITE_THIS} "):
+            return "y"
+        raise EOFError
+    return answer
+
+
 def _clone_problem(repo: str, root: Path, clone: Path,
                    run: Callable[..., subprocess.CompletedProcess],
                    forget_old: bool = False) -> str:
@@ -3320,11 +3449,20 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               file=out)
     for note in HELPER.warnings(tool_dir):
         print(f"Note: {note}", file=out)
+    allowed = before.renew if before and not replacing else ""
     try:
-        own = ask("Is this computer login the helper's alone: no person's "
-                  "own work, passwords, GitHub sign-in or company files on "
-                  "it? [y/N] ")
-        answer = ask(f"Write this to {path}, and {TITLE}'s sandbox and "
+        own = ask(OWN_LOGIN)
+        # Asked once, where it can be: `helper renew` changes it. The
+        # program is this project's own, or its branch says nothing of it.
+        if (not renew.no_linux() and own.strip().lower() == "y" and not allowed and in_clone
+                and repo.lower() == project.PROJECT_REPO.lower()):
+            print(f"It can keep itself current: {renew.MEANS}"
+                  f". With n, somebody runs `tigerharness helper update "
+                  f"--all` here. `tigerharness helper renew` changes it "
+                  f"later.", file=out)
+            allowed = "yes" if ask(renew.QUESTION).strip().lower() == "y" \
+                else "no"
+        answer = ask(f"{WRITE_THIS} {path}, and {TITLE}'s sandbox and "
                      f"memory to {settings}? [y/N] ")
     except EOFError:
         own = answer = ""  # no terminal to ask in
@@ -3334,7 +3472,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     cfg = Config(repo, helper, frozenset(ids), kept, me,
                  notebook=str(folder), base=base, fork=fork,
                  login="own" if own.strip().lower() == "y" else "",
-                 usage_lines=limits)
+                 usage_lines=limits, renew=allowed)
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
@@ -3645,6 +3783,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="set this clone up as its trust file says already, "
                         "in place of --repo, --name and --trust: after an "
                         "update")
+    p.add_argument("--unattended", action="store_true",
+                   help="with --again, for a renewal (`helper renew`): "
+                        "answer as the trust file says the person did")
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
     _line_flags(p)
@@ -3679,6 +3820,20 @@ def _parser() -> argparse.ArgumentParser:
                    help="all it takes to bring the helper up to date, once "
                         "it has ended: the newest program, this clone, setup "
                         "again, and the helper's start")
+    p.add_argument("--program", action="store_true",
+                   help="the first step of --all, and no more: the newest "
+                        "program, with the libraries it names")
+    p = sub.add_parser("renew", help="show, allow (on) or end (off) that "
+                                     "this helper keeps itself current: the "
+                                     "person at this computer, in a terminal")
+    p.add_argument("what", nargs="?", default="",
+                   choices=("", "on", "off", "commit"),
+                   help="commit: print the commit this program was built "
+                        "from, and nothing else")
+    sub.add_parser("fresh", help="an order's first step, in its worktree, "
+                                 "when `take` names it: bring every file to "
+                                 "the project's newest commit, but those the "
+                                 "sandbox keeps from being written")
     p = sub.add_parser("wait", help="wait for a work order, and print it")
     p.add_argument("--minutes", type=float, default=None,
                    help="end after this long (default: wait until an order "
@@ -3866,19 +4021,29 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         # The rest is the tool's, options too, which argparse would refuse:
         # it reads the command's name alone.
         _parser().parse_args(argv[:1])
-        return usage.start(argv[1:], out, program=program_path(),
-                           spawn=spawn, execv=execv, env=env)
+        given_env = dict(os.environ) if env is None else env
+        return renew.start(
+            argv[1:], out, trust=_trust_here(), clone=clone or clone_root,
+            program=program_path(), env=given_env,
+            terminal=terminal or _stdin_is_a_terminal,
+            plain=lambda: usage.start(
+                argv[1:], out, program=program_path(), spawn=spawn,
+                execv=execv, env={k: v for k, v in given_env.items()
+                                  if k != renew.CHILD_ENV}),
+            **({"api": api} if api else {}),
+            **({"execv": execv} if execv else {}))
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         # A wrong argument is a refusal, as every other command's.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    if args.cmd in ("wait", "notebook", "update") and args.config is not None:
+    if (args.cmd in ("wait", "notebook", "update", "renew")
+            and args.config is not None):
         # Its trust file says whether this login is the helper's alone,
         # names the notebook `notebook after` puts back, and the project
-        # whose branch `update` switches to: never one a session could
-        # have written.
+        # whose branch `update` switches to and a renewal follows: never
+        # one a session could have written.
         print(f"tigerharness helper: `{args.cmd}` reads the trust file in "
               f"this login's own home folder only, as its password entry "
               f"names it: run it without --config. Nothing was done.",
@@ -3890,6 +4055,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         print("tigerharness helper: `update` switches this clone, which the "
               "person at this computer does, in a terminal, with no session "
               "working here. Nothing was done.", file=out)
+        return REFUSED
+    if args.cmd == "renew" and args.what == "commit":
+        print(project.program_commit(), file=out)
+        return 0
+    if (args.cmd == "renew" and args.what
+            and not (terminal or _stdin_is_a_terminal)()):
+        print("tigerharness helper: only the person at this computer says "
+              "whether this helper keeps itself current, in a terminal. "
+              "Nothing was written.", file=out)
         return REFUSED
     # From the top: the sandbox's settings name the trust file so.
     given = Path(os.path.abspath(args.config)) if args.config else None
@@ -3926,6 +4100,14 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       file=out)
                 return REFUSED
             before = _set_up(given) if args.again else None
+            if args.unattended:
+                if before is None:
+                    print("--unattended goes with --again. Nothing was "
+                          "written.", file=out)
+                    return REFUSED
+                ask = as_before(before, out)
+                if ask is None:
+                    return REFUSED
             gh = GitHub(token(), api) if api else GitHub(token())
             if before:
                 args.repo, args.name = before.repo, before.helper
@@ -3939,6 +4121,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          move_anyway=args.move_anyway,
                          clone=clone() if clone else None, env=env, mac=mac,
                          lines=lines)
+            if code == 0 and not args.unattended:
+                renew.by_hand()
             if before and code == 0 and _set_up(given).login != "own":
                 # Else `update --all` starts a helper that takes no order.
                 print("The helper would take no work order: it waits only on "
@@ -3950,6 +4134,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 # On a login that is a person's too, it would change theirs.
                 print(f"\n{HELPER.choice}", file=out)
             return code
+        if args.cmd == "update" and args.program:
+            return install_newest(env, out)
         from . import notebook as nb
         if args.cmd == "update":
             # In the clone's top, as the page says: before the git commands
@@ -4014,6 +4200,18 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             print(f"This clone is on {made}, the project's {cfg.base} as "
                   f"GitHub has it now. Start the helper again.", file=out)
             return 0
+        if args.cmd == "renew":
+            cfg = load_config(path)
+            if args.what:
+                return renew.allow(path, cfg, args.what == "on", out)
+            print("\n".join(renew.show(cfg)), file=out)
+            return 0
+        if args.cmd == "fresh":
+            cfg = load_config(path)
+            made = base.fresh(Path.cwd(), nb.clone_root(), cfg.repo,
+                              cfg.base)
+            print("\n".join(fresh_lines(cfg, made)), file=out)
+            return 0
         if args.cmd == "schedule":
             return schedule(path, args.every, args.hours, args.any_time, out)
         if args.cmd == "usage":
@@ -4054,6 +4252,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 pass  # no sign-in to leak
             ranges, refs = [(args.diff, "HEAD")] if args.diff else [], ""
             held: tuple[str, ...] = ()
+            orders: list[tuple[str, str]] = []
             cfg, paths = load(path), args.paths
             if args.pre_push:
                 if len(paths) != 2:
@@ -4071,6 +4270,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                     return REFUSED
                 pushed, refs = read_push(sent)
                 ranges += pushed
+                orders = order_pushes(sent)
                 if pushed:  # what the fork or the project holds is not new
                     fork = remote_commits(url, subprocess.run, out)
                     held = tuple(sorted(set(
@@ -4082,7 +4282,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                         print(f"{problem}. Nothing was pushed.", file=out)
                         return REFUSED
             return scan(cfg, paths, ranges, out, secret, refs=refs,
-                        held=held)
+                        held=held, orders=orders)
         gh = GitHub(token(), api) if api else GitHub(token())
         # Not resolved: its working folder is beside the path given, a
         # link included, as this command's is.

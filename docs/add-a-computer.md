@@ -54,8 +54,10 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    - It shows a code for GitHub: open `https://github.com/login/device` in a
      **private window**, sign in as the **helper's** account, type the code, and
      follow the page's buttons to **Authorize**.
-   - It asks two questions. The first: is this machine the helper's alone? It
-     is: `y`. The second, `Write this to ...?`: `y`, if what it shows is right.
+   - It asks three questions. The first: is this machine the helper's alone? It
+     is: `y`. The second, for a helper of TigerHarness itself: may it keep itself
+     current? Your choice: [what it means](#it-can-keep-itself-current). The
+     last, `Write this to ...?`: `y`, if what it shows is right.
      Look at whose orders count: the helper does what they ask, on your Claude
      plan. It is the project's owner on GitHub (here TigerHarness's maintainer)
      unless you add `--trust LOGIN`.
@@ -116,8 +118,10 @@ them: on a Mac with private files, leave File Sharing and Remote Login off
 
 ### To bring it up to date
 
-A helper does not update itself, and nobody can do it from afar: its program
-holds it to its rules, so only a person at that computer changes it. On the
+A helper updates itself only where the person at that computer
+[allowed it](#it-can-keep-itself-current), and nobody can do it from afar: its
+program holds it to its rules, so that person decides who changes it. Without
+that, or to have the newest at once, update it yourself. On the
 lead's computer, `tigerharness helpers status` says what each helper runs and
 when an update is worth doing.
 
@@ -129,8 +133,8 @@ cd ~/TigerHarness && tigerharness helper update --all
 ```
 
 It installs the newest program, checks git's files in the clone and brings the
-clone to the project's `develop`, does the setup again (it asks its two
-questions: `y` to each, if what it shows is right), and starts the helper. At
+clone to the project's `develop`, does the setup again (it asks its
+questions: `y` to the first and the last, if what it shows is right), and starts the helper. At
 the first step that fails it stops and says what to do; to run it again is
 always safe. While the helper waits for work, or an order is in progress, it
 refuses, and nothing is changed. On a computer set up by hand it cannot see every
@@ -147,7 +151,58 @@ uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.
 **When is it worth doing?** When a file that the helper's own commands are made
 of changed since its install, or one in the clone that the sandbox keeps a
 session from writing (all under `.claude/`, and the like): until the update, its
-orders start from the older files. Other landings ask for none.
+sessions follow the older ones. Other landings ask for none: each order gets the
+project's newest files by itself, but those.
+
+### It can keep itself current
+
+A helper of TigerHarness itself can do the above alone, on Linux (the machine above
+is one; on a Mac by hand it cannot, and is not asked). Setup asks once whether it
+may; a helper set up before 2026-12-30 is asked at its next setup, and nothing
+changes until then. **What a yes means:** the project's `main` may change the program that
+guards this helper, and the clone's rules and skills, with nobody looking here.
+Whoever merges into it decides what runs on this login, outside the sandbox, six
+hours later, once its checks on GitHub are all green. In a terminal, in the clone:
+
+```sh
+tigerharness helper renew        # may it, what runs now, and the log's end
+tigerharness helper renew off    # no longer, from this moment on
+tigerharness helper renew on     # from the next `tigerharness helper start`
+```
+
+While the helper waits for work, it looks at GitHub at most every half hour. When
+something that a helper runs (the list under "When is it worth doing?" above) was
+merged into `main`, every check of that commit ended in success, and the helper has
+known it for six hours, it ends the waiting session, installs exactly that commit, with the libraries it names, brings the clone to it, does the setup as you
+answered it, tries the new program, and starts the session again with the options you
+gave `tigerharness helper start`. That is a new conversation; `/resume` in it finds
+the old one.
+
+- **Never in the middle of something:** not while an order is in progress or
+  offered, at a usage line, while the notebook's copy is held, or when the session
+  did anything in the last five minutes, such as talk with you.
+- **Not beside another sandboxed session on this login,** another project's helper
+  included, whether that one works or waits: end it, or run
+  `tigerharness helper update --all` yourself. The log names the process.
+- **When the new program fails** (it does not install, does not start, or its wait
+  refuses), the one from before comes back and starts, that commit is not tried
+  again, and `tigerharness helpers status` on the lead's computer says so.
+- **When it cannot be fetched or built** (the network is away, `uv` is older than
+  0.13), nothing is changed, and the log says why. It is tried again after six hours;
+  the third time in vain, the lead is told and that commit is left. After an update of
+  `uv`, start the helper again.
+- **A commit taken back on `main`** is not installed: `main`'s own newest must still
+  hold the whole program, and the rules and skills, as that commit does.
+- **You hear of each one:** the lead tells its Operator when a helper renewed itself,
+  and `tigerharness helper renew` shows the last ones here.
+- **It only goes forward.** After a `tigerharness helper update --all`, which takes
+  `develop`'s newest, it waits until `main` holds that too.
+- **The log** is `renew.log` in `~/.local/state/tigerharness/`: when, from which
+  commit to which, and why not.
+- It needs a helper started in a terminal with `tigerharness helper start`
+  (`helper-up` does that). Started before you said yes, end it and start it again.
+- What you change inside the session, such as `/model`, is not kept: give it to
+  `tigerharness helper start` instead.
 
 ## Change it to fit you
 
@@ -393,7 +448,7 @@ You need, in the helper's login:
   "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile`, then open a new
   terminal. (On an Intel Mac, Homebrew uses `/usr/local/bin`, where every
   login's terminal looks already.) On Linux, the system's package.
-- [uv](https://docs.astral.sh/uv/) and
+- [uv](https://docs.astral.sh/uv/) 0.13 or newer, and
   [Claude Code](https://docs.claude.com/en/docs/claude-code/quickstart),
   installed while signed in to the helper's login, as their pages say: each
   goes into that login's own `~/.local/bin`, so a copy another login
@@ -407,7 +462,7 @@ You need, in the helper's login:
 
 **Check:** in a new terminal of the helper's login, `git --version`, `gh
 --version`, `uv --version` and `claude --version` each print a version (git's
-2.31 or later).
+2.31 or later, uv's 0.13 or later: `uv self update` brings it up to date).
 
 In the commands below, replace `Kim` with the helper's name (letters, digits, `-`
 and `_`, but not `any` or `lead`) and `kim-helper` with its GitHub account. Do
@@ -519,11 +574,12 @@ tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust Ding
 
 It shows the account this computer acts as, the accounts whose orders count, and
 the branch its pull requests go to (`--base`; without it, the project's default
-branch on GitHub, which is `main` here), then asks two questions. To the first,
+branch on GitHub, which is `main` here), then asks up to three questions. To the first,
 type `y` only if this computer login is the helper's alone: no person's own
 work, GitHub sign-in, passwords or company files are on it. Without that `y`,
-the helper will not wait for work. To the second, type `y` if the rest is
-right: it writes the trust file, and Claude Code's sandbox into this folder's
+the helper will not wait for work. The second, for a helper of TigerHarness itself
+on Linux, is whether it may [keep itself current](#it-can-keep-itself-current). To the last,
+type `y` if the rest is right: it writes the trust file, and Claude Code's sandbox into this folder's
 `.claude/settings.local.json`. It asks only in a terminal, so a Claude Code
 session cannot answer for you. It also finds the helper's fork of the project,
 where its pushes may go. Add `--private-word WORD` for each word that must
@@ -948,10 +1004,15 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   --all`, which starts it again.
 - **`take` says the order works from this clone's own `develop`, older than the
   project's.** The project changed files since that the sandbox keeps a
-  session from writing (under `.claude/`, and the like), so the order starts
-  from the older commit, which is safe. Once no order is in progress, bring
-  the clone up to date as in the line above: the session then loads the
-  project's newer rules too.
+  session from writing (under `.claude/`, and the like). `take` then names one
+  more step, `tigerharness helper fresh`, which the order's session runs in its
+  worktree: every other file becomes the project's newest, and those stay
+  older. Nothing for you to do, unless an order comes back because it is about
+  one of those files: such an order is not for a helper.
+- **A push is refused: "an order changes no file the sandbox keeps a session
+  from writing".** The commit would undo or change such a file. The session
+  takes it out of the commit, or gives the order back when it is about that
+  file.
 - **`take` says the settings do not start an order's worktree from this
   clone's commit.** The clone was set up before setup wrote that: run step 3
   again in this folder.

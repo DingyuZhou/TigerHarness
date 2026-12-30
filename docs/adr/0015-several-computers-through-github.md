@@ -442,6 +442,90 @@ is about goes into that order's pull request instead.
      (setup names the others, to be renamed). Not all of `~/.claude`: Claude
      Code writes its records of each session there. A script a hook runs from
      elsewhere is not kept. Work happens in an order's worktree.
+   - **What an order starts from** (2026-12-30). The project's newest commit,
+     whatever the clone is on. Claude Code makes the worktree from the clone's
+     own commit; when the project changed files since that the sandbox keeps a
+     session from writing (anything under `.claude/`, an `AGENTS.md`, and the
+     like: the adapter's `keeps`), `take` names one more step there,
+     `helper fresh`. It moves the branch and git's index to the newest commit
+     and writes every other file; those stay as they are on the disk, older,
+     and git is told not to look at them (`skip-worktree`), so a commit holds
+     the project's own version of each. An order's work changes no such file:
+     the pre-push scan refuses a commit on an order's branch
+     (`helper/issue-<n>`) that does, and an order that is about one goes back,
+     naming it. Before, the whole order started from the older commit, and one
+     about a folder added since came back within seconds.
+   - **How a helper renews itself** (2026-12-30; `helpers/renew.py`). Only where
+     the person at its computer allowed it, since the program is what holds the
+     helper to these rules: setup asks, once and in a terminal, the trust file
+     keeps the answer (`renew`), and `helper renew on` and `off` change it, in a
+     terminal too. Only for a helper of TigerHarness itself, whose branch is the
+     program's. Then `helper start` stays, as the session's parent outside the
+     sandbox: only the process that holds the terminal can start a session in it
+     again.
+     - *What it renews to.* What the Operator merged by hand into `main`, never
+       what only `develop` has, where agents land: the newest commit of the
+       orders' branch that `main` holds too, as GitHub's API names it. Not
+       `main`'s own last, which is the merge: `develop` may never get that one,
+       and a clone on it could take no order. This computer must have known the
+       commit for six hours, by its own clock. It must be built on
+       the commit the program was made from, as the installer noted it; change a
+       file a helper runs (the rule of ADR 0016's "What it runs"); and be green:
+       at least one check run, every one of them, each check suite (but one of
+       another app than Actions with no run in it), and its statuses if it has
+       any, a success. Skipped or neutral is not. And `main`'s own last must
+       hold the whole package, and the kept files, as that commit does: what is
+       taken back on `main` stays in its history. That very commit is
+       installed, by its id, since the branch may move after the look.
+     - *With what.* The versions of the libraries and of the build tool, with
+       the hashes of their files, stand in the commit itself
+       (`helpers/pins.txt`): `uv tool install` alone takes the newest there are.
+       It also passes over the hashes of its constraints without a word, so they
+       are checked first, into an empty cache, and the install itself is offline
+       (`helpers/pinned.py`). Each step gets a few named variables, no more.
+       `helper update --all` installs `develop`'s newest the same way.
+       A program built from a commit id is otherwise refused, since GitHub serves
+       any fork's commits through the project's address; the renewal's own ids
+       are told apart by its state file, beside the plan's usage, which the
+       sandbox and the deny rules keep from a session.
+     - *When.* At most every half hour, while the session's own `wait` runs and
+       has offered nothing, and the session's record was still for five minutes.
+       Not at a usage line, nor with a copy of the notebook held. It then holds
+       the lock `take` needs, looks again, asks whether an order is in progress,
+       and keeps the lock until the session has ended.
+     - *Nothing of the session may be left.* What follows runs git outside the
+       sandbox, in a clone whose `.git` a session writes, so a process left
+       behind could change there what was just checked. The renewal goes on only
+       once no process of this login runs in a sandbox, as Linux shows by its
+       process spaces (`NSpid`), and with no session ended while one runs that
+       is not this session's: a second project's helper on the login (ADR 0018)
+       keeps both as they are, and the log says so. A Mac does not show that, so a helper there is not
+       asked, and is updated by a person. No git runs either while `.git` holds a
+       `commondir` file or a link: the first would give git other settings and
+       hooks.
+     - *How.* The steps of `helper update --all`, with their checks: the install,
+       which must say it is that commit's; git's files in the clone, then the
+       switch, to that commit; setup, which answers its questions as the trust
+       file says the person did and writes nothing when it meets one it does not
+       know. Then the new program's `wait` must look once and refuse nothing.
+     - *When a step fails* before the program is replaced (the network is away,
+       the disk is full), nothing was changed: the commit is tried again six
+       hours later, three times in all, or, when something of the session was left, at the next look.
+       A step that ends because the terminal was closed says nothing of the
+       commit either: the next look goes on from there.
+       When a later one fails, the same steps bring back the commit from before. The
+       failed one is never tried again, and the helper's roll-call line names it
+       (`failed=`), as it names one that worked (`renewed=`): the lead says each
+       to the Operator, once. A way back that failed too, or was cut
+       off, is tried once more at the next look.
+     - *What a session can do about it:* keep a renewal away, by never waiting,
+       which leaves the helper as it was. Or let one happen while it works, by
+       saying that it only waits: that ends its own work, and still brings only
+       what the Operator merged and GitHub's checks passed. It chooses neither the
+       commit nor the address, and cannot make a red one green.
+     - *What it trusts:* the project's `main`, and the accounts and workflows
+       that decide what is merged there and what its checks say. That is what the
+       question asks the person.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write

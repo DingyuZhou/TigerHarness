@@ -115,6 +115,29 @@ class FakeGitHub:
     executable: dict[str, set[str]] = field(default_factory=dict)
     #: The commit ``develop`` is on ("": there is no such branch).
     develop: str = ""
+    #: The one ``main`` is on ("": the same).
+    main: str = ""
+    #: What GitHub shows of a commit's checks, by its id: its check runs,
+    #: its check suites and its statuses' state, each as the test gives it.
+    checks: dict[str, tuple[list[dict], list[dict], dict]] = field(
+        default_factory=dict)
+    #: The state of a comparison, by "<one>...<other>"; "ahead" else.
+    compared: dict[str, str] = field(default_factory=dict)
+    #: The commit where the two of a comparison parted, by the same name.
+    met: dict[str, str] = field(default_factory=dict)
+
+    def green(self, commit: str, **runs: str) -> None:
+        """Give *commit* finished checks, a success each but those of
+        *runs*, by name, which end as it says."""
+        ends = {"unit": "success", "docs": "success", **runs}
+        self.checks[commit] = ([
+            {"name": name, "status": "completed", "conclusion": end,
+             "head_sha": commit} for name, end in ends.items()], [
+            {"status": "completed", "conclusion": "success" if set(
+                ends.values()) == {"success"} else "failure",
+             "latest_check_runs_count": len(ends),
+             "app": {"slug": "github-actions"}}],
+            {"state": "pending", "total_count": 0})
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -175,8 +198,10 @@ class FakeGitHub:
 
     def _git(self, what: str) -> tuple[int, object]:
         kind, _, name = what.partition("/")
-        if kind == "ref" and name == "heads/develop" and self.develop:
-            return 200, {"object": {"sha": self.develop, "type": "commit"}}
+        branch = {"heads/develop": self.develop,
+                  "heads/main": self.main or self.develop}.get(name)
+        if kind == "ref" and branch:
+            return 200, {"object": {"sha": branch, "type": "commit"}}
         if name in self.commits:
             day, files = self.commits[name]
             if kind == "commits":
@@ -201,6 +226,19 @@ class FakeGitHub:
         base = f"/repos/{self.repo}"
         parts = path[len(base):].strip("/").split("/") \
             if path.startswith(base) else []
+        if method == "GET" and parts[:1] == ["compare"]:
+            # Where the two parted: at the second, unless *met* says so.
+            return 200, {"status": self.compared.get(parts[1], "ahead"),
+                         "merge_base_commit": {"sha": self.met.get(
+                             parts[1], parts[1].split("...")[1])}}
+        if (method == "GET" and len(parts) == 3 and parts[0] == "commits"
+                and parts[1] in self.checks):
+            given = self.checks[parts[1]]
+            if parts[2] == "status":
+                return 200, given[2]
+            at = ["check-runs", "check-suites"].index(parts[2])
+            return 200, {"total_count": len(given[at]),
+                         ["check_runs", "check_suites"][at]: paged(given[at])}
         if method == "GET" and "/git/" in path:
             return self._git(path.split("/git/", 1)[1])
         if method == "GET" and path == "/user":
