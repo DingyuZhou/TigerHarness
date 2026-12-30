@@ -13,7 +13,7 @@ from tigerharness.helpers import choose, knock, lead
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, MOVED_HEAD, OFF_LINE,
     PING_HEAD, ROLL_CALL, TAKEN_HEAD, Config, SetupError, find_order, mark,
-    numbered, numbered_mark,
+    numbered, numbered_mark, orders_mark,
 )
 from tigerharness.helpers.helper import REFUSED, Post, standing
 from tigerharness.journal import scaffold
@@ -1277,6 +1277,214 @@ class TestInHand:
             "5": {"account": 901}, "4": {"account": 900, "pull": 1}}}
         hand, line = knock.orders(data, h, None)
         assert hand == [] and [n for n, _rec in line] == ["9", "6", "8", "7"]
+
+
+def several(fake, minutes, takes, most=2, name="Sai", **hand):
+    """*name* writes at *minutes* that it takes *takes* orders at once, and
+    has those of *hand*: ``n51=3`` is the one in #51, moved 3 minutes
+    before (0: not said)."""
+    has = {int(n[1:]): still for n, still in hand.items()}
+    here(fake, name, minutes, f"on #{min(has)}" if has else "waiting",
+         (asked(fake, name) or 0) if ROLL in fake.issues else 0)
+    place = next(i for i, (a, _b) in enumerate(fake.issues[ROLL].comments)
+                 if a == ACCOUNTS[name])
+    account, body = fake.issues[ROLL].comments[place]
+    fake.issues[ROLL].comments[place] = (
+        account, body + "\n" + orders_mark(name, takes, most, has))
+
+
+class TestSeveralAtOnce:
+    """A helper whose line says it works more than one order at once (ADR
+    0018, section 1, item 6): an order stands in line only when all its
+    places are taken."""
+
+    def test_a_task_for_any_helper_goes_to_a_free_place(
+            self, fake, path, root, tmp_path):
+        """And to the next helper, or the lead, once there is none."""
+        queue(fake, path, root, tmp_path, 1)
+        take(fake)
+        several(fake, 0, 2, n51=0)
+        made = [scaffold.new_task(prd_text=f"# Job {k}\n\nA brief.",
+                                  persona="A", paths=JournalPaths(root=root)
+                                  ).task_id for k in range(2)]
+        for one in made:
+            for_any(fake, path, one, tmp_path)
+        did = check(fake, path, root, 1)
+        assert sent_to(made[0], "Sai", 52) in did
+        assert f"task {made[1]}: no helper is free, the lead works it" in did
+
+    @pytest.mark.parametrize("takes, hand, busy", [
+        (2, {}, False), (2, {"n51": 0}, False),
+        (2, {"n51": 0, "n77": 0}, True),   # #77: not the lead's to follow
+        (1, {"n51": 0}, True), (0, {}, True), (3, {"n51": 0, "n77": 0}, False),
+        (2, {"n60": 0, "n61": 0}, False)])  # both done, for all it knows
+    def test_who_is_busy(self, fake, path, root, takes, hand, busy):
+        several(fake, 0, takes, 3, **hand)
+        data = {"sent": {
+            "51": {"account": SAI[0]}, "60": {"account": SAI[0], "pull": 1},
+            "61": {"account": SAI[0], "ready": True}}, "any": {}}
+        if "n51" not in hand:
+            del data["sent"]["51"]
+        c = ck(fake, path, root, now=at(0), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1])
+        roll = choose.read_roll(c, data)
+        [h] = [h for h in c.cfg.helpers if h.name == "Sai"]
+        assert choose._busy(data, h, roll) is busy
+        if not busy and hand == {"n51": 0} and takes == 2:
+            # One it is being sent takes the last place.
+            data["any"]["t"] = {"pending": {"kind": "order",
+                                            "helper": "Sai"}, "issue": 52}
+            assert choose._busy(data, h, roll) is True
+        # With no roll call to read, one is as many as it is trusted with.
+        assert choose._busy(data, h, None) is ("51" in data["sent"])
+
+    def test_the_hour_counts_while_a_place_is_free(self, fake, path, root,
+                                                   tmp_path):
+        """The second job waits, though the first is worked: a session that
+        said it waits does not take it."""
+        queue(fake, path, root, tmp_path, 2)
+        take(fake)
+        slack = Slack()
+
+        def works(minutes):
+            several(fake, minutes - 1, 2, n51=1)
+        checks(fake, path, root, 230, slack=slack, then=works)
+        assert slack.said == [] and "busy" not in state(root)["waits"]["Sai"]
+        checks(fake, path, root, 250, start=240, slack=slack, then=works)
+        [said] = slack.said
+        assert "has taken no job for 4 hours, and 1 job is waiting" in said
+
+    def test_no_hour_counts_once_all_are_taken(self, fake, path, root,
+                                               tmp_path):
+        """One job of a person's own hand, that the lead does not follow,
+        takes a place too."""
+        queue(fake, path, root, tmp_path, 2)
+        take(fake)
+        slack = Slack()
+
+        def works(minutes):
+            several(fake, minutes - 1, 2, n51=1, n77=1)
+        checks(fake, path, root, 400, slack=slack, then=works)
+        assert slack.said == []
+        assert state(root)["waits"]["Sai"]["busy"] == stamp(400)
+        # One ends: from there on.
+        done(fake, 405)
+        several(fake, 405, 2, n77=1)
+        check(fake, path, root, 410, slack=slack, logged=Slack())
+        assert state(root)["waits"]["Sai"]["busy"] == stamp(410)
+
+    def test_one_that_ends_beside_a_free_place_starts_no_hour_anew(
+            self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 2)
+        take(fake)
+        slack = Slack()
+        checks(fake, path, root, 50, slack=slack,
+               then=lambda minutes: several(fake, minutes - 1, 2, n51=1))
+        done(fake, 55)
+        check(fake, path, root, 60, slack=slack, logged=Slack())
+        assert "busy" not in state(root)["waits"]["Sai"]
+
+    def test_one_that_moves_hides_no_other_that_stands_still(
+            self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 3)
+        take(fake)
+        take(fake, number=ISSUE + 1)
+        slack = Slack()
+
+        def answers(minutes):
+            several(fake, minutes - 5, 2, n51=max(minutes - 5, 1), n52=1)
+        checks(fake, path, root, 420, slack=slack, then=answers)
+        [said] = slack.said
+        assert said.startswith(f"Nothing new from the work of your helper "
+                               f"Sai since {clock(0)}, and 1 job is waiting "
+                               f"behind it.")
+        sent = state(root)["sent"]
+        assert "silent" in sent["51"]["told"]
+        assert sent["52"]["told"] == []
+
+    def test_a_dead_session_costs_the_others_no_day(self, fake, path, root,
+                                                    tmp_path):
+        """The session of #51 is gone, and the other one answers each
+        knock: the job goes on, and the helper gets the next."""
+        made = [scaffold.new_task(prd_text=f"# Job {k}\n\nA brief.",
+                                  persona="A", paths=JournalPaths(root=root)
+                                  ).task_id for k in range(2)]
+        several(fake, 0, 2)
+        for_any(fake, path, made[0], tmp_path)
+        assert sent_to(made[0], "Sai", 51) in check(fake, path, root, 1)
+        take(fake)
+        for minutes in range(10, 900, 10):
+            several(fake, minutes - 1, 2, n51=minutes)
+            did = check(fake, path, root, minutes)
+            if any("withdrawn from Sai" in line for line in did):
+                break
+        assert minutes < 890 and "quiet" not in state(root)
+        several(fake, minutes, 1)
+        for_any(fake, path, made[1], tmp_path)
+        assert any(line.startswith(f"task {made[1]}") and "Sai" in line
+                   for line in check(fake, path, root, minutes + 1))
+
+    def test_nothing_is_behind_one_with_a_place_free(self, fake, path, root,
+                                                     tmp_path):
+        queue(fake, path, root, tmp_path, 2)
+        take(fake)
+        slack = Slack()
+
+        def answers(minutes):
+            several(fake, minutes - 5, 2, n51=max(minutes - 5, 1))
+        checks(fake, path, root, 420, slack=slack, then=answers)
+        assert any(said.startswith("Nothing new") and "behind" not in said
+                   for said in slack.said), slack.said
+
+    def test_status_says_how_many_it_takes_and_has(self, fake, path, root,
+                                                   tmp_path):
+        tasks = queue(fake, path, root, tmp_path, 3)
+        several(fake, 1, 2, 3, n51=4, n52=45)
+        out = run(fake, path, "status", "Sai", minutes=2)[1].splitlines()
+        assert out[0] == (
+            "Sai: last seen 1 minute(s) ago, on #51. It takes 2 order(s) at "
+            "once now and has 2; its Operator allows 3. On. #51: Working: "
+            "its work moved in the last 5 minute(s). #52: Stuck: it is on, "
+            "but its work has not moved for 46 minutes.")
+        assert out[1].startswith("  In hand: issue #51") and "#52" in out[1]
+        assert out[2] == (f"  In line behind it: issue #53 (task {tasks[2]}),"
+                          f" sent 2 minute(s) ago.")
+        # A place is free: what is sent is not behind anything.
+        several(fake, 1, 2, n51=0)
+        out = run(fake, path, "status", "Sai", minutes=2)[1].splitlines()
+        assert out[0].endswith("It takes 2 order(s) at once now and has 1. "
+                               "On.")
+        assert out[2].startswith("  In line: issue #52")
+
+    @pytest.mark.parametrize("line", [
+        "takes=3 of=2", "takes=2 of=2 on=x", "takes=two of=2"])
+    def test_an_odd_line_is_one_place(self, fake, path, root, line):
+        """As that of a helper from before it."""
+        moved(fake, 0, 1)
+        place = fake.issues[ROLL].comments[0]
+        fake.issues[ROLL].comments[0] = (
+            place[0], f"{place[1]}\n<!-- tigerharness:orders v1 helper=Sai "
+                      f"{line} -->")
+        knows_the_roll(root)
+        out = run(fake, path, "status", "Sai", minutes=4)[1]
+        assert "on #51. Working: its work moved" in out
+        assert "several" not in state(root)["roll"]["own"]["Sai"]
+
+    @pytest.mark.parametrize("value", [
+        1, {}, {"takes": 3, "most": 2, "hand": {}},
+        {"takes": 1, "most": 2}, {"takes": True, "most": 2, "hand": {}},
+        {"takes": 1, "most": 2, "hand": {"x": 1}},
+        {"takes": 1, "most": 2, "hand": {"5": -1}},
+        {"takes": 1, "most": 99, "hand": {}}])
+    def test_a_record_of_another_shape_is_refused(self, root, value):
+        line = {"line": "waiting", "day": "2026-12-17", "v2": True,
+                "account": 1}
+        lead.write_state(root, {"sent": {}, "reviewed": [],
+                                "roll": {"own": {"Sai": line}}})
+        assert lead.read_state(root)
+        change(root, lambda d: d["roll"]["own"]["Sai"].update(several=value))
+        with pytest.raises(SetupError):
+            lead.read_state(root)
 
 
 @pytest.mark.parametrize("ago,said", [

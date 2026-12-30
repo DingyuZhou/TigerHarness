@@ -32,12 +32,14 @@ and green in CI, and nothing pointed at the cause.
 from __future__ import annotations
 
 import contextlib
+import functools
 import gc
 import itertools
 import os
 import resource
 import shutil
 import signal
+import sys
 import traceback
 from typing import TYPE_CHECKING
 
@@ -83,7 +85,7 @@ def cap_memory() -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
 
 
-def errors_behind(error: BaseException) -> Iterator[BaseException]:
+def errors_behind(error: BaseException | None) -> Iterator[BaseException]:
     """The error itself, those in the group it is (pytest groups the errors of
     a teardown in which more than one fixture failed), and those any of them
     came after."""
@@ -100,8 +102,7 @@ def errors_behind(error: BaseException) -> Iterator[BaseException]:
         left += (one.__context__, one.__cause__)
 
 
-@contextlib.contextmanager
-def room_to_report() -> Iterator[None]:
+def with_room_to_report(step: "Callable[..., None]") -> "Callable[..., None]":
     """A test, or its fixture, that ran into the cap is reported as failed,
     with the reason. It gets some room for that: with no memory left to
     write the report in, pytest stops the whole run and names no test. And
@@ -112,54 +113,67 @@ def room_to_report() -> Iterator[None]:
     ``pytest.fail`` is no ``Exception``. Each of them can hold the list: with
     no memory left the way out may fail too, and only the first error knows
     the test's frames; a thread's error does not, only the test's own does."""
-    try:
-        yield
-    except BaseException as error:
-        soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-        room = MEMORY_CAP + REPORT_ROOM
-        if hard != resource.RLIM_INFINITY and hard < room:
-            room = hard
-        # Before anything that needs some.
-        resource.setrlimit(resource.RLIMIT_DATA, (room, hard))
-        errors = list(errors_behind(error))
-        if not any(isinstance(one, MemoryError) for one in errors):
-            resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
+    @functools.wraps(step)
+    def with_room(*args: object) -> None:
+        before = _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        most = MEMORY_CAP + REPORT_ROOM
+        if hard != resource.RLIM_INFINITY and hard < most:
+            most = hard
+        room = (most, hard)
+        try:
+            step(*args)
+        except BaseException as error:
+            # Before anything that needs some: not a byte may be left, so
+            # what this line needs was made above.
+            resource.setrlimit(resource.RLIMIT_DATA, room)
+            errors = list(errors_behind(error))
+            if not any(isinstance(one, MemoryError) for one in errors):
+                resource.setrlimit(resource.RLIMIT_DATA, before)
+                raise
+            # Pytest notes a test's error in ``sys``, too, and it may be the
+            # only one that still knows the test's frames: a ``MemoryError``
+            # Python raises with nothing left comes without the one before.
+            errors += errors_behind(getattr(sys, "last_value", None))
+            errors += errors_behind(getattr(sys, "last_exc", None))
+            for one in errors:
+                for frame, _ in traceback.walk_tb(one.__traceback__):
+                    # Not pytest.skip's own and its like: pytest reads this
+                    # name there, and leaves them out of where it says a test
+                    # stopped.
+                    if "__tracebackhide__" not in frame.f_code.co_varnames:
+                        with contextlib.suppress(RuntimeError):  # it still runs
+                            frame.clear()
+            error.add_note(
+                f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
+                "(tests/conftest.py, cap_memory). Look for a loop that never "
+                "ends (a fake clock that stands still?) before you raise it.")
             raise
-        for one in errors:
-            for frame, _ in traceback.walk_tb(one.__traceback__):
-                # Not pytest.skip's own and its like: pytest reads this name
-                # there, and leaves them out of where it says a test stopped.
-                if "__tracebackhide__" not in frame.f_code.co_varnames:
-                    with contextlib.suppress(RuntimeError):  # it still runs
-                        frame.clear()
-        error.add_note(
-            f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
-            "(tests/conftest.py, cap_memory). Look for a loop that never "
-            "ends (a fake clock that stands still?) before you raise it.")
-        raise
+    return with_room
 
 
-@pytest.hookimpl(wrapper=True, trylast=True)
-def pytest_runtest_setup() -> Generator[None, object, object]:
+def give_steps_room(config: pytest.Config) -> None:
+    """Put :func:`with_room_to_report` around whatever sets a test up,
+    runs it and ends it: pytest's own three steps, and what stands beside them
+    (one words the error of a test's dead thread, whose list is still full
+    then). Not in a hook wrapper of ours: between those and the wrappers,
+    pluggy itself needs a few bytes (``reversed(teardowns)``). With none left
+    it ran no wrapper at all, and the whole run ended with a bare
+    ``MemoryError`` (it stopped two landings on 2026-12-30)."""
+    for hook in (config.hook.pytest_runtest_setup,
+                 config.hook.pytest_runtest_call,
+                 config.hook.pytest_runtest_teardown):
+        for step in hook.get_hookimpls():
+            if not (step.wrapper or step.hookwrapper):
+                step.function = with_room_to_report(step.function)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup() -> None:
     if resource.getrlimit(resource.RLIMIT_DATA)[0] > MEMORY_CAP:
         # The test before had the room. Out of memory, Python may leave the
         # frame that holds the list out of the error (3.14): this finds it.
         gc.collect()
     cap_memory()  # again: the test before may have raised it
-    with room_to_report():
-        return (yield)
-
-
-@pytest.hookimpl(wrapper=True, trylast=True)
-def pytest_runtest_call() -> Generator[None, object, object]:
-    with room_to_report():
-        return (yield)
-
-
-@pytest.hookimpl(wrapper=True, trylast=True)
-def pytest_runtest_teardown() -> Generator[None, object, object]:
-    with room_to_report():
-        return (yield)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -167,6 +181,7 @@ def pytest_configure(config: pytest.Config) -> None:
     (:mod:`tests.one_computer`), before a test file is read. An xdist worker
     starts with what the process that starts it has."""
     cap_memory()
+    give_steps_room(config)
     if not hasattr(config, "workerinput"):
         top = one_computer.plain_start()
         config.add_cleanup(lambda: shutil.rmtree(top, ignore_errors=True))

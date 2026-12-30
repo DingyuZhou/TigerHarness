@@ -222,7 +222,7 @@ def check_message(held: Hold, number: int) -> str:
 
 
 def follow(parent: int, *, trust: Path | None = None,
-           beside: Callable[[int], object] = lambda ended: None,
+           beside: Callable[[bool], object] = lambda ended: None,
            read: Callable[..., object] = usage_guard.read,
            ppid: Callable[[], int] = os.getppid,
            sleep: Callable[[float], None] = time.sleep,
@@ -232,16 +232,17 @@ def follow(parent: int, *, trust: Path | None = None,
     the helper at a line of its trust file *trust*, read again at each
     look, so that a limit reset early shows soon (:data:`EARLY`). A reader
     whose parent has gone is given to another (its parent process number
-    changes), and ends. At each look, and once with *parent* at its end (else 0), it
-    calls *beside* (:func:`.helper.keep_watchers`)."""
+    changes), and ends. At each look it calls *beside*
+    (:func:`.helper.keep_watchers`) with False, and with True once *parent*
+    has ended."""
     log.info("helper usage: reading the plan usage while process %d runs",
              parent)
     while ppid() == parent:
         # Never raises; a reader that died leaves the helper held.
         read(clock(), lines=_lines_in(trust))
-        beside(0)
+        beside(False)
         sleep(FOLLOW_S)
-    beside(parent)
+    beside(True)
     log.info("helper usage: process %d has ended: the reader ends", parent)
     return 0
 

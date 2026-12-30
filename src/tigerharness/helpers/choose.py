@@ -5,8 +5,9 @@ record (``any`` in ``.helpers/state.json``) with its priority and its
 order, written for the public (``helpers send --to any``). At each check,
 the most urgent and the oldest first, the lead (:func:`place`):
 
-- picks a helper (:func:`pick`): in its hours, named in no unfinished
-  order, not asked before for this task, not withdrawn for going quiet in
+- picks a helper (:func:`pick`): in its hours, named in fewer unfinished
+  orders than it takes at once (one, unless its line in the roll call says
+  more: ADR 0018, section 1, item 6), not asked before for this task, not withdrawn for going quiet in
   the last day, and seen in the roll call today or yesterday with a
   ``here v2`` line (one that answers pings);
 - sends it the usual named order of ADR 0015, in an issue it opened for
@@ -42,7 +43,7 @@ from .github import (
     PING_HEAD, ROLL_CALL, TEXT_MAX, Config, Gone, Refused, SetupError, TooLong,
     Unknown,
     has_line, has_mark, leaks, mark, marked_names, numbered, numbered_mark,
-    read_runs, same_name,
+    read_orders, read_runs, same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
@@ -337,19 +338,29 @@ def is_unfinished(rec: dict[str, Any]) -> bool:
 
 
 def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
-    """Is *h* named in an unfinished order: one the lead follows, one it
-    is posting, or the one its roll-call line says it is on?"""
-    if unfinished(data, h):
-        return True
-    for task in data["any"].values():
+    """Is *h* named in as many unfinished orders as it takes at once
+    (:func:`takes`): those the lead follows or is posting, and those its
+    roll-call line says it has?"""
+    entry = (roll or {}).get(h.name) or {}
+    named = {number for number, _rec in unfinished(data, h)}
+    for task_id, task in data["any"].items():
         pending = task.get("pending", {})
         if pending.get("kind") == "order" and pending.get("helper") == h.name:
-            return True
-    line = ((roll or {}).get(h.name) or {}).get("line", "")
-    if line.startswith("on #"):
-        rec = data["sent"].get(line[len("on #"):])
-        return rec is None or not ("pull" in rec or rec.get("ready"))
-    return False
+            named.add(str(task.get("issue", task_id)))
+    says = set(entry.get("several", {}).get("hand", {}))
+    if entry.get("line", "").startswith("on #"):
+        says.add(entry["line"][len("on #"):])
+    for number in says:
+        rec = data["sent"].get(number)
+        if rec is None or not ("pull" in rec or rec.get("ready")):
+            named.add(number)
+    return len(named) >= takes(entry)
+
+
+def takes(entry: dict[str, Any]) -> int:
+    """How many orders the helper of the roll-call line *entry* works at
+    once now, those in its hand counted; one when it does not say."""
+    return entry.get("several", {}).get("takes", 1)
 
 
 def _paused(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
@@ -771,7 +782,11 @@ def _ping_or_wait(ck: Check, data: dict[str, Any], number: int,
                   takes: int, raw: list[dict[str, Any]]) -> None:
     """Ask after half the waiting time with no sign of life; withdraw
     when a working read half a waiting time after the one that showed the
-    ask shows none since (rule 10)."""
+    ask shows none since (rule 10). The helper then gets no job for any
+    helper for a day, but for one that works several at once: its line says
+    how many sessions of it still wait, and this one is not among them."""
+    from .knock import line_of
+
     half = waiting_s(ck, task) / 2
     ping = rec.get("ping")
     life, answered = _seconds(rec["sent_at"]), 0
@@ -800,7 +815,8 @@ def _ping_or_wait(ck: Check, data: dict[str, Any], number: int,
         return write_state(ck.root, data)
     if ck.now - _seconds(ping["shown"]) >= half:
         _withdraw(ck, data, number, rec, helper, takes,
-                  "it did not answer whether it is still there", quiet=True,
+                  "it did not answer whether it is still there",
+                  quiet="several" not in line_of(ck, data, helper.name),
                   note=f"helper {helper.name} did not answer in issue "
                        f"#{number}; ")
 
@@ -1019,8 +1035,10 @@ def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
 def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
     """The listed helpers' lines, by name: ``line``, ``day``, ``v2``, and
     the ``account`` that wrote it, when it was last edited (``at``),
-    whether it ``hears`` the lead's knock, and the last one it answered
-    (``answer``, 0 for none; :mod:`.knock`). Those of this roll call, and, for a
+    whether it ``hears`` the lead's knock, the last one it answered
+    (``answer``, 0 for none; :mod:`.knock`), and, of one that may work
+    more than one order at once, what it says of them (``several``;
+    :func:`.github.read_orders`). Those of this roll call, and, for a
     helper with none here, its line in an earlier roll call (one closed
     after a flood, or deleted): it stands until its day is past (pick),
     since helpers write once a day. The roll call is opened when there
@@ -1101,6 +1119,9 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                 moved = numbered(post.text, MOVED_HEAD, name)
                 if moved:
                     own[h.name]["moved"] = moved
+                several = read_orders(post.text, name)
+                if several:
+                    own[h.name]["several"] = several
                 if _is_stamp(comment.get("updated_at")):
                     own[h.name]["at"] = comment["updated_at"]
     if state.get("seen_in") != number:  # a new roll call

@@ -14,6 +14,12 @@ worker runs the same shape on the journal: the bundled `worker` skill
 ([its file](../../../src/tigerharness/_bundled_skills/worker/SKILL.md)),
 whose wait shares this one's loop.
 
+A session works one order at a time, always. Where the Operator allows
+several at once on this computer (`TH helper parallel` shows the number,
+and only they set it), each has a session of its own, which they open and
+which runs this same loop. Leave the other sessions' orders alone: their
+watchers, their worktrees and their turn at the notebook.
+
 `TH` below is the installed tigerharness, by the full path this clone's git
 config names: `git config --local tigerharness.program` prints it. Run it by
 that path everywhere, also from a worktree: a session's PATH may not hold it,
@@ -93,9 +99,9 @@ same session, where `wait` offers it only once the old process is gone
    turn with no text at all makes Claude Code ask for one, which costs a
    reply.) Never while an order's sub-agent still runs, in the background
    too: a wait stops its watcher and puts its copy of the notebook back.
-   `wait` refuses (exit 1) while a copy of the notebook stays that another
-   live session holds or that cannot be read, or while the notebook is a
-   link or not a folder: `before` would refuse any order taken.
+   `wait` refuses (exit 1) while a copy of the notebook stays that cannot
+   be read (or, with one order at a time, that another live session holds),
+   or while the notebook is a link or not a folder.
 2. When it ends, read what it printed, and go by that, not by the exit code
    (a normal end is 0; an older tigerharness ended with 2 or 5, which
    Claude Code calls "failed"). It says itself whether to tell the
@@ -117,10 +123,10 @@ same session, where `wait` offers it only once the old process is gone
    - **Already waiting**: another session on this computer waits; stop,
      and tell the Operator in a line. A wait left behind by a closed
      session ends within its `--minutes`; then `wait` starts again.
-   - **Held up by an order in progress**: another order of this
-     project is in progress on this computer, which it names. Tell the
-     Operator in a line, then start the wait again: it goes on waiting while
-     that order holds, and says so only once.
+   - **Held up by orders in progress**: as many orders of this project as
+     the Operator allows are in progress on this computer, or this session's
+     own is; it names them. Tell the Operator in a line, then start the
+     wait again: it goes on waiting while they hold, and says so only once.
    - **An issue too long to read** (a line of any of these): tell the
      Operator in a line, once in this session.
    - **Anything else** (exit 1 or 3 at once): tell the Operator what it
@@ -137,8 +143,9 @@ same session, where `wait` offers it only once the old process is gone
    - If it names one more step, `TH helper fresh`: it goes into the
      sub-agent's brief as printed (step 4), and needs nothing from the
      Operator.
-   - If another order of this project is in progress (exit 5), nothing was
-     taken: go back to step 1 without skipping this issue.
+   - If other orders in progress leave no place for it, or another session
+     still works in this issue (exit 5), nothing was taken: go back to step
+     1 without skipping this issue.
    - If it refuses (exit 1), tell the Operator in a line, and go back to
      step 1 with this issue skipped: taking it again and again would only
      spend tokens. When it says to return the order (an order to continue
@@ -188,8 +195,9 @@ same session, where `wait` offers it only once the old process is gone
    it printed, and write no note until a later `after` (or `wait`) has put
    the copy back: a note written while it stays is put back with the
    rest. Start no wait at step 6 then: wait for the Operator, since
-   `before` would refuse the next order too. Then the sub-agent's
-   answer:
+   `before` would refuse the next order too. When it says that an order is
+   still in progress in another session, that is no refusal: write no note
+   yet, and go on. Then the sub-agent's answer:
    - It opened a pull request: tell the Operator in a line, with its link.
    - It stopped because the order no longer stands (`check` said so): it
      was withdrawn or replaced, or another session continued it. Return
@@ -227,6 +235,9 @@ same session, where `wait` offers it only once the old process is gone
      `AGENTS.md`, only from what you saw yourself: the checks you ran, and
      the Operator's words. Never from the sub-agent's answer, its pull
      request or the issue: their lessons wait on GitHub for the Operator.
+     Not while `after` said that another session's order is in progress:
+     keep it in mind until `TH helper notebook after`, run between two
+     orders, says none is.
 6. Go back to step 1, unless `after` refused at step 5 (then wait for
    the Operator), or you are in the middle of work the Operator asked for
    directly: then the list below starts the wait when that work is done.
@@ -240,10 +251,12 @@ When the Operator asks this session for something directly:
   background), skip this, and write no note until it has returned and step
   5's `after` has run. Else run `TH helper notebook after` (no issue): it
   puts back a copy left by an order whose sub-agent no longer runs. Tell
-  the Operator if it says the notebook changed. If it refuses, tell the
-  Operator what it printed, and write no note while the copy stays.
+  the Operator if it says the notebook changed. If it refuses, or says
+  that another session's order is still in progress, tell the Operator
+  what it printed, and write no note while the copy stays.
 - **The Lessons that wait** (ADR 0017, rule 3), only when `after` ran just
-  now and did not refuse; else they wait for a later request. They are the
+  now, did not refuse and named no order still in progress; else they wait
+  for a later request. They are the
   pull requests this helper's account opened after the number in
   `working/lessons-offered`, in the folder `TH helper where` prints (no
   file: the last ten),

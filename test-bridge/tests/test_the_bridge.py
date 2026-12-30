@@ -12,9 +12,9 @@ from __future__ import annotations
 import ast
 import base64
 import contextlib
+import errno
 import http.client
 import http.server
-import itertools
 import json
 import os
 import pty
@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -41,11 +42,46 @@ from test_bridge.requests import ACTIONS, REMOTE, Failed, Refused
 PRODUCT = Path(__file__).resolve().parents[1]
 STAND_INS = Path(__file__).resolve().parent / "stand_ins"
 ESCAPE = "\x1b[2J\x1b]0;gone\x07"
-#: Ports that no system hands out by itself (Linux begins at 32768), a share
-#: for each worker of pytest-xdist: one that was only free a moment ago is
-#: another test's by the time that a site wants it.
-PORTS = itertools.count(20000 + 500 * (
-    int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) % 24))
+
+
+def hold(port: int) -> socket.socket | None:
+    """*port* at every address of this computer, or None where some program
+    has it at one of them. Nobody can connect to what is only held."""
+    both = socket.has_dualstack_ipv6()
+    held = socket.socket(socket.AF_INET6 if both else socket.AF_INET)
+    try:
+        if both:
+            held.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        held.bind(("", port))
+    except OSError as error:
+        held.close()
+        if error.errno != errno.EADDRINUSE:
+            raise
+        return None
+    return held
+
+
+def free_ports(size: int = 50) -> Iterator[int]:
+    """Ports that no program has, and that no other run of these tests gets.
+
+    They come in blocks. Who holds the first port of one has the whole block,
+    for as long as its process lives: a port that was only free a moment ago
+    is another test's by the time that a site wants it. No system hands these
+    out by itself (Linux begins at 32768)."""
+    mine = []
+    for first in range(24000, 32700, size):
+        if block := hold(first):
+            mine.append(block)
+            for port in range(first + 1, first + size):
+                if free := hold(port):
+                    free.close()
+                    yield port
+    raise RuntimeError("no free port is left for the tests: `ss -tanp` shows "
+                       "who has those from 24000 to 32699")
+
+
+#: One for each `next`, in all the files of tests here.
+PORTS = free_ports()
 
 
 def git(folder: Path, *words: str) -> str:
@@ -245,6 +281,22 @@ def browsing(world, request):
 def in_chrome(world):
     """The program with a test that runs in Chrome."""
     return started(world, browser="chrome")
+
+
+# The tests' own ports.
+
+
+def test_two_runs_at_once_share_no_port():
+    """Nor does one get a port that some other program has."""
+    look = free_ports()
+    one, another = next(look), next(look)
+    look.close()  # its block is free again
+    ours, theirs = free_ports(), free_ports()
+    with socket.create_server(("127.0.0.1", one)), \
+            socket.create_server(("127.0.0.9", another)):
+        got = {next(ours) for _ in range(100)}
+        assert len(got) == 100 and not got & {one, another}
+        assert not got & {next(theirs) for _ in range(100)}
 
 
 # The requests.

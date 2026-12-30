@@ -1228,7 +1228,7 @@ class TestReview:
     def test_a_note_that_cannot_be_written_refuses(self, tmp_path):
         (tmp_path / helper.HELD).mkdir()
         with pytest.raises(SetupError, match="cannot be written"):
-            helper._told(tmp_path, (4, 1))
+            helper._told(tmp_path, [(4, 1)])
 
     def test_an_unreadable_other_file_names_no_project(self, tmp_path):
         bad = project.folder("o/bad", tmp_path)
