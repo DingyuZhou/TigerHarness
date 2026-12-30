@@ -659,10 +659,11 @@ def test_a_question_comes_before_connectors_run(world, capsys):
     shown = capsys.readouterr().out
     assert "NEW: the machine" not in shown, "the site was asked about too"
     rows = [x.strip() for x in shown.splitlines()]
-    first = rows.index("5 files (your first yes: nothing to compare with):")
+    first = rows.index("6 files (your first yes: nothing to compare with):")
     assert rows[first - 1] == f"NEW: the connectors in {world.connectors}"
-    assert rows[first + 1:first + 6] == [f"new      {x}" for x in (
-        ".gitignore", "README.md", "connectors.toml", "fill-data", "start")]
+    assert rows[first + 1:first + 7] == [f"new      {x}" for x in (
+        ".gitignore", "README.md", "connectors.toml", "fill-data", "filter",
+        "start")]
     command = next(x for x in rows if x.startswith("diff -aruN "))
     read = subprocess.run(["sh", "-c", command.replace("less", "cat")],
                           capture_output=True, text=True, check=True).stdout
@@ -982,7 +983,8 @@ def test_a_connector_that_cannot_be_read(world):
 def test_a_folder_of_connectors_that_is_refused(world, monkeypatch):
     folder = world.connectors
     assert set(connectors.look(folder)) == {
-        "connectors.toml", "start", "fill-data", "README.md", ".gitignore"}
+        "connectors.toml", "start", "fill-data", "filter", "README.md",
+        ".gitignore"}
     for make, why in (
             (lambda x: x.symlink_to("/etc/passwd"), "x is a link"),
             (lambda x: x.symlink_to("/etc"), "x is a link"),

@@ -338,8 +338,12 @@ class Live:
             self._end(str(failed), failed.why)
         except EOFError:
             if not self._over.is_set():
-                self._end("the line to the machine dropped: "
-                          f"{reason(self._last_words()[1])}")
+                code, said = self._last_words()
+                self._end(
+                    # So ssh ends when its own questions get no answer.
+                    "nothing comes from the machine any more: it may sleep"
+                    if code == 255 and not said else
+                    f"the line to the machine dropped: {reason(said)}")
         except OSError:
             self._end("the line to the machine takes nothing any more")
         except (ValueError, KeyError, TypeError, RecursionError):

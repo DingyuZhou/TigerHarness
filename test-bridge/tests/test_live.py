@@ -24,7 +24,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from test_the_bridge import (PORTS, Terminal, World, ask, box,  # noqa: F401
+from test_the_bridge import (PORTS, PRODUCT, Terminal, World, ask, box,  # noqa: F401
                              gone, script, started, world)
 
 from test_bridge import bridge, connectors, line as wire, live, mac
@@ -713,7 +713,7 @@ def test_a_line_that_is_too_slow(world, monkeypatch):  # noqa: F811
 def test_the_program_is_killed(world, tmp_path):  # noqa: F811
     """Not even then does the port in the machine stay open."""
     world.mac["browser"] = "chrome"
-    terminal = Terminal(world)
+    terminal, started_by_it = Terminal(world), set()
     try:
         terminal.until("looking for requests")
         asked = subprocess.Popen(
@@ -733,16 +733,16 @@ def test_the_program_is_killed(world, tmp_path):  # noqa: F811
         assert client.does("Play.echo", a=1)["a"] == 1
         done = box("picture", "out.png", folder=world.vm, cwd=tmp_path)
         assert done.returncode == 0, done.stderr
+        started_by_it = children(terminal.program.pid)
         terminal.program.kill()
         assert client.closed()[0] == 1001 and shut(address)
     finally:
         if terminal.program.poll() is None:
             terminal.program.kill()
         terminal.program.wait()
-        with contextlib.suppress(OSError):
-            os.kill(int((world.driver / "driver.pid").read_text()),
-                    signal.SIGKILL)
-        subprocess.run(["pkill", "-f", str(world.home)], check=False)
+        for pid in started_by_it:  # the site, which outlives such an end
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
 
 
 @pytest.mark.parametrize(("says", "why"), [
@@ -1075,6 +1075,26 @@ def test_the_sample_of_a_filter(world):  # noqa: F811
     words = (world.connectors / "filter").read_text()
     assert "A SAMPLE, NOT A COMPLETE WALL" in words
     assert len(words.splitlines()) < 45
+
+
+def test_the_page_has_the_filters_shape():
+    """What the README shows is what the bridge says, and what the sample
+    answers to it."""
+    page = (PRODUCT / "README.md").read_text(encoding="utf-8")
+    shown = [json.loads(x) for block in re.findall(
+        r"```json\n(.*?)```", page, re.DOTALL) for x in block.splitlines()]
+    asked, fine, refused = shown
+    assert asked.keys() == {"version", "number", "to", "message"}
+    assert asked["version"] == live.VERSION
+    assert f"This is **version {live.VERSION}**" in page
+    given = subprocess.run(
+        [sys.executable, PRODUCT / "src/test_bridge/new/filter"],
+        input="".join(json.dumps(x) + "\n" for x in (
+            asked, {**asked, "message": {"id": 4, "method": "Page.enable"}})),
+        capture_output=True, text=True, check=True).stdout.splitlines()
+    assert [json.loads(x) for x in given] == [refused, fine]
+    for method in live._ROUND_IT:
+        assert f"`{method}`" in page
 
 
 def test_a_new_folder_has_the_sample(tmp_path, monkeypatch):
