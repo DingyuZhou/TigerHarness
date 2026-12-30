@@ -3562,6 +3562,8 @@ def cmd_usage(args: argparse.Namespace) -> int:
                                vendor=usage_guard.vendor_of(paths))
     for other in filter(None, usage_guard.plans(paths)):
         usage_guard.read(caller_says_why=True, lines=lines, vendor=other)
+    if given:
+        usage_guard.lines_changed(paths, time.time())
     for line in usage_guard.status_lines(reading, paths=paths):
         print(line)
     return 0
@@ -3718,7 +3720,8 @@ def _set_usage(args: argparse.Namespace, paths: JournalPaths,
           if own else
           f"usage lines: this team sets none of its own now ({path} is "
           f"gone), so the computer's line counts.")
-    print("They take effect at the next check.")
+    print("They count now. A task at work that reaches one is told to stop "
+          "after the timer's next check.")
     return 0
 
 

@@ -41,6 +41,11 @@ At or past a line:
   release its task with work left. Such a task is plain idle: the gate
   holds it back now, and any check after the pause starts it again. No
   task is put in a state somebody has to take it out of.
+- **The two agree.** The gate reads the lines and the usage now, the file
+  is up to ten minutes old. So the gate, as it lets work start, ends a
+  pause the file still holds (:func:`_end_stale`), and new lines do so at
+  once (:func:`lines_changed`). Otherwise what starts would be told to
+  stop at its first step, and a worker would take it again each minute.
 
 Only drives pause: a session a person opened is theirs to spend.
 
@@ -736,7 +741,8 @@ def why_paused(paths: "JournalPaths", now: float | None = None,
     """Why no drive of the team of *paths* on *vendor* may start now, or ""
     when one may: outside its work hours, or the plan is used to a line. Raises
     :class:`LineError` as :func:`read_lines` does, and for a work hours
-    file that cannot be used."""
+    file that cannot be used. A pause file that still says otherwise when
+    the hours and the plan hold nothing back is ended (:func:`_end_stale`)."""
     from . import work_hours
 
     now = time.time() if now is None else now
@@ -755,6 +761,7 @@ def why_paused(paths: "JournalPaths", now: float | None = None,
     over = reading.over(lines, now)
     if over:
         return _why(over, lines, vendor)
+    _end_stale(paths, reading, now, vendor)
     from .shims import limits as jobs
 
     # Nothing says how far the plan is used: a cap on jobs, for a vendor
@@ -879,6 +886,53 @@ def hours_changed(paths: "JournalPaths", now: float) -> None:
                 until=min(pause.until, closed[1] if closed else now)), vendor)
 
     for_each_plan(paths, change)
+
+
+def _end_stale(paths: "JournalPaths", reading: Reading, now: float,
+               vendor: str) -> None:
+    """End the pause that the file for *vendor* (a name, the team's own
+    too) still holds, though neither the work hours nor *reading* pauses
+    drives now: the lines were raised, or a limit reset early, since the
+    timer's last check. What the team was told stays, so that the next
+    check tells it that work goes on. Never raises: a file that cannot be
+    written is logged, and the next check ends the pause."""
+    key = None if vendor == vendor_of(paths) else vendor
+    pause = _load_pause(paths, key)
+    if not (pause.paused and now < pause.until):
+        return
+    ended = _ended(pause, reading, now, vendor)
+    try:
+        _save_pause(paths, ended, key)
+    except OSError as exc:
+        log.warning("usage guard: work may start, but the pause file cannot "
+                    "be written, so what starts is told to stop until the "
+                    "next check: %s", exc)
+        return
+    log.warning("usage guard: %s's pause is over before the next check: %s",
+                paths.root.parent.name, ended.why if reading.current(now)
+                else f"no reading of the {_plan(vendor)} counts now")
+
+
+def _ended(pause: Pause, reading: Reading, now: float, vendor: str) -> Pause:
+    """*pause*, over now."""
+    return replace(pause, paused=False, hours=False,
+                   why=_standing(reading, now, vendor),
+                   until=min(pause.until, now))
+
+
+def lines_changed(paths: "JournalPaths", now: float) -> None:
+    """After ``journal usage`` set the lines: a pause they no longer ask
+    for ends now, not at the next check, for the work that runs. One they
+    ask for begins at the next check."""
+    def look(vendor: str | None) -> None:
+        if asked_to_stop(paths, now, vendor):
+            why_paused(paths, now, vendor)
+
+    try:
+        for_each_plan(paths, look)
+    except LineError as exc:  # the work hours' file: no drive starts either
+        log.warning("usage guard: whether a pause is over cannot be told: %s",
+                    exc)
 
 
 def paused_lately(paths: "JournalPaths", now: float | None = None,
@@ -1014,9 +1068,7 @@ def _after_check(team_dir: Path, paths: "JournalPaths", now: float,
                         why=_why(over, lines, vendor), ends=ends,
                         until=min(now + PAUSE_FOR_S, ends or math.inf))
     elif before.paused or before.told is not None:
-        pause = replace(before, paused=False, hours=False,
-                        why=_standing(reading, now, vendor),
-                        until=min(before.until, now))
+        pause = _ended(before, reading, now, vendor)
     # A pause the team knows of ends with the reason, so also when that is
     # only that no reading counts any more. Once the team was told that the
     # plan cannot be read, only a good reading ends that.
