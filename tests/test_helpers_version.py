@@ -247,6 +247,21 @@ class TestARenewalThatFailed:
         for _ in range(2):
             lead_run(fake, path, "status", "Sai")
             assert self.told(root) == [self.SAID]
+        assert all(tell.get("log") for tell in lead.read_state(root)["tell"])
+
+    def test_only_one_that_is_stuck_asks_for_a_person(self, fake, path, root,
+                                                      commits):
+        """It runs the version that failed: nothing mends that by itself."""
+        says(fake, root, program=NEW, failed=NEW)
+        for _ in range(2):
+            lead_run(fake, path, "status", "Sai")
+            said = lead.read_state(root)["tell"]
+            assert [t["text"] for t in said if not t.get("log")] == [
+                "Your helper Sai could not finish an update of itself, nor go "
+                "back to the version before. End the helper on that computer "
+                "and run `tigerharness helper update --all` in its clone "
+                "there."]
+            assert len(said) == 2
 
     def test_a_commit_the_project_does_not_have_is_not_shown(
             self, fake, path, root, commits):
@@ -268,7 +283,8 @@ class TestARenewalThatWorked:
             said = lead_run(fake, path, "status", "Sai")[1]
             assert f"  {self.SAID}" in said.splitlines()
             assert [t["text"] for t in lead.read_state(root).get("tell", [])
-                    if "renewed" in t["text"]] == [self.SAID]
+                    if "renewed" in t["text"] and t.get("log")] == [
+                        self.SAID]
 
     def test_not_once_a_person_installed_another(self, fake, path, root,
                                                  commits):

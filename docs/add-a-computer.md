@@ -79,6 +79,9 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    mode is not available, type `/exit`, then start it with `helper-up --ask`: it
    then asks you before steps it may not take alone.
 
+   Then [pick its model and effort](#pick-its-model-and-effort), in the same
+   window.
+
    **Check:** its last line says `Waiting for work orders.` Then give it the
    test order at the end of [step 8](#8-start-the-loop).
 
@@ -190,16 +193,18 @@ the old one.
   `uv`, start the helper again.
 - **A commit taken back on `main`** is not installed: `main`'s own newest must still
   hold the whole program, and the rules and skills, as that commit does.
-- **You hear of each one:** the lead tells its Operator when a helper renewed itself,
-  and `tigerharness helper renew` shows the last ones here.
+- **Each one is told** in the lead's log channel, one that failed too, and
+  `tigerharness helper renew` shows the last ones here. You get a message only when a
+  helper could neither finish one nor go back.
 - **It only goes forward.** After a `tigerharness helper update --all`, which takes
   `develop`'s newest, it waits until `main` holds that too.
 - **The log** is `renew.log` in `~/.local/state/tigerharness/`: when, from which
   commit to which, and why not.
 - It needs a helper started in a terminal with `tigerharness helper start`
   (`helper-up` does that). Started before you said yes, end it and start it again.
-- What you change inside the session, such as `/model`, is not kept: give it to
-  `tigerharness helper start` instead.
+- What you change for that session only, such as `/effort max`, is not kept: give it
+  to `tigerharness helper start` instead. [The model and the
+  effort](#pick-its-model-and-effort) you picked stay.
 
 ## Change it to fit you
 
@@ -795,8 +800,8 @@ tigerharness helpers status Kim --ask
 
 It asks the helper and ends. Seven minutes later, the same command without
 `--ask` says `On.` or `No answer ...: its computer is asleep or off, or its helper
-session ended`. It always shows when the helper was last seen, on what; without
-the name, every helper.
+session ended`. It always shows when the helper was last seen, on what, what it
+has in hand and what stands in line behind that; without the name, every helper.
 `tigerharness helpers send --to Kim` asks by itself when the helper was last heard
 of over 30 minutes ago, waits up to seven minutes for the answer, and sends
 nothing when none comes (`--anyway` sends the order for when that computer is
@@ -805,6 +810,14 @@ cannot say so: `too old to answer` (update it). `status` also says what each
 helper runs and when [an update](#to-bring-it-up-to-date) is worth doing, and
 which orders it gave back in the last week, with a link to the reason; `send
 --to Kim` warns when Kim is older than `develop`, and sends all the same.
+
+**What the lead tells you.** Jobs you named for a helper wait their turn there. Only
+when it has had nothing else in hand for an hour, and does not answer when the lead
+asks whether it is there, you get one message: "No sign of your helper Kim since 3 PM,
+and 2 jobs are waiting there. Is the computer awake?" One that answers but takes
+nothing is told too: after that hour when it cannot read its plan's usage, else after
+four hours. A job whose pull request is
+merged is done: the lead closes its issue by itself.
 
 **It goes offline in the middle of a job?** While a job is out, the lead asks by
 itself about every 20 minutes, and `helpers status` says which it is:
@@ -840,6 +853,28 @@ says auto mode is not available, start it without the option
 (`tigerharness helper start`): the session then asks you before steps it may
 not take alone. Then say: **start the helper loop**. The session runs the repository's `helper-loop` skill. While it waits,
 it costs no tokens, and its last line says `Waiting for work orders.`
+
+### Pick its model and effort
+
+The model the helper works with, and its effort (how long it thinks), decide how
+good its work is and how fast it uses your plan. `helper setup` asks you to pick
+both. Type them in the helper's session, at any time, the model first:
+
+| Your Claude plan | Type |
+| --- | --- |
+| has plenty left | `/model opus`, then `/effort high` |
+| is small, or other work needs it too | `/model sonnet`, then `/effort medium` |
+
+- Claude Code keeps both for every later session of this login, also after a
+  restart; it keeps an effort for each model.
+- **To change it later**, type them again in the session. `/model` or `/effort`
+  alone shows what there is: Enter keeps a choice, `s` uses it for that session
+  only.
+- The highest effort, `max`, always holds for one session only. To use it each
+  time, start the helper with it: `tigerharness helper start --effort max
+  --permission-mode auto`.
+- The helper's sub-agents, which do the orders, work with the same model and
+  effort.
 
 In this folder, never check out, open a worktree on, merge or rebase onto a
 branch someone else wrote, an order's branch (`helper/issue-<n>`) included: a
@@ -916,12 +951,16 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   its watcher answers the lead's "still there?" that it is paused, and until
   when, so the order stays with it; after a day of pause (the weekly line, say)
   it goes on to another helper. An order the Operator named for this helper
-  sets off the lead's messages as one that is away would: not taken after an
-  hour ("Is that computer on?"), or taken, then paused for more than four hours
-  (the helper "has been silent"). The roll call says why.
+  waits, in hand or not, and nobody is told as long as the helper is only paused: it
+  goes on by itself after the pause. `helpers status` and the roll call say why
+  it waits.
 
 ## When something goes wrong
 
+- **Trouble with TigerHarness itself** (it refuses without a good reason, or a
+  message misleads): the session tells the lead by itself, or ask it to, with
+  `tigerharness helper report`. The report is public on GitHub. A security hole
+  never goes there: tell the Operator.
 - **It never takes the order.** The order must name the helper exactly
   (`helper=Kim`), be written by an account the helper trusts (step 3), as an
   issue or a comment, and be outside any code block. The helper must be inside

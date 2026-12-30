@@ -36,6 +36,8 @@ from tests.fake_github import (
 NOON = 1797508800.0  # 2026-12-17T12:00:00Z, when the fake's comments are
 HOUR = 3600.0
 PRIVATE = "Acme-Secret"
+#: What a check did that told of one job at a helper that is silent.
+SILENT = "helper Sai: told, silent while 1 job is waiting"
 BRIEF = ("# Fix the parser\n\nThe brief, which stays on the board, holds "
          "this long line of detail.")
 
@@ -407,16 +409,20 @@ class TestSend:
         """Not held for good (review finding)."""
         sent(fake, cfg_path, task, tmp_path)
         fake.fail_on["GET /repos/owner/project/issues/1"] = ["404"] * 3
-        slack = Slack()
+        slack, logged = Slack(), Slack()
         assert lead.check(ck(fake, cfg_path, root, slack=slack)) == []
         fake.fail_on["GET /repos/owner/project"] = ["404"]  # lost access
         assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
                              now=NOON + 24 * 3600)) == []
         assert "1" in lead.read_state(root)["sent"]
         assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             routine=logged,
                              now=NOON + 24 * 3600 + 60)) == [
             "issue #1: has been gone for a day, deleted or moved"]
-        assert slack.said == [f"Issue #1 has been gone for a day, deleted "
+        assert slack.said == [
+            "A job for your helper Sai has stopped: its issue on GitHub is "
+            "gone. Tell the lead to go on with it, or to drop it."]
+        assert logged.said == [f"Issue #1 has been gone for a day, deleted "
                               f"or moved. Task {task} is still paused: "
                               f"`tigerharness journal resume {task}` puts it "
                               f"back on the board, or finish it."]
@@ -818,14 +824,17 @@ class TestSend:
 class TestCheck:
     def test_an_order_not_taken_is_told_once_after_an_hour(
             self, fake, cfg_path, root, task, tmp_path):
+        """By a helper never seen, which cannot be asked whether it is
+        there (``TestWaiting`` in ``test_helpers_knock.py`` has the
+        rest)."""
         sent(fake, cfg_path, task, tmp_path)
         slack = Slack()
-        for hours, done in ((0.5, []), (1, ["issue #1: told, not taken"]),
-                            (2, [])):
+        for hours, done in ((0.5, []), (1, [SILENT]), (2, [])):
             assert lead.check(ck(fake, cfg_path, root, slack=slack,
                                  now=NOON + hours * HOUR)) == done
-        assert len(slack.said) == 1 and "not taken after an hour" in (
-            slack.said[0])
+        assert slack.said == [
+            "No sign of your helper Sai yet, and 1 job is waiting there. Is "
+            "it started there?"]
 
     def test_a_message_that_did_not_go_out_is_tried_again(
             self, fake, cfg_path, root, task, tmp_path):
@@ -833,7 +842,7 @@ class TestCheck:
         assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
                              now=NOON + HOUR)) == []
         assert lead.check(ck(fake, cfg_path, root,
-                             now=NOON + HOUR)) == ["issue #1: told, not taken"]
+                             now=NOON + HOUR)) == [SILENT]
 
     def test_a_check_that_cannot_tell_who_the_lead_is_changes_no_order(
             self, fake, cfg_path, root, task, tmp_path):
@@ -913,7 +922,8 @@ class TestCheck:
         slack = Slack()
         assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
             "issue #1: was closed"]
-        assert "still paused" in slack.said[0]
+        assert slack.said[0] == lead.stopped(lead.CLOSED, "Sai")
+        assert "still paused" in slack.said[1]
 
     def test_a_linked_pull_request_is_never_reviewed_unlinked(
             self, fake, cfg_path, root, task, tmp_path):
@@ -974,7 +984,10 @@ class TestCheck:
                             (9, [])):
             assert lead.check(ck(fake, cfg_path, root, slack=slack,
                                  now=NOON + hours * HOUR)) == done
-        assert "silent for four hours" in slack.said[0]
+        assert slack.said == [
+            f"Nothing new from the work of your helper Sai since "
+            f"{lead.when(NOON + 6 * HOUR, NOON + 2 * HOUR)}. Its session may "
+            f"be stuck: have a look at that computer."]
 
     def test_a_returned_order_puts_its_task_back(self, fake, cfg_path, root,
                                                  task, tmp_path):
@@ -1033,14 +1046,19 @@ class TestCheck:
 
     def test_an_ended_order_whose_task_is_still_paused_goes_to_the_dm(
             self, fake, cfg_path, root, task, tmp_path):
-        """Only the Operator's `journal resume` puts it back."""
+        """Only the Operator decides on it. The numbers behind what they
+        hear go to the log channel."""
         sent(fake, cfg_path, task, tmp_path)
         fake.issues[1].state = "closed"
         dm, logged = Slack(), Slack()
         assert lead.check(ck(fake, cfg_path, root, slack=dm,
                              routine=logged)) == ["issue #1: was closed"]
-        assert logged.said == [] and len(dm.said) == 1
-        assert f"Task {task} is still paused" in dm.said[0]
+        assert dm.said == [
+            "A job for your helper Sai has stopped: its issue on GitHub was "
+            "closed. Tell the lead to go on with it, or to drop it."]
+        assert len(logged.said) == 1
+        assert logged.said[0].startswith(f"Issue #1 was closed. Task {task} "
+                                         f"is still paused")
 
     @pytest.mark.parametrize("now,wait", [(10.0, "30.0"), (75.0, "15.0")])
     def test_the_resume_waits_for_the_task_no_longer_than_the_check_may(
@@ -1061,11 +1079,14 @@ class TestCheck:
         sent(fake, cfg_path, task, tmp_path)
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
-        slack = Slack()
+        slack, logged = Slack(), Slack()
         [line] = lead.check(ck(fake, cfg_path, root, slack=slack,
-                               board=Board(1)))
+                               board=Board(1), routine=logged))
         assert "could not be resumed" in line and "still paused" in (
-            slack.said[0])
+            logged.said[0])
+        assert slack.said == [lead.stopped(
+            "the helper gave it back, and it could not be put back on the "
+            "board", "Sai")]
         assert lead.read_state(root)["sent"] == {}
 
     def test_a_failed_resume_is_not_tried_again(self, fake, cfg_path, root,
@@ -1103,17 +1124,18 @@ class TestCheck:
         fake.comment(1, STRANGER[0], mark(RETURNED_HEAD, "Sai"))
         board = Board()
         assert lead.check(ck(fake, cfg_path, root, board=board,
-                             now=NOON + HOUR)) == [
-            "issue #1: told, not taken"]
+                             now=NOON + HOUR)) == [SILENT]
         assert board.calls == [] and status_of(root, task) == "paused"
 
-    @pytest.mark.parametrize("how,line", [
-        ("closed", "was closed"),
-        ("left", "has a helper no longer in the list"),
-        ("withdrawn", "lost its order: it was withdrawn"),
+    @pytest.mark.parametrize("how,line,why", [
+        ("closed", "was closed", "its issue on GitHub was closed"),
+        ("left", "has a helper no longer in the list",
+         "that helper is no longer in the lead's list"),
+        ("withdrawn", "lost its order: it was withdrawn",
+         "its order was withdrawn"),
     ])
     def test_an_order_that_ended_is_told_and_forgotten(
-            self, fake, cfg_path, root, task, tmp_path, how, line):
+            self, fake, cfg_path, root, task, tmp_path, how, line, why):
         sent(fake, cfg_path, task, tmp_path)
         if how == "closed":
             fake.issues[1].state = "closed"
@@ -1123,10 +1145,11 @@ class TestCheck:
         if how == "withdrawn":
             fake.comment(1, OPERATOR[0], mark(ORDER_HEAD, "Sai"))
         assert lead.check(ck(fake, cfg_path, root, slack=Slack(False))) == []
-        slack = Slack()
-        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
-            f"issue #1: {line}"]
-        assert f"Task {task} is still paused" in slack.said[0]
+        slack, logged = Slack(), Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             routine=logged)) == [f"issue #1: {line}"]
+        assert slack.said == [lead.stopped(why, "Sai")]
+        assert f"Task {task} is still paused" in logged.said[0]
         assert lead.read_state(root)["sent"] == {}
 
     def test_the_lead_is_the_account_it_signs_in_as(
@@ -1139,7 +1162,7 @@ class TestCheck:
         lead.write_state(root, data)
         fake.comment(1, STRANGER[0], mark(ORDER_HEAD, "Sai"))
         assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR)) == [
-            "issue #1: told, not taken"]
+            SILENT]
 
     @pytest.mark.parametrize("change", [
         ("task", "--x"), ("task", "a b"), ("task", "../x"), ("task", None),
@@ -1226,6 +1249,7 @@ class TestCheck:
                                   paths=JournalPaths(root=root)).task_id
         run(fake, cfg_path, "send", other, "--to", "Sai", "--order",
             str(order_file(tmp_path, "Another thing.")), "--title", "T2")
+        fake.issues[1].state = fake.issues[2].state = "closed"
         fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
         clock = [0.0]
 
@@ -1241,11 +1265,10 @@ class TestCheck:
                                  ticks=lambda: clock[0]))
         first = one_check()
         assert first[0].startswith("pull request #1")
-        assert first[1:] == ["issue #1: told, not taken"]
+        assert first[1:] == ["issue #1: was closed"]
         sent_now = lead.read_state(root)["sent"]
-        assert sent_now["1"]["told"] == ["not-taken"]
-        assert "looked" in sent_now["1"] and "looked" not in sent_now["2"]
-        assert one_check() == ["issue #2: told, not taken"]
+        assert list(sent_now) == ["2"] and "looked" not in sent_now["2"]
+        assert one_check() == ["issue #2: was closed"]
 
     def test_each_order_gets_its_turn(self, fake, cfg_path, root, task,
                                       tmp_path):
@@ -1290,6 +1313,7 @@ class TestCheck:
         review tasks already: a pull request no order asked for is never
         starved by orders."""
         sent(fake, cfg_path, task, tmp_path)
+        fake.issues[1].state = "closed"
         fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
         clock = [0.0]
 
@@ -1301,7 +1325,7 @@ class TestCheck:
                              now=NOON + HOUR, deadline=100.0,
                              ticks=lambda: clock[0]))
         assert done[0].startswith("pull request #1")
-        assert done[1:] == ["issue #1: told, not taken"]
+        assert done[1:] == ["issue #1: was closed"]
 
     def test_a_resumed_orders_notices_say_where_its_task_is(
             self, fake, cfg_path, root, task, tmp_path):
@@ -1379,13 +1403,12 @@ class TestCheck:
             assert lead.check(ck(fake, cfg_path, root, slack=slack,
                                  now=NOON + hours * HOUR)) == []
             assert len(slack.said) == tries
-        assert lead.read_state(root)["sent"]["1"]["told"] == []
+        assert "told" not in lead.read_state(root)["waits"]["Sai"]
         slack = Slack()
         assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + 3 * HOUR)) == [
-            "issue #1: told, not taken"]
-        rec = lead.read_state(root)["sent"]["1"]
-        assert rec["told"] == ["not-taken"] and rec["tried"] == {}
+                             now=NOON + 3 * HOUR)) == [SILENT]
+        assert lead.read_state(root)["waits"]["Sai"] == {
+            "told": "2026-12-17T15:00:00Z", "tried": {}}
 
     def test_a_long_list_stops_between_its_pages(self, fake, cfg_path, root):
         fake.pulls = [(f"{STRANGER[1]}:b{n}", True, "open")
@@ -1419,18 +1442,22 @@ class TestCheck:
     def test_an_issue_unreadable_for_a_day_is_told_once(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
-        slack = Slack()
+        slack, logged = Slack(), Slack()
         for hours, said, works in ((1, 0, True), (24, 0, True),
                                    (25, 0, False), (25.5, 1, True),
                                    (30, 1, True)):
             slack.works = works
             fake.fail = ["", "", "500"]
-            lead.check(ck(fake, cfg_path, root, slack=slack,
+            lead.check(ck(fake, cfg_path, root, slack=slack, routine=logged,
                           now=NOON + hours * HOUR))
-            assert len(slack.said) == said
-        assert "has not been readable for a day" in slack.said[0]
-        assert "not in the repository of the lead's token" in slack.said[0]
-        assert slack.said[0].endswith(f"Task {task} is still paused: "
+            assert len(slack.said) == len(logged.said) == said
+        assert slack.said == [
+            "The lead has not been able to read a job of your helper Sai on "
+            "GitHub for a day. Was its issue deleted or moved, or does the "
+            "lead's GitHub token no longer reach the project?"]
+        assert "has not been readable for a day" in logged.said[0]
+        assert "not in the repository of the lead's token" in logged.said[0]
+        assert logged.said[0].endswith(f"Task {task} is still paused: "
                                       f"`tigerharness journal resume "
                                       f"{task}` puts it back on the board, "
                                       f"or finish it.")
@@ -1450,11 +1477,16 @@ class TestCheck:
         monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
         for _ in range(2):
             fake.comment(1, 4242, "A word.")
-        slack = Slack()
+        slack, logged = Slack(), Slack()
         for hours in (1, 26):
-            lead.check(ck(fake, cfg_path, root, slack=slack,
+            lead.check(ck(fake, cfg_path, root, slack=slack, routine=logged,
                           now=NOON + hours * HOUR))
         assert slack.said == [
+            "The lead can no longer follow a job of your helper Sai: its "
+            "issue on GitHub holds more than the lead can read. Close it, and "
+            "tell the lead to give the job out again: "
+            "https://github.com/owner/project/issues/1"]
+        assert logged.said == [
             f"Issue #1 (task {task}) has not been readable for a day: its "
             f"comment list is too long to read (2 comments or more). Close "
             f"the issue to end the order: its pull request is not made a "
@@ -1474,11 +1506,12 @@ class TestCheck:
         fake.pulls = [(f"{HELPER[1]}:helper/issue-1", True, "open")] * 2
         monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
         monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
-        slack = Slack()
+        slack, logged = Slack(), Slack()
         for hours in (1, 26):
-            lead.check(ck(fake, cfg_path, root, slack=slack,
+            lead.check(ck(fake, cfg_path, root, slack=slack, routine=logged,
                           now=NOON + hours * HOUR))
-        [said] = slack.said
+        assert len(slack.said) == 1
+        [said] = logged.said
         assert ("has not been readable for a day: a list the lead reads "
                 f"for it is too long to read (the pull requests of branch "
                 f"{HELPER[1]}:helper/issue-1: 2 or more). Close the issue to "
@@ -1752,6 +1785,242 @@ class TestCheck:
             "pull request #1")
 
 
+COMMIT = "c0" * 20
+
+
+class TestLanded:
+    """An order ends when its pull request is merged. Those who merge have
+    no key for issues, so the check closes the issue, with the commit."""
+
+    @pytest.fixture
+    def taken(self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        lead.check(ck(fake, cfg_path, root))
+
+        def merge(at="2026-12-17T13:00:00Z", commit=COMMIT, **more):
+            fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "closed")]
+            fake.pull_extra[1] = {"merged_at": at, **more, **(
+                {"merge_commit_sha": commit} if commit else {})}
+        return merge
+
+    @staticmethod
+    def go(fake, cfg_path, root, hours=2.0, dm=None, logged=None, **kw):
+        return lead.check(ck(fake, cfg_path, root, now=NOON + hours * HOUR,
+                             slack=dm or Slack(), routine=logged or Slack(),
+                             **kw))
+
+    @staticmethod
+    def leads(fake):
+        return [b for a, b in fake.issues[1].comments if a == OPERATOR[0]]
+
+    def test_the_issue_is_closed_with_the_commit(self, fake, cfg_path, root,
+                                                 task, taken):
+        taken()
+        dm, logged = Slack(), Slack()
+        assert self.go(fake, cfg_path, root, dm=dm, logged=logged) == [
+            "issue #1: its pull request #1 landed"]
+        issue = fake.issues[1]
+        assert (issue.state, issue.state_reason) == ("closed", "completed")
+        assert self.leads(fake) == [
+            f"Done: pull request #1 is merged, as {COMMIT}."]
+        assert lead.read_state(root)["sent"] == {}
+        assert dm.said == []
+        assert logged.said == [
+            f"Helper Sai's pull request #1 for issue #1 is merged. Task "
+            f"{task} is still paused on the board: finish it."]
+
+    def test_no_four_hours_silence_after_a_landing(self, fake, cfg_path,
+                                                   root, taken):
+        """The false alarm: nobody closed the issue, and the check said
+        that the helper was silent."""
+        taken()
+        dm = Slack()
+        for hours in (4.5, 5, 30):
+            self.go(fake, cfg_path, root, hours, dm=dm)
+        assert dm.said == []
+
+    def test_a_task_off_the_board_is_not_named_as_paused(
+            self, fake, cfg_path, root, task, taken):
+        import shutil
+        taken()
+        shutil.rmtree(root / "active" / task)
+        logged = Slack()
+        self.go(fake, cfg_path, root, logged=logged)
+        assert logged.said == ["Helper Sai's pull request #1 for issue #1 is "
+                               "merged."]
+
+    def test_one_found_by_its_work_order_line(self, fake, cfg_path, root,
+                                              taken):
+        """On a branch of another name: in the closed pull requests."""
+        taken(body="Done.\n\nWork order: #1")
+        fake.pulls = [(f"{HELPER[1]}:fix-parser", False, "closed")]
+        assert self.go(fake, cfg_path, root) == [
+            "issue #1: its pull request #1 landed"]
+
+    def test_a_commit_github_does_not_name(self, fake, cfg_path, root,
+                                           taken):
+        taken(commit=None)
+        self.go(fake, cfg_path, root)
+        assert self.leads(fake) == ["Done: pull request #1 is merged."]
+        assert fake.issues[1].state == "closed"
+
+    def test_an_answer_that_was_lost_says_it_once(self, fake, cfg_path, root,
+                                                  taken):
+        taken()
+        for fails in ({"POST /repos/owner/project/issues/1/comments":
+                       ["late"]},
+                      {"PATCH /repos/owner/project/issues/1": ["500"] * 9}):
+            fake.fail_on = fails
+            assert self.go(fake, cfg_path, root) == []
+            assert "1" in lead.read_state(root)["sent"]
+        fake.fail_on = {}
+        assert self.go(fake, cfg_path, root) == [
+            "issue #1: its pull request #1 landed"]
+        assert len(self.leads(fake)) == 1
+        assert fake.issues[1].state == "closed"
+
+    def test_an_issue_somebody_else_opened_stays_open(
+            self, fake, cfg_path, root, task, tmp_path):
+        """And gets no word: it is theirs."""
+        fake.issue(7, STRANGER[0], "It drops the last line.")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--issue", "7")
+        assert code == 0, out
+        fake.comment(7, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-7", False, "closed")]
+        fake.pull_extra[1] = {"merged_at": "2026-12-17T13:00:00Z",
+                              "merge_commit_sha": COMMIT}
+        logged = Slack()
+        assert self.go(fake, cfg_path, root, logged=logged) == [
+            "issue #7: its pull request #1 landed"]
+        issue = fake.issues[7]
+        assert issue.state == "open" and lead.read_state(root)["sent"] == {}
+        assert len([1 for a, _b in issue.comments
+                    if a == OPERATOR[0]]) == 1  # the order, no word more
+        assert "stays open: somebody else opened it" in logged.said[0]
+
+    @pytest.mark.parametrize("who", [HELPER[0], STRANGER[0], OPERATOR[0]])
+    def test_never_on_the_word_of_a_comment(self, fake, cfg_path, root,
+                                            taken, who):
+        fake.comment(1, who, f"Done: pull request #1 is merged, as {COMMIT}.")
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", True, "open")]
+        assert self.go(fake, cfg_path, root) == []
+        assert fake.issues[1].state == "open"
+        assert "1" in lead.read_state(root)["sent"]
+
+    @pytest.mark.parametrize("more", [
+        {"user": {"id": STRANGER[0], "login": STRANGER[1]}},
+        {"merged_at": "2026-12-17T11:00:00Z"},  # before the order was sent
+        {"merged_at": None}])
+    def test_a_pull_request_that_does_not_end_it(self, fake, cfg_path, root,
+                                                 taken, more):
+        taken()
+        fake.pull_extra[1].update(more)
+        assert self.go(fake, cfg_path, root) == []
+        assert fake.issues[1].state == "open" and self.leads(fake) == []
+
+    @pytest.mark.parametrize("trouble", ["403", "404", "410"])
+    def test_github_will_not_let_the_lead_close_it(self, fake, cfg_path,
+                                                   root, taken, trouble):
+        """The order ends all the same, and the log channel hears why."""
+        taken()
+        fake.fail_on["PATCH /repos/owner/project/issues/1"] = [trouble] * 9
+        dm, logged = Slack(), Slack()
+        assert self.go(fake, cfg_path, root, dm=dm, logged=logged) == [
+            "issue #1: its pull request #1 landed"]
+        assert dm.said == [] and "GitHub did not let the lead close its " \
+            "issue (" in logged.said[0]
+        assert self.go(fake, cfg_path, root) == []
+
+    @pytest.mark.parametrize("trouble", ["403", "410"])
+    def test_a_locked_issue_is_closed_without_the_word(
+            self, fake, cfg_path, root, taken, trouble):
+        taken()
+        fake.fail_on["POST /repos/owner/project/issues/1/comments"] = [
+            trouble] * 9
+        logged = Slack()
+        self.go(fake, cfg_path, root, logged=logged)
+        assert fake.issues[1].state == "closed" and self.leads(fake) == []
+        assert "did not let" not in logged.said[0]
+
+    @pytest.mark.parametrize("ref,ends", [
+        ("helper/issue-1", False), ("helper/issue-1-3", False),
+        ("helper/issue-1-2", True), ("helper/issue-1-parser", True)])
+    def test_the_work_of_an_earlier_take_does_not_end_the_next(
+            self, fake, cfg_path, root, taken, ref, ends):
+        """Given back with its pull request open, sent again in the same
+        issue, taken again: then the first one is merged."""
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai") + "\nNo.")
+        fake.comment(1, OPERATOR[0],
+                     f"{mark(ORDER_HEAD, 'Sai')}\nAgain.\n{ORDER_END}")
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        taken()
+        fake.pulls = [(f"{HELPER[1]}:{ref}", False, "closed")]
+        did = self.go(fake, cfg_path, root)
+        assert (did == ["issue #1: its pull request #1 landed"]) is ends
+        assert fake.issues[1].state == ("closed" if ends else "open")
+
+    def test_an_issue_closed_by_hand_after_the_landing(self, fake, cfg_path,
+                                                       root, taken):
+        """The Operator hears of no job that stopped."""
+        taken()
+        fake.issues[1].state = "closed"
+        dm = Slack()
+        assert self.go(fake, cfg_path, root, dm=dm) == [
+            "issue #1: its pull request #1 landed"]
+        assert dm.said == [] and self.leads(fake) == []
+
+    def test_one_closed_without_a_merge_is_told_after_four_hours(
+            self, fake, cfg_path, root, taken):
+        """After its review task was made: nobody else speaks for it."""
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "open",
+                       "2026-12-17T13:00:00Z")]
+        dm = Slack()
+        [made] = self.go(fake, cfg_path, root, dm=dm)
+        assert "review task" in made
+        assert self.go(fake, cfg_path, root, 9, dm=dm) == []
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "closed",
+                       "2026-12-17T22:00:00Z")]
+        assert self.go(fake, cfg_path, root, 13, dm=dm) == []
+        assert dm.said == []
+        for hours in (14, 20):
+            self.go(fake, cfg_path, root, hours, dm=dm)
+        assert dm.said == [self.UNMERGED]
+
+    UNMERGED = ("A job for your helper Sai has stopped: its pull request was "
+                "closed without being merged. Tell the lead to go on with "
+                "it, or to drop it.")
+
+    @pytest.mark.parametrize("state", ["done", "in_progress"])
+    def test_one_the_lead_turned_down_itself(self, fake, cfg_path, root,
+                                             task, taken, state):
+        """Its task is finished, or worked here: nothing has stopped."""
+        record = lead.read_state(root)
+        record["sent"]["1"]["pull"] = 1
+        lead.write_state(root, record)
+        status = root / "active" / task / "status.json"
+        status.write_text(json.dumps(
+            json.loads(status.read_text()) | {"state": state}))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "closed",
+                       "2026-12-17T13:00:00Z")]
+        dm = Slack()
+        assert self.go(fake, cfg_path, root, 9, dm=dm) == []
+        assert dm.said == []
+
+    def test_a_silence_told_before_hides_no_later_word(self, fake, cfg_path,
+                                                       root, taken):
+        state = lead.read_state(root)
+        state["sent"]["1"].update(told=["silent"], pull=1)
+        lead.write_state(root, state)
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "closed",
+                       "2026-12-17T13:00:00Z")]
+        dm = Slack()
+        for hours in (6, 7):
+            self.go(fake, cfg_path, root, hours, dm=dm)
+        assert dm.said == [self.UNMERGED]
+
+
 # ----------------------------------------------------------------- CLI
 
 class TestMain:
@@ -1952,11 +2221,11 @@ class TestTheLeadsSignIn:
                                    journal=Board(), now=now)
         assert len(slack.said) == 2
         assert slack.said[0] == (
-            "The helpers check cannot sign in to GitHub as the lead, so it "
-            "follows no helper until it can: no token")
+            "The lead cannot sign in to GitHub, so it does not follow your "
+            "helpers until it can: no token")
         assert slack.said[1].startswith(
-            "The helpers check cannot sign in to GitHub as the lead, so it "
-            "follows no helper until it can: GitHub refused the lead's token")
+            "The lead cannot sign in to GitHub, so it does not follow your "
+            "helpers until it can: GitHub refused the lead's token")
         assert "rule 4" in slack.said[1]
         assert lead.read_state(root)["sign_in_told"] == "2026-12-18T13:00:00Z"
 
@@ -2117,9 +2386,10 @@ class TestARecordNotAsWritten:
                 lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
                                    notify=slack, journal=Board(), now=now)
         assert slack.said == 2 * [
-            f"The helpers check follows no helper: {lead.state_path(root)} "
-            f"is not the lead's record (reviewed). That file needs a look: "
-            f"the check stops at it until it reads as the check writes it."]
+            f"The lead does not follow your helpers now: "
+            f"{lead.state_path(root)} is not the lead's record (reviewed). "
+            f"Show this to the lead: it goes on once that file reads as the "
+            f"check writes it."]
         assert fake.calls == []
 
     def test_one_that_cannot_be_read_is_told_too(self, fake, cfg_path, root):
@@ -2130,8 +2400,9 @@ class TestARecordNotAsWritten:
             lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
                                notify=slack, journal=Board(), now=NOON)
         assert slack.said[0].startswith(
-            f"The helpers check follows no helper: {lead.state_path(root)} "
-            f"cannot be read (JSONDecodeError). That file needs a look")
+            f"The lead does not follow your helpers now: "
+            f"{lead.state_path(root)} cannot be read (JSONDecodeError). Show "
+            f"this to the lead")
 
     @pytest.mark.parametrize("said", [None, False,
                                       IsADirectoryError(21, "a folder")])
@@ -2351,7 +2622,8 @@ class TestARecordNotAsWritten:
                                    notify=slack, journal=Board(), now=now)
         assert len(slack.said) == 2
         assert slack.said[0].startswith(
-            f"The helpers check follows no helper: {named} cannot be opened as a ")
+            f"The lead does not follow your helpers now: {named} cannot be "
+            f"opened as a ")
         assert list(elsewhere.iterdir()) == []
         assert fake.calls == []
 
@@ -2456,8 +2728,8 @@ class TestARecordNotAsWritten:
                 lead.check_if_lead(root, cfg_path, token=none, notify=slack,
                                    journal=Board(), now=now)
         [said] = slack.said
-        assert said.startswith("The helpers check follows no helper: ")
-        assert "needs a look" in said
+        assert said.startswith("The lead does not follow your helpers now: ")
+        assert "Show this to the lead" in said
 
 
 class TestSlack:
@@ -2498,7 +2770,8 @@ class TestSlack:
                 return self.works
         for log, dm, where in (
                 (Fake("log"), Fake("dm"), ["log"]),
-                (None, Fake("dm"), ["dm"]),  # no log channel: the DM
+                # No log channel: this check's log, not a person.
+                (None, Fake("dm"), []), (None, None, []),
                 (Fake("log", False), Fake("dm"), ["log", "dm"]),  # refused
                 (Fake("log", False), None, ["log"])):
             said.clear()
@@ -2506,8 +2779,8 @@ class TestSlack:
                                 lambda log=log: log)
             monkeypatch.setattr(notify.SlackNotifier, "try_load",
                                 lambda dm=dm: dm)
-            assert lead._slack(to_log=True)("hello") is (dm is not None
-                                                         or log.works)
+            assert lead._slack(to_log=True)("hello") is (
+                dm is not None or log is None or log.works)
             assert said == where
         # Without to_log, the log channel is not asked.
         said.clear()

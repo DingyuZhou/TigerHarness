@@ -242,7 +242,10 @@ class TestSort:
                         slack=slack)
         assert code == 0 and "The Operator was told" in out
         [said] = slack.said
-        assert f'sorted "{verdict}" (docs, small)' in said
+        assert said.startswith("Someone outside the team opened an issue on "
+                               "GitHub that asks, in short: `Ping ")
+        assert said.endswith("tell the lead to take it or to turn it down: "
+                             "https://github.com/owner/project/issues/1")
         assert "&lt;!channel&gt;" in said and "<!channel>" not in said
         assert "<https" not in said and "a stranger's text" in said
         assert "Ping" not in out and "clear fix" not in out
@@ -877,6 +880,8 @@ class TestNextSort:
         code, out = run(fake, cfg_path, "sort", "1", seen=seen,
                         answer=GOOD.replace("VERDICT: take", "VERDICT: close"))
         assert code == 0 and len(seen) == 1  # the model is asked again
+        fake.calls.clear()
+        fake.queries.clear()
         assert run(fake, cfg_path, "close", "1")[0] == 0
         at = next(i for i, c in enumerate(fake.calls)
                   if c.endswith("/issues/1/comments"))
@@ -975,7 +980,7 @@ class TestNextSort:
         assert code == 0, out
         done = lead.check(ck(fake, cfg_path, root, now=NOON + 2 * HOUR))
         # #2 is the roll call `send` opened: #1 took the first one's place.
-        assert done == ["issue #3: told, not taken",
+        assert done == ["helper Sai: told, silent while 1 job is waiting",
                         f"issue #1: sorting task {task_of(root, 1)}"]
 
 
@@ -1075,9 +1080,10 @@ class TestTheList:
             assert lead.check(ck(fake, cfg_path, root, now=now,
                                  slack=slack)) == []
         assert len(slack.said) == 2
-        assert slack.said[0].startswith(
-            "At least 4 open issues and pull requests in owner/project have "
-            "changed since 2026-12-17T12:00:00Z, as many as a check reads")
+        assert slack.said[0] == (
+            "owner/project has more open issues and pull requests on GitHub "
+            "than the lead reads at once, so it gets to new ones late. Close "
+            "those that need nothing more.")
         assert lead.read_state(root)["sort_note"]["long"] == (
             "2026-12-18T13:00:00Z")
 
@@ -1337,11 +1343,12 @@ class TestTheDay:
         for n in range(1, 9):
             fake.issue(n, STRANGER[0] + n, "Hello.",
                        created=f"2026-12-17T13:0{n}:00Z")
-        slack = Slack()
+        slack, dm = Slack(), Slack()
         assert sort_all(fake, cfg_path, root, NOON + HOUR, slack) == [
             1, 2, 3, 4, 5]
         assert lead.check(ck(fake, cfg_path, root, now=NOON + 2 * HOUR,
-                             slack=slack)) == []
+                             slack=dm, routine=slack)) == []
+        assert dm.said == []  # they wait by themselves
         assert slack.said == [
             "Sorting issues from outside the team in owner/project waits: 5 "
             "sorting tasks were made in the last 24 hours, the most for a "

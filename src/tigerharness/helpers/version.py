@@ -234,6 +234,14 @@ def failed(project: Project, name: str, said: dict[str, Any]) -> str:
             f"`tigerharness helper renew`, in its clone on that computer.")
 
 
+def stuck(name: str) -> str:
+    """What the Operator hears when helper *name* runs a version that failed
+    there, and could not go back."""
+    return (f"Your helper {name} could not finish an update of itself, nor go "
+            f"back to the version before. End the helper on that computer and "
+            f"run `{UPDATE}` in its clone there.")
+
+
 def warn(name: str, found: Runs | None) -> str:
     """Before an order goes to helper *name*: that it is older than what
     the order starts from; "" when it is not, or does not say."""

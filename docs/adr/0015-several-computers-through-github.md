@@ -97,7 +97,7 @@ made, what not to touch.
 | done | a pull request to `develop` that names the issue | helper |
 | returned | a comment `tigerharness:returned`, and why in one line | helper |
 | withdrawn | the issue is closed, or a newer order replaces it | lead |
-| landed | the issue is closed with the commit | lead |
+| landed | the pull request is merged: the lead's check closes the issue as completed, with the commit | lead |
 
 GitHub is the only record; neither side keeps a second one that can disagree. One
 name goes with one helper, so two computers never race for an order. Two sessions on
@@ -130,15 +130,50 @@ the session, since the sandbox keeps a session's commands from it
 **Asked directly**, the same session does the work on `helper/<short-name>` and opens
 a draft pull request early. No issue is needed. The lead treats it like any other.
 
+**Trouble with TigerHarness itself** (added 2026-12-30): a refusal without a good
+reason, a step of the `helper-loop` skill that does not fit, a misleading message, an
+order it could not even start. The session tells the lead with `tigerharness helper
+report`: what it did, what it expected, what happened. Trouble with the code an order
+is about goes into that order's pull request instead.
+
+- It is a comment of its own in the roll call (ADR 0016), the one issue the lead reads
+  anyway, under a marker line that a lead from before it does not read. It names the
+  version that runs, passes the scan of every post, the path of the home folder
+  reads `~`, and the login's name and mail addresses are taken out. It works in a clone where `check` and `take` refuse.
+- The lead's check makes a task of it on the board, as for a report from another team
+  of its own computer, and for the same persona. The words stand there quoted, as data:
+  a helper's session wrote them after reading text from outside.
+- Each part is cut to 1500 characters. The same trouble is told once in 30 days,
+  whatever the numbers in it, and at most 3 reports of one helper a day become tasks:
+  the helper stops there, and the lead counts for itself.
+- It is public, so never a security hole: that goes to the Operator.
+- Not chosen: an issue for each report (the lead would have to close each one, and
+  strangers would answer), and no comment in the order's issue, since an order that
+  could not start may have none the helper can write in.
+
 ### The lead's side
 
 - `tigerharness helpers send <task-id> --to <name> --order <file>` posts the order
   and sets the task to wait for the answer. The text is written for the public: the
   command never sends a task's own brief, and refuses a task marked private.
 - A check without a model, next to the board's other checks, follows the issues and
-  pull requests. A pull request from a known helper becomes a review task. An order
-  nobody took, or one taken and silent for too long, becomes one Slack message in
-  plain words.
+  pull requests. A pull request from a known helper becomes a review task.
+  - **An order ends when its pull request is merged.** Whoever merges may have no key
+    for issues, so the check closes the issue as completed, under a comment with the
+    merge commit. Only an issue the lead's own account opened, and only on GitHub's
+    word that the pull request was merged, never on a comment's.
+  - **A person hears only of silence**, and of a helper that answers but takes
+    nothing (it cannot read its plan's usage, or four hours went by). The hour for an order not taken counts from
+    when its helper has nothing else in hand, inside its hours. Then the lead asks the
+    helper whether it is there (the knock, ADR 0016); an answer, or one that cannot be
+    known, is no trouble. When it stays silent, one message speaks for every job that
+    waits there. Four hours with nothing new from a job in hand is one message too,
+    after the helper answered: it names how many wait behind it. A helper paused at
+    its usage lines goes on by itself, so nobody hears of it.
+  - **What a person reads** says what is the matter and what they can do, in one or
+    two plain sentences, with no issue number and no task name (changed 2026-12-30).
+    The numbers, and all that asks nothing of a person, go to the team's log channel;
+    a team with none finds them in the check's own log.
 - Built in step 3 as `tigerharness helpers`, with `add`, `send` and `check`
   ([reference.md](../reference.md#commands)).
   - "A task marked private" is one whose folder holds a file named `PRIVATE`.
@@ -605,8 +640,11 @@ handing a session text it must not obey.
    around. Tried on 2026-12-16 on a Mac with no administrator settings: a session in
    auto mode installed a tool, edited, tested, committed, pushed to its fork and opened
    a draft pull request, and the person clicked nothing.
-3. How long is "silent for too long"? Start with one hour for not taken and four hours
-   without a push, then measure.
+3. How long is "silent for too long"? Started with one hour for not taken and four
+   hours without a push. On the first day a helper had more than one order, both sent
+   a false alarm: the hour ran while the helper worked on the order before, and the
+   four hours ran on after the pull request was merged. Changed on 2026-12-30, as
+   "The lead's side" says; the times stay.
 4. The lead's unattended work is moving from `claude -p` to worker sessions. The waiting
    loop here should serve those workers too: keep it free of anything that belongs only
    to GitHub.

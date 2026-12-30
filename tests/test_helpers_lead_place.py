@@ -728,7 +728,7 @@ class TestDriveCheck:
             drive_check(root, slack)
         assert len(slack.said) == 2
         assert "reads it where it is" in slack.said[0]
-        assert "follows no helper" in slack.said[1]
+        assert "does not follow your helpers now" in slack.said[1]
 
     def test_two_lists_are_told_once_to_a_lead(self, root, conf,
                                                monkeypatch):
@@ -745,7 +745,7 @@ class TestDriveCheck:
             with pytest.raises(SetupError, match="two different lists"):
                 drive_check(root, slack)
         assert len(slack.said) == 1
-        assert slack.said[0].startswith("The helpers check cannot find")
+        assert "it cannot find its list of them" in slack.said[0]
 
     def test_a_list_that_turns_bad_under_the_lock(self, root, conf,
                                                   monkeypatch):
@@ -764,8 +764,8 @@ class TestDriveCheck:
         with pytest.raises(SetupError, match="it went bad"):
             drive_check(root, slack)
         assert slack.said == [
-            "The helpers check cannot find this team's list of helpers, so "
-            "it follows no helper: it went bad"]
+            "The lead does not follow your helpers now: it cannot find its "
+            "list of them. Show this to the lead: it went bad"]
 
     def test_a_lock_that_is_a_link_is_the_records_trouble(
             self, root, conf, monkeypatch, tmp_path):
@@ -778,7 +778,8 @@ class TestDriveCheck:
         with pytest.raises(lead.BadRecord):
             drive_check(root, slack)
         assert len(slack.said) == 1
-        assert slack.said[0].startswith("The helpers check follows no helper")
+        assert slack.said[0].startswith("The lead does not follow your "
+                                        "helpers now: ")
         assert lead.load_lead(conf / "helpers.json") == a_list(root)
 
     def test_a_lead_with_no_list_is_told_once(self, root, conf, monkeypatch):
@@ -786,7 +787,8 @@ class TestDriveCheck:
         leads(root)
         for _ in range(2):
             assert drive_check(root, slack) == []
-        assert len(slack.said) == 1 and "no list of helpers" in slack.said[0]
+        assert len(slack.said) == 1 and "its list of them is gone" in (
+            slack.said[0])
         assert not seen
         # Back, and gone again: told again.
         lead.write_lead(new_place(conf), a_list(root))

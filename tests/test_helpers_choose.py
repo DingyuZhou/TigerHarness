@@ -36,6 +36,9 @@ ROLL = 50  # the roll call; the first issue the lead opens is the next
 ISSUE = 51
 ORDER = "Fix the parser: it drops the last line."
 REPO = "/repos/owner/project"
+#: What the Operator hears of a task the board did not take back.
+NOT_BACK = ("No helper is free for a job, and it could not be put back on the "
+            "lead's board. Ask the lead to take it up.")
 
 
 @pytest.fixture
@@ -80,10 +83,12 @@ def for_any(fake, path, task, tmp_path, priority="P2", minutes=0):
     assert code == 0, out
 
 
-def check(fake, path, root, minutes=0, slack=None, board=None):
+def check(fake, path, root, minutes=0, slack=None, board=None, logged=None):
+    """A check at *minutes*: *slack* is the Operator's DM, and *logged* the
+    team's log channel (the DM too, when not given)."""
     return lead.check(ck(fake, path, root, now=at(minutes), slack=slack,
                          board=board, lead_id=OPERATOR[0],
-                         lead_login=OPERATOR[1]))
+                         lead_login=OPERATOR[1], routine=logged))
 
 
 def state(root) -> dict:
@@ -287,10 +292,12 @@ class TestPick:
                                          tmp_path):
         roll(fake)
         for_any(fake, path, task, tmp_path)
-        slack = Slack()
-        check(fake, path, root, slack=slack, board=Board(answer=1))
-        assert slack.said[1] == (f"Resuming task {task} failed: run "
-                                 f"`tigerharness journal resume {task}`.")
+        slack, logged = Slack(), Slack()
+        check(fake, path, root, slack=slack, board=Board(answer=1),
+              logged=logged)
+        assert slack.said == [NOT_BACK]
+        assert logged.said[1] == (f"Resuming task {task} failed: run "
+                                  f"`tigerharness journal resume {task}`.")
 
     def test_a_resume_a_check_did_not_reach_is_done_at_the_next(
             self, fake, path, root, task, tmp_path):
@@ -334,11 +341,12 @@ class TestPick:
         class Broken(Board):
             def __call__(self, argv):
                 raise OSError("the board is away")
-        slack = Slack()
-        check(fake, path, root, 1, board=Broken(), slack=slack)
+        slack, logged = Slack(), Slack()
+        check(fake, path, root, 1, board=Broken(), slack=slack, logged=logged)
         assert state(root)["resume"] == []
-        assert slack.said == [f"Resuming task {task} failed: run "
-                              f"`tigerharness journal resume {task}`."]
+        assert slack.said == [NOT_BACK]
+        assert logged.said == [f"Resuming task {task} failed: run "
+                               f"`tigerharness journal resume {task}`."]
 
     def test_the_record_says_so_before_the_board(self, fake, path, root,
                                                  task, tmp_path):
@@ -403,12 +411,13 @@ class TestPick:
         cfg = lead.load_lead(path)
         lead.write_lead(path, lead.LeadConfig(cfg.repo, cfg.journal,
                                               cfg.helpers, ("parser",)))
-        slack = Slack()
-        [line] = check(fake, path, root, slack=slack)
+        slack, logged = Slack(), Slack()
+        [line] = check(fake, path, root, slack=slack, logged=logged)
         assert line.startswith(f"task {task}: goes to the Operator: its "
                                f"title would leak")
         assert ISSUE not in fake.issues and state(root)["any"] == {}
-        assert "It stays paused" in slack.said[0]
+        assert slack.said == [lead.stopped(choose.SECRET)]
+        assert "It stays paused" in logged.said[0]
 
 
 # ------------------------------------------------- posts in doubt (rule 5)
@@ -700,11 +709,12 @@ class TestPostsInDoubt:
         roll(fake, "Sai")
         for_any(fake, path, task, tmp_path)
         (root / "active" / task / lead.PRIVATE).touch()
-        slack = Slack()
-        assert check(fake, path, root, slack=slack) == [
+        slack, logged = Slack(), Slack()
+        assert check(fake, path, root, slack=slack, logged=logged) == [
             f"task {task}: goes to the Operator: it is marked private"]
         assert ISSUE not in fake.issues and state(root)["any"] == {}
-        assert "It stays paused" in slack.said[0]
+        assert slack.said == [lead.stopped(choose.SECRET)]
+        assert "It stays paused" in logged.said[0]
 
     def test_an_order_whose_task_now_holds_its_words_is_not_given_again(
             self, fake, path, root, task, tmp_path):
@@ -1265,7 +1275,7 @@ class TestPullRequest:
         fake.pull_extra[1] = {"body": f"Work order: #{ISSUE}",
                               "merged_at": "2026-12-17T12:10:00Z"}
         assert check(fake, path, root, 20) == [
-            f"task {task}: its pull request #1 landed"]
+            f"issue #{ISSUE}: its pull request #1 landed"]
         assert not any(PING_HEAD in s for s in lead_says(fake))
 
     def test_the_closed_ones_are_read_once_a_check(self, fake, path, root,
@@ -1400,7 +1410,37 @@ class TestPullRequest:
         fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "closed")]
         fake.pull_extra[1] = {"merged_at": "2026-12-17T12:30:00Z"}
         assert check(fake, path, root, 30) == [
-            f"task {task}: its pull request #1 landed"]
+            f"issue #{ISSUE}: its pull request #1 landed"]
+        data = state(root)
+        assert (data["any"], data["sent"]) == ({}, {})
+
+    def test_one_landed_is_said_once(self, fake, path, root, task, tmp_path):
+        """Also when the check ended between the word and the closing."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "closed")]
+        fake.pull_extra[1] = {"merged_at": "2026-12-17T12:30:00Z"}
+        closing = f"PATCH /repos/owner/project/issues/{ISSUE}"
+        fake.fail_on = {closing: ["500"] * 9}
+        assert check(fake, path, root, 30, logged=Slack()) == []
+        fake.fail_on = {}
+        assert check(fake, path, root, 40, logged=Slack()) == [
+            f"issue #{ISSUE}: its pull request #1 landed"]
+        assert [b for b in lead_says(fake) if b.startswith("Done: ")] == [
+            "Done: pull request #1 is merged."]
+
+    def test_one_landed_whose_issue_was_closed_by_hand(
+            self, fake, path, root, task, tmp_path):
+        """No word of a job that stopped (the board pauses it still)."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "closed")]
+        fake.pull_extra[1] = {"merged_at": "2026-12-17T12:30:00Z"}
+        fake.issues[ISSUE].state = "closed"
+        slack, logged = Slack(), Slack()
+        assert check(fake, path, root, 30, slack=slack, logged=logged) == [
+            f"issue #{ISSUE}: its pull request #1 landed"]
+        assert slack.said == [] and "is merged." in logged.said[0]
         data = state(root)
         assert (data["any"], data["sent"]) == ({}, {})
 
@@ -1482,16 +1522,20 @@ class TestPullRequest:
         fake.issue(1, SAI[0], "a pull request", pull_request=True)
         self.ready(fake)
         fake.fail_on[f"PATCH {REPO}/issues/1"] = [trouble]
-        slack = Slack()
-        assert check(fake, path, root, 61, slack=slack) == [
+        slack, logged = Slack(), Slack()
+        assert check(fake, path, root, 61, slack=slack, logged=logged) == [
             "pull request #1: not closed, GitHub refused; left to the "
             "Operator"]
         assert f"PATCH {REPO}/pulls/1" not in fake.calls
         assert [b for _, b in fake.issues[1].comments] == [choose.LEFT_LINE]
         assert slack.said == [
+            "A helper sent in work for a job that was taken back, and GitHub "
+            "did not let the lead turn it down. Close it yourself, without "
+            "merging it: https://github.com/owner/project/issues/1"]
+        assert logged.said[-1] == (
             "Pull request #1 answers a work order the lead withdrew, so it "
             "is never landed. GitHub did not let the lead close it (GitHub "
-            f"answered {trouble[:3]}): close it."]
+            f"answered {trouble[:3]}).")
         start = len(fake.calls)
         days = 31 * 24 * 60
         for now in (62, days, days + 1):
@@ -1523,10 +1567,10 @@ class TestPullRequest:
         monkeypatch.setattr(github.GitHub, "call", call)
         slack = Slack()
         with pytest.raises(Cut):
-            check(fake, path, root, 61, slack=slack)
+            check(fake, path, root, 61, slack=slack, logged=Slack())
         monkeypatch.setattr(github.GitHub, "call", real)
         for now in (62, 63):
-            check(fake, path, root, now, slack=slack)
+            check(fake, path, root, now, slack=slack, logged=Slack())
         assert [b for _, b in fake.issues[1].comments] == [choose.LEFT_LINE]
         assert len(slack.said) == 1
 
@@ -1664,14 +1708,18 @@ class TestReads:
         given(fake, path, root, task, tmp_path, "P0")
         take(fake)
         fake.fail_on[f"GET {REPO}/issues/{ISSUE}"] = ["500"] * 4
-        slack = Slack()
+        slack, logged = Slack(), Slack()
         for minutes in (5, 34, 35, 40):
-            check(fake, path, root, minutes, slack=slack)
-        [said] = slack.said
-        assert said == (f"Issue #{ISSUE} (task {task}) has not been readable "
-                        f"for 30 minutes: deleted, moved, or not in the "
-                        f"repository of the lead's token? The lead keeps "
-                        f"trying.")
+            check(fake, path, root, minutes, slack=slack, logged=logged)
+        assert slack.said == [
+            "The lead has not been able to read a job of your helper Sai on "
+            "GitHub for 30 minutes. Was its issue deleted or moved, or does "
+            "the lead's GitHub token no longer reach the project?"]
+        assert logged.said == [
+            f"Issue #{ISSUE} (task {task}) has not been readable "
+            f"for 30 minutes: deleted, moved, or not in the "
+            f"repository of the lead's token? The lead keeps "
+            f"trying."]
         assert str(ISSUE) in state(root)["sent"]
         check(fake, path, root, 41)
         assert "failing_since" not in state(root)["sent"][str(ISSUE)]
@@ -1755,16 +1803,20 @@ class TestReads:
         take(fake)
         monkeypatch.setattr(github, "MAX_PAGES", 1)
         monkeypatch.setattr(github, "PER_PAGE", 2)
-        slack = Slack()
+        slack, logged = Slack(), Slack()
         start = len(fake.calls)
-        assert check(fake, path, root, 5, slack=slack)[0] == (
+        assert check(fake, path, root, 5, slack=slack, logged=logged)[0] == (
             f"task {task}: goes to the Operator: its issue #{ISSUE} is past "
             f"the read limit, and the order there may still stand")
         # Known by its count: no page read (review finding: a flood of
         # slow pages took each check's time).
         assert f"GET {REPO}/issues/{ISSUE}/comments" not in fake.calls[start:]
         assert state(root)["sent"] == {} and state(root)["any"] == {}
-        assert "It stays paused" in slack.said[0]
+        # The second is the list of issues: this test cuts every read short.
+        assert slack.said[0] == lead.stopped(lead.TOO_LONG)
+        assert len(slack.said) == 2 and "gets to new ones late" in (
+            slack.said[1])
+        assert "It stays paused" in logged.said[0]
 
     def test_a_post_seen_before_that_a_list_lacks_fails_the_read(
             self, fake, path, root, task, tmp_path):
@@ -2153,9 +2205,10 @@ class TestRollCall:
         slack = Slack()
         assert check(fake, path, root, slack=slack)[-1] == sent_to(task,
                                                                     "Rukawa")
-        assert slack.said == ["In the roll call, the account of helper Sai "
-                              "writes as 'Sakuragi': that helper would never "
-                              "see the orders that name Sai."]
+        assert slack.said == [
+            "Your helper Sai calls itself Sakuragi on its own computer, so it "
+            "never sees a job for Sai. Set it up there again, under the name "
+            "Sai."]
         for_any(fake, path, other, tmp_path, minutes=1)
         check(fake, path, root, 2, slack=slack)  # the roll call read again
         assert len([x for x in slack.said if "Sakuragi" in x]) == 1

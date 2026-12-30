@@ -5,26 +5,30 @@ helper, and the one before the check picks a helper for any order.
 from __future__ import annotations
 
 import io
+import time
 
 import pytest
 
 from tigerharness.helpers import choose, knock, lead
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, MOVED_HEAD, OFF_LINE,
-    PING_HEAD, ROLL_CALL, Config, SetupError, find_order, mark, numbered,
-    numbered_mark,
+    PING_HEAD, ROLL_CALL, TAKEN_HEAD, Config, SetupError, find_order, mark,
+    numbered, numbered_mark,
 )
 from tigerharness.helpers.helper import REFUSED, Post, standing
+from tigerharness.journal import scaffold
+from tigerharness.journal.paths import JournalPaths
 from tests.fake_github import OPERATOR, TOKEN, Pull
 from tests.test_helpers_choose import (  # noqa: F401 - the fixtures
-    ACCOUNTS, ISSUE, ROLL, SAI, at, change, check, for_any, given, lead_says, path,
-    sent_to, stamp, state, take,
+    ACCOUNTS, ISSUE, ROLL, RUKAWA, SAI, at, change, check, for_any, given,
+    lead_says, path, sent_to, stamp, state, take,
 )
 from tests.test_helpers_lead import (  # noqa: F401 - the fixtures
     Board, Slack, ck, fake, order_file, root, status_of, task, team,
 )
 
 LATE = -16 * 60  # minutes: the evening before
+DAY = 24 * 3600
 
 
 def here(fake, name="Sai", minutes=LATE, line="waiting", answer=0,
@@ -663,11 +667,16 @@ class TestAway:
 
     def test_a_named_task_that_cannot_be_resumed_is_told(self, fake, path,
                                                          root, named):
-        slack = Slack()
-        checks(fake, path, root, 140, board=Board(1), slack=slack)
+        slack, logged = Slack(), Slack()
+        checks(fake, path, root, 140, board=Board(1), slack=slack,
+               logged=logged)
+        assert slack.said == [
+            "A job for your helper Sai has stopped: the helper went offline, "
+            "and the job could not be put back on the board. Tell the lead to "
+            "go on with it, or to drop it."]
         assert "Sai is offline, but its task could not be resumed" in \
-            slack.said[0]
-        assert "branch helper/issue-51 of" in slack.said[0]
+            logged.said[0]
+        assert "branch helper/issue-51 of" in logged.said[0]
 
     def test_work_that_moves_is_no_silence_of_four_hours(self, fake, path,
                                                          root, named):
@@ -678,8 +687,9 @@ class TestAway:
         checks(fake, path, root, 500, then=answers, slack=slack)
         assert slack.said == []
         checks(fake, path, root, 560, start=510, then=answers, slack=slack)
-        assert len(slack.said) == 1 and "silent for four hours" in \
-            slack.said[0]
+        assert len(slack.said) == 1 and slack.said[0].startswith(
+            f"Nothing new from the work of your helper Sai since "
+            f"{lead.when(at(540), at(289))}. ")
 
     def test_a_comment_then_silence_still_moves_it(self, fake, path, root,
                                                    named):
@@ -725,3 +735,515 @@ def test_what_a_helper_left_never_makes_an_order_too_long():
     body = choose._order_body(task_, "Mia", "o/p")
     assert "sai-bot" not in body and "of kim-bot's fork" in body
     assert len(body) <= 20_000 and find_order(body, "Mia")
+
+
+# ---------------------------------------- jobs named for it, not taken yet
+
+def queue(fake, path, root, tmp_path, n, minutes=0):
+    """*n* jobs for Sai, sent at *minutes*, in issues #51 and on."""
+    here(fake, minutes=minutes)
+    knows_the_roll(root)
+    return [_send_one(fake, path, root, tmp_path, k, minutes)
+            for k in range(n)]
+
+
+def _send_one(fake, path, root, tmp_path, k, minutes):
+    made = scaffold.new_task(prd_text=f"# Job {k}\n\nA brief.", persona="A",
+                             paths=JournalPaths(root=root)).task_id
+    code, out = send(fake, path, made, tmp_path, minutes=minutes)
+    assert code == 0, out
+    return made
+
+
+def done(fake, minutes, number=ISSUE, n=1):
+    """Pull request *n*, Sai's for the order in issue *number*, is merged at
+    *minutes*."""
+    while len(fake.pulls) < n:
+        fake.pulls.append(Pull(f"{SAI[1]}:helper/issue-{number}", False,
+                               "closed"))
+    fake.pull_extra[n] = {"merged_at": stamp(minutes),
+                          "merge_commit_sha": "c0" * 20}
+
+
+def no_sign(since, n):
+    return (f"No sign of your helper Sai since {since}, and "
+            + (f"{n} jobs are" if n > 1 else "1 job is")
+            + " waiting there. Is the computer awake?")
+
+
+def clock(minutes, now=0):
+    return lead.when(at(now or minutes), at(minutes))
+
+
+class TestWaiting:
+    def test_a_job_behind_another_is_no_trouble(self, fake, path, root,
+                                                tmp_path):
+        """The false alarm of the first day with two orders: the hour counts
+        from when the one before it is done, not from when it was sent."""
+        queue(fake, path, root, tmp_path, 2)
+        take(fake)
+        moved(fake, 0, 1)
+        slack = Slack()
+
+        def works(minutes):
+            if minutes <= 300:
+                moved(fake, minutes - 1, 1)
+        checks(fake, path, root, 300, slack=slack, then=works)
+        assert slack.said == []
+        done(fake, 305)
+        here(fake, minutes=305)
+        checks(fake, path, root, 350, start=310, slack=slack, logged=Slack())
+        assert slack.said == [] and list(state(root)["sent"]) == ["52"]
+        assert state(root)["waits"]["Sai"]["busy"] == stamp(300)
+        # From there on it is asked, and its silence is told.
+        checks(fake, path, root, 400, start=360, slack=slack)
+        assert slack.said == [no_sign(clock(305), 1)]
+
+    def test_a_knock_first_and_one_message_for_all_that_waits(
+            self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 3)
+        slack = Slack()
+        # Within the hour nobody asks; then it is asked, and has its time.
+        assert checks(fake, path, root, 50, slack=slack) == []
+        assert asked(fake) is None
+        assert checks(fake, path, root, 60, start=60, slack=slack) == []
+        assert asked(fake) == 1 and slack.said == []
+        assert checks(fake, path, root, 600, start=70, slack=slack) == [
+            "helper Sai: told, silent while 3 jobs are waiting"]
+        assert slack.said == [no_sign(clock(0), 3)]
+        assert asked(fake) == 1
+
+    def test_an_answer_is_no_silence(self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 1)
+        slack = Slack()
+
+        said = []
+
+        def answers(minutes):
+            if asked(fake) not in (None, *said):
+                said.append(asked(fake))
+                here(fake, minutes=minutes - 5, answer=asked(fake))
+        checks(fake, path, root, 230, slack=slack, then=answers)
+        assert slack.said == [] and len(said) > 1
+
+    @pytest.mark.parametrize("line,first,said", [
+        ("waiting", 240, "Your helper Sai is on, but has taken no job for 4 "
+         "hours, and 2 jobs are waiting there. Have a look at its session on "
+         "that computer: it may say why."),
+        ("paused: its plan usage cannot be read", 80,
+         "Your helper Sai cannot read how much of its plan is used, so it "
+         "takes no job, and 2 jobs are waiting there. On that computer, end "
+         "it and start it with `tigerharness helper start`."),
+        ("paused at its usage line until 2026-12-19 09:00", 0, "")])
+    def test_one_that_answers_and_takes_nothing(
+            self, fake, path, root, tmp_path, line, first, said):
+        """Told once, though it is there: nobody else would see that its
+        jobs wait for ever. Paused at its line, it goes on by itself."""
+        queue(fake, path, root, tmp_path, 2)
+        slack, when = Slack(), []
+
+        def answers(minutes):
+            if slack.said and not when:
+                when.append(minutes - 10)
+            here(fake, minutes=minutes - 1, line=line,
+                 answer=asked(fake) or 0)
+        checks(fake, path, root, 700, slack=slack, then=answers)
+        assert slack.said == ([said] if said else [])
+        assert when == [] or abs(when[0] - first) <= 20
+        # Once it works, and stops again: a new trouble.
+        if first:
+            take(fake)
+            moved(fake, 705, 1)
+            checks(fake, path, root, 710, start=710, slack=slack)
+            assert "idle" not in state(root)["waits"]["Sai"]
+
+    def test_that_word_is_sent_again_when_it_did_not_go_out(
+            self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 1)
+        here(fake, minutes=65, line="paused: its plan usage cannot be read")
+        checks(fake, path, root, 70, start=70, slack=Slack(False))
+        assert "idle" not in state(root)["waits"]["Sai"]
+        slack = Slack()
+        checks(fake, path, root, 90, start=80, slack=slack)
+        assert len(slack.said) == 1
+
+    def test_a_new_silence_is_told_again(self, fake, path, root, tmp_path):
+        """Once for each: an answer between two ends the first."""
+        queue(fake, path, root, tmp_path, 1)
+        slack = Slack()
+        checks(fake, path, root, 120, slack=slack)
+        assert len(slack.said) == 1
+        here(fake, minutes=125, answer=asked(fake))
+        checks(fake, path, root, 130, start=130, slack=slack)
+        assert "told" not in state(root)["waits"]["Sai"]
+        checks(fake, path, root, 400, start=140, slack=slack)
+        assert slack.said == [no_sign(clock(0), 1), no_sign(clock(125), 1)]
+
+    def test_a_silence_after_work_is_a_new_one(self, fake, path, root,
+                                               tmp_path):
+        """Told, it woke, did the first job, and fell asleep with the
+        second in line: no question was asked while it worked."""
+        queue(fake, path, root, tmp_path, 2)
+        slack = Slack()
+        checks(fake, path, root, 120, slack=slack)
+        assert slack.said == [no_sign(clock(0), 2)]
+        take(fake)
+
+        def works(minutes):
+            moved(fake, minutes - 1, 1)
+        checks(fake, path, root, 200, start=130, slack=slack, then=works)
+        assert "told" not in state(root)["waits"]["Sai"]
+        done(fake, 205)
+        here(fake, minutes=205)
+        checks(fake, path, root, 600, start=210, slack=slack, logged=Slack())
+        assert slack.said[1:] == [no_sign(clock(205), 1)]
+
+    def test_heard_of_between_two_checks_far_apart(self, fake, path, root,
+                                                   tmp_path):
+        """Its line is newer than the message, and old by now: the new
+        silence has an hour of its own."""
+        queue(fake, path, root, tmp_path, 1)
+        slack = Slack()
+        checks(fake, path, root, 120, slack=slack)
+        here(fake, minutes=125, answer=asked(fake))
+        checks(fake, path, root, 180, start=180, slack=slack)
+        assert state(root)["waits"]["Sai"] == {"busy": stamp(125)}
+        checks(fake, path, root, 400, start=190, slack=slack)
+        assert slack.said == [no_sign(clock(0), 1), no_sign(clock(125), 1)]
+
+    def test_all_taken_back_ends_what_was_told(self, fake, path, root,
+                                               tmp_path):
+        """The next job that waits there is a new matter."""
+        queue(fake, path, root, tmp_path, 1)
+        checks(fake, path, root, 120)
+        assert "told" in state(root)["waits"]["Sai"]
+        change(root, lambda d: d["sent"].clear())
+        check(fake, path, root, 130)
+        assert state(root)["waits"] == {}
+
+    def test_a_job_given_back_and_sent_again_is_not_in_hand(
+            self, fake, path, root, tmp_path):
+        """The last line the lead knows says it is on that issue: from
+        before the order went out again."""
+        queue(fake, path, root, tmp_path, 1)
+        change(root, lambda d: (
+            d["roll"].update(seen={"Sai": {
+                "line": f"on #{ISSUE}", "at": stamp(-30), "v2": True,
+                "hears": True, "account": SAI[0], "day": "2026-12-17"}})))
+        slack = Slack()
+        checks(fake, path, root, 120, slack=slack)
+        assert slack.said == [no_sign(clock(0), 1)]
+
+    def test_out_of_time_it_still_knows_what_it_tried(self, fake, path, root,
+                                                      tmp_path):
+        """Whether the message for Sai went out is not known, and no time
+        is left for Rukawa: the next check does not send it again."""
+        queue(fake, path, root, tmp_path, 1)
+        here(fake, "Rukawa", minutes=0)
+        made = scaffold.new_task(prd_text="# Job R\n\nA brief.", persona="A",
+                                 paths=JournalPaths(root=root)).task_id
+        assert run(fake, path, "send", made, "--to", "Rukawa", "--order",
+                   str(order_file(tmp_path)), "--title", "T")[0] == 0
+        checks(fake, path, root, 60)
+        ticks, said = [0.0], []
+
+        def slow(text):
+            said.append(text)
+            ticks[0] += 1000.0
+            return None
+        def hurried(minutes):
+            ticks[0] = 0.0
+            lead.check(ck(fake, path, root, now=at(minutes), slack=slow,
+                          routine=Slack(), lead_id=OPERATOR[0],
+                          lead_login=OPERATOR[1], deadline=900.0,
+                          ticks=lambda: ticks[0]))
+        hurried(70)
+        assert len(said) == 1 and state(root)["waits"]["Sai"]["tried"] == {
+            "waiting": stamp(70)}
+        hurried(80)
+        assert not any("Sai" in text for text in said[1:])
+
+    def test_the_words_go_to_a_person(self, fake, path, root, tmp_path):
+        """No issue number, no task name, one or two sentences."""
+        tasks = queue(fake, path, root, tmp_path, 2)
+        slack = Slack()
+        checks(fake, path, root, 120, slack=slack)
+        [said] = slack.said
+        assert "#" not in said and not any(t in said for t in tasks)
+        assert said.count(".") + said.count("?") == 2
+
+    def test_a_message_that_did_not_go_out_is_sent_later(
+            self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 1)
+        assert checks(fake, path, root, 120, slack=Slack(False)) == []
+        slack = Slack()
+        checks(fake, path, root, 130, start=130, slack=slack)
+        assert slack.said == [no_sign(clock(0), 1)]
+
+    def test_outside_its_hours_nothing_counts(self, fake, path, root,
+                                              tmp_path):
+        """It looks for work from nine to one: a job sent at noon waits an
+        hour of the next morning before anybody is asked."""
+        assert lead.main(["--config", str(path), "hours", "Sai", "--zone",
+                          "UTC", "--hours", "09:00-12:30"],
+                         out=io.StringIO()) == 0
+        queue(fake, path, root, tmp_path, 1)
+        slack = Slack()
+        nine = 21 * 60
+        checks(fake, path, root, nine + 40, slack=slack)
+        assert slack.said == [] and asked(fake) is None
+        checks(fake, path, root, nine + 90, start=nine + 50, slack=slack)
+        assert slack.said == [no_sign(f"yesterday, {clock(0)}", 1)]
+
+    def test_what_cannot_be_read_is_no_silence(self, fake, path, root,
+                                               tmp_path):
+        queue(fake, path, root, tmp_path, 1)
+        slack = Slack()
+
+        def broken(minutes):
+            fake.fail_on = {f"GET /repos/owner/project/issues/{ROLL}":
+                            ["500"] * 9}
+        checks(fake, path, root, 200, slack=slack, then=broken)
+        assert slack.said == []
+        # Nor is a knock that did not go out.
+        fake.fail_on = {f"PATCH /repos/owner/project/issues/{ROLL}":
+                        ["500"] * 9}
+        checks(fake, path, root, 210, start=210, slack=slack)
+        assert slack.said == [] and asked(fake) is None
+
+    def test_an_order_that_cannot_be_read_is_not_counted(
+            self, fake, path, root, tmp_path):
+        """Whether it is taken is not known."""
+        queue(fake, path, root, tmp_path, 1)
+        change(root, lambda d: d["sent"][str(ISSUE)].update(
+            failing_since=stamp(0)))
+        fake.fail_on = {f"GET /repos/owner/project/issues/{ISSUE}":
+                        ["500"] * 99}
+        slack = Slack()
+        checks(fake, path, root, 200, slack=slack)
+        assert "No sign" not in str(slack.said)
+        assert state(root)["waits"] == {}
+
+    def test_a_read_that_fails_once_tells_nothing_twice(
+            self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 1)
+        slack = Slack()
+        checks(fake, path, root, 120, slack=slack)
+        assert len(slack.said) == 1
+        fake.fail_on = {f"GET /repos/owner/project/issues/{ISSUE}": ["500"]}
+        checks(fake, path, root, 300, start=130, slack=slack)
+        assert len(slack.said) == 1 and not fake.fail_on[
+            f"GET /repos/owner/project/issues/{ISSUE}"]
+
+    def test_the_roll_call_is_read_once_a_check(self, fake, path, root,
+                                                tmp_path):
+        """For Rukawa's work, then for what waits at Sai."""
+        queue(fake, path, root, tmp_path, 2)
+        change(root, lambda d: d["sent"][str(ISSUE)].update(
+            helper="Rukawa", account=RUKAWA[0]))
+        issue = fake.issues[ISSUE]
+        issue.body = issue.body.replace("Sai", "Rukawa")
+        take(fake, "Rukawa")
+        here(fake, "Rukawa", minutes=55, line=f"on #{ISSUE}")
+        fake.calls.clear()
+        checks(fake, path, root, 60, start=60)
+        assert asked(fake) == 1
+        assert fake.calls.count(
+            f"GET /repos/owner/project/issues/{ROLL}/comments") == 1
+
+    def test_one_that_cannot_answer_while_it_works(self, fake, path, root,
+                                                   tmp_path):
+        """A helper of before says what it is on, and cannot answer then:
+        believed for a day."""
+        queue(fake, path, root, tmp_path, 1)
+        here(fake, minutes=30, line="on #7", head=HERE_V1_HEAD)
+        slack = Slack()
+        checks(fake, path, root, 1400, slack=slack, every=60, start=60)
+        assert slack.said == [] and asked(fake) is None
+        checks(fake, path, root, 1640, slack=slack, every=60, start=1460)
+        assert len(slack.said) == 1
+
+    @pytest.mark.parametrize("kw,words", [
+        ({"line": OFF_LINE}, "since {}, and 1 job is waiting there. Is it "
+                             "started there?"),
+        ({"hears": False}, "since {}, and 1 job is waiting there. Is it "
+                           "started there?"),
+        (None, "yet, and 1 job is waiting there. Is it started there?")])
+    def test_one_that_is_not_there_to_be_asked(self, fake, path, root,
+                                               tmp_path, kw, words):
+        """Signed off, too old to hear a question, or never seen."""
+        queue(fake, path, root, tmp_path, 1)
+        if kw is None:
+            fake.issues[ROLL].comments.clear()
+        else:
+            here(fake, minutes=0, **kw)
+        slack = Slack()
+        checks(fake, path, root, 120, slack=slack)
+        assert slack.said == [
+            "No sign of your helper Sai " + words.format(clock(0))]
+
+    def test_a_job_for_any_helper_moves_by_itself(self, fake, path, root,
+                                                  task, tmp_path):
+        """It is not counted: it goes to the next, and nobody need act."""
+        given(fake, path, root, task, tmp_path)
+        slack = Slack()
+        checks(fake, path, root, 200, slack=slack)
+        assert "No sign" not in str(slack.said)
+        assert state(root).get("waits", {}) == {}
+
+    def test_one_no_longer_in_the_list_is_forgotten(self, fake, path, root):
+        here(fake)
+        lead.write_state(root, {"sent": {}, "reviewed": [],
+                                "roll": {"issue": ROLL},
+                                "waits": {"Old": {"told": stamp(0)}}})
+        check(fake, path, root)
+        assert state(root)["waits"] == {}
+
+    @pytest.mark.parametrize("waits", [
+        [], {"Sai": 1}, {"Sai": {"busy": "noon"}}, {"Sai": {"told": True}},
+        {"S ai": {}}, {"Sai": {"tried": {"waiting": 1}}}])
+    def test_a_record_of_another_shape_is_refused(self, root, waits):
+        lead.write_state(root, {"sent": {}, "reviewed": [], "waits": waits})
+        with pytest.raises(lead.BadRecord, match="waits"):
+            lead.read_state(root)
+
+
+class TestSilentAtWork:
+    def test_it_is_asked_first_and_what_waits_behind_is_named(
+            self, fake, path, root, tmp_path):
+        """One message for the job that stands still and all behind it."""
+        queue(fake, path, root, tmp_path, 3)
+        take(fake)
+        moved(fake, 0, 1)
+        lead.write_lead(path, lead.LeadConfig(
+            "owner/project", str(root),
+            (lead.Known("Sai", SAI[0], SAI[1]),)))
+        slack = Slack()
+
+        def answers(minutes):
+            # There, and nothing of its work moves.
+            if asked(fake):
+                moved(fake, minutes - 5, minutes - 5)
+        checks(fake, path, root, 420, slack=slack, then=answers)
+        [said] = slack.said
+        assert said == (
+            f"Nothing new from the work of your helper Sai since "
+            f"{clock(0)}, and 2 jobs are waiting behind it. Its session may "
+            f"be stuck: have a look at that computer.")
+
+    @pytest.mark.parametrize("line,told", [
+        ("paused at its usage line until 6 PM", 0),
+        ("paused: its plan usage cannot be read", 1)])
+    def test_one_paused_at_its_usage_line_goes_on_by_itself(
+            self, fake, path, root, named, line, told):
+        """Nobody need look at it; one that cannot read its plan stays
+        paused, and somebody must."""
+        slack = Slack()
+
+        def answers(minutes):
+            here(fake, minutes=minutes - 5, line=line,
+                 answer=asked(fake) or 0)
+        checks(fake, path, root, 420, slack=slack, then=answers)
+        assert len(slack.said) == told
+
+    def test_a_question_github_did_not_take_is_no_silence(
+            self, fake, path, root, named):
+        """Both computers slept for hours; the check cannot ask."""
+        moved(fake, 10, 1)
+        slack = Slack()
+        check(fake, path, root, 10, slack=slack)
+        fake.fail_on = {f"PATCH /repos/owner/project/issues/{ROLL}":
+                        ["500"] * 9}
+        check(fake, path, root, 400, slack=slack)
+        assert slack.said == [] and asked(fake) is None
+
+    def test_a_question_that_just_went_out_is_no_silence(
+            self, fake, path, root, named):
+        moved(fake, 10, 1)
+        slack = Slack()
+        check(fake, path, root, 10, slack=slack)
+        check(fake, path, root, 400, slack=slack)
+        assert slack.said == [] and asked(fake) == 1
+
+    def test_no_word_while_a_question_stands(self, fake, path, root, named,
+                                             monkeypatch):
+        """Its answer, or its silence, decides: silent, the job moves."""
+        monkeypatch.setattr(lead, "SILENT_S", 3600)
+        slack = Slack()
+        did = checks(fake, path, root, 200, slack=slack)
+        assert did == [f"issue #{ISSUE}: Sai is offline, task {named} "
+                       f"resumed"]
+        assert "Nothing new" not in str(slack.said)
+
+
+class TestInHand:
+    def test_status_lists_what_it_has_and_what_waits(self, fake, path, root,
+                                                     tmp_path):
+        tasks = queue(fake, path, root, tmp_path, 3)
+        code, out = run(fake, path, "status", "Sai", minutes=30)
+        assert out.splitlines()[1:2] == [
+            "  In line: " + " ".join(
+                f"issue #{ISSUE + n} (task {t}), sent 30 minute(s) ago"
+                + (";" if n < 2 else ".") for n, t in enumerate(tasks))]
+        take(fake, number=ISSUE + 1)
+        moved(fake, 30, 1, number=ISSUE + 1)
+        check(fake, path, root, 31)
+        code, out = run(fake, path, "status", "Sai", minutes=60)
+        assert code == 0 and out.splitlines()[1:3] == [
+            f"  In hand: issue #{ISSUE + 1} (task {tasks[1]}), taken 29 "
+            f"minute(s) ago.",
+            f"  In line behind it: issue #{ISSUE} (task {tasks[0]}), sent 60 "
+            f"minute(s) ago; issue #{ISSUE + 2} (task {tasks[2]}), sent 60 "
+            f"minute(s) ago."]
+
+    def test_the_roll_call_says_it_before_a_check_saw_it_taken(
+            self, fake, path, root, tmp_path):
+        [made] = queue(fake, path, root, tmp_path, 1)
+        here(fake, minutes=1, line=f"on #{ISSUE}")
+        out = run(fake, path, "status", "Sai", minutes=2)[1]
+        # When it took it, only a check that sees it says.
+        assert (f"  In hand: issue #{ISSUE} (task {made}), sent 2 minute(s) "
+                f"ago." in out)
+
+    @pytest.mark.parametrize("to", ["Sai", "any"])
+    def test_one_that_waits_again_is_not_in_hand(self, fake, path, root, task,
+                                                 tmp_path, to):
+        """The mark of its take is gone: the order stands open again."""
+        if to == "any":
+            given(fake, path, root, task, tmp_path)
+        else:
+            queue(fake, path, root, tmp_path, 1)
+        take(fake)
+        check(fake, path, root, 5)
+        assert state(root)["sent"][str(ISSUE)]["taken"] == stamp(5)
+        fake.issues[ISSUE].comments[:] = [
+            c for c in fake.issues[ISSUE].comments if TAKEN_HEAD not in c[1]]
+        change(root, lambda d: d["sent"][str(ISSUE)].pop("seen", None))
+        check(fake, path, root, 10)
+        assert "taken" not in state(root)["sent"][str(ISSUE)]
+
+    def test_the_most_urgent_first(self):
+        """As `helper wait` takes them: by priority, then by age."""
+        h = lead.Known("Sai", 900, "sai-bot")
+        data = {"any": {"a": {"priority": "P0"}, "b": {"priority": "P3"}},
+                "sent": {
+            "9": {"account": 900, "any": "a"},
+            "7": {"account": 900, "any": "b"},
+            "8": {"account": 900}, "6": {"account": 900},
+            "5": {"account": 901}, "4": {"account": 900, "pull": 1}}}
+        hand, line = knock.orders(data, h, None)
+        assert hand == [] and [n for n, _rec in line] == ["9", "6", "8", "7"]
+
+
+@pytest.mark.parametrize("ago,said", [
+    (0, "3 PM"), (20 * 60, "2:40 PM"), (15 * 3600, "12 AM"),
+    (16 * 3600, "yesterday, 11 PM"), (3 * DAY, "December 14")])
+def test_a_time_as_a_person_says_it(monkeypatch, ago, said):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        now = at(180)  # three in the afternoon, UTC
+        assert lead.when(now, now - ago) == said
+    finally:
+        monkeypatch.undo()
+        time.tzset()
