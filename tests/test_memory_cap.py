@@ -279,7 +279,8 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
     wrappers, and an error only ``sys`` still held. Not known: why one run in
     many failed after those fixes (maybe ``pytest.skip`` with nothing left,
     which RUNAWAY now keeps a little for). A cap that is broken fails all
-    three; a run that failed before a good one is told as a warning."""
+    three; a run that failed before a good one is told as a warning. One that
+    hangs is not tried again: three of those would take six minutes."""
     for left in (2, 1, 0):
         said = run_inner(tmp_path, RUNAWAY, limit=2_000_000_000,
                          cap=1_500_000_000)
