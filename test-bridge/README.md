@@ -28,6 +28,7 @@ gets its data is a small program that you write, a **connector**.
 - [A connector for your own site](#a-connector-for-your-own-site-in-ten-minutes)
 - [What it protects](#what-it-protects), and [what this does not
   protect](#what-this-does-not-protect). Read the second before you use it at work
+- [A check on a real Mac](#a-check-on-a-real-mac-ten-minutes), once
 
 ## How to install
 
@@ -114,8 +115,9 @@ With a small site that comes with the bridge: a list of invented customers.
    bridge ask test main
    ```
 
-   You should see: nothing yet. It waits for you. (`command not found`? Use
-   `~/.local/bin/bridge`, here and below.)
+   You should see: nothing yet. It waits for you. `command not found`, or `Object "ask" is
+   unknown`? (Linux has a `bridge` of its own, for networks.) Leave the machine and go in
+   again, or use `~/.local/bin/bridge`, here and below.
 
 3. **Say yes, twice.** In the first window comes a question about the connectors, then
    one about the site. Each lists the files that are new, and a command that shows what
@@ -342,6 +344,40 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
   yeses. While a test runs, the site is there for each of them. And if one takes the site's
   address while `start` is still busy, its page is tested in the place of the site.
 - **The time limit stands still while the Mac sleeps.** After `kill -9` the site may still run.
+
+## A check on a real Mac, ten minutes
+
+The project's tests run on Linux. These things only a Mac shows, so try them once, and after a
+big update of macOS, Lima or Chrome. Do [How to install](#how-to-install) and steps 1 to 3 of
+[a first try](#a-first-try) first. (While the bridge is not in the project's `main` branch
+yet, write `TigerHarness@develop` in the two install lines, and ask for `test develop`.)
+
+1. **The wall.** `bridge serve` found it open the first time, and `looking for requests` after
+   the three commands it printed.
+2. **You notice nothing.** Write something in another window, and meanwhile ask for a `click`
+   and a `picture` in the machine. No key of yours is lost, and no window comes up. Then
+   `open https://example.com` in a window of the Mac: it opens in your own browser, and the
+   next step of the test works still.
+3. **Safari,** if you want it ([the two browsers](#the-two-browsers) says how to allow it):
+   `bridge ask test main --browser safari`. Its window comes, and your Terminal is in front
+   again by itself. `bridge ask click "Edit Bodo Marrowick"` works while Safari is behind it.
+4. **Nothing stays.** Ctrl-C in the bridge's window, then `pgrep -fl test-bridge/run-`. You
+   should see: nothing. Your own Chrome is still open, with its tabs.
+5. **Another machine is not served.** This puts another key in the place of the one you said
+   yes to:
+
+   ```sh
+   cp ~/test-bridge/machine.key ~/test-bridge/machine.key.mine
+   ssh-keygen -q -t ed25519 -N "" -f ~/test-bridge/other
+   echo "test-bridge $(cat ~/test-bridge/other.pub)" > ~/test-bridge/machine.key
+   bridge serve
+   ```
+
+   You should see: `what answers there is not the machine this bridge was introduced to`.
+   Ctrl-C, and back: `mv ~/test-bridge/machine.key.mine ~/test-bridge/machine.key` and
+   `rm ~/test-bridge/other ~/test-bridge/other.pub`.
+
+Is one of them not so? The last lines of `~/test-bridge/log.txt` belong in a report.
 
 ## What it cannot do yet
 
