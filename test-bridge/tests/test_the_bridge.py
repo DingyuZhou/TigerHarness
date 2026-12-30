@@ -340,6 +340,21 @@ def test_a_branch_that_the_settings_do_not_name(world):
     assert not (world.home / "commits.git").exists()
 
 
+def test_a_moved_folder_keeps_its_yeses(world, monkeypatch):
+    """What README.md says of keeping both folders in another place."""
+    line = started(world)
+    assert ask(line, "done")[0]
+    place = world.folder / "Work" / "bridge"
+    place.mkdir(parents=True)
+    world.home = world.home.rename(place / "test-bridge")
+    world.connectors = world.connectors.rename(place / "my-connectors")
+    monkeypatch.setenv("TEST_BRIDGE_FOLDER", str(world.home))
+    ok, said = ask(world.line(), "test", branch="main")  # and nobody types yes
+    assert ok, said
+    assert world.bridges[-1].folder == world.home
+    assert not (world.folder / "mac").exists()
+
+
 def test_no_yes_no_start_and_no_second_question(world, capsys):
     line = world.line()
     world.answers = ["y", "yes"]
@@ -1274,12 +1289,16 @@ def test_how_chrome_is_started(world, in_chrome):
     assert (f"--host-resolver-rules=MAP localhost:{world.port} localhost, "
             "MAP * ^NOTFOUND") in asked
     for switch in ("--deny-permission-prompts", "--use-mock-keychain",
-                   "--no-proxy-server",
+                   "--no-proxy-server", "--disable-updater-scheduler",
                    "--webrtc-ip-handling-policy=disable_non_proxied_udp"):
         assert switch in asked
     without = next(x for x in asked if x.startswith("--disable-blink-"))
     assert {"WebBluetooth", "GetDisplayMedia", "WebUSB"} <= set(
         without.partition("=")[2].split(","))
+    # One list: of two such switches Chrome reads only the last.
+    [off] = [x for x in asked if x.startswith("--disable-features=")]
+    assert {"MacAppCodeSignClone", "MediaRouter", "Prerender2"} <= set(
+        off.partition("=")[2].split(","))
     assert world.calls("WebAuthn.enable") == [{"enableUI": False}]
     assert world.calls("Emulation.setFocusEmulationEnabled") == [
         {"enabled": True}]

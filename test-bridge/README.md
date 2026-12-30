@@ -65,7 +65,8 @@ one works too, if `ssh` gets into it without asking you for a password.
 
    You should see: that path. The bridge looks for it there.
 
-3. **Make a connectors folder and the settings,** on the Mac:
+3. **Make a connectors folder and the settings,** on the Mac (somewhere else than in your
+   home folder? See [below](#both-folders-in-another-place) first):
 
    ```sh
    bridge new ~/my-connectors
@@ -90,6 +91,30 @@ one works too, if `ssh` gets into it without asking you for a password.
    (That command goes the same way as the bridge. If you want to be sure, run its last part,
    from `ssh-keygen` on, in a window of the machine's own. Lima has none, but it noted the
    key when the machine first started, in `~/.lima/helper/ssh.known_hosts`.)
+
+### Both folders in another place
+
+This page writes `~/test-bridge` and `~/my-connectors`. On the Mac both can be elsewhere, say
+in `~/Work/bridge`. Tell your Terminal, once, then open a new window:
+
+```sh
+echo 'export TEST_BRIDGE_FOLDER=~/Work/bridge/test-bridge' >> ~/.zshrc
+```
+
+- **A first install:** in step 3, `bridge new ~/Work/bridge/my-connectors`, then `open -e
+  "$TEST_BRIDGE_FOLDER/settings.toml"`.
+- **You have them already:** Ctrl-C in the bridge's window, then
+
+  ```sh
+  mkdir -p ~/Work/bridge
+  mv ~/test-bridge ~/my-connectors ~/Work/bridge/
+  open -e ~/Work/bridge/test-bridge/settings.toml
+  ```
+
+  Write there, under `[mac]`: `connectors = "~/Work/bridge/my-connectors"`. Your yeses and the
+  machine's key move along.
+
+Read the new places wherever this page has the old ones. In the machine nothing changes.
 
 ## A first try
 
@@ -362,7 +387,9 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
 ## A check on a real Mac, ten minutes
 
 The project's tests run on Linux. These things only a Mac shows, so try them once, and after a
-big update of macOS, Lima or Chrome. Do [How to install](#how-to-install) and steps 1 to 3 of
+big update of macOS, Lima or Chrome. One Mac has shown all five, on 2026-12-30 (macOS 15.7, a
+Lima machine, Chrome and Safari), but for the banner in step 2: it came there, and what most
+likely caused it is switched off since. Do [How to install](#how-to-install) and steps 1 to 3 of
 [a first try](#a-first-try) first, and leave both windows open. (While the bridge is not in the project's `main` branch
 yet, write `TigerHarness@develop` in the two install lines, and ask for `test develop`.)
 
@@ -371,7 +398,9 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
 2. **You notice nothing.** Write something in another window, and meanwhile ask for a `click`
    and a `picture` in the machine. No key of yours is lost, and no window comes up. Then
    `open https://example.com` in a window of the Mac: it opens in your own browser, and the
-   next step of the test works still.
+   next step of the test works still. And when Chrome starts, macOS shows no banner that
+   *Terminal was prevented from modifying apps on your Mac*. If it does, the test goes on all
+   the same. Do not allow the Terminal to change apps for this: the bridge never needs it.
 3. **Safari,** if you want it ([the two browsers](#the-two-browsers) says how to allow it):
    `bridge ask test main --browser safari`. Its window comes, and your Terminal is in front
    again by itself. `bridge ask click "Edit Bodo Marrowick"` works while Safari is behind it.
