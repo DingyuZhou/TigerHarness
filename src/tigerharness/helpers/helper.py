@@ -26,6 +26,8 @@ in a thread is data, and none of it is printed.
   Code with the reader of the plan usage beside it (:mod:`.usage`): at
   or past a line, ``wait`` offers no order, ``take`` takes none, and
   ``check`` stops the work in hand at a safe point.
+- ``update`` brings the helper up to date, by a person; where the person
+  allowed it (``renew``), ``start`` does it by itself (:mod:`.renew`).
 - ``take`` and ``return`` answer an order with a marked comment; ``check``
   says whether the order still stands before a pull request opens.
 - ``watch`` answers the lead's pings while an order is worked (ADR 0016):
@@ -70,7 +72,7 @@ from secrets import token_hex
 from typing import (
     Any, Callable, Iterator, NamedTuple, Sequence, TextIO)
 
-from . import base, github, hours, project, reach, usage
+from . import base, github, hours, project, reach, renew, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -776,9 +778,9 @@ class Context:
 
 
 def what_runs() -> dict[str, str]:
-    """The commit this program was built from and the one the clone it
-    runs in is on, for the lead (:mod:`.version`); what cannot be told is
-    left out."""
+    """The commit this program was built from, the one the clone it runs
+    in is on, and the one a renewal failed on last (:mod:`.renew`), for
+    the lead (:mod:`.version`); what cannot be told is left out."""
     from . import notebook as nb
     try:
         clone = base.head(nb.clone_root())
@@ -786,7 +788,8 @@ def what_runs() -> dict[str, str]:
         log.info("helper: the clone's commit cannot be told: %s", exc)
         clone = ""
     return {name: commit for name, commit in (
-        ("program", project.program_commit()), ("clone", clone)) if commit}
+        ("program", project.program_commit()), ("clone", clone),
+        ("failed", renew.failing())) if commit}
 
 
 class LockError(SetupError, OSError):
@@ -1266,6 +1269,9 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         sleep(LOCK_RETRY_S)
         held = _lock(lock_path)
     try:
+        if ctx.working is not None:  # for `start`, which may end this one
+            write_lease(ctx.working / renew.WAITING,
+                        {"pid": mine[0], "session": mine[1]})
         stop_own_watchers(ctx.working, session)
         every = ctx.cfg.every_minutes * 60.0
         windows = [hours.parse(h) for h in ctx.cfg.hours]
@@ -3097,6 +3103,32 @@ def update_all(ctx: Context, folder: Path, clone: Path,
     return REFUSED  # only a stand-in for execv comes back
 
 
+#: Setup's questions: whether the login is the helper's alone, and, with
+#: the places it names, whether to write.
+OWN_LOGIN = ("Is this computer login the helper's alone: no person's own "
+             "work, passwords, GitHub sign-in or company files on it? [y/N] ")
+WRITE_THIS = "Write this to"
+
+
+def as_before(before: Config, out: TextIO) -> Callable[[str], str] | None:
+    """How ``setup --again --unattended`` answers setup's questions: as the
+    trust file *before* says the person did. None, said, when it does not
+    say that a renewal is allowed and that the login is the helper's
+    alone. A question it does not know has no answer: setup then writes
+    nothing, since nobody was asked."""
+    if (before.renew, before.login) != ("yes", "own"):
+        print("--unattended is for the renewal the person at this computer "
+              "allowed (`tigerharness helper renew on`), and this helper's "
+              "trust file does not say so. Nothing was written.", file=out)
+        return None
+
+    def answer(question: str) -> str:
+        if question == OWN_LOGIN or question.startswith(f"{WRITE_THIS} "):
+            return "y"
+        raise EOFError
+    return answer
+
+
 def _clone_problem(repo: str, root: Path, clone: Path,
                    run: Callable[..., subprocess.CompletedProcess],
                    forget_old: bool = False) -> str:
@@ -3379,11 +3411,20 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               file=out)
     for note in HELPER.warnings(tool_dir):
         print(f"Note: {note}", file=out)
+    allowed = before.renew if before and not replacing else ""
     try:
-        own = ask("Is this computer login the helper's alone: no person's "
-                  "own work, passwords, GitHub sign-in or company files on "
-                  "it? [y/N] ")
-        answer = ask(f"Write this to {path}, and {TITLE}'s sandbox and "
+        own = ask(OWN_LOGIN)
+        # Asked once: `helper renew` changes it. The program is this
+        # project's own, or its branch says nothing of it.
+        if (own.strip().lower() == "y" and not allowed and in_clone
+                and repo.lower() == project.PROJECT_REPO.lower()):
+            print(f"It can keep itself current: {renew.MEANS.format(base=base)}"
+                  f". With n, somebody runs `tigerharness helper update "
+                  f"--all` here. `tigerharness helper renew` changes it "
+                  f"later.", file=out)
+            allowed = "yes" if ask(renew.QUESTION).strip().lower() == "y" \
+                else "no"
+        answer = ask(f"{WRITE_THIS} {path}, and {TITLE}'s sandbox and "
                      f"memory to {settings}? [y/N] ")
     except EOFError:
         own = answer = ""  # no terminal to ask in
@@ -3393,7 +3434,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     cfg = Config(repo, helper, frozenset(ids), kept, me,
                  notebook=str(folder), base=base, fork=fork,
                  login="own" if own.strip().lower() == "y" else "",
-                 usage_lines=limits)
+                 usage_lines=limits, renew=allowed)
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
@@ -3704,6 +3745,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="set this clone up as its trust file says already, "
                         "in place of --repo, --name and --trust: after an "
                         "update")
+    p.add_argument("--unattended", action="store_true",
+                   help="with --again, for a renewal (`helper renew`): "
+                        "answer as the trust file says the person did")
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
     _line_flags(p)
@@ -3738,6 +3782,13 @@ def _parser() -> argparse.ArgumentParser:
                    help="all it takes to bring the helper up to date, once "
                         "it has ended: the newest program, this clone, setup "
                         "again, and the helper's start")
+    p = sub.add_parser("renew", help="show, allow (on) or end (off) that "
+                                     "this helper keeps itself current: the "
+                                     "person at this computer, in a terminal")
+    p.add_argument("what", nargs="?", default="",
+                   choices=("", "on", "off", "commit"),
+                   help="commit: print the commit this program was built "
+                        "from, and nothing else")
     sub.add_parser("fresh", help="an order's first step, in its worktree, "
                                  "when `take` names it: bring every file to "
                                  "the project's newest commit, but those the "
@@ -3911,19 +3962,29 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         # The rest is the tool's, options too, which argparse would refuse:
         # it reads the command's name alone.
         _parser().parse_args(argv[:1])
-        return usage.start(argv[1:], out, program=program_path(),
-                           spawn=spawn, execv=execv, env=env)
+        given_env = dict(os.environ) if env is None else env
+        return renew.start(
+            argv[1:], out, trust=_trust_here(), clone=clone or clone_root,
+            program=program_path(), env=given_env,
+            terminal=terminal or _stdin_is_a_terminal,
+            plain=lambda: usage.start(
+                argv[1:], out, program=program_path(), spawn=spawn,
+                execv=execv, env={k: v for k, v in given_env.items()
+                                  if k != renew.CHILD_ENV}),
+            **({"api": api} if api else {}),
+            **({"execv": execv} if execv else {}))
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         # A wrong argument is a refusal, as every other command's.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    if args.cmd in ("wait", "notebook", "update") and args.config is not None:
+    if (args.cmd in ("wait", "notebook", "update", "renew")
+            and args.config is not None):
         # Its trust file says whether this login is the helper's alone,
         # names the notebook `notebook after` puts back, and the project
-        # whose branch `update` switches to: never one a session could
-        # have written.
+        # whose branch `update` switches to and a renewal follows: never
+        # one a session could have written.
         print(f"tigerharness helper: `{args.cmd}` reads the trust file in "
               f"this login's own home folder only, as its password entry "
               f"names it: run it without --config. Nothing was done.",
@@ -3935,6 +3996,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         print("tigerharness helper: `update` switches this clone, which the "
               "person at this computer does, in a terminal, with no session "
               "working here. Nothing was done.", file=out)
+        return REFUSED
+    if args.cmd == "renew" and args.what == "commit":
+        print(project.program_commit(), file=out)
+        return 0
+    if (args.cmd == "renew" and args.what
+            and not (terminal or _stdin_is_a_terminal)()):
+        print("tigerharness helper: only the person at this computer says "
+              "whether this helper keeps itself current, in a terminal. "
+              "Nothing was written.", file=out)
         return REFUSED
     # From the top: the sandbox's settings name the trust file so.
     given = Path(os.path.abspath(args.config)) if args.config else None
@@ -3971,6 +4041,14 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       file=out)
                 return REFUSED
             before = _set_up(given) if args.again else None
+            if args.unattended:
+                if before is None:
+                    print("--unattended goes with --again. Nothing was "
+                          "written.", file=out)
+                    return REFUSED
+                ask = as_before(before, out)
+                if ask is None:
+                    return REFUSED
             gh = GitHub(token(), api) if api else GitHub(token())
             if before:
                 args.repo, args.name = before.repo, before.helper
@@ -3984,6 +4062,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          move_anyway=args.move_anyway,
                          clone=clone() if clone else None, env=env, mac=mac,
                          lines=lines)
+            if code == 0 and not args.unattended:
+                renew.by_hand()
             if before and code == 0 and _set_up(given).login != "own":
                 # Else `update --all` starts a helper that takes no order.
                 print("The helper would take no work order: it waits only on "
@@ -4054,6 +4134,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             made = base.update(nb.clone_root(), cfg.repo, cfg.base)
             print(f"This clone is on {made}, the project's {cfg.base} as "
                   f"GitHub has it now. Start the helper again.", file=out)
+            return 0
+        if args.cmd == "renew":
+            cfg = load_config(path)
+            if args.what:
+                return renew.allow(path, cfg, args.what == "on", out)
+            print("\n".join(renew.show(cfg)), file=out)
             return 0
         if args.cmd == "fresh":
             cfg = load_config(path)

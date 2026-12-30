@@ -879,6 +879,29 @@ class TestUpdate:
         assert git(proj.clone, "rev-parse",
                    "refs/remotes/upstream/develop") == newest
 
+    def test_a_renewal_names_a_commit_of_the_base(self, proj):
+        """The one whose checks were looked at, not one that landed since;
+        and back to the one before it."""
+        green = self.landed(proj)
+        proj.land({self.SETTINGS: '{"later": 1}\n'})
+        assert base.update(proj.clone, PROJECT, "develop",
+                           commit=green) == green
+        assert git(proj.clone, "rev-parse", "HEAD") == green
+        assert self.on_disk(proj) == '{"new": 1}\n'
+        assert base.update(proj.clone, PROJECT, "develop",
+                           commit=proj.first) == proj.first
+        assert self.on_disk(proj) == "{}\n"
+
+    def test_and_no_other_commit(self, proj):
+        git(proj.clone, "switch", "-q", "--detach")
+        crafted = commit(proj.clone, {self.SETTINGS: self.EVIL})
+        git(proj.clone, "switch", "-q", "develop")
+        for other in (crafted, "f" * 40):
+            with pytest.raises(SetupError):
+                base.update(proj.clone, PROJECT, "develop", commit=other)
+            assert git(proj.clone, "rev-parse", "HEAD") == proj.first
+            assert self.on_disk(proj) == "{}\n"
+
     def test_an_object_file_that_lies_switches_nothing(self, proj):
         """git reads an object file as what its id names, unchecked: the
         session's own text under the id of the project's new settings

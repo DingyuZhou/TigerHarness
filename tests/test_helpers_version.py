@@ -197,7 +197,7 @@ class TestSend:
             "Note: Sai is older than develop: it runs the program of "
             "2026-12-10 (aaaaaaaa) and the project's files of 2026-12-10 "
             "(aaaaaaaa), and its sessions follow the older rules and "
-            "skills there. An order that needs newer code will come back.")
+            "skills there. An order that needs newer code may come back.")
 
     @pytest.mark.parametrize("runs", [{}, {"program": OLD, "clone": OLD}])
     def test_no_word_when_it_is_not_or_does_not_say(
@@ -212,6 +212,49 @@ class TestSend:
         says(fake, root, program=OLD)
         code, out = send(fake, path, task, tmp_path)
         assert code == 0 and "Note" not in out
+
+
+class TestARenewalThatFailed:
+    """What the lead makes of the commit a helper's own renewal failed
+    on (:mod:`tigerharness.helpers.renew`)."""
+
+    SAID = ("Sai tried to renew itself to the version of 2026-12-17 "
+            "(bbbbbbbb), which failed there: it runs the one from before, "
+            "and does not try that commit again. Why: `tigerharness helper "
+            "renew`, in its clone on that computer.")
+
+    def told(self, root) -> list[str]:
+        return [tell["text"] for tell in lead.read_state(root).get(
+            "tell", []) if "renew" in tell["text"]]
+
+    def test_status_says_so(self, fake, path, root, commits):
+        says(fake, root, program=OLD, failed=NEW)
+        assert f"  {self.SAID}" in lead_run(
+            fake, path, "status", "Sai")[1].splitlines()
+        says(fake, root, program=OLD)
+        assert "renew" not in lead_run(fake, path, "status", "Sai")[1]
+
+    def test_one_that_did_not_come_back_is_said(self, fake, path, root,
+                                                commits):
+        says(fake, root, program=NEW, failed=NEW)
+        assert ("which failed there: it could not go back to the one from "
+                "before. Why") in lead_run(fake, path, "status", "Sai")[1]
+
+    def test_the_operator_is_told_once(self, fake, path, root, commits):
+        """Whenever the lead reads the roll call: for a task any helper
+        may do, or for ``status``."""
+        says(fake, root, program=OLD, failed=NEW)
+        for _ in range(2):
+            lead_run(fake, path, "status", "Sai")
+            assert self.told(root) == [self.SAID]
+
+    def test_a_commit_the_project_does_not_have_is_not_shown(
+            self, fake, path, root, commits):
+        says(fake, root, program=OLD, failed=OTHER)
+        said = lead_run(fake, path, "status", "Sai")[1]
+        assert "cccc" not in said and (
+            "the version of a commit that could not be looked up, which "
+            "failed there") in said
 
 
 class TestGivenBack:

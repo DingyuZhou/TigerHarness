@@ -303,6 +303,9 @@ class Helper:
     #: Its command line, with the helper's own options. Raises
     #: FileNotFoundError, in words for a person, when it is not here.
     command: Callable[[Sequence[str]], list[str]]
+    #: ``(its options)``: the command line's options that start the session
+    #: again, so that it waits for work as the one before did.
+    again: Callable[[Sequence[str]], list[str]]
     #: ``()``: variables its session starts with, so that a lost connection
     #: does not end its work.
     start_env: Callable[[], dict[str, str]]

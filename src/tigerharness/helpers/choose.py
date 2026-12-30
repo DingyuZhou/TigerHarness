@@ -34,6 +34,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import version
 from .github import (
     ANSWER_HEAD, HEARS_HEAD, HERE_HEAD, HERE_V1_HEAD, MOVED_HEAD, OFF_LINE,
     ORDER_END,
@@ -1045,6 +1046,12 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                     "hears": has_mark(post.text, HEARS_HEAD, name),
                     "answer": numbered(post.text, ANSWER_HEAD, name) or 0}
                 own[h.name].update(read_runs(post.text, name))
+                commit = own[h.name].get("failed")
+                key = f"renew-{h.account}-{commit}"
+                if commit and key not in told:
+                    told.append(key)
+                    _say(data, version.failed(version.Project(ck.gh), h.name,
+                                              own[h.name]))
                 moved = numbered(post.text, MOVED_HEAD, name)
                 if moved:
                     own[h.name]["moved"] = moved

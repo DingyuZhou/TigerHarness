@@ -261,9 +261,11 @@ held, the most urgent first and the older first among equals:
   it and nothing else, shows one only once GitHub knows it as a commit of the project,
   and compares its files with `develop`'s: an update is worth doing when a file the
   helper's commands are made of differs (`PROGRAM` in `helpers/version.py`), or, in the
-  clone, one the sandbox keeps, since its sessions then follow the older ones. Only a
-  person on that computer updates it (`tigerharness helper update --all`): the program
-  holds the helper to its rules.
+  clone, one the sandbox keeps, since its sessions then follow the older ones. A
+  person on that computer updates it (`tigerharness helper update --all`), or it renews
+  itself where that person allowed it (ADR 0015, rule 9): the program holds the helper
+  to its rules. A renewal that failed adds ` failed=<commit>`, which `helpers status`
+  shows and the Operator is told once.
 - **How the lead reads it:**
   - It reads only the comments of the accounts in its list.
   - It keeps the last one it could read for each helper, also across a new roll

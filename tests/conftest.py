@@ -272,6 +272,7 @@ SESSION_ENV_VARS = (
     "TIGERHARNESS_RC_UNIT",
     "TIGERHARNESS_WORKER_UNIT",
     "TIGERHARNESS_HELPER_BESIDE",  # ``helper start`` sets it (helpers.usage)
+    "TIGERHARNESS_HELPER_KEPT",  # and this one (helpers.renew)
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
@@ -376,6 +377,8 @@ EXEMPT_ENV_VARS = {
     # What ``helper start`` gives Claude Code (vendors/claude/helper.py).
     "CLAUDE_CODE_MAX_RETRIES": "set for the helper's session, never read",
     "CLAUDE_CODE_RETRY_WATCHDOG": "set for the helper's session, never read",
+    # git's: a renewal of a helper runs its steps with it (helpers.renew).
+    "GIT_TERMINAL_PROMPT": "set for a renewal's steps, never read",
     # Claude Code's switch that sends every helper to the background: the
     # worker unit unsets it and the worker settings set it to "" (worker.
     # FORKED_HELPERS_ENV). Named, never read from os.environ.

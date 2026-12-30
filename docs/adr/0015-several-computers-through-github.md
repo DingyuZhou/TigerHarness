@@ -421,6 +421,47 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      (`helper/issue-<n>`) that does, and an order that is about one goes back,
      naming it. Before, the whole order started from the older commit, and one
      about a folder added since came back within seconds.
+   - **How a helper renews itself** (2026-12-30; `helpers/renew.py`). Only where
+     the person at its computer allowed it, since the program is what holds the
+     helper to these rules: setup asks, once and in a terminal, the trust file
+     keeps the answer (`renew`), and `helper renew on` and `off` change it, in a
+     terminal too. Only for a helper of TigerHarness itself, whose branch is the
+     program's. Then `helper start` stays, as the session's parent outside the
+     sandbox: only the process that holds the terminal can start a session in it
+     again.
+     - *What it renews to.* The repository and the branch are the trust file's,
+       the commit the one GitHub's API names for that branch. It must be built on
+       the commit the program was made from, as the installer noted it; change a
+       file a helper runs (the rule of ADR 0016's "What it runs"); and be green:
+       at least one check run, every one of them, each check suite (but one of
+       another app than Actions with no run in it), and its statuses if it has
+       any, a success. Skipped or neutral is not. That very commit is installed, by its id, since the branch may move after the look.
+       A program built from a commit id is otherwise refused, since GitHub serves
+       any fork's commits through the project's address; the renewal's own ids
+       are told apart by its state file, beside the plan's usage, which the
+       sandbox and the deny rules keep from a session.
+     - *When.* At most every half hour, while the session's own `wait` runs and
+       has offered nothing, and the session's record was still for five minutes.
+       Not at a usage line, nor with a copy of the notebook held. It then holds
+       the lock `take` needs, looks again, asks whether an order is in progress,
+       and keeps the lock until the session has ended.
+     - *How.* The steps of `helper update --all`, with their checks: the install,
+       which must say it is that commit's; git's files in the clone, then the
+       switch, to that commit; setup, which answers its questions as the trust
+       file says the person did and writes nothing when it meets one it does not
+       know. Then the new program's `wait` must look once and refuse nothing.
+     - *When a step fails,* the same steps bring back the commit from before. The
+       failed one is never tried again, and the helper's roll-call line names it
+       (`failed=`), so the lead says so. A way back that failed too, or was cut
+       off, is tried once more at the next look.
+     - *What a session can do about it:* keep a renewal away, by never waiting,
+       which leaves the helper as it was. Or let one happen while it works, by
+       saying that it only waits: that ends its own work, and still brings only
+       what the lead landed and GitHub's checks passed. It chooses neither the
+       commit nor the address, and cannot make a red one green.
+     - *What it trusts:* the project's branch, and the accounts and workflows
+       that decide what lands there and what its checks say. That is what the
+       question asks the person.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write

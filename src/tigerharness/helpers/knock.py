@@ -359,6 +359,9 @@ def status(ck: Check, name: str | None, ask: bool, out: TextIO,
             if entry is not None:
                 found = version.runs(looked, ck.cfg.repo, entry)
                 print(f"  {version.describe(h.name, found)}", file=out)
+                if entry.get("failed"):
+                    print(f"  {version.failed(looked, h.name, entry)}",
+                          file=out)
             for line in _gave_back(ck, data, h):
                 print(f"  {line}", file=out)
         if asked:

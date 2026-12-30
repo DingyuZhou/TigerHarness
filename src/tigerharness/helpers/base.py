@@ -291,12 +291,13 @@ def _moved_away(why: str) -> str:
             f"(docs/add-a-computer.md, steps 2 and 3)")
 
 
-def update(clone: Path, repo: str, base: str, run: Run = subprocess.run
-           ) -> str:
-    """Bring the clone to the project's *base* as GitHub has it now: what
-    the Operator runs in a terminal, outside the sandbox, with no session
-    in the clone (``tigerharness helper update``). The commit it switched
-    the clone to.
+def update(clone: Path, repo: str, base: str, run: Run = subprocess.run,
+           commit: str = "") -> str:
+    """Bring the clone to the project's *base* as GitHub has it now, or to
+    the *commit* of it that a renewal names (:mod:`.renew`): what the
+    Operator runs in a terminal, outside the sandbox, with no session in
+    the clone (``tigerharness helper update``). The commit it switched the
+    clone to.
 
     A session can write in the clone's ``.git`` all but its settings and
     hooks: refs (a tag or branch named ``upstream/develop`` comes before
@@ -324,11 +325,15 @@ def update(clone: Path, repo: str, base: str, run: Run = subprocess.run
              "--no-progress")
     except SetupError as exc:
         raise SetupError(_moved_away(str(exc))) from None
+    # Asked of history once every object was checked.
+    if commit and _meet(run, clone, commit, tip) != commit:
+        raise SetupError(f"{commit[:12]} is not a commit of the project's "
+                         f"{base}. Nothing was switched")
     # The name `git fetch upstream` moves, which the page's lines read.
     _git(run, clone, "update-ref", "--no-deref",
          f"refs/remotes/upstream/{base}", tip)
-    _git(run, clone, "switch", "-q", "--no-guess", "-C", base, tip)
-    return tip
+    _git(run, clone, "switch", "-q", "--no-guess", "-C", base, commit or tip)
+    return commit or tip
 
 
 def choose(clone: Path, repo: str, base: str, fork: str = "",

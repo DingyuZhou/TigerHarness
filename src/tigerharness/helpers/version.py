@@ -1,7 +1,8 @@
 """What a helper runs, and whether an update is worth doing.
 
-Two things on a helper's computer can be old, and nothing updates either
-by itself: its **program** (``tigerharness``, built from the project's
+Two things on a helper's computer can be old, until somebody updates it, or
+it renews itself where the Operator allowed that (:mod:`.renew`, which asks
+the same rule): its **program** (``tigerharness``, built from the project's
 ``develop`` on the day of its install) and its **clone** of the project.
 An order gets the project's newest files whatever the clone is on, but
 those the sandbox keeps a session from writing, which stay as the clone
@@ -31,22 +32,23 @@ from datetime import date
 from typing import Any, Callable
 
 from .github import GitHub, Gone, Unknown, is_commit
-from .project import PROJECT_URL
+from .project import PROJECT_REPO
 from .tool import HELPER
 from .usage import VENDOR
 
 log = logging.getLogger("tigerharness.helpers.version")
 
 #: The project the helper's program is built from, and its branch.
-PROJECT = PROJECT_URL.removeprefix("https://github.com/")
+PROJECT = PROJECT_REPO
 BRANCH = "develop"
 #: The code a helper's commands run: a file, or a folder with ``/`` at the
-#: end. Not the lead's own (``lead``, ``choose``, ``knock``, ``sort`` and
-#: this file), nor what the whole package shares and a helper hardly uses.
+#: end. Not the lead's own (``lead``, ``choose``, ``knock`` and ``sort``),
+#: nor what the whole package shares and a helper hardly uses.
 PROGRAM = (
     *(f"src/tigerharness/helpers/{name}.py" for name in (
         "base", "github", "helper", "hours", "moving", "notebook",
-        "project", "reach", "sandbox", "tool", "usage")),
+        "project", "reach", "renew", "sandbox", "tool", "usage",
+        "version")),
     "src/tigerharness/usage_guard.py",
     "src/tigerharness/wait_loop.py",
     *(f"src/tigerharness/vendors/{VENDOR}/{name}.py" for name in (
@@ -85,10 +87,11 @@ class Runs:
 
 class Project:
     """The commits of :data:`PROJECT` this command asked GitHub for, each
-    read once."""
+    read once, and its *branch*."""
 
-    def __init__(self, gh: GitHub) -> None:
+    def __init__(self, gh: GitHub, branch: str = BRANCH) -> None:
         self.gh = gh
+        self.branch = branch
         self._files: dict[str, dict[str, str]] = {}
         self._tip = ""
 
@@ -100,10 +103,10 @@ class Project:
 
     def tip(self) -> str:
         if not self._tip:
-            held = self._get(f"ref/heads/{BRANCH}").get("object")
+            held = self._get(f"ref/heads/{self.branch}").get("object")
             tip = held.get("sha") if isinstance(held, dict) else None
             if not is_commit(tip):
-                raise Unknown(f"{BRANCH}: no commit in the answer")
+                raise Unknown(f"{self.branch}: no commit in the answer")
             self._tip = tip
         return self._tip
 
@@ -132,7 +135,7 @@ class Project:
 
     def part(self, commit: str, counts: Callable[[str], bool]) -> Part:
         """*commit*, and whether a file that *counts* differs in
-        :data:`BRANCH` now. What GitHub does not say stays unknown: this
+        the branch now. What GitHub does not say stays unknown: this
         never stops the command that asks."""
         day = ""
         try:
@@ -198,12 +201,28 @@ def describe(name: str, found: Runs | None) -> str:
     return said + "No update is needed: nothing it runs has changed since."
 
 
+def failed(project: Project, name: str, said: dict[str, Any]) -> str:
+    """Of helper *name*, whose roll-call line (*said*) names the commit its
+    own renewal ``failed`` on."""
+    commit = said["failed"]
+    try:
+        day = project.day(commit)
+    except Unknown:
+        day = ""
+    now = ("it could not go back to the one from before"
+           if said.get("program") == commit else
+           "it runs the one from before, and does not try that commit again")
+    return (f"{name} tried to renew itself to the version "
+            f"{Part(commit, day).shown()}, which failed there: {now}. Why: "
+            f"`tigerharness helper renew`, in its clone on that computer.")
+
+
 def warn(name: str, found: Runs | None) -> str:
     """Before an order goes to helper *name*: that it is older than what
     the order starts from; "" when it is not, or does not say."""
     if found is None or not found.old:
         return ""
     return (f"Note: {name} is older than {BRANCH}: it runs {_what(found)}, "
-            f"and {_why(found)}. An order that needs newer code will come "
+            f"and {_why(found)}. An order that needs newer code may come "
             f"back. To update it first, once the helper has ended, in its "
             f"clone on that computer: `{UPDATE}`.")

@@ -491,7 +491,7 @@ NUMBER_MAX = 999_999
 #: -->`` (:mod:`.version`). Either may be missing; an older helper writes
 #: no such line, and an older lead does not read it.
 RUNS_HEAD = "<!-- tigerharness:runs v1 helper="
-RUNS_PARTS = ("program", "clone")
+RUNS_PARTS = ("program", "clone", "failed")
 
 
 def is_commit(value: Any) -> bool:
@@ -628,6 +628,9 @@ class Config:
     #: The usage lines (:data:`USAGE_LINES`), as ``(name, percent)`` in
     #: its order. A trust file from before has none: the defaults count.
     usage_lines: tuple[tuple[str, int], ...] = tuple(USAGE_LINES.items())
+    #: "yes" when the Operator lets this helper keep itself current
+    #: (:mod:`.renew`), "no" when not; "" when setup never asked.
+    renew: str = ""
     #: The private words of the other projects this user works with,
     #: which no post or push may hold either (ADR 0018). Read with the
     #: trust file, never written into it.
@@ -642,7 +645,8 @@ class Config:
                 "hours": list(self.hours),
                 "notebook": self.notebook, "base": self.base,
                 "fork": self.fork, "login": self.login,
-                "usage_lines": dict(self.usage_lines)}
+                "usage_lines": dict(self.usage_lines),
+                "renew": self.renew}
 
 
 def usage_lines(given: Any, before: dict[str, int] | None = None
@@ -680,6 +684,7 @@ def load_config(path: Path) -> Config:
     notebook = data.get("notebook", "")
     base = data.get("base", "develop")
     fork, login = data.get("fork", ""), data.get("login", "")
+    renew = data.get("renew", "")
     try:
         lines = usage_lines(data.get("usage_lines", {}))
     except ValueError as exc:
@@ -708,6 +713,9 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"fork\" is not an owner/name")
     if login not in ("", "own"):
         raise SetupError(f"{path}: \"login\" is neither \"own\" nor \"\"")
+    if renew not in ("", "yes", "no"):
+        raise SetupError(f"{path}: \"renew\" is none of \"yes\", \"no\" and "
+                         f"\"\"")
     try:
         windows = [hours_.parse(h).text() for h in hours]
     except ValueError as exc:
@@ -719,7 +727,7 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"base\" is not a branch name")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  notebook, base, fork, login, lines)
+                  notebook, base, fork, login, lines, renew)
 
 
 def _kept_keys(path: Path, known: dict[str, Any]) -> dict[str, Any]:

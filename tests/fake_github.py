@@ -115,6 +115,25 @@ class FakeGitHub:
     executable: dict[str, set[str]] = field(default_factory=dict)
     #: The commit ``develop`` is on ("": there is no such branch).
     develop: str = ""
+    #: What GitHub shows of a commit's checks, by its id: its check runs,
+    #: its check suites and its statuses' state, each as the test gives it.
+    checks: dict[str, tuple[list[dict], list[dict], dict]] = field(
+        default_factory=dict)
+    #: The state of a comparison, by "<one>...<other>"; "ahead" else.
+    compared: dict[str, str] = field(default_factory=dict)
+
+    def green(self, commit: str, **runs: str) -> None:
+        """Give *commit* finished checks, a success each but those of
+        *runs*, by name, which end as it says."""
+        ends = {"unit": "success", "docs": "success", **runs}
+        self.checks[commit] = ([
+            {"name": name, "status": "completed", "conclusion": end,
+             "head_sha": commit} for name, end in ends.items()], [
+            {"status": "completed", "conclusion": "success" if set(
+                ends.values()) == {"success"} else "failure",
+             "latest_check_runs_count": len(ends),
+             "app": {"slug": "github-actions"}}],
+            {"state": "pending", "total_count": 0})
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -201,6 +220,16 @@ class FakeGitHub:
         base = f"/repos/{self.repo}"
         parts = path[len(base):].strip("/").split("/") \
             if path.startswith(base) else []
+        if method == "GET" and parts[:1] == ["compare"]:
+            return 200, {"status": self.compared.get(parts[1], "ahead")}
+        if (method == "GET" and len(parts) == 3 and parts[0] == "commits"
+                and parts[1] in self.checks):
+            given = self.checks[parts[1]]
+            if parts[2] == "status":
+                return 200, given[2]
+            at = ["check-runs", "check-suites"].index(parts[2])
+            return 200, {"total_count": len(given[at]),
+                         ["check_runs", "check_suites"][at]: paged(given[at])}
         if method == "GET" and "/git/" in path:
             return self._git(path.split("/git/", 1)[1])
         if method == "GET" and path == "/user":
