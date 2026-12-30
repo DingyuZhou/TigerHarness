@@ -33,8 +33,18 @@ a key, it reads from a file in your home folder.
   up` without `-d`. When it ends, the test is over.
 - Fail when the port is taken, not take the next one (`--strictPort`, says Vite).
 
-At the end the bridge ends `start` and all it started, but for what made itself a
-group of its own, such as containers. That is for `stop`.
+At the end the bridge ends `start` and all it started. They have 5 seconds to tidy up.
+What does not belong to `start` goes on, such as containers. That is for `stop`, a second
+program here. With Docker:
+
+```sh
+#!/bin/sh
+cd "$BRIDGE_SITE"       # this folder has no compose file, the site's has
+exec docker compose down
+```
+
+Make it a program (`chmod +x stop`), and take the `#` away before `[stop]` and its lines in
+`connectors.toml`.
 
 **All of them:**
 

@@ -20,5 +20,5 @@ inputs = [{ name = "how-many", from = 1, to = 500 }]
 # For what goes on when `start` is ended, such as containers:
 #   [stop]
 #   about = "Takes the containers down."
-#   command = ["docker", "compose", "down"]
+#   command = ["./stop"]    # README.md has one for docker compose
 #   seconds = 60

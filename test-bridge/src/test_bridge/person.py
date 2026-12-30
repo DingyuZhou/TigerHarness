@@ -26,19 +26,23 @@ class Book:
     def __init__(self, folder: Path) -> None:
         self.path = folder / "log.txt"
 
-    def tell(self, text: str) -> None:
-        """One line, with the time. The screen gets what fits in a row."""
+    def _note(self, text: str) -> str:
+        """Write *text* into the log: the time it got."""
         now = f"{datetime.now():%Y-%m-%d %H:%M:%S}  "
         with open(self.path, "a", encoding="utf-8",
                   opener=lambda p, f: os.open(p, f, 0o600)) as log:
             log.write(f"{now}{clean(text, 1000)}\n")
-        show(now, text)
+        return now
+
+    def tell(self, text: str) -> None:
+        """One line, with the time. The screen gets what fits in a row."""
+        show(self._note(text), text)
 
     def explain(self, text: str) -> None:
         """Words of this program that have to be read whole."""
-        self.tell(text.splitlines()[0])
         show()
         for line in text.splitlines():
+            self._note(line)
             show(line)
 
 

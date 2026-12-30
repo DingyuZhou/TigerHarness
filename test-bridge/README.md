@@ -34,7 +34,7 @@ gets its data is a small program that you write, a **connector**.
 You need a Mac with [Chrome](https://www.google.com/chrome/), [Homebrew](https://brew.sh)
 and a Linux machine on it. Below that is a [Lima](https://lima-vm.io) machine (2.3 or
 newer) called `helper`; `limactl list` shows yours, and it must say `Running`. Any other
-one that you reach with `ssh` works too.
+one works too, if `ssh` gets into it without asking you for a password.
 
 1. **On the Mac,** in the Terminal:
 
@@ -73,7 +73,8 @@ one that you reach with `ssh` works too.
 
    You should see: a short text file. In it, change `name` if your machine is not called
    `helper`. For a machine you reach with `ssh`: `way = "ssh"` and `name =
-   "user@address"`. Save. The rest is right for the first try.
+   "user@address"`, or a name from your `~/.ssh/config`. Save. The rest is right for the
+   first try.
 
 4. **Introduce the machine:**
 
@@ -85,6 +86,10 @@ one that you reach with `ssh` works too.
    the machine itself. Run that one in a second window. Are the letters the same? Type
    `yes`. From now on the bridge talks to the machine with this key and to no other.
 
+   (That command goes the same way as the bridge. If you want to be sure, run its last part,
+   from `ssh-keygen` on, in a window of the machine's own. Lima has none, but it noted the
+   key when the machine first started, in `~/.lima/helper/ssh.known_hosts`.)
+
 ## A first try
 
 With a small site that comes with the bridge: a list of invented customers.
@@ -95,9 +100,12 @@ With a small site that comes with the bridge: a list of invented customers.
    bridge serve
    ```
 
-   You should see: `looking for requests in helper`. Does it say that the machine
-   *reaches what runs on this Mac*, or that a *shared folder* holds its files? Do what it
-   says: it found a hole in the wall between the two, and does not go on with one.
+   You should see, after some 10 seconds: `looking for requests in helper`. Does it say
+   that *the wall between this Mac and the machine is open*? A usual Lima machine shares your
+   home folder and its ports with the Mac, and the Mac's with it, so that is normal the first
+   time. It shows three commands that close it. Run them, and start it again. (What you
+   used that for, such as your files under `/Users` in the machine, is gone from there then.
+   You can make a second machine for the bridge.)
 
 2. **Ask for a test.** In a second window go into the machine (`limactl shell --workdir /
    helper`), then:
@@ -111,8 +119,8 @@ With a small site that comes with the bridge: a list of invented customers.
 
 3. **Say yes, twice.** In the first window comes a question about the connectors, then
    one about the site. Each lists the files that are new, and a command that shows what
-   is in them (space goes on, `q` ends). Type the whole word `yes` and Enter. Anything
-   else is a no.
+   is in them (space goes on, `q` ends). Type the whole word `yes`, in small letters, and
+   Enter. Anything else is a no, and a no holds until you start the bridge anew.
 
    You should see, in the second window: `commit ... of main runs in Chrome, and / is
    open`. No window of Chrome comes up. If it says `another program is at
@@ -146,7 +154,8 @@ project names them, so do not open it first.
 1. On the Mac: `bridge serve`, in a window that stays open. The machine has to run.
 2. In the machine: `bridge ask test BRANCH`, then the steps, then `bridge ask done`.
 3. On the Mac: read each question before you type `yes`. One comes when the site or the
-   connectors have changed since your last yes. The same files need no second one.
+   connectors have changed since your last yes. The same files need no second one. Was it a
+   no by mistake? Ctrl-C, `bridge serve`, and ask again in the machine.
 
 **To update,** do this in both places: `uv tool upgrade test-bridge`.
 
@@ -210,9 +219,10 @@ that you need. This makes it yours, for a site that starts with `npm`:
    ```
 
    It has to bring the site up at `address`, **on `localhost` alone**, and to **go on for as
-   long as the site runs**. So: `docker compose up`, without `-d`. The folder is new for
-   each test, so packages are installed each time. That is why it may take a while: write
-   how long at most into `connectors.toml`, `seconds = 600`.
+   long as the site runs**. So: `docker compose up`, without `-d`, and a `stop` as well,
+   which `~/my-connectors/README.md` has. The folder is new for each test, so packages are
+   installed each time. That is why it may take a while: write how long at most into
+   `connectors.toml`, `seconds = 600`.
 
    **The bridge does not know which database a site uses. So let `start` point at one made
    for tests.** Nothing here would notice another.
@@ -221,7 +231,9 @@ that you need. This makes it yours, for a site that starts with `npm`:
 
    ```sh
    git clone git@github.com:your-company/shop.git /tmp/shop
-   BRIDGE_SITE=/tmp/shop BRIDGE_PORT=3000 BRIDGE_TEMP=$(mktemp -d) ~/my-connectors/start
+   export BRIDGE_SITE=/tmp/shop            # and folder, if it is not ".": /tmp/shop/web
+   export BRIDGE_PORT=3000 BRIDGE_ADDRESS=http://localhost:3000 BRIDGE_TEMP=$(mktemp -d)
+   ~/my-connectors/start
    ```
 
    You should see: your site, at `http://localhost:3000` in your own browser. Ctrl-C ends it.
@@ -242,8 +254,8 @@ that you need. This makes it yours, for a site that starts with `npm`:
    ```
 
    Then the machine may ask for `bridge ask run plan team`, and `./plan` gets the word `team`.
-   An input is one of the values, or a whole number (`from = 1, to = 500`), and nothing
-   else. No shell reads it.
+   It has to be a program: `chmod +x ~/my-connectors/plan`. An input is one of the values, or
+   a whole number (`from = 1, to = 500`), and nothing else. No shell reads it.
 
 6. **Keep the folder in a private repository of your company:** `git init` there. Keys and
    passwords do not belong in it. The next person clones it, and writes its place into
@@ -282,7 +294,8 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
 
 - **One machine.** The bridge talks to the machine whose key you compared, and checks it
   each time. If another one answers at that address, or another program of the Mac at that
-  port, it gets no connection. Nothing on the Mac waits for a caller.
+  port, it gets no connection. The bridge itself waits for no caller on the Mac. (During a
+  test in Safari, Apple's `safaridriver` does, for programs on this Mac.)
 - **A short list of requests,** the table above. What the machine writes never becomes part
   of a command line, of a script or of a file name on the Mac. All is in `log.txt`. After 50
   refused requests the bridge stops.
@@ -290,8 +303,9 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
   just the files that the question was about, also when a branch moves meanwhile. Links in
   a commit become small text files. git's hooks, filters and submodules do not run.
 - **The wall.** When it starts, the bridge has the machine try to reach a port on the Mac's
-  `localhost`, and look for the bridge's own files in what the Mac shares with it. It serves
-  only when both fail.
+  `localhost`, to open one there (so it could put a page of its own in the place of the
+  site), and to find the bridge's own files in what the Mac shares with it. It serves only
+  when all three fail.
 - **In Chrome a page reaches your site and what is in `others`,** and nothing else: not the
   internet, not another program on this Mac, not your home network. Chrome gets a new
   profile, without your sign-ins, deleted at the end. It gets no download, no file and no
@@ -312,8 +326,10 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
   on `localhost` alone, the machine and everybody in your network can use it without the
   bridge.
 - **A machine that lies.** It looks at the wall for you. That finds a wrong setting. A machine
-  that is not honest can say that it found nothing. For Lima, look yourself too: `hostLoopback:
-  false`, and no `mounts` with your home folder.
+  that is not honest can say that it found nothing. For Lima, look yourself too, with `limactl
+  edit helper`: `hostLoopback: false`, no `mounts` with your home folder, and no
+  `portForwards` to the site's address. One that you wrote yourself for that port is not
+  found, if the machine's end of it has another number.
 - **In Safari a page can reach further than the machine:** the internet, other programs on
   this Mac, your home network. What it shows there is in the picture. Where it went is looked
   at after each step only. Leave Safari off if that is not fine.
@@ -323,7 +339,8 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
   harm can still ask for a few things: the printer, or another program, as a `mailto:` link
   does. On a managed Mac, your company's rules for Chrome go before the bridge's.
 - **Other programs on the Mac.** One with your rights can change the bridge, the key and the
-  yeses. And while a test runs, the site is there for each of them.
+  yeses. While a test runs, the site is there for each of them. And if one takes the site's
+  address while `start` is still busy, its page is tested in the place of the site.
 - **The time limit stands still while the Mac sleeps.** After `kill -9` the site may still run.
 
 ## What it cannot do yet

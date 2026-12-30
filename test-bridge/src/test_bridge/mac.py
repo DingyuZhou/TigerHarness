@@ -15,7 +15,7 @@ from .bridge import machine_of, serve
 from .person import typed
 from .requests import Failed, clean
 from .settings import Settings, folder, load
-from .vm import ALIAS
+from .vm import ALIAS, Shut
 
 #: The files of a new connectors folder, and whether each is a program.
 NEW = {"connectors.toml": False, "start": True, "fill-data": True,
@@ -96,8 +96,8 @@ def pair(settings: Settings) -> int:
     else:
         name = f"/etc/ssh/ssh_host_{_KIND.get(kind, 'ecdsa')}_key.pub"
         look = f"ssh-keygen -lf {name}"
-        if settings.way == "lima":
-            look = f"limactl shell --workdir / {settings.name} {look}"
+        look = (f"limactl shell --workdir / {settings.name} {look}"
+                if settings.way == "lima" else f"ssh {settings.name} {look}")
         print(f"The machine that answers as {settings.name} has this key:\n"
               f"    {fingerprint(key)}\n"
               "Is it yours? Ask the machine itself, in another window:\n"
@@ -116,9 +116,11 @@ def pair(settings: Settings) -> int:
     try:
         machine.hello()
     except Failed as failed:
-        print(f"But the bridge in it does not answer: {clean(str(failed))}\n"
-              "Install it there too (README.md, \"In the machine\"), then: "
-              "bridge pair", file=sys.stderr)
+        print(f"But {clean(str(failed), 300)}\n"
+              + ("It has to, without a password. ssh-copy-id sets that up."
+                 if isinstance(failed, Shut) else
+                 "Install it there too (README.md, \"In the machine\").")
+              + " Then: bridge pair", file=sys.stderr)
         return 1
     return 0
 

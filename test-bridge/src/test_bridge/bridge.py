@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import connectors, wall
 from .browser import Browser, Left, Wanted
-from .commits import Repository
+from .commits import FIRST, Repository
 from .person import Book, show, some, typed
 from .requests import Failed, Refused, clean, read
 from .settings import BROWSERS, Settings
@@ -43,6 +43,9 @@ LISTED = 6
 MOST_REFUSED = 50
 #: The time for one step in the browser, in seconds.
 STEP = 60
+#: How a person takes a no back. No request does: the machine could ask until
+#: they are tired of it.
+AGAIN = "a no holds until the bridge starts anew: Ctrl-C, then bridge serve"
 
 
 def someone_at(address: str) -> bool:
@@ -190,7 +193,7 @@ class Bridge:
         elif commit not in self.allowed.commits():
             if not self.ask(commit, branch):
                 self.said_no.add(commit)
-                raise Refused("the person at the Mac did not say yes")
+                raise Refused(f"the person at the Mac did not say yes ({AGAIN})")
             self.allowed.add(commit)
             self.book.tell(f"yes to commit {commit}")
 
@@ -216,7 +219,8 @@ class Bridge:
             return
         mark = _mark(files)
         if mark in self.said_no:
-            raise Refused("the person at the Mac said no to these connectors")
+            raise Refused("the person at the Mac said no to these connectors "
+                          f"({AGAIN})")
         self._ready(f"the connectors ({mark[:12]})")
         shutil.rmtree(new, ignore_errors=True)
         connectors.write(files, new)
@@ -230,7 +234,7 @@ class Bridge:
         show("    ", ", ".join(named))
         if self._typed("Type yes to let it, anything else for no:") != "yes":
             self.said_no.add(mark)
-            raise Refused("the person at the Mac did not say yes")
+            raise Refused(f"the person at the Mac did not say yes ({AGAIN})")
         shutil.rmtree(yes)
         os.rename(new, yes)
         self.book.tell(f"yes to the connectors ({mark[:12]})")
@@ -245,9 +249,13 @@ class Bridge:
         if browser not in settings.browsers:
             raise Refused(f"the browser {browser} is not in the settings")
         self.end("another test begins")
+        if self.commits.empty():
+            self.book.tell("the repository comes here for the first time: "
+                           f"{FIRST // 60} minutes at most")
         commit = self.commits.fetch(branch)
         if commit in self.said_no:
-            raise Refused("the person at the Mac said no to this commit")
+            raise Refused("the person at the Mac said no to this commit "
+                          f"({AGAIN})")
         if not self.commits.files(commit):
             # Asked before the yes, by git's exact names: a Mac's disk takes
             # Site for site, and the command to read it would show nothing.
@@ -463,7 +471,8 @@ class Bridge:
 
     def serve(self) -> None:
         """Look for requests until Ctrl-C."""
-        quiet = False
+        told = ""  # why there is no connection, once for each reason
+        show("Trying the wall between this Mac and the machine: some 10 s.")
         while self.refused < MOST_REFUSED:
             self.watch()
             try:
@@ -474,19 +483,18 @@ class Bridge:
                     self.book.tell("looking for requests in "
                                    f"{self.settings.name} (Ctrl-C ends it all)")
                 found = self.machine.take()
-                quiet = False
+                told = ""
                 if found is None:
                     continue
                 ok, said, picture = self.handle(found[1])
                 self.machine.answer(found[0], ok, said, picture)
             except Failed as failed:
                 self.looked = False
-                if not quiet and isinstance(failed, Stranger):
-                    self.book.explain(f"No connection: {failed}")
-                elif not quiet:
-                    self.book.tell(f"no connection to the machine: {failed}. "
-                                   "Trying again.")
-                quiet = True
+                if str(failed) != told:
+                    self.book.explain(f"No connection: {failed}"
+                                      + ("" if isinstance(failed, Stranger)
+                                         else ". Trying again."))
+                told = str(failed)
                 time.sleep(3)
         self.book.tell(f"{MOST_REFUSED} requests were not allowed: stopped. "
                        "Read the log before you start this again.")

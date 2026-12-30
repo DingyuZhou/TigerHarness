@@ -115,6 +115,7 @@ class World:
             str(folder)]) + ' "$@"')
         for name in ("mounts", "routes", "macs"):
             (folder / name).write_text("")
+        (folder / "ports").write_text("127.0.0.9 127.0.0.9")
         self.port = next(PORTS)
         self.mac: dict[str, object] = {}
         self.others: list[str] = []
@@ -314,6 +315,23 @@ def test_the_screen_and_the_log_show_no_escape_codes(
 # The commit, and the yes.
 
 
+def test_the_first_fetch_has_more_time(world, monkeypatch):
+    """It brings all there is. A person at the Mac is told."""
+    seconds = []
+
+    def run(words, **more):
+        if "fetch" in words:
+            seconds.append(more["seconds"])
+        return vm.run(words, **more)
+    monkeypatch.setattr(commits, "run", run)
+    line = started(world)
+    assert "for the first time: 30 minutes at most" in world.log()
+    assert ask(line, "test", branch="main")[0]
+    assert seconds == [1800, 300]
+    assert world.log().count("for the first time") == 1
+    assert ask_box.WAIT["test"] > 1800 + 3 * bridge.QUESTION + connectors.LONGEST
+
+
 def test_a_branch_that_the_settings_do_not_name(world):
     git(world.origin, "branch", "other")
     world.answers = ["yes"]
@@ -328,6 +346,7 @@ def test_no_yes_no_start_and_no_second_question(world, capsys):
     for why in ("did not say yes", "said no to this commit"):
         ok, said = ask(line, "test", branch="main")
         assert not ok and why in said
+        assert "until the bridge starts anew: Ctrl-C, then bridge" in said
     assert world.answers == ["yes"]
     assert "it says it is by: Ada <ada@example.com>" in capsys.readouterr().out
     assert not (world.home / "allowed.json").exists()
@@ -677,8 +696,12 @@ def test_connectors_that_changed_are_asked_about_again(world, running, capsys):
     assert ask(line, "run", name="fill-data", inputs=["1"]) == (
         True, "exit code 0\nanother")
     # Only that it is a program now: no byte of it changed.
+    # Then the printed comparison shows nothing, so the question says it.
     (world.connectors / "connectors.toml").chmod(0o755)
+    (world.connectors / "fill-data").chmod(0o644)
     assert not ask(line, "test", branch="main")[0]
+    assert ("    may run  connectors.toml\n    may not run fill-data\n"
+            in capsys.readouterr().out)
 
 
 def test_connectors_that_change_after_the_question_do_not_run(
@@ -943,6 +966,15 @@ def test_connectors_that_are_refused(old, new, why):
     assert old in GOOD
     with pytest.raises(ValueError, match=why):
         of(GOOD.replace(old, new, 1))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_a_connector_that_cannot_be_read(world):
+    """Is told, and the bridge goes on."""
+    line = world.line()
+    (world.connectors / "start").chmod(0)
+    assert not ask(line, "test", branch="main")[0]
+    assert "start: Permission denied" in world.log()
 
 
 def test_a_folder_of_connectors_that_is_refused(world, monkeypatch):
@@ -2144,6 +2176,25 @@ def test_what_the_site_started_ends_too(world):
     assert gone(child)
 
 
+@pytest.mark.parametrize(("tidy", "done"), [("sleep 0.5; ", True),
+                                            ("sleep 30; ", False)])
+def test_what_start_started_has_time_to_tidy_up(world, tidy, done):
+    """Also when the shell that started it is gone at once."""
+    child = world.folder / "child"
+    ready = world.folder / "ready"
+    process = subprocess.Popen(["sh", "-c", (
+        f"sh -c 'trap \"{tidy}touch {child}; exit\" TERM; touch {ready}; "
+        "while :; do sleep 0.05; done' & wait")], start_new_session=True)
+    while not ready.exists():
+        time.sleep(0.02)
+    begun = time.monotonic()
+    vm.stop(process, 2)
+    assert child.exists() == done
+    assert (time.monotonic() - begun < 1.9) == done
+    with pytest.raises(ProcessLookupError):
+        os.killpg(process.pid, 0)
+
+
 @pytest.fixture
 def signals():
     """The test may change what signals do."""
@@ -2203,6 +2254,8 @@ def test_the_connection_carries_none_of_the_users_variables(
 
 @pytest.mark.parametrize(("says", "why"), [
     ("exit 3", "did not answer"),
+    ("echo 'Permission denied' >&2; exit 255",
+     "ssh does not get in: Permission denied"),
     ("echo hello", "did not answer"),
     ("echo 'test-bridge: ['", "not JSON"),
     ("echo 'test-bridge: [1]'", "not a request"),
@@ -2245,14 +2298,15 @@ def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
 
     def take():
         tries.append(1)
-        if len(tries) > 3:
+        if len(tries) > 5:
             raise KeyboardInterrupt
-        raise Failed("away")
+        raise Failed("away" if len(tries) < 4 else "something else")
     monkeypatch.setattr(line.machine, "take", take)
     monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
     with pytest.raises(KeyboardInterrupt):
         line.serve()
-    assert world.log().count("no connection") == 1
+    assert world.log().count("No connection: away. Trying again.") == 1
+    assert world.log().count("No connection: something else.") == 1
     assert len(looks) == len(tries)
 
 
@@ -2353,6 +2407,24 @@ def test_ask_says_when_nobody_is_there(tmp_path):
     assert done.returncode == 3
     assert done.stderr.startswith("Nobody is there: ")
     assert os.listdir(tmp_path / "f" / "requests") == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
+def test_a_picture_that_cannot_be_written(tmp_path):
+    """Said before the Mac takes one."""
+    (tmp_path / "shut").mkdir(mode=0o500)
+    for name in ("shut/a.png", "none/a.png"):
+        done = box("picture", name, folder=tmp_path / "vm", cwd=tmp_path)
+        assert done.returncode == 2 and "cannot be written" in done.stderr
+    assert not (tmp_path / "vm").exists()
+
+
+def test_an_answer_that_is_taken_while_old_ones_go(tmp_path, monkeypatch):
+    """Whoever asked takes it as soon as it is there."""
+    listed = os.listdir
+    monkeypatch.setattr(hand.os, "listdir", lambda x: [*listed(x), "gone"])
+    hand.answer(str(tmp_path), {"id": "0" * 16, "said": "x"})
+    assert (tmp_path / "answers" / f"{'0' * 16}.json").exists()
 
 
 def test_ask_says_when_the_answer_does_not_come(tmp_path):
@@ -2570,12 +2642,55 @@ def test_a_machine_that_reaches_the_macs_own_address(world):
     """Said so, and nothing is served."""
     (world.folder / "macs").write_text("127.0.0.1")
     terminal = Terminal(world)
-    terminal.until("The machine reaches what runs on this Mac for this Mac")
+    terminal.until("nothing is served.")
+    terminal.until("- The machine reaches what runs on this Mac for this Mac")
     terminal.until("limactl edit helper --set '.networkOpts.hostLoopback = "
                    "false'")
     assert terminal.program.wait(20) == 1
     assert "looking for requests" not in world.log()
     assert not (world.vm / "requests").exists()
+
+
+@pytest.mark.parametrize("ports", ["127.0.0.1 127.0.0.9",
+                                   "127.0.0.9 127.0.0.1"])
+def test_a_machine_whose_ports_open_on_the_mac(world, ports):
+    """As Lima does by itself. It may do so for one kind of port alone."""
+    (world.folder / "ports").write_text(ports)
+    machine = world.line().machine
+    with pytest.raises(wall.Open) as found:
+        wall.look(machine, world.home)
+    said = str(found.value)
+    assert "- A port that the machine opens is open on this Mac's" in said
+    assert ("""    limactl edit helper --set '.portForwards = [{"guestIP": """
+            """"0.0.0.0", "guestIPMustBeZero": false, "proto": "any", """
+            """"ignore": true}] + .portForwards'\n""") in said
+    assert "reaches what runs" not in said and "shares a folder" not in said
+
+
+def test_all_holes_are_told_at_once(world):
+    """Or a person starts the machine anew for each."""
+    (world.folder / "ports").write_text("127.0.0.1 127.0.0.1")
+    (world.folder / "macs").write_text("127.0.0.1")
+    (world.folder / "mounts").write_text("x / virtiofs rw 0 0\n")
+    with pytest.raises(wall.Open) as found:
+        wall.look(world.line().machine, world.home)
+    said = str(found.value)
+    assert said.count("\n- ") == 3 and said.count("limactl edit") == 1
+    for how in ("hostLoopback = false | .portForwards = [",
+                "+ .portForwards | .mounts = []'"):
+        assert how in said
+
+
+def test_the_machine_says_its_word_for_a_while(monkeypatch):
+    """Lima needs some seconds to see a port. One that is taken is no end."""
+    monkeypatch.setattr(hand, "HERE", ("127.0.0.1", "127.0.0.1"))
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        ports = [taken.getsockname()[1], next(PORTS)]
+        hand.listen("word", ports)
+        for _ in range(3):
+            with socket.create_connection(("127.0.0.1", ports[1])) as line:
+                assert line.recv(9) == b"word"
+    assert hand.OPEN > 2 * 3  # Lima looks each 3 s
 
 
 def test_the_way_out_of_the_machine_is_tried_too(world, monkeypatch):
@@ -2595,7 +2710,7 @@ def test_the_way_out_of_the_machine_is_tried_too(world, monkeypatch):
 
 def test_another_caller_is_not_taken_for_the_machine(world, monkeypatch):
     """Only the word counts, and nobody can hold the look up for long."""
-    def busy(port: int, word: str, paths: list[str]) -> None:
+    def busy(port: int, word: str, paths: list[str], _: object) -> None:
         assert [Path(x).parent for x in paths] == sorted(
             [world.home, Path(wall.__file__).parent])
         assert all(word in x and os.path.exists(x) for x in paths)
@@ -2613,6 +2728,45 @@ def test_another_caller_is_not_taken_for_the_machine(world, monkeypatch):
     assert time.monotonic() - start < 5
     silent[0].close()
     assert marks and not any(map(os.path.exists, marks))
+
+
+def test_a_look_among_too_many_callers(world, monkeypatch):
+    """It cannot tell then, and says so. Nor can they hold it up."""
+    def crowd(port: int, word: str, *_: object) -> None:
+        for _ in range(40):
+            lines.append(socket.create_connection(("127.0.0.1", port)))
+            lines[-1].close()
+        with socket.create_connection(("127.0.0.1", port)) as line:
+            line.sendall(word.encode())
+
+    def slow(port: int, *_: object) -> None:
+        lines.append(socket.create_connection(("127.0.0.1", port)))
+        threading.Thread(target=drip, args=(lines[-1],), daemon=True).start()
+
+    def drip(line: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            for _ in range(20):
+                line.sendall(b"0")
+                time.sleep(0.4)
+    lines: list[socket.socket] = []
+    machine = world.line().machine
+    monkeypatch.setattr(machine, "look", crowd)
+    with pytest.raises(Failed, match="is not to be seen"):
+        wall.look(machine, world.home)
+    monkeypatch.setattr(machine, "look", slow)
+    start = time.monotonic()
+    wall.look(machine, world.home)
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may look everywhere")
+def test_a_shared_folder_that_is_shut(world):
+    """Whoever becomes root in the machine can read it."""
+    shut = world.folder / "shut"
+    shut.mkdir(mode=0)
+    (world.folder / "mounts").write_text(f"x {shut} vboxsf rw 0 0\n")
+    with pytest.raises(wall.Open, match="which only root may look at"):
+        wall.look(world.line().machine, world.home)
 
 
 @pytest.mark.parametrize(("mount", "of", "way"), [

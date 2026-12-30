@@ -94,9 +94,10 @@ def answer(folder: str, given: dict) -> None:
             json.dump(given, file)
         os.replace(fresh, name, src_dir_fd=place, dst_dir_fd=place)
         for old in os.listdir(place):  # nobody came for these
-            facts = os.stat(old, dir_fd=place, follow_symlinks=False)
-            if time.time() - facts.st_mtime > KEPT:
-                _read(place, old)
+            with contextlib.suppress(FileNotFoundError):  # just taken
+                facts = os.stat(old, dir_fd=place, follow_symlinks=False)
+                if time.time() - facts.st_mtime > KEPT:
+                    _read(place, old)
     finally:
         os.close(place)
 
@@ -105,6 +106,9 @@ def answer(folder: str, given: dict) -> None:
 MOUNTS, ROUTES = "/proc/self/mounts", "/proc/net/route"
 #: What Lima calls the Mac.
 LIMAS = ("192.168.5.2", "host.lima.internal")
+#: Where `listen` opens its ports: a rule may forward one kind and not the
+#: other. And for how long, in seconds: Lima looks for new ports each 3.
+HERE, OPEN = ("0.0.0.0", "127.0.0.1"), 8
 
 
 def macs() -> set[str]:
@@ -137,6 +141,19 @@ def say(word: str, port: int) -> None:
         each.join(max(0, end - time.monotonic()))
 
 
+def listen(word: str, ports: list[int]) -> None:
+    """Say *word* to whoever calls at *ports*, one for each of `HERE`, for as
+    long as this program runs."""
+    def one(server: socket.socket) -> None:
+        while True:
+            with contextlib.suppress(OSError), server.accept()[0] as line:
+                line.sendall(word.encode("ascii"))
+    for address, port in zip(HERE, ports, strict=True):
+        with contextlib.suppress(OSError):  # something else has it
+            threading.Thread(target=one, daemon=True, args=(
+                socket.create_server((address, port)),)).start()
+
+
 def shared(paths: list[str]) -> str | None:
     """Where one of *paths*, files of the Mac, shows in this machine. A folder
     that the Mac shares is mounted here, and holds the end of the path."""
@@ -148,8 +165,13 @@ def shared(paths: list[str]) -> str | None:
         for mount in mounts:
             for n in range(len(parts)):
                 there = os.path.join(mount, *parts[n:])
-                if os.path.lexists(there):
-                    return there
+                try:
+                    os.lstat(there)
+                except PermissionError:
+                    return f"{there}, which only root may look at"
+                except OSError:
+                    continue
+                return there
     return None
 
 
@@ -162,9 +184,11 @@ def main(words: list[str]) -> int:
     elif verb == "answer":
         answer(folder, json.load(sys.stdin))
     elif verb == "look":
-        given = json.load(sys.stdin)
+        given, end = json.load(sys.stdin), time.monotonic() + OPEN
+        listen(given["word"], given["open"])
         say(given["word"], given["port"])
         said = {"found": shared(given["paths"])}
+        time.sleep(max(0, end - time.monotonic()))
     elif verb != "hello":
         return 2
     print(f"\n{MARK}{json.dumps(said)}")

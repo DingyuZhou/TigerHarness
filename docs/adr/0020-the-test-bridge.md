@@ -23,7 +23,7 @@ Python's standard library is all it needs.
 
 | Piece | What it does |
 |---|---|
-| `bridge serve`, on the Mac | Asks the VM for requests over ssh, one at a time, and answers. Nothing on the Mac waits for a caller |
+| `bridge serve`, on the Mac | Asks the VM for requests over ssh, one at a time, and answers. It waits for no caller on the Mac |
 | `bridge pair`, on the Mac | Shows the VM's ssh host key, asks, and stores it next to the settings |
 | `bridge new FOLDER`, on the Mac | A connectors folder that works at once with the sample site |
 | `bridge ask ...`, in the VM | Leaves a request in a folder and waits for the answer |
@@ -38,11 +38,13 @@ Python's standard library is all it needs.
    the key that answers at the machine's first start, but a machine without
    that file is not checked at all, and no person has seen the key. So we call
    ssh with Lima's own config for the way there, and our file for who it is.
-2. **It tests its own wall.** At the start, and after each lost connection, it
-   opens a throwaway port on the Mac's localhost and has the VM try to reach
-   it, and puts a file with a random name next to its settings and its program
-   and has the VM look for it. For the port, what the Mac sees counts: a word that
-   arrives. If one is found, the bridge stops and says how to close it.
+2. **It tests its own wall**, at the start and after each lost connection, in
+   three ways. The VM tries to reach a throwaway port on the Mac's localhost.
+   The VM opens two ports, and the Mac tries its own localhost for them: Lima
+   forwards each port of a VM to the Mac unless told otherwise, so a VM could
+   put a page of its own at the site's address. And the VM looks for a file
+   with a random name that the Mac put next to its settings and its program.
+   If one works, the bridge stops and says how to close it.
 3. **A yes is for content.** A person types `yes` at the Mac for the site's
    files in a commit, and for the files of the connectors folder. What then
    runs is a copy of exactly those. The same content needs no second yes.
@@ -97,6 +99,9 @@ Python's standard library is all it needs.
   `hostLoopback: false` closes only localhost. `start` has to say `localhost`.
 - **A hole in the browser**, and what a page does in Safari, which loads what
   it likes.
+- **Another program on the Mac at the site's address**, while `start` is busy.
+  Its page is taken for the site. To tell them apart would need to know how
+  each stack listens (docker has a program of its own for that).
 - **What the page shows.** The VM sees it. So do the addresses in `others`.
 
 ## What only a Mac can show

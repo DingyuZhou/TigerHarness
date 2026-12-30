@@ -173,7 +173,12 @@ def look(folder: Path) -> Files:
             short = str(path.relative_to(folder))
             if name == ".DS_Store" or short == ".git":
                 continue
-            facts = path.lstat()
+            try:
+                facts = path.lstat()
+                data = path.read_bytes() if stat.S_ISREG(facts.st_mode) \
+                    and facts.st_size <= MOST_BYTES else b""
+            except OSError as error:
+                fail(error)
             if not stat.S_ISREG(facts.st_mode):
                 raise ValueError(f"{short} is a link or no file at all. Put "
                                  "the file itself there")
@@ -182,7 +187,7 @@ def look(folder: Path) -> Files:
                 raise ValueError(f"it holds more than {MOST_FILES} files or "
                                  f"{MOST_BYTES // 1_000_000} MB. Keep packages "
                                  "and data somewhere else")
-            files[short] = (bool(facts.st_mode & 0o100), path.read_bytes())
+            files[short] = (bool(facts.st_mode & 0o100), data)
     return files
 
 
@@ -200,7 +205,10 @@ def changes(new: Files, old: Files) -> list[tuple[str, str]]:
     """What *new* has that *old* had not: what happened to a file, and its
     path."""
     return [("deleted" if path not in new else
-             "new" if path not in old else "changed", path)
+             "new" if path not in old else
+             "changed" if new[path][1] != old[path][1] else
+             # The same bytes: a comparison of the two shows nothing.
+             "may run" if new[path][0] else "may not run", path)
             for path in sorted(new.keys() | old.keys())
             if new.get(path) != old.get(path)]
 

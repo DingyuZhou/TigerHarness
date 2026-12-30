@@ -20,9 +20,9 @@ from .hand import opened
 #: How long the Mac's program has to take a request, in seconds.
 TAKEN = 20
 #: How long the answer may take: ``test`` waits for the Mac to fetch the commit
-#: (3 minutes at most), for a person, who may have three questions (5 each),
-#: and for ``start`` (15); ``run`` for its connector (15).
-WAIT = {"test": 2100, "run": 960}
+#: (30 minutes at most, the first time), for a person, who may have three
+#: questions (5 each), and for ``start`` (15); ``run`` for its connector (15).
+WAIT = {"test": 3720, "run": 960}
 USUAL_WAIT = 90
 
 
@@ -137,6 +137,10 @@ def main(words: list[str]) -> int:
     picture = given.pop("file", None)  # stays here: the Mac needs no name
     if picture and os.path.lexists(picture):
         print(f"{picture} is there already: give a new name.", file=sys.stderr)
+        return 2
+    if picture and not os.access(os.path.dirname(picture) or ".", os.W_OK):
+        print(f"{picture} cannot be written: no such folder, or not yours.",
+              file=sys.stderr)
         return 2
     try:
         answer = ask(folder, given,

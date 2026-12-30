@@ -85,17 +85,25 @@ def no_stop_yet() -> Iterator[None]:
             stop_now()
 
 
+def _signal(group: int, number: int) -> bool:
+    """Send *number* to all in *group*: whether anybody is there. A Mac says
+    "not permitted" for one that is dead."""
+    try:
+        os.killpg(group, number)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
 def stop(process: subprocess.Popen, patience: float = 0) -> None:
-    """End *process* and all it started that is still in its group."""
+    """End *process* and all it started that is still in its group: asked
+    first, and after *patience* seconds not asked any more."""
     for number, seconds in ((signal.SIGTERM, patience), (signal.SIGKILL, 5)):
-        try:
-            os.killpg(process.pid, number)
-        except (ProcessLookupError, PermissionError):
-            pass  # all gone (a Mac says "not permitted" for a dead one)
-        try:
-            process.wait(seconds)
-        except subprocess.TimeoutExpired:
-            pass
+        _signal(process.pid, number)
+        end = time.monotonic() + seconds
+        while (process.poll() is None or _signal(process.pid, 0)) \
+                and time.monotonic() < end:
+            time.sleep(0.02)
 
 
 def run(words: list[str], *, seconds: float, most: int, data: bytes = b"",
@@ -147,6 +155,10 @@ class Stranger(Failed):
     """Another machine answers than the one the bridge was introduced to."""
 
 
+class Shut(Failed):
+    """ssh did not get into the machine."""
+
+
 class Machine:
     """The virtual machine, as the settings name it, and its key in the
     file *key*."""
@@ -190,10 +202,12 @@ class Machine:
             raise Stranger("what answers there is not the machine this bridge "
                            "was introduced to: its key is another one. If you "
                            "made the machine anew, run: bridge pair")
+        why = clean(err.splitlines()[-1]) if err else "no reason given"
+        if code == 255:  # ssh's own
+            raise Shut(f"ssh does not get in: {why}")
         if code or not lines:
-            raise Failed(f"the machine's bridge did not answer (exit {code}): "
-                         + (clean(err.splitlines()[-1]) if err else
-                            "no reason given"))
+            raise Failed("the machine's bridge did not answer (exit "
+                         f"{code}): {why}")
         try:
             return json.loads(lines[-1][len(MARK):])
         except (ValueError, RecursionError):
@@ -215,11 +229,14 @@ class Machine:
         """`Failed` unless the machine's own bridge answers."""
         self._hand("hello")
 
-    def look(self, port: int, word: str, paths: list[str]) -> str | None:
-        """Have the machine say *word* to *port* of this Mac, and look for
-        *paths* of this Mac in what it shares: where it found one, or None."""
+    def look(self, port: int, word: str, paths: list[str],
+             mine: list[int]) -> str | None:
+        """Have the machine say *word* to *port* of this Mac and at the ports
+        *mine* of its own, and look for *paths* of this Mac in what it shares:
+        where it found one, or None."""
         found = self._hand("look", json.dumps(
-            {"port": port, "word": word, "paths": paths}).encode("ascii"))
+            {"port": port, "word": word, "paths": paths, "open": mine}
+        ).encode("ascii"))
         if not isinstance(found, dict) or set(found) != {"found"} \
                 or not isinstance(found["found"], str | None):
             raise Failed("the machine's answer makes no sense")

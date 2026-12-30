@@ -15,4 +15,8 @@ if __name__ == "__main__":
     folder = Path(sys.argv[1])
     hand.MOUNTS, hand.ROUTES = str(folder / "mounts"), str(folder / "routes")
     hand.LIMAS = (folder / "macs").read_text().split()
+    # Where its ports open: at an address that is none of the Mac's, or, for
+    # one that is forwarded, at the Mac's own.
+    hand.HERE = tuple((folder / "ports").read_text().split())
+    hand.OPEN = 1
     sys.exit(cli.main(sys.argv[2:]))

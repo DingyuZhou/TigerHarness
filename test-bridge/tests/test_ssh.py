@@ -250,7 +250,13 @@ def test_an_introduction_to_nobody_and_to_a_bare_machine(
     assert mac.pair(found) == 1
     told = capsys.readouterr()
     assert "talks to this machine now" in told.out
-    assert "the bridge in it does not answer" in told.err
+    assert "But the machine's bridge did not answer (exit 127)" in told.err
+    assert "Install it there too (README.md, \"In the machine\")" in told.err
+    shutil.copy(server.folder / "stranger.pub", server.folder / "user.pub")
+    assert mac.pair(found) == 1
+    told = capsys.readouterr().err
+    assert "But ssh does not get in: " in told and "Permission denied" in told
+    assert "without a password. ssh-copy-id sets that up" in told
     server.stop()
     assert mac.pair(found) == 1
     assert "no machine answered: ssh: connect to" in capsys.readouterr().err
@@ -260,10 +266,13 @@ def test_an_introduction_to_nobody_and_to_a_bare_machine(
 
 
 def test_a_stranger_in_the_middle_of_it(world, server):  # noqa: F811
-    """One clear sentence, once, and the machine is served when it is back."""
+    """One clear sentence, once, also when nothing answered before it. The
+    machine is served when it is back."""
     introduced(world, server.key("machine"))
-    server.answers_as("stranger")
+    server.stop()
     terminal = Terminal(world)
+    terminal.until("No connection: ssh does not get in: ssh: connect to")
+    server.answers_as("stranger")
     terminal.until("No connection: what answers there is not the machine this "
                    "bridge was introduced to: its key is another one.")
     time.sleep(4)  # it tried again
@@ -272,4 +281,4 @@ def test_a_stranger_in_the_middle_of_it(world, server):  # noqa: F811
     assert "No connection" not in terminal.shown
     terminal.type("\x03")
     assert terminal.program.wait(20) == 0
-    assert world.log().count("No connection") == 1
+    assert world.log().count("No connection") == 2
