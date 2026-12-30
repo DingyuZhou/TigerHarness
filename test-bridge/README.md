@@ -101,8 +101,8 @@ in `~/Work/bridge`. Tell your Terminal, once, then open a new window:
 echo 'export TEST_BRIDGE_FOLDER=~/Work/bridge/test-bridge' >> ~/.zshrc
 ```
 
-- **A first install:** in step 3, `bridge new ~/Work/bridge/my-connectors`, then `open -e
-  "$TEST_BRIDGE_FOLDER/settings.toml"`.
+- **A first install:** in step 3, `bridge new ~/Work/bridge/my-connectors`, then
+  `open -e ~/Work/bridge/test-bridge/settings.toml`.
 - **You have them already:** Ctrl-C in the bridge's window, then
 
   ```sh
@@ -111,8 +111,9 @@ echo 'export TEST_BRIDGE_FOLDER=~/Work/bridge/test-bridge' >> ~/.zshrc
   open -e ~/Work/bridge/test-bridge/settings.toml
   ```
 
-  Write there, under `[mac]`: `connectors = "~/Work/bridge/my-connectors"`. Your yeses and the
-  machine's key move along.
+  Change the `connectors` line there to `connectors = "~/Work/bridge/my-connectors"`. Your
+  yeses and the machine's key move along. Then `bridge serve`, in the new window: the old one
+  still looks in `~/test-bridge`.
 
 Read the new places wherever this page has the old ones. In the machine nothing changes.
 
@@ -208,7 +209,8 @@ settings, and the same in `TEST_BRIDGE_FOLDER` in the machine.
 **To stop:** `bridge ask done` ends one test, and so do `minutes` in the settings. Ctrl-C
 in the bridge's window, or closing it, ends all of it, the site and the browser too. To
 take back every yes: `rm -r ~/test-bridge/allowed.json ~/test-bridge/connectors.yes`. To
-remove it all, on both sides: `uv tool uninstall test-bridge` and `rm -r ~/test-bridge`.
+remove it all, on both sides: `uv tool uninstall test-bridge` and `rm -r ~/test-bridge`
+(and the `TEST_BRIDGE_FOLDER` line in `~/.zshrc`, if you wrote one).
 
 **Trouble?** `tail -3 ~/test-bridge/log.txt` on the Mac says why. What `start` said is in
 `start.log` next to it, and so on for each connector.

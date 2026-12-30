@@ -52,5 +52,5 @@ Make it a program (`chmod +x stop`), and take the `#` away before `[stop]` and i
   here, and an absolute path for one that is elsewhere;
 - may not be links;
 - end with exit code 0 if they worked. The machine gets that number, and the last 20 lines
-  they said only with `output = true`. The Mac has it all, in `~/test-bridge/start.log`
-  and so on.
+  they said only with `output = true`. The Mac has it all, in `start.log` in the bridge's
+  folder (`~/test-bridge`, if you did not move it) and so on.

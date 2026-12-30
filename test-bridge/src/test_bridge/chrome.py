@@ -59,9 +59,9 @@ _SWITCHES = (
     "--disable-breakpad", "--mute-audio",
     "--disable-features=MediaRouter,DialMediaRouteProvider,OptimizationHints,"
     # The last one: Chrome for the Mac links its own program into a copy of its
-    # app at each start, to outlive an update. macOS takes that for the Terminal
-    # changing an app, and shows a banner. Waking the updater can do the same;
-    # it still wakes by itself.
+    # app at each start, to outlive an update. macOS most likely takes that for
+    # the Terminal changing an app, and shows a banner. Waking the updater may
+    # do the same; it still wakes by itself.
     "Translate,Prerender2,MacAppCodeSignClone", "--disable-updater-scheduler",
     # Chrome drops keys and clicks for a page that it has not painted yet: a
     # new window on a busy computer (5 of 56 on GitHub, none of 56 with this).

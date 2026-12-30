@@ -349,6 +349,7 @@ def test_a_moved_folder_keeps_its_yeses(world, monkeypatch):
     world.home = world.home.rename(place / "test-bridge")
     world.connectors = world.connectors.rename(place / "my-connectors")
     monkeypatch.setenv("TEST_BRIDGE_FOLDER", str(world.home))
+    assert settings.folder() == world.home
     ok, said = ask(world.line(), "test", branch="main")  # and nobody types yes
     assert ok, said
     assert world.bridges[-1].folder == world.home
