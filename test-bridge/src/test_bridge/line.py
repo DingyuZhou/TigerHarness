@@ -7,6 +7,7 @@ more of it than one, and that a sign of life gets in between.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import select
 import struct
@@ -103,6 +104,18 @@ class Sender:
                 if not select.select([], [self._fd], [], self._patience)[1]:
                     raise Quiet("nobody takes anything any more")
                 left = left[os.write(self._fd, left):]
+
+    def beat(self) -> None:
+        """A sign of life, if there is room for it now. It never waits: where
+        there is no room, something else is on its way. So few bytes go whole
+        or not at all."""
+        if self._lock.acquire(blocking=False):
+            try:
+                if select.select([], [self._fd], [], 0)[1]:
+                    with contextlib.suppress(BlockingIOError):
+                        os.write(self._fd, _HEAD.pack(BEAT, 0))
+            finally:
+                self._lock.release()
 
     def message(self, text: bytes) -> None:
         """A message, in pieces. Only one thread may send these."""

@@ -495,6 +495,7 @@ class Chrome(Browser):
             self._page = self._session = self._lent = ""
             self._gone, self._crashed, self._strayed = False, False, ""
             self._begin()  # which closes all other pages
+            self.heard.clear()
             left = self._ask("Target.getBrowserContexts", {}, "")
             for one in _get(left, "browserContextIds", kind=list):
                 with contextlib.suppress(Failed):  # it is just going

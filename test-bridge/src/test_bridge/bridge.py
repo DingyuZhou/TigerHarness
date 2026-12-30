@@ -388,21 +388,22 @@ class Bridge:
         show("NEW: the machine asks for the live line: a program there steers "
              "this Chrome")
         if one:
-            show("  Your filter sees each message first, and can refuse it:")
+            show("  Your filter sees each message first, and may refuse it:")
             show("    ", shlex.join(one.command))
             show("    ", one.about)
-            show("  What it lets through happens, as if you had done it. "
-                 "Whether it fits")
+            show("  What it lets through is done, and can be more than you "
+                 "think of: this Chrome")
+            show("  can read files of this Mac that you can read, and write "
+                 "some.")
         else:
             show("  NO FILTER is set. So whoever controls the machine can use "
-                 "this Chrome")
-            show("  fully. That includes reading files of this Mac that you "
-                 "can read, and")
-            show("  writing some. A filter is a program of yours that can "
-                 "refuse messages.")
-            show("  Whether you need one, and whether it fits")
-        show("  is the job of whoever runs this bridge. README.md has more: "
-             "The live line.")
+                 "this Chrome fully,")
+            show("  which includes reading files of this Mac that you can "
+                 "read, and writing some.")
+            show("  A filter is a program of yours that sees each message and "
+                 "may refuse it.")
+        show("  Making one that fits is the job of whoever runs this bridge "
+             "(README.md).")
         if self._typed("Type yes to open it, anything else for no:") != "yes":
             self.said_no.add(mark)
             raise Refused(f"the person at the Mac did not say yes ({AGAIN})")

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .chrome import Chrome, Pipe
 from .connectors import Connector, begin
-from .line import (ASK, BEAT, LAST, MOST_MESSAGE, OVER, PART, REPLY, Frames,
+from .line import (ASK, LAST, MOST_MESSAGE, OVER, PART, REPLY, Frames,
                    Sender)
 from .requests import Failed, clean
 from .vm import MARK, Machine, no_stop_yet, reason, stop
@@ -286,16 +286,20 @@ class Live:
     def _keep(self) -> None:
         """Say each second that this end is there, and see to it that no part
         goes on without the others."""
+        ended = False
         while not self._over.wait(1):
             if self._filter and self._filter.ended():
                 self._end("the filter ended")
             elif self._pipe.over:
                 self._end(self._pipe.over)
+            elif ended:
+                # `_inward` had a second to hear so: something that ssh
+                # started holds the pipe open.
+                self._end("the line to the machine dropped")
             else:
-                try:
-                    self._send.send(BEAT)
-                except OSError:
-                    self._end("the line to the machine takes nothing any more")
+                ended = self._line.poll() is not None
+                with contextlib.suppress(OSError):  # `_inward` hears of it
+                    self._send.beat()
         self._shut()
 
     def _shut(self) -> None:
@@ -303,14 +307,14 @@ class Live:
         inward, outward = self._threads.values()
         if outward.ident is not None:
             outward.join(_REST)
-        self._cut = True
+        stuck, self._cut = outward.is_alive(), True
         if self._base:
             # All that the client had in Chrome hangs on this one.
             with contextlib.suppress(Failed):
                 self._pipe.tell("Target.detachFromTarget",
                                 {"sessionId": self._base})
         if self._line is not None:
-            if self._send is not None:
+            if self._send is not None and not stuck:
                 with contextlib.suppress(OSError):
                     self._send.send(OVER, self.why.encode("utf-8", "replace"))
                 with contextlib.suppress(subprocess.TimeoutExpired):

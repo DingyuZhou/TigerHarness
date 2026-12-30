@@ -45,9 +45,9 @@ class Spool:
     """Bytes on their way to a client, in a file without a name that is used
     round and round: a client that reads slowly fills no memory."""
 
-    def __init__(self, folder: str, room: int = ROOM) -> None:
+    def __init__(self, folder: str) -> None:
         self._file = tempfile.TemporaryFile(dir=folder)
-        self._room, self._from, self._to = room, 0, 0
+        self._room, self._from, self._to = ROOM, 0, 0
         self._last = False
         self._news = threading.Condition()
 
