@@ -880,6 +880,8 @@ class TestNextSort:
         code, out = run(fake, cfg_path, "sort", "1", seen=seen,
                         answer=GOOD.replace("VERDICT: take", "VERDICT: close"))
         assert code == 0 and len(seen) == 1  # the model is asked again
+        fake.calls.clear()
+        fake.queries.clear()
         assert run(fake, cfg_path, "close", "1")[0] == 0
         at = next(i for i, c in enumerate(fake.calls)
                   if c.endswith("/issues/1/comments"))

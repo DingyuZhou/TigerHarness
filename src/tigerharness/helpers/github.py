@@ -492,6 +492,10 @@ NUMBER_MAX = 999_999
 #: no such line, and an older lead does not read it.
 RUNS_HEAD = "<!-- tigerharness:runs v1 helper="
 RUNS_PARTS = ("program", "clone")
+#: The first line of a helper's report of trouble with TigerHarness itself,
+#: a comment of its own in the roll call (:mod:`.report`). A lead from
+#: before it reads no such comment.
+REPORT_HEAD = "<!-- tigerharness:report v1 helper="
 
 
 def is_commit(value: Any) -> bool:

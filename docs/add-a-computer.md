@@ -872,6 +872,10 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
 
 ## When something goes wrong
 
+- **Trouble with TigerHarness itself** (it refuses without a good reason, or a
+  message misleads): the session tells the lead by itself, or ask it to, with
+  `tigerharness helper report`. The report is public on GitHub. A security hole
+  never goes there: tell the Operator.
 - **It never takes the order.** The order must name the helper exactly
   (`helper=Kim`), be written by an account the helper trusts (step 3), as an
   issue or a comment, and be outside any code block. The helper must be inside

@@ -130,6 +130,27 @@ the session, since the sandbox keeps a session's commands from it
 **Asked directly**, the same session does the work on `helper/<short-name>` and opens
 a draft pull request early. No issue is needed. The lead treats it like any other.
 
+**Trouble with TigerHarness itself** (added 2026-12-30): a refusal without a good
+reason, a step of the `helper-loop` skill that does not fit, a misleading message, an
+order it could not even start. The session tells the lead with `tigerharness helper
+report`: what it did, what it expected, what happened. Trouble with the code an order
+is about goes into that order's pull request instead.
+
+- It is a comment of its own in the roll call (ADR 0016), the one issue the lead reads
+  anyway, under a marker line that a lead from before it does not read. It names the
+  version that runs, passes the scan of every post, and the path of the home folder
+  reads `~`. It works in a clone where `check` and `take` refuse.
+- The lead's check makes a task of it on the board, as for a report from another team
+  of its own computer, and for the same persona. The words stand there quoted, as data:
+  a helper's session wrote them after reading text from outside.
+- Each part is cut to 1500 characters. The same trouble is told once in 30 days,
+  whatever the numbers in it, and at most 3 reports of one helper a day become tasks:
+  the helper stops there, and the lead counts for itself.
+- It is public, so never a security hole: that goes to the Operator.
+- Not chosen: an issue for each report (the lead would have to close each one, and
+  strangers would answer), and no comment in the order's issue, since an order that
+  could not start may have none the helper can write in.
+
 ### The lead's side
 
 - `tigerharness helpers send <task-id> --to <name> --order <file>` posts the order

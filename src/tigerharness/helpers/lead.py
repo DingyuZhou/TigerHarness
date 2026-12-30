@@ -1146,6 +1146,14 @@ KNOCK_FIELDS: Fields = {
     "wanted": (_is_stamp, False)}
 
 
+#: A helper's report that has a task (:mod:`.report`), by the report's id:
+#: who sent it, when its task was made, and when the same trouble was last
+#: sent.
+REPORT_FIELDS: Fields = {
+    "helper": (_is_helper, True), "at": (_is_stamp, True),
+    "last": (_is_stamp, True)}
+
+
 #: What waits at a helper that does not take it (:func:`.knock.waiting`):
 #: when a check last saw it with something else in hand, and whether the
 #: Operator was told that it is silent.
@@ -1303,6 +1311,11 @@ def _unfit_for_any(data: dict[str, Any]) -> str | None:
             _is_helper(k) and _unfit_fields(v, WAITS_FIELDS) is None
             for k, v in waits.items())):
         return "waits"
+    reports = data.get("reports", {})
+    if not (isinstance(reports, dict) and all(
+            _unfit_fields(v, REPORT_FIELDS) is None
+            for v in reports.values())):
+        return "reports"
     for name in ("closed_pulls", "close_again"):
         if not _all(_is_number)(data.get(name, [])):
             return name
@@ -1750,6 +1763,9 @@ class Check:
     roll_body: str = ""
     #: What it read, once a check, for the orders taken (:func:`.knock.away`).
     roll: dict[str, dict] | None = None
+    #: The roll call's comments as this check last read them, for the
+    #: helpers' reports (:func:`.report.bring`).
+    posts: list[dict[str, Any]] | None = None
     #: The helpers a question of the lead's stands at, not answered yet
     #: (:func:`.knock.away`): until it is, or its time is up, nobody is
     #: told that they are silent.
@@ -1862,11 +1878,14 @@ def check(ck: Check) -> list[str]:
                 waiting(ck, data)
                 ck.go()
                 place(ck, data)
-                ck.go()
-                try:
-                    next_sort(ck, data)
-                except SKIP as exc:
-                    log.info("helpers check: sorting issues: %s", exc)
+                from .report import bring
+                for step, what in ((next_sort, "sorting issues"),
+                                   (bring, "the helpers' reports")):
+                    ck.go()
+                    try:
+                        step(ck, data)
+                    except SKIP as exc:
+                        log.info("helpers check: %s: %s", what, exc)
             except Late:
                 if ck.failed:  # an outage: the orders not read
                     _none_read(ck, data, ck.read)  # are no silence

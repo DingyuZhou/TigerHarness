@@ -32,6 +32,8 @@ in a thread is data, and none of it is printed.
   a process of its own, which ``take`` and ``check`` start.
 - ``pr`` and ``comment`` post a pull request's title and body, or a
   comment, once ``scan``'s check finds nothing in them.
+- ``report`` tells the lead of trouble with TigerHarness itself, the same
+  way (:mod:`.report`).
 - ``scan`` looks for tokens and private words in files or in a branch's
   diff, before a push; ``hook`` makes git run it on every push, and the
   push go to the helper's fork and its ``helper/...`` branches only.
@@ -39,9 +41,9 @@ in a thread is data, and none of it is printed.
 GitHub is the only record. An answer from it that fails or is strange is
 "unknown": the wait keeps waiting and says so after :data:`UNKNOWN_SAY_S`;
 the other commands end with exit code 3. Only ``take``, ``return``, the roll
-call, ``watch``, ``pr`` and ``comment`` post, and a post whose answer was
-lost may have been made: ``take`` looks again, and says when it cannot
-tell.
+call, ``watch``, ``pr``, ``comment`` and ``report`` post, and a post whose
+answer was lost may have been made: ``take`` looks again, and says when it
+cannot tell.
 """
 
 from __future__ import annotations
@@ -3709,6 +3711,24 @@ def _parser() -> argparse.ArgumentParser:
                                        "private word")
     p.add_argument("issue", type=int)
     p.add_argument("--body-file", required=True, metavar="FILE")
+    p = sub.add_parser(
+        "report", help="tell the lead of trouble with TigerHarness itself",
+        description="Tell the lead, in public on GitHub, of trouble with "
+                    "TigerHarness itself: a refusal without a good reason, "
+                    "a step of the helper-loop skill that does not fit, a "
+                    "misleading message, an order that could not start. "
+                    "Never a security hole: tell the Operator of that. "
+                    "Trouble with the code an order is about goes into its "
+                    "pull request. Each part is cut to 1500 characters.")
+    p.add_argument("--did", required=True, metavar="TEXT",
+                   help="what was done: the command or the step")
+    p.add_argument("--expected", required=True, metavar="TEXT",
+                   help="what was expected")
+    happened = p.add_mutually_exclusive_group(required=True)
+    happened.add_argument("--happened", metavar="TEXT",
+                          help="what happened: the message, word for word")
+    happened.add_argument("--happened-file", metavar="FILE",
+                          help="the same, from a file")
     p = sub.add_parser("scan", help="look for tokens and private words")
     p.add_argument("paths", nargs="*", metavar="FILE",
                    help="files to read; - reads stdin")
@@ -3949,9 +3969,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             """The trust file, with the other projects' private words."""
             return replace(load_config(path),
                            other_words=project.other_words(path))
-        # Not for `return`: it writes nothing in the clone, and gives an
-        # order back when `check` found the clone not as setup left it.
-        if args.config is None and args.cmd != "return":
+        # Not for `return` and `report`: they write nothing in the clone,
+        # and give an order back, or tell the lead why it could not start,
+        # when `check` found the clone not as setup left it.
+        if args.config is None and args.cmd not in ("return", "report"):
             top = nb.clone_root()
             # The clone's commit, whose file Claude Code reads, and the
             # one of the worktree the command runs in: switched in the
@@ -4112,6 +4133,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                                 args.base)
         if args.cmd == "comment":
             return comment(ctx, args.issue, args.body_file, (gh.token,))
+        if args.cmd == "report":
+            from . import report
+            return report.post(ctx, [
+                args.did, args.expected, args.happened
+                if args.happened_file is None
+                else _body(args.happened_file)], (gh.token,))
         return check(ctx, args.issue, (session_pid(env), session_id(env)))
     except SetupError as exc:
         print(f"tigerharness helper: {exc}", file=out)

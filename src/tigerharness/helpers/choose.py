@@ -1028,9 +1028,10 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
     try:
         number, issue = _roll_issue(ck, state)
         ck.roll_body = _post(issue).text if issue else ROLL_BODY
-        raw = _comments(ck, number, issue)
+        raw = ck.posts = _comments(ck, number, issue)
     except Unknown as exc:
         log.info("helpers check: the roll call: %s", exc)
+        ck.posts = []  # not read again in this check
         if isinstance(exc, (TooLong, Slow)) and number is not None:
             try:
                 ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/issues/{number}",
