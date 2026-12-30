@@ -440,8 +440,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        at least one check run, every one of them, each check suite (but one of
        another app than Actions with no run in it), and its statuses if it has
        any, a success. Skipped or neutral is not. And `main`'s own last must
-       hold what a helper runs as that commit does: a merge taken back on
-       `main` leaves the bad commit in its history. That very commit is
+       hold the whole package, and the kept files, as that commit does: what is
+       taken back on `main` stays in its history. That very commit is
        installed, by its id, since the branch may move after the look.
      - *With what.* The versions of the libraries and of the build tool, with
        the hashes of their files, stand in the commit itself
@@ -476,7 +476,7 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        know. Then the new program's `wait` must look once and refuse nothing.
      - *When a step fails* before the program is replaced (the network is away,
        the disk is full), nothing was changed: the commit is tried again six
-       hours later, or, when something of the session was left, at the next look.
+       hours later, three times in all, or, when something of the session was left, at the next look.
        A step that ends because the terminal was closed says nothing of the
        commit either: the next look goes on from there.
        When a later one fails, the same steps bring back the commit from before. The

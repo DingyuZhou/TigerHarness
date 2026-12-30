@@ -69,6 +69,9 @@ log = logging.getLogger(__name__)
 LOOK_S = 1800.0
 #: How long this computer must have known a commit before it installs it.
 AGE_S = 6 * 3600.0
+#: So many times a commit may fail to be fetched or built, each
+#: :data:`AGE_S` after the last, before it counts as one that failed.
+TRIES = 3
 #: How often the parent looks whether the helper waits, once a look at
 #: GitHub is due.
 QUIET_S = 60.0
@@ -124,7 +127,8 @@ def read_state() -> dict[str, Any]:
     their id), ``failed`` (those never tried again), ``failing`` (the one
     that failed last, until another works), ``renewed`` (the one that
     worked last), ``looked`` (when GitHub was asked last), ``seen`` (the
-    commit to renew to, and since when it is known) and ``under_way`` (from which commit to which, while it
+    commit to renew to, since when it is known, and how often it could not
+    be fetched or built) and ``under_way`` (from which commit to which, while it
     runs). Empty when there is none; :class:`.github.SetupError` for one
     that cannot be read, since a commit that failed must not be
     forgotten."""
@@ -350,8 +354,10 @@ def newer(gh: GitHub, cfg: Config, before: str, failed: Sequence[str]
     of the orders' own branch that :data:`.project.MAIN` holds too. Not
     MAIN's own newest: that is the merge, which the other branch may never
     get, and a clone on it could take no order (:func:`.base.choose`).
-    MAIN's newest must hold what a helper runs as that commit does, though:
-    a merge taken back on MAIN leaves the bad commit in its history."""
+    MAIN's newest must hold all that is installed as that commit does,
+    though: what is taken back on MAIN, a merge or one change of it, stays
+    in its history. (Not only :data:`.version.PROGRAM`, which says what is
+    worth an update: a command loads more, and a build runs more.)"""
     from . import version
     held = version.Project(gh, cfg.base).tip()
     main = version.Project(gh, project.MAIN).tip()
@@ -381,10 +387,11 @@ def newer(gh: GitHub, cfg: Config, before: str, failed: Sequence[str]
                      {"per_page": 1, "page": 2})
     if not isinstance(answer, dict) or answer.get("status") != "ahead":
         return "", f"{tip} is not built on {before}"
-    if looked.part(main, counts).old is not False:
-        return "", (f"{project.MAIN} is on {main}, whose files that a helper "
-                    f"runs are not those of {tip}, or cannot be told: that "
-                    f"one may have been taken back there")
+    if looked.part(main, lambda path: counts(path) or path.startswith(
+            "src/") or path == "pyproject.toml").old is not False:
+        return "", (f"{project.MAIN} is on {main}, whose program or rules "
+                    f"are not those of {tip}, or cannot be told: something "
+                    f"of that one may have been taken back there")
     why = not_green(gh, cfg.repo, tip)
     return ("", f"{tip}: {why}") if why else (tip, "")
 
@@ -590,7 +597,8 @@ class Keeper:
             return None
         # One cut short (the power went) goes on from where it began,
         # unless a person installed another program since.
-        before, cut = project.program_commit(), state.get("under_way", [])
+        before = runs = project.program_commit()
+        cut = state.get("under_way", [])
         failed = state.get("failed", [])
         if before in cut:
             before = cut[0]
@@ -640,7 +648,9 @@ class Keeper:
             if self._ended(session):  # by the person, meanwhile
                 return None
             # While the session still runs: with no state, no renewal.
-            write_state(installed=[before, after], under_way=[before, after])
+            # The one that runs may be neither, after one cut short.
+            write_state(installed=sorted({before, after, runs}),
+                        under_way=[before, after])
             self._end(session)
         return before, after
 
@@ -700,7 +710,7 @@ class Keeper:
         try them; when that fails, or did (the way back was cut short),
         back to *before*. What fails before the program is replaced (the
         network is away, the disk is full) says nothing of the commit: it
-        is tried again, six hours later. Nor does what fails once this
+        is tried again, six hours later, :data:`TRIES` times. Nor does what fails once this
         process was told to end, which its steps are told too: the next
         look goes on from there. Whatever happens is in the log, and
         nothing it meets is raised: a session is started again either
@@ -750,12 +760,19 @@ class Keeper:
         short, had replaced already stays noted as under way."""
         if project.program_commit() == before:
             write_state(installed=[before], under_way=[])
-        later = not (self.told or isinstance(why, Busy))
-        if later:
-            write_state(seen={"commit": after, "at": self.clock()})
-        self._tell(f"not renewed: {why}" + (
-            f". Nothing was changed; {after} is tried again in "
-            f"{AGE_S / 3600:.0f} hours" if later else ""))
+        if self.told or isinstance(why, Busy):
+            self._tell(f"not renewed: {why}")
+            return
+        state = read_state()
+        tries = state.get("seen", {}).get("tries", 0) + 1
+        write_state(seen={"commit": after, "at": self.clock(),
+                          "tries": tries})
+        if tries >= TRIES:  # each one ends a session: the lead is told
+            write_state(failed=[*state.get("failed", []), after],
+                        failing=after)
+        self._tell(f"not renewed: {why}. Nothing was changed; {after} is " + (
+            f"not tried again after {tries} times" if tries >= TRIES else
+            f"tried again in {AGE_S / 3600:.0f} hours"))
 
     def _tell(self, text: str) -> None:
         """Log *text*, and show it, unless the terminal is gone."""

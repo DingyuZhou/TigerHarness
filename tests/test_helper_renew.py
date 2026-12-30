@@ -586,7 +586,9 @@ class TestWhichCommit:
 
     @pytest.mark.parametrize("files", [
         {CODE: "1", "README.md": "1"},
-        {CODE: "2", "README.md": "1", ".claude/skills/x.md": "1"}])
+        {CODE: "2", "README.md": "1", ".claude/skills/x.md": "1"},
+        {CODE: "2", "README.md": "1", "src/tigerharness/cli.py": "1"},
+        {CODE: "2", "README.md": "1", "pyproject.toml": "1"}])
     def test_one_taken_back_on_main(self, world, files):
         """A revert there leaves the commit in the branch's history, so
         the two still meet at it."""
@@ -800,6 +802,30 @@ class TestOneThatFails:
         world.keep()
         assert world.runs == NEW
 
+    def test_one_never_to_be_had_is_given_up_and_said(self, world):
+        """Each try ends a session: not for ever, and the lead hears."""
+        (world.here / "fail-pip").touch()
+        for tries in range(1, renew.TRIES + 1):
+            assert renew.last("failing") == ""
+            renew.write_state(looked=0)
+            world.keep()
+            assert renew.read_state()["seen"]["tries"] == tries
+        assert "is not tried again after 3 times" in world.said[-1]
+        assert renew.last("failing") == NEW and world.runs == OLD
+        assert renew.read_state()["failed"] == [NEW]
+        renew.write_state(looked=0)
+        assert world.keep() == 7 and len(world.became) == renew.TRIES
+
+    def test_the_one_that_runs_stays_noted_when_a_third_is_next(self, world):
+        """Cut short on the way to NEW; by the next look NEXT is the one,
+        and it cannot be fetched: NEW runs on, of a commit id."""
+        world.now_runs(NEW)
+        world.fake.develop = NEXT
+        renew.write_state(under_way=[OLD, NEW], installed=[OLD, NEW])
+        (world.here / "fail-pip").touch()
+        world.keep()
+        assert world.runs == NEW and NEW in renew.installed()
+
     @pytest.mark.parametrize("network", [True, False])
     def test_one_cut_short_that_cannot_go_on_stays_under_way(
             self, world, monkeypatch, network):
@@ -844,7 +870,7 @@ class TestOneThatFails:
         keeper._step = step
         assert keeper.keep() == 128 + signal.SIGHUP and world.became == []
         state = renew.read_state()
-        assert not state.get("failed") and state["seen"]["at"] < time.time()
+        assert not state.get("failed") and "tries" not in state["seen"]
         if where == "its setup":
             assert world.runs == NEW and state["under_way"] == [OLD, NEW]
             assert "goes on at its next look" in world.said[-1]

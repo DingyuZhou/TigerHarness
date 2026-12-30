@@ -185,10 +185,11 @@ the old one.
   refuses), the one from before comes back and starts, that commit is not tried
   again, and `tigerharness helpers status` on the lead's computer says so.
 - **When it cannot be fetched or built** (the network is away, `uv` is older than
-  0.13), nothing is changed, the log says why, and it is tried again: after six
-  hours, or once `uv` is newer.
+  0.13), nothing is changed, and the log says why. It is tried again after six hours;
+  the third time in vain, the lead is told and that commit is left. After an update of
+  `uv`, start the helper again.
 - **A commit taken back on `main`** is not installed: `main`'s own newest must still
-  hold what a helper runs as that commit does.
+  hold the whole program, and the rules and skills, as that commit does.
 - **You hear of each one:** the lead tells its Operator when a helper renewed itself,
   and `tigerharness helper renew` shows the last ones here.
 - **It only goes forward.** After a `tigerharness helper update --all`, which takes
