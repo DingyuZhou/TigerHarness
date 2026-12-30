@@ -198,7 +198,8 @@ SLACK_ENV_VARS = (
 #: reader (rung 1 of ``notify._ssl_context``) and the team ``.env`` sets it,
 #: so an unscrubbed dev shell silently green-lights the rung-1 tests for the
 #: wrong reason. ``SSL_CERT_DIR`` is read *below* us, by OpenSSL inside
-#: ``create_default_context()``; it is scrubbed so the rung tests start from
+#: ``create_default_context()`` (``src/`` only passes it on to a helper's
+#: update's steps); it is scrubbed so the rung tests start from
 #: a known capath rather than the dev shell's.
 #:
 #: Neither variable makes a default context trust nothing, and no test may
@@ -272,6 +273,7 @@ SESSION_ENV_VARS = (
     "TIGERHARNESS_RC_UNIT",
     "TIGERHARNESS_WORKER_UNIT",
     "TIGERHARNESS_HELPER_BESIDE",  # ``helper start`` sets it (helpers.usage)
+    "TIGERHARNESS_HELPER_KEPT",  # and this one (helpers.renew)
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
@@ -376,6 +378,8 @@ EXEMPT_ENV_VARS = {
     # What ``helper start`` gives Claude Code (vendors/claude/helper.py).
     "CLAUDE_CODE_MAX_RETRIES": "set for the helper's session, never read",
     "CLAUDE_CODE_RETRY_WATCHDOG": "set for the helper's session, never read",
+    # git's: a renewal of a helper runs its steps with it (helpers.renew).
+    "GIT_TERMINAL_PROMPT": "set for a renewal's steps, never read",
     # Claude Code's switch that sends every helper to the background: the
     # worker unit unsets it and the worker settings set it to "" (worker.
     # FORKED_HELPERS_ENV). Named, never read from os.environ.
@@ -415,6 +419,10 @@ EXEMPT_ENV_VARS = {
     **{name: "set for the push scan's git, never read"
        for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE",
                     "GIT_HTTP_PROXY_AUTHMETHOD")},
+    # An update's steps get them when they are set (helpers/pinned.py KEEP);
+    # their values are never read.
+    **{name: "passed on to a helper's update's steps, never read"
+       for name in ("LC_ALL", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS")},
     # helpers/project.py (git) leaves these out of the environment of the
     # git it runs in a clone, so that the clone alone names the repository
     # (git sets GIT_DIR for a hook); it never reads their values.
@@ -456,11 +464,6 @@ NOT_ENV_VAR_LITERALS = {
 #: purpose. Asserted by the guard's reverse direction so a genuinely dead
 #: entry cannot accumulate unnoticed behind this one.
 SCRUBBED_NOT_IN_SOURCE = {
-    # Read *below* us, by OpenSSL inside ``create_default_context()``, so it
-    # never appears as a literal here. Scrubbed so the ``notify._ssl_context``
-    # rung tests start from a known capath rather than the dev shell's. See
-    # ``TLS_ENV_VARS`` for why neither TLS var makes a context trust nothing.
-    "SSL_CERT_DIR": "read by OpenSSL beneath us, never named in src/",
     # Names in ``guard_check.START_ENV`` that the scan's shape does not
     # match (no ``_``, or a trailing one): read beneath us, by glibc or by
     # the shell a hook runs in.

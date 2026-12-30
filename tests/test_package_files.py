@@ -13,6 +13,7 @@ _PACKAGE = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 EXPECTED = {
     "py.typed",
     "agent_sdk/README.md",
+    "helpers/pins.txt",
     "_bundled_skills/drive-journal/SKILL.md",
     "_bundled_skills/journal-new/SKILL.md",
     "_bundled_skills/report-bug/SKILL.md",

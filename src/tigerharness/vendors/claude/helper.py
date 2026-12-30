@@ -47,6 +47,26 @@ def command(args: Sequence[str]) -> list[str]:
     return [claude, *args]
 
 
+#: What a person types to start the helper's loop, and the other words the
+#: helper-loop skill goes by.
+LOOP = "start the helper loop"
+LOOP_WORDS = ("helper loop", "wait for work", "be a helper")
+
+
+def again(args: Sequence[str]) -> list[str]:
+    """*args*, with the words that start the loop when they lack them: the
+    person may have typed those into the session. They come first, before
+    an option that takes every word after it (``--allowedTools``). Without
+    ``--session-id``: that session is there already, and Claude Code
+    refuses to begin it a second time."""
+    kept: list[str] = []
+    for before, arg in zip(["", *args], args):
+        if "--session-id" not in (before, arg.split("=")[0]):
+            kept.append(arg)
+    said = any(words in arg.lower() for arg in kept for words in LOOP_WORDS)
+    return kept if said else [LOOP, *kept]
+
+
 def start_env() -> dict[str, str]:
     """What a helper's session is started with, so that a lost connection
     does not end its work: by default Claude Code gives up a request after

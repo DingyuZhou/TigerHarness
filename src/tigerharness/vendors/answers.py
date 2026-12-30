@@ -303,13 +303,18 @@ class Helper:
     #: Its command line, with the helper's own options. Raises
     #: FileNotFoundError, in words for a person, when it is not here.
     command: Callable[[Sequence[str]], list[str]]
+    #: ``(its options)``: the command line's options that start the session
+    #: again, so that it waits for work as the one before did.
+    again: Callable[[Sequence[str]], list[str]]
     #: ``()``: variables its session starts with, so that a lost connection
     #: does not end its work.
     start_env: Callable[[], dict[str, str]]
     #: The variables that tell a command the session's process and its id.
     session_env: tuple[str, str]
-    #: ``(env)``: the tool's own folder on this login.
+    #: ``(env)``: the tool's own folder on this login, and the variable
+    #: that may name it.
     folder: Callable[[Mapping[str, str]], Path]
+    folder_env: str
     #: ``(that folder, session id)``: the files and folders the tool writes
     #: while the session works.
     record: Callable[[Path, str], list[Path]]

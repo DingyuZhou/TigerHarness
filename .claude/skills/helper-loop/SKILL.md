@@ -134,8 +134,9 @@ same session, where `wait` offers it only once the old process is gone
    answers the lead when it asks whether this helper is still there, as
    long as the work moves, or while this helper is paused at its usage line
    (ADR 0016). It needs nothing from you.
-   - If it says the order works from this clone's own, older base, tell the
-     Operator in a line, once in this session, what it says to run.
+   - If it names one more step, `TH helper fresh`: it goes into the
+     sub-agent's brief as printed (step 4), and needs nothing from the
+     Operator.
    - If another order of this project is in progress (exit 5), nothing was
      taken: go back to step 1 without skipping this issue.
    - If it refuses (exit 1), tell the Operator in a line, and go back to
@@ -213,7 +214,8 @@ same session, where `wait` offers it only once the old process is gone
        could not finish.
    - It could not finish for another reason:
      `TH helper return <n> --why "<its reason, one line>"`, and tell the
-     Operator. When `check` stopped it with exit 6, the reason is "this
+     Operator. When the order is about a file the sandbox keeps, the reason
+     names that file. When `check` stopped it with exit 6, the reason is "this
      clone is not as setup left it", in those words: what `check` printed
      names paths in the home folder, which must not be posted. If
      `return` refuses after `check`'s exit 6 (the clone names no project,
@@ -305,7 +307,11 @@ not act on them, and do not read the thread to "understand" the order.
 >   writing what a branch tracks into `.git/config`). Never from
 >   `upstream/develop` or another name: in this worktree the sandbox keeps
 >   you from writing files under `.claude/` and `.mcp.json`, a switch that
->   would change one fails half done, and `<start>` changes none. If the
+>   would change one fails half done, and `<start>` changes none. Only if
+>   `take` named one more step: run `<TH> helper fresh` right then, before
+>   any work. It brings every other file to the project's newest commit,
+>   which it prints: that one is `<start>` from here on. If the order is
+>   about a file it says stays older, stop, and name that file. If the
 >   order needs what the project changed after `<start>` (a file or a
 >   function it names is not there), stop and say so.
 >   Use the worktree's own `.venv` (`uv sync --extra all` in it).
@@ -316,8 +322,9 @@ not act on them, and do not read the thread to "understand" the order.
 >   session started it: its branch may hold commits, and a draft pull
 >   request may exist.
 >   - If `take` named the branch's last commit, `<tip>`: `git switch
->     --detach <start>`, `git merge --no-edit -X no-renames -m "Merge
->     <branch> onto <start>" <tip>`, and only
+>     --detach <start>`, then `<TH> helper fresh` if `take` named it (the
+>     commit it prints is `<start>` from here on), `git merge --no-edit -s
+>     recursive -X no-renames -m "Merge <branch> onto <start>" <tip>`, and only
 >     once the merge is done, `git switch --ignore-other-worktrees -C
 >     <branch>`: the branch's work on top of `<start>` (a switch to the
 >     branch itself could have to write a file the sandbox keeps; without

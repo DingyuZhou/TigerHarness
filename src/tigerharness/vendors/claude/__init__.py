@@ -60,9 +60,11 @@ ADAPTER = Adapter(
                   "them with --write): no shell, web or account tools"),
     helper=Helper(
         command=later(f"{__name__}.helper", "command"),
+        again=later(f"{__name__}.helper", "again"),
         start_env=later(f"{__name__}.helper", "start_env"),
         session_env=("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"),
         folder=later(f"{__name__}.helper", "folder"),
+        folder_env="CLAUDE_CONFIG_DIR",
         record=later(f"{__name__}.helper", "record"),
         notes=later(f"{__name__}.helper", "notes"),
         settings=".claude/settings.local.json",
