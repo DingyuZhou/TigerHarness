@@ -1449,7 +1449,7 @@ early.x = 1;
 <label>Name <input id="name"></label>
 <label>Since <input type="month"></label>
 <label>Country <select><option value="f">France<option value="g">Germany
-</select></label>
+<optgroup label="Full" disabled><option>Italy</optgroup></select></label>
 <label>File <input type="file"></label>
 <div contenteditable="true" aria-label="Notes">old</div>
 <button id="go" onclick="this.textContent = 'trusted ' + event.isTrusted">Go</button>
@@ -1458,6 +1458,12 @@ early.x = 1;
 <label>Short <input maxlength="3"></label>
 <label>Fixed <select disabled><option>One<option>Two</select></label>
 <label>Read <input type="date" readonly></label>
+<label>Shade <input type="color"></label>
+<fieldset disabled><label>Closed <select><option>One<option>Two</select></label>
+</fieldset>
+<svg width="60" height="20"><rect x="40" width="20" height="20" role="button"
+aria-label="Bar" onclick="this.nextElementSibling.textContent = 'bar'"/>
+<text y="15">none</text></svg>
 <button onclick="this.textContent = 'said ' + confirm('Sure?')">Ask</button>
 <button onclick="this.textContent = 'opened ' + window.open('/two')">Open</button>
 <button onclick="print()">Print</button>
@@ -1595,14 +1601,18 @@ def test_a_real_chrome(real, traps, tmp_path):
         does("type", "Since", "2021-03")
         does("type", "Country", "Germany")
         fails("no such choice", "type", "Country", "Spain")
+        fails("no such choice", "type", "Country", "Italy")
+        does("type", "Shade", "#AABBCC")
         fails("too long for it", "type", "Short", "abcd")
         fails("does not hold", "type", "Fixed", "Two")
+        fails("does not hold", "type", "Closed", "Two")
         fails("does not hold", "type", "Read", "2021-03-04")
         does("type", "Notes", "new words")
         assert chrome._script(
             "return Array.from(document.querySelectorAll('input, select'),"
             " (x) => x.value);") == ["Ann O'Neil \u4e16", "2021-03", "g", "",
-                                    "abc", "One", "", "Here"]
+                                    "abc", "One", "", "#aabbcc", "One",
+                                    "Here"]
         assert chrome._script("return document.title;") == "keys 11"
         fails("it is a list", "click", "Country")
         fails("got no click", "click", "Off")
@@ -1677,11 +1687,14 @@ def test_safaris_scripts_in_a_real_browser(real, traps, tmp_path):
         browser.start()
         browser.open("/")
         browser.click("Go")
+        browser.click("Bar")
         browser.type("Name", "Ann O'Neil \u4e16")
         browser.type("Name", "Ann")
         browser.type("Notes", "new words")
         text = browser.text()
         assert "trusted false" in text and "new words" in text
+        assert browser._script("return document.querySelector("
+                               "'[aria-label=Bar] + text').textContent;") == "bar"
         assert browser._script("return [document.title, document"
                                ".getElementById('name').value];") == [
             "Traps", "Ann"], "no key was pressed"
