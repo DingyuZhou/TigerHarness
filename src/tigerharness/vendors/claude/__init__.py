@@ -78,6 +78,20 @@ ADAPTER = Adapter(
         keeps=later(f"{__name__}.helper", "keeps"),
         kept=later(f"{__name__}.helper", "kept"),
         warnings=later(f"{__name__}.helper", "warnings"),
+        # Claude Code saves both itself, the effort for each model, so
+        # `helper start` has nothing to remember
+        # (code.claude.com/docs/en/model-config, read 2026-12-30).
+        choice=(
+            "One choice is yours: the model this helper works with, and its "
+            "effort, how long it thinks. Type both in its session once it is "
+            "started, the model first:\n"
+            "  /model opus, then /effort high       for a plan with plenty "
+            "left\n"
+            "  /model sonnet, then /effort medium   for a small plan, or one "
+            "that other work needs too\n"
+            "Claude Code keeps both for every later session of this login. To "
+            "change them, type them again; /model or /effort alone shows what "
+            "there is."),
         sorter=later(f"{__name__}.helper", "sorter"),
     ),
     limits=later(f"{__name__}.limits", "limits"),

@@ -3946,6 +3946,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       "this again and answer y, or give the helper a login "
                       "of its own.", file=out)
                 return REFUSED
+            if code == 0 and not before and _set_up(given).login == "own":
+                # On a login that is a person's too, it would change theirs.
+                print(f"\n{HELPER.choice}", file=out)
             return code
         from . import notebook as nb
         if args.cmd == "update":

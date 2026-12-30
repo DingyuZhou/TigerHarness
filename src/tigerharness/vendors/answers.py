@@ -353,6 +353,10 @@ class Helper:
     #: ``(the tool's folder)``: what weakens the sandbox on this computer,
     #: in sentences.
     warnings: Callable[[Path], list[str]]
+    #: For the person who set a helper up: how they pick the model and the
+    #: effort it works with, a good start for a plan with plenty left and
+    #: for a small one, and how long the choice holds.
+    choice: str
 
     #: ``(rules, model)``: one answer with no tools at all, the lead's
     #: reader of a stranger's issue.

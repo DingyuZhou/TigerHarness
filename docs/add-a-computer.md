@@ -77,6 +77,9 @@ helper's name: choose yours, of letters, digits, `-` and `_`, but not `any` or
    mode is not available, type `/exit`, then start it with `helper-up --ask`: it
    then asks you before steps it may not take alone.
 
+   Then [pick its model and effort](#pick-its-model-and-effort), in the same
+   window.
+
    **Check:** its last line says `Waiting for work orders.` Then give it the
    test order at the end of [step 8](#8-start-the-loop).
 
@@ -790,6 +793,28 @@ says auto mode is not available, start it without the option
 (`tigerharness helper start`): the session then asks you before steps it may
 not take alone. Then say: **start the helper loop**. The session runs the repository's `helper-loop` skill. While it waits,
 it costs no tokens, and its last line says `Waiting for work orders.`
+
+### Pick its model and effort
+
+The model the helper works with, and its effort (how long it thinks), decide how
+good its work is and how fast it uses your plan. `helper setup` asks you to pick
+both. Type them in the helper's session, at any time, the model first:
+
+| Your Claude plan | Type |
+| --- | --- |
+| has plenty left | `/model opus`, then `/effort high` |
+| is small, or other work needs it too | `/model sonnet`, then `/effort medium` |
+
+- Claude Code keeps both for every later session of this login, also after a
+  restart; it keeps an effort for each model.
+- **To change it later**, type them again in the session. `/model` or `/effort`
+  alone shows what there is: Enter keeps a choice, `s` uses it for that session
+  only.
+- The highest effort, `max`, always holds for one session only. To use it each
+  time, start the helper with it: `tigerharness helper start --effort max
+  --permission-mode auto`.
+- The helper's sub-agents, which do the orders, work with the same model and
+  effort.
 
 In this folder, never check out, open a worktree on, merge or rebase onto a
 branch someone else wrote, an order's branch (`helper/issue-<n>`) included: a
