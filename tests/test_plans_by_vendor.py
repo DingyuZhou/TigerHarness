@@ -106,6 +106,31 @@ def test_each_plan_holds_back_its_own_vendor_alone(
         OWN not in files(paths))
 
 
+@pytest.mark.parametrize("vendor", [None, "claude", "made-up"])
+def test_a_gate_ends_the_stale_pause_of_its_own_vendor_alone(
+        paths, plans, vendor) -> None:
+    tasks(paths)
+    plans.set(90, 90)
+    now = time.time()
+    check(paths, now)
+    ug.write_line(95)
+    assert ug.why_paused(paths, now, vendor) == ""
+    assert bool(ug.asked_to_stop(paths, now)) is (vendor == "made-up")
+    assert bool(ug.asked_to_stop(paths, now, "made-up")) is (
+        vendor != "made-up")
+
+
+def test_new_lines_end_every_vendors_pause(paths, plans) -> None:
+    tasks(paths)
+    plans.set(90, 90)
+    now = time.time()
+    check(paths, now)
+    ug.write_line(95)
+    ug.lines_changed(paths, now)
+    assert not ug.asked_to_stop(paths, now)
+    assert not ug.asked_to_stop(paths, now, "made-up")
+
+
 @pytest.mark.parametrize("claude, made_up", [(90, 10), (10, 90)])
 def test_claudes_hook_in_a_team_on_another_vendor(
         paths, plans, claude, made_up) -> None:

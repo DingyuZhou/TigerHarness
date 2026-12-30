@@ -25,7 +25,7 @@ from tests.conftest import usage_answer
 from tests.journal.test_cli import _seed
 from tests.test_drive_feed import Slack
 from tigerharness import drive_feed, drive_slots, drive_timer as dt, stop_check
-from tigerharness import usage_guard as ug
+from tigerharness import usage_guard as ug, work_hours
 from tigerharness.journal import board, cli, due
 from tigerharness.journal.paths import JournalPaths, default_journal_root
 from tigerharness.vendors.claude import limits
@@ -1034,12 +1034,42 @@ class TestJournalUsage:
         out = capsys.readouterr().out
         assert out.startswith(
             f"usage lines: this team's own are now 5-hour 40%, weekly 75% "
-            f"(written to {ug.team_file(paths)}).\nThey take effect at the "
-            f"next check.\n")
+            f"(written to {ug.team_file(paths)}).\nThey count now. A task at "
+            f"work that reaches one is told to stop after the timer's next "
+            f"check.\n")
         assert "5-hour line:  drives pause at 40% (this team's own" in out
         assert "weekly line:  drives pause at 75% (this team's own" in out
         assert json.loads(ug.team_file(paths).read_text()) == {
             "5-hour": 40, "weekly": 75}
+
+    def test_raised_lines_end_a_pause_at_once(
+        self, team, paths, sandbox_usage, capsys,
+    ) -> None:
+        """A task at work then is not told to stop by the old ones."""
+        now = time.time()
+        sandbox_usage.out = usage_answer(31, 20, resets_at=(
+            datetime.fromtimestamp(now + 7200, timezone.utc).isoformat()))
+        _seed(paths, "t1")
+        ug.write_team_lines(paths, {"5-hour": 25})
+        ug.after_check(team, now)
+        assert _usage(paths, "--five-hour", "30") == 0
+        assert ug.asked_to_stop(paths)
+        assert _usage(paths, "--five-hour", "75") == 0
+        assert ug.asked_to_stop(paths) == ""
+
+    def test_raised_lines_and_work_hours_that_cannot_be_used(
+        self, team, paths, sandbox_usage, capsys, caplog,
+    ) -> None:
+        now = time.time()
+        sandbox_usage.out = usage_answer(31, 20, resets_at=(
+            datetime.fromtimestamp(now + 7200, timezone.utc).isoformat()))
+        _seed(paths, "t1")
+        ug.write_team_lines(paths, {"5-hour": 25})
+        ug.after_check(team, now)
+        (paths.root / work_hours.FILE).write_text("[]")
+        assert _usage(paths, "--five-hour", "75") == 0
+        assert ug.asked_to_stop(paths)
+        assert "whether a pause is over cannot be told" in caplog.text
 
     def test_set_one_keeps_the_other(self, paths, plan, capsys) -> None:
         assert _usage(paths, "--weekly", "75") == 0
