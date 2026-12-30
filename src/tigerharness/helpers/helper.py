@@ -3881,9 +3881,12 @@ def _parser() -> argparse.ArgumentParser:
                    help="what was expected")
     happened = p.add_mutually_exclusive_group(required=True)
     happened.add_argument("--happened", metavar="TEXT",
-                          help="what happened: the message, word for word")
+                          help="what happened, in your words. A message goes "
+                               "in a file: in double quotes the shell runs "
+                               "what stands in backticks in it")
     happened.add_argument("--happened-file", metavar="FILE",
-                          help="the same, from a file")
+                          help="what happened: the message, word for word, "
+                               "from a file")
     p = sub.add_parser("scan", help="look for tokens and private words")
     p.add_argument("paths", nargs="*", metavar="FILE",
                    help="files to read; - reads stdin")

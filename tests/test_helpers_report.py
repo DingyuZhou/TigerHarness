@@ -118,6 +118,16 @@ class TestTheHelper:
         assert tell(fake, cfg, ["/a/b", "y", "z"])[0] == 0
         assert "/a/b\n" in fake.posted(ROLL)[2]
 
+    def test_who_uses_the_computer_is_taken_out(
+            self, fake, cfg, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("tigerharness.report._user_name",
+                            lambda: "kim-doe")
+        said = ("-rw-r--r-- 1 kim-doe staff /Users/other/x, "
+                "by kim.doe@example.org")
+        assert tell(fake, cfg, ["x", "y", said])[0] == 0
+        assert ("\n-rw-r--r-- 1 [user] staff ~/x, by [email]\n"
+                in fake.posted(ROLL)[0])
+
     def test_a_private_word_in_the_commit_keeps_only_that_out(
             self, fake, cfg):  # noqa: F811
         """By chance, in 40 hex digits: the report goes out."""

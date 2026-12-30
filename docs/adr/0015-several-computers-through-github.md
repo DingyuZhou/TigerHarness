@@ -138,8 +138,8 @@ is about goes into that order's pull request instead.
 
 - It is a comment of its own in the roll call (ADR 0016), the one issue the lead reads
   anyway, under a marker line that a lead from before it does not read. It names the
-  version that runs, passes the scan of every post, and the path of the home folder
-  reads `~`. It works in a clone where `check` and `take` refuse.
+  version that runs, passes the scan of every post, the path of the home folder
+  reads `~`, and the login's name and mail addresses are taken out. It works in a clone where `check` and `take` refuse.
 - The lead's check makes a task of it on the board, as for a report from another team
   of its own computer, and for the same persona. The words stand there quoted, as data:
   a helper's session wrote them after reading text from outside.
@@ -162,7 +162,8 @@ is about goes into that order's pull request instead.
     for issues, so the check closes the issue as completed, under a comment with the
     merge commit. Only an issue the lead's own account opened, and only on GitHub's
     word that the pull request was merged, never on a comment's.
-  - **A person hears only of silence.** The hour for an order not taken counts from
+  - **A person hears only of silence**, and of a helper that answers but takes
+    nothing (it cannot read its plan's usage, or four hours went by). The hour for an order not taken counts from
     when its helper has nothing else in hand, inside its hours. Then the lead asks the
     helper whether it is there (the knock, ADR 0016); an answer, or one that cannot be
     known, is no trouble. When it stays silent, one message speaks for every job that

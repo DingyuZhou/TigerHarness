@@ -1992,6 +1992,22 @@ class TestLanded:
                 "closed without being merged. Tell the lead to go on with "
                 "it, or to drop it.")
 
+    @pytest.mark.parametrize("state", ["done", "in_progress"])
+    def test_one_the_lead_turned_down_itself(self, fake, cfg_path, root,
+                                             task, taken, state):
+        """Its task is finished, or worked here: nothing has stopped."""
+        record = lead.read_state(root)
+        record["sent"]["1"]["pull"] = 1
+        lead.write_state(root, record)
+        status = root / "active" / task / "status.json"
+        status.write_text(json.dumps(
+            json.loads(status.read_text()) | {"state": state}))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "closed",
+                       "2026-12-17T13:00:00Z")]
+        dm = Slack()
+        assert self.go(fake, cfg_path, root, 9, dm=dm) == []
+        assert dm.said == []
+
     def test_a_silence_told_before_hides_no_later_word(self, fake, cfg_path,
                                                        root, taken):
         state = lead.read_state(root)

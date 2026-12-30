@@ -1156,11 +1156,11 @@ REPORT_FIELDS: Fields = {
 
 
 #: What waits at a helper that does not take it (:func:`.knock.waiting`):
-#: when a check last saw it with something else in hand, and when the
-#: Operator was told that it is silent.
+#: when a check last saw it with something else in hand, when the Operator
+#: was told that it is silent, and when that it answers but takes nothing.
 WAITS_FIELDS: Fields = {
     "busy": (_is_stamp, False), "told": (_is_stamp, False),
-    "tried": (_stamps, False)}
+    "idle": (_is_stamp, False), "tried": (_stamps, False)}
 
 
 def _roll_lines(value: Any) -> bool:
@@ -2663,7 +2663,7 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     task, once: the job is then the lead's. A long silence before that is
     told, once, when the helper has no question of the lead's left to
     answer."""
-    from .choose import closed_pulls
+    from .choose import closed_pulls, taken_back
     from .knock import MOVES_MIN, away, heard, orders
 
     head = f"{helper.login}:{branch(number, takes)}"
@@ -2700,6 +2700,8 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         # with nobody's word on it, it is nobody's.
         if not any(p["number"] == rec["pull"] and p.get("state") == "closed"
                    for p in pulls):
+            return None
+        if taken_back(ck, rec["task"]):  # turned down, and in hand here
             return None
         key = "unmerged"
         text = stopped("its pull request was closed without being merged",

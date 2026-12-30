@@ -814,7 +814,9 @@ which orders it gave back in the last week, with a link to the reason; `send
 **What the lead tells you.** Jobs you named for a helper wait their turn there. Only
 when it has had nothing else in hand for an hour, and does not answer when the lead
 asks whether it is there, you get one message: "No sign of your helper Kim since 3 PM,
-and 2 jobs are waiting there. Is the computer awake?" A job whose pull request is
+and 2 jobs are waiting there. Is the computer awake?" One that answers but takes
+nothing is told too: at once when it cannot read its plan's usage, else after four
+hours. A job whose pull request is
 merged is done: the lead closes its issue by itself.
 
 **It goes offline in the middle of a job?** While a job is out, the lead asks by
@@ -949,7 +951,7 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   its watcher answers the lead's "still there?" that it is paused, and until
   when, so the order stays with it; after a day of pause (the weekly line, say)
   it goes on to another helper. An order the Operator named for this helper
-  waits, in hand or not, and nobody is told as long as the helper answers: it
+  waits, in hand or not, and nobody is told as long as the helper is only paused: it
   goes on by itself after the pause. `helpers status` and the roll call say why
   it waits.
 

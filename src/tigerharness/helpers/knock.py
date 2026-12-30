@@ -22,10 +22,12 @@ from typing import Any, Callable, TextIO
 
 from . import version
 from .choose import ROLL_BODY, read_roll, unfinished
-from .github import OFF_LINE, PING_HEAD, Unknown, numbered, numbered_mark
+from .github import (
+    OFF_LINE, PAUSED_LINE, PING_HEAD, Unknown, numbered, numbered_mark,
+)
 from .helper import DEFAULT_PRIORITY, PRIORITIES, QUICK_S, REFUSED, _post
 from .lead import (
-    NOT_TAKEN_S, Check, Known, _did, _locked, _seconds, _signed_in, _stamp,
+    NOT_TAKEN_S, SILENT_S, Check, Known, _did, _locked, _seconds, _signed_in, _stamp,
     issue_link, jobs, read_state, when, write_state,
 )
 from .usage import _ago
@@ -224,8 +226,8 @@ def waiting(ck: Check, data: dict[str, Any]) -> None:
     """For a check: tell the Operator, once and in one message, of a
     helper that gives no sign of life while jobs named for it wait. The
     hour (:data:`.lead.NOT_TAKEN_S`) counts from when it had nothing else
-    in hand, in its hours; then it is asked whether it is there, and only
-    its silence is told. A job for any helper is not counted: it goes to
+    in hand, in its hours; then it is asked whether it is there, and its
+    silence is told, or that it answers and takes nothing (:func:`_idle`). A job for any helper is not counted: it goes to
     the next by itself. An answer that is unknown is no silence."""
     waits = data.setdefault("waits", {})
     for name in set(waits) - {h.name for h in ck.cfg.helpers}:
@@ -268,6 +270,7 @@ def _waits(ck: Check, data: dict[str, Any], h: Known,
              and "at" in entry and ck.now - _seconds(entry["at"]) < DEAF_S)
     if works:  # heard of, whatever was told before
         note.pop("told", None)
+        note.pop("idle", None)
     if works or not h.inside(ck.now):
         note["busy"] = _stamp(ck.now)
         return
@@ -279,7 +282,10 @@ def _waits(ck: Check, data: dict[str, Any], h: Known,
         note["busy"] = entry["at"]
         return
     if entry.get("hears") or "at" in entry and _fresh(ck, entry):
-        if there(ck, data, h, entry) is not False:
+        is_there = there(ck, data, h, entry)
+        if is_there:
+            _idle(ck, data, h, note, entry["line"], since, len(sent))
+        if is_there is not False:
             return
     if "told" in note:
         return
@@ -292,6 +298,32 @@ def _waits(ck: Check, data: dict[str, Any], h: Known,
         note["told"] = _stamp(ck.now)
         _did(ck, data, f"helper {h.name}: told, silent while "
                        f"{jobs(len(sent))}")
+
+
+def _idle(ck: Check, data: dict[str, Any], h: Known, note: dict[str, Any],
+          line: str, since: float, n: int) -> None:
+    """Helper *h* answers, by its *line* in the roll call, and *n* jobs
+    named for it wait, with nothing else in its hand since *since*. At its
+    usage line it goes on by itself. One that cannot read its plan's usage
+    takes nothing until a person starts it right; and one that takes nothing
+    for :data:`.lead.SILENT_S` has a trouble it cannot tell. The Operator
+    hears of each once, until it works again."""
+    if line.startswith(f"{PAUSED_LINE} at "):
+        note["busy"] = _stamp(ck.now)
+        return
+    unread = line.startswith(PAUSED_LINE)
+    if "idle" in note or not unread and ck.now - since < SILENT_S:
+        return
+    text = (f"Your helper {h.name} cannot read how much of its plan is used, "
+            f"so it takes no job, and {jobs(n)} there. On that computer, end "
+            f"it and start it with `tigerharness helper start`." if unread
+            else f"Your helper {h.name} is on, but has taken no job for "
+            f"{int((ck.now - since) // 3600)} hours, and {jobs(n)} there. "
+            f"Have a look at its session on that computer: it may say why.")
+    if ck.tell(note, "idle", text):
+        note["idle"] = _stamp(ck.now)
+        _did(ck, data, f"helper {h.name}: told, it takes nothing while "
+                       f"{jobs(n)}")
 
 
 def heard(ck: Check, h: Known) -> float:

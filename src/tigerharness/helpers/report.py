@@ -10,7 +10,8 @@ what was done, what was expected, what happened. Both sides are here:
   (:data:`.github.REPORT_HEAD`), the version it runs, and its words in a
   code block, so that no line of them is a marker or a mention. They pass
   the scan every post of a helper's passes, and each part is cut to
-  :data:`PART_MAX`; the home folder's path reads ``~``.
+  :data:`PART_MAX`; the home folder's path reads ``~``, and the login's
+  name and mail addresses are taken out (:func:`..report.scrub`).
 - **The lead's check** (:func:`bring`) makes one task of each on its
   board, as :mod:`..local_reports` does for the teams of one computer.
   The words are quoted there as data: a helper's session wrote them, and
@@ -131,6 +132,10 @@ def post(ctx: Context, parts: list[str], secrets: tuple[str, ...],
         return REFUSED
     if _hidden(ctx, list(zip(PARTS, parts)), secrets):
         return REFUSED
+    # What a message quotes besides (`ls -l`, git's author line): this
+    # login's name, an address, another home folder.
+    from ..report import scrub
+    parts = [scrub(part, [], [])[0] for part in parts]
     text = body(ctx.cfg.helper, _runs(ctx, secrets), [
         part if len(part) <= PART_MAX else part[:PART_MAX - 6] + " [cut]"
         for part in parts])

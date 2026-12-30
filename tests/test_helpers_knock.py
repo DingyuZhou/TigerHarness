@@ -823,8 +823,39 @@ class TestWaiting:
             if asked(fake) not in (None, *said):
                 said.append(asked(fake))
                 here(fake, minutes=minutes - 5, answer=asked(fake))
-        checks(fake, path, root, 400, slack=slack, then=answers)
+        checks(fake, path, root, 230, slack=slack, then=answers)
         assert slack.said == [] and len(said) > 1
+
+    @pytest.mark.parametrize("line,first,said", [
+        ("waiting", 240, "Your helper Sai is on, but has taken no job for 4 "
+         "hours, and 2 jobs are waiting there. Have a look at its session on "
+         "that computer: it may say why."),
+        ("paused: its plan usage cannot be read", 80,
+         "Your helper Sai cannot read how much of its plan is used, so it "
+         "takes no job, and 2 jobs are waiting there. On that computer, end "
+         "it and start it with `tigerharness helper start`."),
+        ("paused at its usage line until 2026-12-19 09:00", 0, "")])
+    def test_one_that_answers_and_takes_nothing(
+            self, fake, path, root, tmp_path, line, first, said):
+        """Told once, though it is there: nobody else would see that its
+        jobs wait for ever. Paused at its line, it goes on by itself."""
+        queue(fake, path, root, tmp_path, 2)
+        slack, when = Slack(), []
+
+        def answers(minutes):
+            if slack.said and not when:
+                when.append(minutes - 10)
+            here(fake, minutes=minutes - 1, line=line,
+                 answer=asked(fake) or 0)
+        checks(fake, path, root, 700, slack=slack, then=answers)
+        assert slack.said == ([said] if said else [])
+        assert when == [] or abs(when[0] - first) <= 20
+        # Once it works, and stops again: a new trouble.
+        if first:
+            take(fake)
+            moved(fake, 705, 1)
+            checks(fake, path, root, 710, start=710, slack=slack)
+            assert "idle" not in state(root)["waits"]["Sai"]
 
     def test_a_new_silence_is_told_again(self, fake, path, root, tmp_path):
         """Once for each: an answer between two ends the first."""
