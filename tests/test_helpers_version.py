@@ -393,8 +393,9 @@ class TestUpdateAll:
         for name in ("uv", "tigerharness", "tmux", "helper-up"):
             tool = folder / name
             tool.write_text(
-                f'#!/bin/sh\necho "{name} $*|$PWD|$GH_CONFIG_DIR" >> '
-                f'{folder}/log\n[ ! -e "{folder}/fail-{name}-$2" ]\n')
+                # Not echo: some shells' own reads a \n in a folder's name.
+                f'#!/bin/sh\nprintf "%s\\n" "{name} $*|$PWD|'
+                f'$GH_CONFIG_DIR" >> {folder}/log\n[ ! -e "{folder}/fail-{name}-$2" ]\n')
             tool.chmod(0o755)
         (folder / "fail-tmux--t").touch()  # no session of that name
         monkeypatch.setattr(helper, "program_path",
