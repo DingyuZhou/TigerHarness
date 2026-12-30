@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Ask the Mac this virtual machine runs on to test a site in its Safari.
+"""Ask the Mac this virtual machine runs on to test a site in its Safari or
+Chrome.
 
 It leaves a request in a folder, where the Mac's program looks, and waits for
 the answer. Exit codes: 0 done, 1 refused or did not work, 2 a wrong command
@@ -89,7 +90,7 @@ def shown(text: str) -> str:
 def command_line() -> argparse.ArgumentParser:
     """The commands, each with its words."""
     parser = argparse.ArgumentParser(
-        prog="ask.py", description="Test a site in the Safari of the Mac.")
+        prog="ask.py", description="Test a site in a browser of the Mac.")
     parser.add_argument("--folder", default=os.environ.get(
         "BROWSER_LINE_FOLDER", os.path.expanduser("~/browser-line")),
         help="where the Mac looks (default: BROWSER_LINE_FOLDER, or "
@@ -101,7 +102,7 @@ def command_line() -> argparse.ArgumentParser:
     target = ("its words, such as Save, or css: and a selector, such as "
               "css:#save")
     for name, about, words in (
-            ("test", "start the site from a branch, and Safari on it",
+            ("test", "start the site from a branch, and a browser on it",
              {"branch": "one that the Mac's settings allow"}),
             ("open", "go to a page of the site", {"path": "such as /customers"}),
             ("click", "click one thing", {"target": target}),
@@ -110,10 +111,14 @@ def command_line() -> argparse.ArgumentParser:
             ("picture", "a picture of the window", {"file": "a new .png here"}),
             ("text", "the words on the page", {}),
             ("console", "the errors in the console since the last time", {}),
-            ("done", "close the site and Safari", {})):
+            ("done", "close the site and the browser", {})):
         verb = verbs.add_parser(name, help=about, description=about)
         for word, meaning in words.items():
             verb.add_argument(word, help=meaning)
+        if name == "test":
+            verb.add_argument("--browser", metavar="NAME", help=(
+                "safari or chrome, if the Mac's settings allow it (default: "
+                "the first one there)"))
     return parser
 
 
@@ -121,6 +126,8 @@ def main(words: list[str] | None = None) -> int:
     """Ask, and show the answer."""
     given = vars(command_line().parse_args(words))
     folder, wait = given.pop("folder"), given.pop("wait")
+    if given.get("browser") is None:
+        given.pop("browser", None)  # then the Mac's settings say which
     picture = given.pop("file", None)  # stays here: the Mac needs no name
     if picture and os.path.lexists(picture):
         print(f"{picture} is there already: give a new name.", file=sys.stderr)
