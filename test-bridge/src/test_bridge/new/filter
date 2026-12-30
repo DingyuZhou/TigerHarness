@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""A sample of a filter for the live line. It refuses pages from this Mac's
+disk, files put into forms, and downloads.
+
+IT IS A SAMPLE, NOT A COMPLETE WALL. The browser takes hundreds of commands, and
+more than one of them leads to the same thing. Which ones your company lets
+through is for you to say: README.md, next to this file, has the rules.
+"""
+import json
+import re
+import sys
+
+FILES = {"DOM.setFileInputFiles", "Input.dispatchDragEvent"}
+DOWNLOADS = {"Browser.setDownloadBehavior", "Page.setDownloadBehavior"}
+
+
+def why_not(message):
+    """Why the browser may not get this message, or nothing when it may."""
+    words = message.get("params", {})
+    if message["method"] in FILES:
+        return "no file goes into a form"
+    if message["method"] in DOWNLOADS and words.get("behavior") != "deny":
+        return ("no downloads. Playwright asks for them by itself: connect with "
+                "noDefaults, and make a new context with acceptDownloads false")
+    # A browser reads "FI LE:" as "file:" too, when a tab is what is between.
+    if "file:" in re.sub(r"[\0- ]", "", str(words.get("url"))).lower():
+        return "no pages from the disk"
+    return ""
+
+
+for line in sys.stdin:  # one message a line, and one answer for each
+    asked = json.loads(line)
+    why = why_not(asked["message"]) if asked["to"] == "browser" else ""
+    answer = {"number": asked["number"], "pass": not why}
+    if why:
+        answer["reason"] = why
+    print(json.dumps(answer), flush=True)

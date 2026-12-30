@@ -9,6 +9,7 @@ programs it may run for that. Keep this folder in a private repository.
 | `connectors.toml` | Names each connector, its command, its time limit and its inputs |
 | `start` | Brings the site up. The one that has to be here |
 | `fill-data` | Puts invented customers into the test's database |
+| `filter` | A sample, switched off: it sees each message of the live line and may refuse it |
 
 As they are, they run the bridge's sample site. For a site of your own, change
 `start`, then `fill-data`, or delete that one here and in `connectors.toml`.
@@ -45,6 +46,15 @@ exec docker compose down
 
 Make it a program (`chmod +x stop`), and take the `#` away before `[stop]` and its lines in
 `connectors.toml`.
+
+**`filter` is for the live line** (`bridge ask chrome-remote-control`), with which a program in the
+machine steers this Mac's Chrome itself. Without a filter each message passes, so whoever
+controls the machine can use this Chrome fully, which includes reading files of this Mac that
+you can read, and writing some. The one here is a sample, not a complete wall. What it reads
+and what it has to answer is in the
+[bridge's README](https://github.com/DingyuZhou/TigerHarness/tree/main/test-bridge#the-filter).
+Take the `#` away before `[filter]` and its lines in `connectors.toml` to switch it on. The
+machine cannot ask for it with `bridge ask run`.
 
 **All of them:**
 

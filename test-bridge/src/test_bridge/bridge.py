@@ -27,9 +27,11 @@ from pathlib import Path
 
 from . import connectors, wall
 from .browser import Browser, Left, Wanted
+from .chrome import Chrome
 from .commits import FIRST, Repository
+from .live import Filter, Live
 from .person import Book, show, some, typed
-from .requests import Failed, Refused, clean, read
+from .requests import ACTIONS, REMOTE, Failed, Refused, clean, read
 from .settings import BROWSERS, Settings
 from .vm import (STOPS, Machine, Stranger, no_stop_yet, small_environment,
                  stop, stop_now)
@@ -105,6 +107,7 @@ class Bridge:
         self.looked = False  # at the wall, since the connection was there
         self.site: subprocess.Popen | None = None
         self.browser: Browser | None = None
+        self.live: Live | None = None
         self.run: Path | None = None
         self.over = 0.0
         #: Those of the test that runs, and what is in their environment.
@@ -341,7 +344,7 @@ class Bridge:
         and its last lines."""
         one = self.connectors.get(name)
         if one is None or name in connectors.OWN:
-            raise Refused(f"there is no connector {name} to run: connectors "
+            raise Refused(f"there is no connector {name} to run: actions "
                           "lists them")
         words = one.words(given)
         code = connectors.run(
@@ -367,10 +370,109 @@ class Bridge:
         if why:
             self.book.tell(f"stop did not work: {why}. stop.log says more")
 
+    # The live line.
+
+    def _may_steer(self, one: connectors.Connector | None) -> None:
+        """`Refused` unless a person said yes to the live line as it is now:
+        without a filter, or with just the filter *one*."""
+        path = self.folder / "live.yes"
+        now = json.dumps(one and [one.about, one.command, one.seconds])
+        with contextlib.suppress(FileNotFoundError):
+            if path.read_text(encoding="utf-8") == now:
+                return
+        mark = f"live {now}"
+        if mark in self.said_no:
+            raise Refused("the person at the Mac said no to the live line "
+                          f"({AGAIN})")
+        self._ready("the live line")
+        show(f"NEW: {REMOTE}: a program in the machine steers this "
+             "Chrome")
+        if one:
+            show("  Your filter sees each message first, and may refuse it:")
+            show("    ", shlex.join(one.command))
+            show("    ", one.about)
+            show("  What it lets through is done, and can be more than you "
+                 "think of: this Chrome")
+            show("  can read files of this Mac that you can read, and write "
+                 "some.")
+        else:
+            show("  NO FILTER is set. So whoever controls the machine can use "
+                 "this Chrome fully,")
+            show("  which includes reading files of this Mac that you can "
+                 "read, and writing some.")
+            show("  A filter is a program of yours that sees each message and "
+                 "may refuse it.")
+        show("  Making one that fits is the job of whoever runs this bridge "
+             "(README.md).")
+        if self._typed("Type yes to open it, anything else for no:") != "yes":
+            self.said_no.add(mark)
+            raise Refused(f"the person at the Mac did not say yes ({AGAIN})")
+        fresh = path.with_suffix(".new")
+        fresh.write_text(now, encoding="utf-8")
+        os.replace(fresh, path)
+        self.book.tell("yes to the live line, " + (
+            f"with the filter {shlex.join(one.command)}" if one else
+            "without a filter"))
+
+    def steer(self) -> str:
+        """Open the live line: the address in the machine that a client
+        connects to."""
+        if self.live is not None:
+            if self.live.busy:
+                raise Failed("a client is connected to the live line already: "
+                             "one at a time")
+            return self.live.address
+        if not isinstance(self.browser, Chrome):
+            raise Failed("the live line is there for a test in Chrome alone")
+        one = self.connectors.get("filter")
+        self._may_steer(one)
+        self.watch()  # a person takes minutes to answer
+        if self.browser is None:
+            raise Failed("the test is over by now. Start another with test "
+                         "BRANCH, and ask again: the yes at the Mac holds")
+        self.browser.until = time.monotonic() + STEP
+        self.live = Live(self.machine, self.browser, one and (lambda: Filter(
+            one, self.run / "connectors", self.environment,
+            self._log("filter"))))
+        try:
+            self.live.start()
+        except Failed:
+            self._unsteer("it did not start")
+            raise
+        return self.live.address
+
+    def _unsteer(self, why: str) -> None:
+        """Close the live line, and have the browser as it was before it."""
+        live = self.live
+        live.close(why)  # Ctrl-C meanwhile: `end` waits for it again
+        self.live = None
+        self.book.tell(
+            f"the live line is closed: {live.why}"
+            + (f" ({live.more})" if live.more else "")
+            + (f". The filter refused {some(live.refused, 'message')}"
+               if live.refused else ""))
+        if not self.browser.lent:
+            return
+        self.browser.until = time.monotonic() + STEP
+        try:
+            with self.browser.behind():
+                self.browser.take_back()
+                self.browser.open("/")
+        except (Failed, Left) as trouble:
+            self.end(f"after the live line: {trouble}")
+
     def end(self, why: str) -> None:
         """End the browser and the site, if any, and tidy up."""
         if self.run is None:
             return
+        try:
+            if self.live is not None:
+                self.live.close("the test is over")
+                self.live = None
+        finally:
+            self._end(why)
+
+    def _end(self, why: str) -> None:
         try:
             if self.browser is not None:
                 self.browser.stop()
@@ -392,13 +494,15 @@ class Bridge:
     def watch(self) -> None:
         """Between requests: end a test whose time is up, whose site is gone,
         or whose page went elsewhere by itself."""
+        if self.live is not None and self.live.over():
+            self._unsteer("")
         if self.browser is None or self.site is None:
             return
         if time.monotonic() > self.over:
             self.end(f"{self.settings.minutes} minutes are up")
         elif self.site.poll() is not None:
             self.end("start ended, and the site with it")
-        else:
+        elif self.live is None:  # else its client may lead the page
             self.browser.until = time.monotonic() + 15
             try:
                 self.browser.check()
@@ -423,14 +527,19 @@ class Bridge:
             self.end("done")
             return "the site and the browser are closed", ""
         self.watch()
-        if verb == "connectors":
-            named = self.connectors or self._connectors()[1]
-            return "\n".join(x.told() for x in named.values()
-                             if x.name not in connectors.OWN) or "none", ""
+        if verb == "actions":
+            return self._actions(), ""
+        if verb not in self.settings.actions:
+            raise Refused(f"{verb} is switched off. The person at the Mac can "
+                          "add it to the list actions in settings.toml "
+                          "(README.md has the whole line), and start the "
+                          "bridge again")
         if self.browser is None:
             raise Failed("no test runs now: ask for one with test BRANCH")
         if verb == "run":
             return self.connect(request["name"], request["inputs"]), ""
+        if verb == REMOTE:
+            return self.steer(), ""
         self.browser.until = min(time.monotonic() + STEP, self.over + 1)
         fields = {k: v for k, v in request.items() if k != "do"}
         given = getattr(self.browser, verb)(**fields)
@@ -443,6 +552,19 @@ class Bridge:
             self.book.tell(f"to see it: open {path}")
             return "a picture", given
         return given or ("nothing" if verb == "console" else "done"), ""
+
+    def _actions(self) -> str:
+        """What the machine may ask for in a test, and what is off."""
+        named = self.connectors or self._connectors()[1]
+        told = [*(x for x in ACTIONS if x != "run"),
+                f"{REMOTE}\n    In a test in Chrome, opens a port in the "
+                "machine, with which Playwright and its like steer it.",
+                *([f"run {x.told()}" for x in named.values()
+                   if x.name not in connectors.OWN]
+                  or ["run\n    There is no connector to run."])]
+        return "\n".join(
+            f"{'on ' if x.split()[0] in self.settings.actions else 'off'} {x}"
+            for x in told)
 
     def handle(self, raw: str) -> tuple[bool, str, str]:
         """Answer one request, and write both down."""

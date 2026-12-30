@@ -20,11 +20,13 @@ from .vm import no_stop_yet, stop
 
 NAMES = "connectors.toml"
 #: Those that the bridge runs by itself: `start` has to be there.
-OWN = ("start", "stop")
+OWN = ("start", "stop", "filter")
 #: The most the folder may hold.
 MOST_FILES, MOST_BYTES = 500, 20_000_000
 #: The longest a connector may take, in seconds.
 LONGEST = 900
+#: The longest that a filter may take for one answer, in seconds.
+LONGEST_ANSWER = 20
 #: How much of its output the machine may see.
 LAST_LINES, LAST_BYTES = 20, 4000
 
@@ -130,6 +132,9 @@ def _connector(name: str, given: object) -> Connector:
                          '["./start"]')
     if type(seconds) is not int or not 1 <= seconds <= LONGEST:
         raise ValueError(f"seconds has to be 1 to {LONGEST}")
+    if name == "filter" and seconds > LONGEST_ANSWER:
+        raise ValueError("seconds is for one answer of it, and has to be 1 to "
+                         f"{LONGEST_ANSWER}")
     if type(given["output"]) is not bool:
         raise ValueError("output has to be true or false")
     if not isinstance(inputs, list) or len(inputs) > 10:
@@ -221,15 +226,18 @@ def changes(new: Files, old: Files) -> list[tuple[str, str]]:
 
 
 def begin(words: list[str], folder: Path, environment: dict[str, str],
-          log: Path) -> subprocess.Popen:
+          log: Path, talks: bool = False) -> subprocess.Popen:
     """Start *words* in *folder*, with all it says in *log*, in a process group
-    of its own. Whoever calls this holds Ctrl-C back (`no_stop_yet`) until the
-    process is noted."""
+    of its own. One that *talks* with the bridge has two pipes for that, and
+    only its errors in the log. Whoever calls this holds Ctrl-C back
+    (`no_stop_yet`) until the process is noted."""
     with open(log, "wb", opener=lambda p, f: os.open(p, f, 0o600)) as said:
         try:
             return subprocess.Popen(
-                words, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
-                stdout=said, stderr=said, start_new_session=True)
+                words, cwd=folder, env=environment, bufsize=0,
+                stdin=subprocess.PIPE if talks else subprocess.DEVNULL,
+                stdout=subprocess.PIPE if talks else said, stderr=said,
+                start_new_session=True)
         except OSError as error:
             raise Failed(
                 "its command does not start: the log on the Mac says why",

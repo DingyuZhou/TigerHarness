@@ -12,9 +12,9 @@ from __future__ import annotations
 import ast
 import base64
 import contextlib
+import errno
 import http.client
 import http.server
-import itertools
 import json
 import os
 import pty
@@ -28,6 +28,8 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -35,16 +37,51 @@ import pytest
 from test_bridge import (ask as ask_box, bridge, browser, chrome, commits,
                          connectors, front, hand, mac, requests, safari,
                          settings, vm, wall)
-from test_bridge.requests import Failed, Refused
+from test_bridge.requests import ACTIONS, REMOTE, Failed, Refused
 
 PRODUCT = Path(__file__).resolve().parents[1]
 STAND_INS = Path(__file__).resolve().parent / "stand_ins"
 ESCAPE = "\x1b[2J\x1b]0;gone\x07"
-#: Ports that no system hands out by itself (Linux begins at 32768), a share
-#: for each worker of pytest-xdist: one that was only free a moment ago is
-#: another test's by the time that a site wants it.
-PORTS = itertools.count(20000 + 500 * (
-    int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) % 24))
+
+
+def hold(port: int) -> socket.socket | None:
+    """*port* at every address of this computer, or None where some program
+    has it at one of them. Nobody can connect to what is only held."""
+    both = socket.has_dualstack_ipv6()
+    held = socket.socket(socket.AF_INET6 if both else socket.AF_INET)
+    try:
+        if both:
+            held.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        held.bind(("", port))
+    except OSError as error:
+        held.close()
+        if error.errno != errno.EADDRINUSE:
+            raise
+        return None
+    return held
+
+
+def free_ports(size: int = 50) -> Iterator[int]:
+    """Ports that no program has, and that no other run of these tests gets.
+
+    They come in blocks. Who holds the first port of one has the whole block,
+    for as long as its process lives: a port that was only free a moment ago
+    is another test's by the time that a site wants it. No system hands these
+    out by itself (Linux begins at 32768)."""
+    mine = []
+    for first in range(24000, 32700, size):
+        if block := hold(first):
+            mine.append(block)
+            for port in range(first + 1, first + size):
+                if free := hold(port):
+                    free.close()
+                    yield port
+    raise RuntimeError("no free port is left for the tests: `ss -tanp` shows "
+                       "who has those from 24000 to 32699")
+
+
+#: One for each `next`, in all the files of tests here.
+PORTS = free_ports()
 
 
 def git(folder: Path, *words: str) -> str:
@@ -94,6 +131,8 @@ class World:
         self.connectors = folder / "connectors"
         assert mac.new(str(self.connectors)) == 0
         self.yes()
+        # The usual port of the live line is one for all tests at once.
+        self.live_port(USUAL=next(PORTS))
         self.driver = folder / "driver"
         self.driver.mkdir()
         for name in ("safaridriver", "chrome"):
@@ -122,6 +161,12 @@ class World:
         self.answers: list[str | None] = []
         self.bridges: list[bridge.Bridge] = []
 
+    def live_port(self, **given: float) -> None:
+        """What the live line's port does otherwise than in port.py."""
+        path = self.folder / "port.json"
+        before = json.loads(path.read_text()) if path.exists() else {}
+        path.write_text(json.dumps({**before, **given}))
+
     def yes(self) -> None:
         """A person's yes to the connectors as they are."""
         shutil.rmtree(self.home / "connectors.yes", ignore_errors=True)
@@ -145,7 +190,8 @@ class World:
         more = "\n".join(f"{k} = {text(v)}" for k, v in {
             "chrome": str(self.driver / "chrome"),
             # Most tests want both. A new settings file has Chrome alone.
-            "browser": ["safari", "chrome"], **self.mac}.items())
+            "browser": ["safari", "chrome"],
+            "actions": [*ACTIONS, REMOTE], **self.mac}.items())
         path = self.home / "settings.toml"
         path.write_text(f"""
             [vm]
@@ -235,6 +281,22 @@ def browsing(world, request):
 def in_chrome(world):
     """The program with a test that runs in Chrome."""
     return started(world, browser="chrome")
+
+
+# The tests' own ports.
+
+
+def test_two_runs_at_once_share_no_port():
+    """Nor does one get a port that some other program has."""
+    look = free_ports()
+    one, another = next(look), next(look)
+    look.close()  # its block is free again
+    ours, theirs = free_ports(), free_ports()
+    with socket.create_server(("127.0.0.1", one)), \
+            socket.create_server(("127.0.0.9", another)):
+        got = {next(ours) for _ in range(100)}
+        assert len(got) == 100 and not got & {one, another}
+        assert not got & {next(theirs) for _ in range(100)}
 
 
 # The requests.
@@ -647,8 +709,12 @@ def test_git_runs_nothing_that_the_users_settings_name_after_the_fetch(
 def test_what_bridge_new_makes_works_at_once(world):
     """With the sample site: `start` brings it up, `fill-data` fills it."""
     line = started(world)
-    assert ask(line, "connectors") == (True, (
-        "fill-data how-many\n"
+    assert ask(line, "actions") == (True, "".join(
+        f"on  {x}\n" for x in ACTIONS[:-1]) + (
+        "on  chrome-remote-control\n"
+        "    In a test in Chrome, opens a port in the machine, with which "
+        "Playwright and its like steer it.\n"
+        "on  run fill-data how-many\n"
         "    Adds invented customers to the test's database.\n"
         "    how-many: a whole number from 1 to 500"))
     assert ask(line, "run", name="fill-data", inputs=["20"]) == (
@@ -675,10 +741,11 @@ def test_a_question_comes_before_connectors_run(world, capsys):
     shown = capsys.readouterr().out
     assert "NEW: the machine" not in shown, "the site was asked about too"
     rows = [x.strip() for x in shown.splitlines()]
-    first = rows.index("5 files (your first yes: nothing to compare with):")
+    first = rows.index("6 files (your first yes: nothing to compare with):")
     assert rows[first - 1] == f"NEW: the connectors in {world.connectors}"
-    assert rows[first + 1:first + 6] == [f"new      {x}" for x in (
-        ".gitignore", "README.md", "connectors.toml", "fill-data", "start")]
+    assert rows[first + 1:first + 7] == [f"new      {x}" for x in (
+        ".gitignore", "README.md", "connectors.toml", "fill-data", "filter",
+        "start")]
     command = next(x for x in rows if x.startswith("diff -aruN "))
     read = subprocess.run(["sh", "-c", command.replace("less", "cat")],
                           capture_output=True, text=True, check=True).stdout
@@ -858,14 +925,51 @@ def test_connectors_need_a_test_that_runs(world):
     assert ask(line, "run", name="fill-data", inputs=["1"]) == (
         False, "it did not work: no test runs now: ask for one with test "
                "BRANCH")
-    assert ask(line, "connectors")[1].startswith("fill-data how-many\n")
+    assert "\non  run fill-data how-many\n" in ask(line, "actions")[1]
     names = world.connectors / "connectors.toml"
     names.write_text(names.read_text().partition("[fill-data]")[0])
-    assert ask(line, "connectors") == (True, "none")
+    assert ask(line, "actions")[1].endswith(
+        "\non  run\n    There is no connector to run.")
     names.write_text("[")
-    ok, said = ask(line, "connectors")
+    ok, said = ask(line, "actions")
     assert not ok and str(world.folder) not in said
     assert "connectors: " in world.log() and "not in order" in said
+
+
+WORDS = {"open": {"path": "/"}, "click": {"target": "Export list"},
+         "type": {"target": "Name", "text": "Gerda"},
+         "run": {"name": "fill-data", "inputs": ["1"]}}
+
+
+@pytest.mark.parametrize("off", [*ACTIONS, REMOTE])
+def test_an_action_that_is_switched_off(world, off):
+    """Each by itself: nothing of it happens, the others go on, and the
+    machine can see which."""
+    world.mac = {"browser": "chrome",
+                 "actions": [x for x in (*ACTIONS, REMOTE) if x != off]}
+    line = started(world)
+    ok, said = ask(line, off, **WORDS.get(off, {}))
+    assert not ok and f"refused: {off} is switched off" in said
+    assert not (world.folder / "ssh-calls").exists() and line.live is None
+    told = ask(line, "actions")[1].splitlines()
+    assert [x.split()[1] for x in told if x.startswith("off ")] == [off]
+    other = "text" if off != "text" else "console"
+    assert ask(line, other)[0] and ask(line, "done")[0]
+
+
+def test_what_is_on_before_anybody_says_so(world):
+    """In a new settings file, and in one from before there was a list."""
+    line = world.settings()
+    old = line.read_text()
+    said = next(x for x in old.splitlines() if x.startswith("actions = "))
+    line.write_text(old.replace(said, ""))
+    assert settings.load(line).actions == list(ACTIONS)
+    new = tomllib.loads((PRODUCT / "src/test_bridge/new/settings.toml")
+                        .read_text().replace("CONNECTORS", '"~/x"'))
+    assert new["mac"]["actions"] == list(ACTIONS) and REMOTE not in ACTIONS
+    shown = re.search(r"^actions = .*$", (PRODUCT / "README.md").read_text(
+        encoding="utf-8"), re.M)[0]
+    assert tomllib.loads(shown)["actions"] == [*ACTIONS, REMOTE]
 
 
 def test_stop_runs_at_the_end_and_its_trouble_is_told(world):
@@ -1009,7 +1113,8 @@ def test_a_connector_that_cannot_be_read(world):
 def test_a_folder_of_connectors_that_is_refused(world, monkeypatch):
     folder = world.connectors
     assert set(connectors.look(folder)) == {
-        "connectors.toml", "start", "fill-data", "README.md", ".gitignore"}
+        "connectors.toml", "start", "fill-data", "filter", "README.md",
+        ".gitignore"}
     for make, why in (
             (lambda x: x.symlink_to("/etc/passwd"), "x is a link"),
             (lambda x: x.symlink_to("/etc"), "x is a link"),
@@ -1697,7 +1802,7 @@ def test_chrome_that_reads_nothing_any_more(monkeypatch):
     process = subprocess.Popen(["sleep", "60"], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, bufsize=0)
     try:
-        pipe = chrome._Pipe(process, lambda *_: None)
+        pipe = chrome.Pipe(process, lambda *_: None)
         now = time.monotonic
         monkeypatch.setattr(chrome.time, "monotonic",
                             lambda: now() * 20)
@@ -2346,6 +2451,8 @@ def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
     ('browser = ["safari", "chrome"]', 'browser = "firefox"', "browser is not"),
     ('browser = ["safari", "chrome"]', "browser = []", "browser is not"),
     ('browser = ["safari", "chrome"]', "browser = [[]]", "browser is not"),
+    ('"chrome-remote-control"]', '"safari-remote-control"]', "actions is not"),
+    ('"chrome-remote-control"]', "[]]", "actions is not"),
     ("minutes = 30", "minutes = 30\nsize = [1440]", "size is not"),
     ("minutes = 30", "minutes = 30\nsize = [1440, true]", "size is not"),
     ("minutes = 30", "minutes = 30\nsize = [1440, 9000]", "size is not"),
@@ -2385,7 +2492,7 @@ def test_the_settings_that_bridge_new_writes(tmp_path, monkeypatch, capsys):
         tmp_path / "own", "lima", "helper", "~/.local/bin/bridge",
         "~/test-bridge", "https://github.com/DingyuZhou/TigerHarness.git",
         ["main", "develop"], "test-bridge/sample", "http://localhost:3000", [],
-        place, ["chrome"], {
+        place, list(ACTIONS), ["chrome"], {
             "safari": "/usr/bin/safaridriver",
             "chrome": "/Applications/Google Chrome.app/Contents/MacOS/"
                       "Google Chrome"}, "hidden", (1440, 900), 30)

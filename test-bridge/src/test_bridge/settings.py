@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from .browser import Browser
 from .chrome import Chrome
-from .requests import BRANCH, is_branch
+from .requests import ACTIONS, BRANCH, REMOTE, is_branch
 from .safari import Safari
 
 #: The browsers, by their names in the settings and in a request.
@@ -33,6 +33,7 @@ class Settings(NamedTuple):
     address: str
     others: list[str]
     connectors: Path
+    actions: list[str]
     browsers: list[str]
     programs: dict[str, str]
     window: str
@@ -58,6 +59,7 @@ _RULES = {
     },
     "mac": {
         "connectors": r"(~/|/)[^\0]+",
+        "actions": None,
         "browser": None,
         "driver": r"/[^\0]+",
         "chrome": r"/[^\0]+",
@@ -70,7 +72,8 @@ _RULES = {
 _ELSE = {
     "vm": {"bridge": "~/.local/bin/bridge", "folder": "~/test-bridge"},
     "site": {"others": []},
-    "mac": {"browser": ["chrome"], "driver": "/usr/bin/safaridriver",
+    "mac": {"actions": list(ACTIONS), "browser": ["chrome"],
+            "driver": "/usr/bin/safaridriver",
             "chrome": "/Applications/Google Chrome.app/Contents/MacOS/"
                       "Google Chrome",
             "window": "hidden", "size": [1440, 900], "minutes": 30},
@@ -125,6 +128,8 @@ def load(path: Path) -> Settings:
              and (o := _OTHER.fullmatch(x))
              and _is_port((o[2] or ":443")[1:]), "a list of addresses such as "
              "https://fonts.example.com, without a path"),
+            (mac, "actions", lambda x: x in (*ACTIONS, REMOTE),
+             f"a list of some of {', '.join((*ACTIONS, REMOTE))}"),
             (mac, "browser", lambda x: isinstance(x, str) and x in BROWSERS,
              f"one of {', '.join(BROWSERS)}, or a list of them"),
             (mac, "size", lambda x: type(x) is int and 200 <= x <= 8000,
@@ -141,7 +146,8 @@ def load(path: Path) -> Settings:
         path.parent, vm["way"], vm["name"], vm["bridge"], vm["folder"],
         site["repository"], site["branches"], os.path.normpath(site["folder"]),
         site["address"], [_as_asked(x) for x in site["others"]],
-        Path(os.path.expanduser(mac["connectors"])), mac["browser"],
+        Path(os.path.expanduser(mac["connectors"])), mac["actions"],
+        mac["browser"],
         {"safari": mac["driver"], "chrome": mac["chrome"]}, mac["window"],
         tuple(mac["size"]), mac["minutes"])
 

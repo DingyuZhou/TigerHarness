@@ -3,7 +3,8 @@ of a few lines.
 
 ``chrome.py FOLDER --remote-debugging-pipe ...``. Like the stand-in for
 ``safaridriver``, whose pages it has, it asks the site for real. It answers
-only what chrome.py of the bridge asks. ``FOLDER/plan.json`` makes it misbehave;
+only what chrome.py of the bridge asks, and has a few commands of its own
+(``Play.``) for a client of the live line. ``FOLDER/plan.json`` makes it misbehave;
 ``FOLDER/calls`` gets a line for every message.
 """
 from __future__ import annotations
@@ -28,26 +29,29 @@ class Chrome:
         self.word = ""  # what the page tells once it got the click
         self.at: dict | None = None  # the field that has the keyboard
         self.marked = False
+        self.sessions = 0  # so many that a client of the live line got
 
     # The two pipes.
 
     def read(self) -> dict:
         """The next message; the end when nobody is there any more."""
-        while b"\0" not in self.rest:
-            piece = os.read(3, 65536)
-            if not piece:
+        pieces = [self.rest]
+        while b"\0" not in pieces[-1]:  # not in all of it: some are long
+            pieces.append(os.read(3, 65536))
+            if not pieces[-1]:
                 sys.exit()
-            self.rest += piece
+        self.rest = b"".join(pieces)
         one, _, self.rest = self.rest.partition(b"\0")
         message = json.loads(one)
         with open(FOLDER / "calls", "a", encoding="utf-8") as calls:
-            calls.write(json.dumps([message["method"], message["params"]])
-                        + "\n")
+            if len(one) < 100_000:
+                calls.write(json.dumps([message["method"], message["params"]])
+                            + "\n")
         return message
 
     def send(self, message: dict) -> None:
         """One message to the program."""
-        data = json.dumps(message).encode() + b"\0"
+        data = memoryview(json.dumps(message).encode() + b"\0")
         while data:
             data = data[os.write(4, data):]
 
@@ -155,8 +159,64 @@ class Chrome:
         assert kind == "holds", kind
         return {"value": thing.get("value", "") == given[1]["value"]}
 
+    def play(self, method: str, words: dict, session: str) -> dict:
+        """One command that no Chrome has, for the tests of the live line."""
+        if method == "Play.echo":
+            return {**words, "session": session}
+        if method == "Play.length":
+            return {"length": len(words["text"])}
+        if method == "Play.big":
+            return {"text": "x" * words["size"]}
+        if method == "Play.events":
+            for number in range(words["count"]):
+                self.event("Play.event", words.get("on", session),
+                           number=number, text="x" * words["size"])
+        if method == "Play.child":
+            self.sessions += 1
+            child = f"{session}.{self.sessions}"
+            self.event("Target.attachedToTarget", session, sessionId=child,
+                       targetInfo={"type": "iframe", "targetId": child})
+        if method == "Play.gone":
+            self.event("Target.detachedFromTarget", words["on"],
+                       sessionId=words["gone"], targetId="page")
+        if method == "Play.lost":
+            # As Chrome does for a session that ended meanwhile.
+            self.send({"id": self.now, "error": {
+                "code": -32001, "message": "Session with given id not found."}})
+        return {}
+
     def do(self, method: str, words: dict, session: str) -> dict:
         """One command."""
+        if method.startswith("Play."):
+            return self.play(method, words, session)
+        if method == "Target.attachToBrowserTarget":
+            self.sessions += 1
+            self.event("Target.attachedToTarget", "",
+                       sessionId=f"browser{self.sessions}",
+                       targetInfo={"type": "browser", "targetId": "browser"})
+            return {"sessionId": f"browser{self.sessions}"}
+        if method == "Browser.getVersion":
+            return {"product": "Chrome/1", "protocolVersion": "1.3",
+                    "userAgent": "Stand-in", "jsVersion": "1",
+                    "revision": "@1"}
+        if method == "Target.getTargets":
+            return {"targetInfos": [
+                {"targetId": "browser", "type": "browser", "title": "",
+                 "url": ""},
+                {"targetId": "page", "type": "page", "title": "Customers",
+                 "url": self.url}]}
+        if method == "Target.createBrowserContext":
+            return {"browserContextId": "new"}
+        if method == "Target.getBrowserContexts":
+            return {"browserContextIds": ["left"]}
+        if method == "Target.attachToTarget" and session:
+            if words["targetId"] != "page":
+                raise LookupError("No target with given id found")
+            self.sessions += 1
+            child = f"{session}.{self.sessions}"
+            self.event("Target.attachedToTarget", session, sessionId=child,
+                       targetInfo={"type": "page", "targetId": "page"})
+            return {"sessionId": child}
         if method == "Target.createTarget":
             return {"targetId": "page"}
         if method == "Target.attachToTarget":
@@ -203,10 +263,17 @@ class Chrome:
                     os.write(4, text.encode())
                 except BrokenPipeError:
                     sys.exit()
-        given = self.do(method, message["params"],
-                        message.get("sessionId", ""))
-        self.send({"id": message["id"],
-                   "result": now.get("results", {}).get(method, given)})
+        self.now, session = message["id"], message.get("sessionId", "")
+        same = {"sessionId": session} if session else {}
+        try:
+            given = self.do(method, message["params"], session)
+        except LookupError as error:
+            self.send({"id": message["id"], **same, "error": {
+                "code": -32000, "message": error.args[0]}})
+            return
+        if method != "Play.lost":
+            self.send({"id": message["id"], **same,
+                       "result": now.get("results", {}).get(method, given)})
         if method == "Browser.close":
             sys.exit()
 

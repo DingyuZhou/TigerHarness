@@ -184,7 +184,8 @@ test-bridge/                 A product of its own (ADR 0020): a virtual machine 
     src/test_bridge/         The program for both sides; new/ is what `bridge new` writes
     sample/                  A small site to try it on
     tests/                   Run with the others: a stand-in for each browser (stand_ins/), a real
-                             ssh server, and a real Chrome if there is one
+                             ssh server, and a real Chrome, Playwright and Puppeteer (clients/) if
+                             they are there
 docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
