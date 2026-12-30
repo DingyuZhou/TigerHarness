@@ -86,6 +86,17 @@ class TestTheHelper:
             assert word not in out
         assert fake.posted(ROLL) == []
 
+    def test_a_token_with_an_invisible_character_in_it(
+            self, fake, cfg):  # noqa: F811
+        """The scan reads what goes out: also a token that only the cut
+        would split."""
+        split = "a-to" + chr(0x200B) + "ken"
+        pad = "x" * (report.PART_MAX - 6 - len("a-to"))
+        for said in (split, pad + split + "y" * 50):
+            code, out = tell(fake, cfg, ["x", "y", said])
+            assert code == REFUSED and "a token or key" in out
+        assert fake.posted(ROLL) == []
+
     def test_a_path_in_the_home_folder(self, fake, cfg,  # noqa: F811
                                        monkeypatch):
         """What `check` prints names some: they show whose computer it

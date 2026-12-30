@@ -119,11 +119,13 @@ def post(ctx: Context, parts: list[str], secrets: tuple[str, ...],
     # computer this is; Claude Code's own folders name it with a dash for
     # each sign that is no letter or digit.
     home = str(github.real_home()).rstrip("/")
+    # Cleaned first: the scan below reads what goes out, before the cut.
+    parts = [clean(part).strip() for part in parts]
     if home:
         dashed = re.compile("(?<![A-Za-z0-9])" + re.sub(
             "[^A-Za-z0-9]", "-", home) + "(?![A-Za-z0-9])")
         parts = [dashed.sub("~", part.replace(home, "~")) for part in parts]
-    if not all(clean(part).strip() for part in parts):
+    if not all(parts):
         print("Say what was done, what was expected and what happened: one "
               "of them is empty. Nothing was posted.", file=ctx.out)
         return REFUSED
@@ -131,7 +133,7 @@ def post(ctx: Context, parts: list[str], secrets: tuple[str, ...],
         return REFUSED
     text = body(ctx.cfg.helper, _runs(ctx, secrets), [
         part if len(part) <= PART_MAX else part[:PART_MAX - 6] + " [cut]"
-        for part in (clean(part).strip() for part in parts)])
+        for part in parts])
     number = find_roll_call(ctx.gh, ctx.cfg)
     if number is None:
         print("The lead has no roll call open, where it reads a report. "

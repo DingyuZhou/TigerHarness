@@ -193,16 +193,18 @@ the old one.
   `uv`, start the helper again.
 - **A commit taken back on `main`** is not installed: `main`'s own newest must still
   hold the whole program, and the rules and skills, as that commit does.
-- **You hear of each one:** the lead tells its Operator when a helper renewed itself,
-  and `tigerharness helper renew` shows the last ones here.
+- **Each one is told** in the lead's log channel, one that failed too, and
+  `tigerharness helper renew` shows the last ones here. You get a message only when a
+  helper could neither finish one nor go back.
 - **It only goes forward.** After a `tigerharness helper update --all`, which takes
   `develop`'s newest, it waits until `main` holds that too.
 - **The log** is `renew.log` in `~/.local/state/tigerharness/`: when, from which
   commit to which, and why not.
 - It needs a helper started in a terminal with `tigerharness helper start`
   (`helper-up` does that). Started before you said yes, end it and start it again.
-- What you change inside the session, such as `/model`, is not kept: give it to
-  `tigerharness helper start` instead.
+- What you change for that session only, such as `/effort max`, is not kept: give it
+  to `tigerharness helper start` instead. [The model and the
+  effort](#pick-its-model-and-effort) you picked stay.
 
 ## Change it to fit you
 

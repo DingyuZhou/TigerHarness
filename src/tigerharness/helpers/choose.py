@@ -1089,7 +1089,11 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                         version.Project(ck.gh), h.name, own[h.name])
                     if said:
                         told.append(key)
-                        _say(data, said)
+                        stuck = (what == "failed"
+                                 and own[h.name].get("program") == commit)
+                        if stuck:  # the rest goes on by itself
+                            _say(data, version.stuck(h.name))
+                        _say(data, said, log=True)
                 moved = numbered(post.text, MOVED_HEAD, name)
                 if moved:
                     own[h.name]["moved"] = moved
