@@ -528,24 +528,54 @@ class TestTheRollCall:
         assert said[0] == (2, {"4": 0})
         assert said[-1] == (2, {"4": 0, "9": 0})
 
-    def test_two_sessions_write_one_comment(self, fake, cfg_path, session):
+    def together(self, fake, cfg_path, write):
+        """*write*, with a context of its own, in four threads at once."""
+        ready, failed = threading.Barrier(4), []
+
+        def one():
+            mine = self.context(fake, cfg_path)
+            ready.wait()
+            try:
+                write(mine)
+            except BaseException as exc:  # noqa: BLE001 (told below)
+                failed.append(exc)
+        threads = [threading.Thread(target=one) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert failed == []
+
+    @pytest.fixture
+    def slow(self, monkeypatch):
+        """How often the comment is written, each time slowly, as over a
+        real network: two that do not wait for each other overlap."""
+        writes, real = [], helper.write_roll_call
+
+        def write(*args):
+            writes.append(args[1])
+            time.sleep(0.2)
+            return real(*args)
+        monkeypatch.setattr(helper, "write_roll_call", write)
+        return writes
+
+    def test_a_knock_seen_by_all_is_answered_once(self, fake, cfg_path, two,
+                                                  slow):
+        """Each of them saw it before any had answered."""
+        fake.issues[ROLL].body += "\n" + numbered_mark(PING_HEAD, "Sai", 7)
+        fake.issues[ROLL].updated += 1
+        self.together(fake, cfg_path, lambda c: helper.answer_knock(
+            c, "on #4", "", ()))
+        assert slow == ["on #4"]
+        assert github.numbered(roll(fake), github.ANSWER_HEAD, "Sai") == 7
+
+    def test_two_sessions_write_one_comment(self, fake, cfg_path, slow):
         """Neither has one in the roll call yet when both write."""
         allow(cfg_path, 2)
         fake.issue(ROLL, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
-        c = self.context(fake, cfg_path)
-        c.working.mkdir()
-        ready = threading.Barrier(4)
-
-        def write():
-            mine = self.context(fake, cfg_path)
-            ready.wait()
-            helper.roll_call(mine, "waiting", (), once_a_day=True)
-        threads = [threading.Thread(target=write) for _ in range(4)]
-        for one in threads:
-            one.start()
-        for one in threads:
-            one.join()
-        assert "\nwaiting · " in roll(fake)
+        self.together(fake, cfg_path, lambda c: helper.roll_call(
+            c, "waiting", (), once_a_day=True))
+        assert "\nwaiting · " in roll(fake) and slow == ["waiting"]
 
     def test_one_place_says_nothing_of_places(self, fake, cfg_path, session):
         """What an older lead reads, as ever."""
