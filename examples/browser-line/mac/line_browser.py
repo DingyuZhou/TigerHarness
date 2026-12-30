@@ -81,14 +81,18 @@ _NO_CLICK = {
 _SET = """/* browser-line: set */
 const [field, text] = arguments;
 const plain = (x) => x.replace(/\\s+/g, " ").trim();
+// By itself, or with the group or the part of a form that it is in.
+const off = (e) => e.matches(":disabled");
 let value = text;
 if (field instanceof HTMLSelectElement) {
   const found = Array.from(field.options).filter((o) => plain(o.label) === plain(text));
-  if (found.length !== 1 || found[0].disabled) return false;
+  if (found.length !== 1 || off(found[0])) return false;
   value = found[0].value;
 } else if (!(field instanceof HTMLInputElement) || !["date", "month", "week",
     "time", "datetime-local", "color", "range"].includes(field.type)) return null;
-if (field.disabled || field.readOnly) return false;
+// A colour is kept in small letters.
+if (field.type === "color") value = text.toLowerCase();
+if (off(field) || field.readOnly) return false;
 field.focus();
 // Not `field.value =`: some pages put a setter of their own before it.
 Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")
