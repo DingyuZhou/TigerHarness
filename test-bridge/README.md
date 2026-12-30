@@ -297,8 +297,12 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
 
 - **One machine.** The bridge talks to the machine whose key you compared, and checks it
   each time. If another one answers at that address, or another program of the Mac at that
-  port, it gets no connection. The bridge itself waits for no caller on the Mac. (During a
-  test in Safari, Apple's `safaridriver` does, for programs on this Mac.)
+  port, it gets no connection, none of its requests is read, and `bridge serve` says so.
+- **No door on the Mac.** The bridge takes no request from a caller. Besides the site itself,
+  two things open a port, on `localhost` alone. While it tries the wall, some 10 seconds, the bridge listens
+  for one word, and answers nothing. And during a test in Safari Apple's `safaridriver`
+  listens, at a new number each time: other programs on this Mac can call there, those of
+  another user too. Chrome opens none.
 - **A short list of requests,** the table above. What the machine writes never becomes part
   of a command line, of a script or of a file name on the Mac. All is in `log.txt`. After 50
   refused requests the bridge stops.
@@ -325,6 +329,15 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
 - **A yes stays.** The machine can start that site again, as often as it likes, until you
   take the yes back.
 - **What the page shows, the machine sees.**
+- **The machine is its key.** A copy of the machine has the same key, and so has whoever took
+  the key out of it: the bridge cannot tell them apart. With `way = "ssh"` it goes where
+  `name` leads, also to another computer.
+- **An answer can be forged inside the machine.** It is a file there, with no signature. Nobody
+  outside can write one: not the network, and not another machine that answers in its place.
+  But each program that runs as the same user in the machine can, or as root, or that can sign
+  in to it, and `bridge ask` would show its words or its picture as the Mac's. Must you be
+  sure? Look on the Mac: `log.txt` has each request with how it ended (not the words of a page),
+  and `picture.png` is the last picture that the bridge took.
 - **What `start` does with the site is up to it.** If the site listens on all addresses, not
   on `localhost` alone, the machine and everybody in your network can use it without the
   bridge.
@@ -362,6 +375,8 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
 3. **Safari,** if you want it ([the two browsers](#the-two-browsers) says how to allow it):
    `bridge ask test main --browser safari`. Its window comes, and your Terminal is in front
    again by itself. `bridge ask click "Edit Bodo Marrowick"` works while Safari is behind it.
+   Meanwhile, on the Mac: `lsof -nP -iTCP -sTCP:LISTEN | grep -i safari`. Each line should have
+   `127.0.0.1` or `[::1]`, and none a `*`, which would be open to your network.
 4. **Nothing stays.** Ctrl-C in the bridge's window, then `pgrep -fl test-bridge/run-`. You
    should see: nothing. Your own Chrome is still open, with its tabs.
 5. **Another machine is not served.** This puts another key in the place of the one you said

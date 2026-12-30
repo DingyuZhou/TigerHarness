@@ -23,7 +23,7 @@ Python's standard library is all it needs.
 
 | Piece | What it does |
 |---|---|
-| `bridge serve`, on the Mac | Asks the VM for requests over ssh, one at a time, and answers. It waits for no caller on the Mac |
+| `bridge serve`, on the Mac | Asks the VM for requests over ssh, one at a time, and answers. It takes none from a caller on the Mac |
 | `bridge pair`, on the Mac | Shows the VM's ssh host key, asks, and stores it next to the settings |
 | `bridge new FOLDER`, on the Mac | A connectors folder that works at once with the sample site |
 | `bridge ask ...`, in the VM | Leaves a request in a folder and waits for the answer |
@@ -94,6 +94,11 @@ Python's standard library is all it needs.
   programs that would like to be served, not one that already is you.
 - **A VM that lies about the wall.** The check has the VM try, and a hostile VM
   can say that it found nothing. It finds a wrong setting, not an enemy.
+- **A copy of the VM, or its key in other hands.** The key is all that tells it
+  apart.
+- **A program in the VM that forges an answer.** Answers are files there, not
+  signed: a key to sign with would lie next to them. The Mac's log and its own
+  copy of the last picture are what to compare with.
 - **The first look at the key.** `bridge pair` trusts the person to compare it.
 - **A site that listens on every address of the Mac.** Lima's
   `hostLoopback: false` closes only localhost. `start` has to say `localhost`.
