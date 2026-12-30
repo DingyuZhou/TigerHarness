@@ -1,7 +1,8 @@
 """What the program asks of a browser, whichever it is.
 
 Each browser is a file of its own, with one class made from `Browser`. A third
-one needs its file, and its line in ``BROWSERS`` (browser_line.py).
+one needs its file, and its name and program in browser_line.py (``BROWSERS``
+and the settings).
 
 What the machine asked for goes to a page as data, an argument of the fixed
 scripts below, and never as a script. The page is hostile as well: what it
@@ -10,11 +11,13 @@ says is checked for its kind and size, and handed on as text.
 from __future__ import annotations
 
 import base64
+import contextlib
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
+from line_front import keeps_its_place
 from line_requests import Failed, clean
 
 #: The most a browser may answer at once, in bytes.
@@ -134,6 +137,8 @@ class Browser:
 
     def __init__(self, wanted: Wanted) -> None:
         self.wanted, self.address = wanted, wanted.address
+        #: Whether a window of it can come in front of the person.
+        self.in_sight = True
         #: The size its window got.
         self.size = wanted.size
         #: When the request being worked on has to be over.
@@ -275,8 +280,11 @@ class Browser:
         self._step(self._go, path)
 
     def click(self, target: str) -> None:
-        """Click the one thing called *target*."""
-        self._step(self._click, target)
+        """Click the one thing called *target*. A page may open a window with
+        it, in front of all others, before `check` closes that."""
+        with keeps_its_place(self.bundle) if self.in_sight \
+                else contextlib.nullcontext():
+            self._step(self._click, target)
 
     def type(self, target: str, text: str) -> None:
         """Empty the field called *target* and type *text* into it."""

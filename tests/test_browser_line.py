@@ -1085,6 +1085,9 @@ def test_the_console_of_chrome(world, in_chrome):
         event("Log.entryAdded", entry={
             "level": "error", "text": "Failed to load", "url": "http://x/a"}),
         event("Log.entryAdded", entry={"level": "verbose", "text": "hm"}),
+        event("Log.entryAdded", entry={
+            "level": "error", "text": "Failed to load",
+            "url": f"{in_chrome.settings.address}/favicon.ico"}),
         event("Some.newEvent")]})
     assert ask(in_chrome, "picture")[0]
     assert ask(in_chrome, "console")[1].splitlines() == [
@@ -1276,6 +1279,27 @@ def test_the_program_in_front_gets_its_place_back(tmp_path, monkeypatch):
     assert during("com.editor", "com.mail") == []  # the person's own doing
     assert during("com.browser", "com.browser") == []
     assert during("no name; at all", "com.browser") == []
+
+
+@pytest.mark.parametrize(("name", "window", "kept"), [
+    ("safari", "hidden", ["com.apple.Safari"]),  # the word is Chrome's alone
+    ("chrome", "hidden", []), ("chrome", "shown", ["com.google.Chrome"])])
+def test_a_click_that_opens_a_window(world, monkeypatch, name, window, kept):
+    """The person's program is in front again after it."""
+    world.mac["window"] = window
+    line, seen = started(world, browser=name), []
+
+    @contextlib.contextmanager
+    def keeps(bundle: str):
+        yield
+        seen.append(bundle)
+    monkeypatch.setattr(line_browser, "keeps_its_place", keeps)
+    try:
+        assert ask(line, "text")[0] and not seen
+        assert ask(line, "click", target="Export list")[0]
+        assert seen == kept
+    finally:
+        line.end("the test's own end")
 
 
 # Chrome itself.

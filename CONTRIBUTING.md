@@ -166,8 +166,8 @@ tests/
     test_adapters.py         What each adapter answers, and the shims
     test_vendor_trial.py     The vendor test, on a stand-in tool (vendor_tool.py)
     test_example_vendor.py   The example of a new vendor, added as its page says
-    test_browser_line.py     The browser line example, with a stand-in for safaridriver
-                             (browser_line/safaridriver.py)
+    test_browser_line.py     The browser line example, with a stand-in for each browser
+                             (browser_line/), and two tests in a real Chrome if there is one
     test_core_names_no_vendor.py  The core names no vendor and imports no adapter
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
@@ -178,7 +178,7 @@ examples/
                              (regenerate after scaffold or skill changes; see "Examples" below)
     vendor/                  A pretend AI tool and its adapter, to copy
                              (docs/add-a-vendor.md; tests/test_example_vendor.py runs it)
-    browser-line/            Test a site in the Safari of the Mac a virtual machine runs on
+    browser-line/            Test a site in Safari or Chrome on the Mac a virtual machine runs on
                              (its README.md; tests/test_browser_line.py runs it without a Mac)
     env.example              Standalone team configs/.env template (the notify bot token + user id)
 docs/

@@ -320,6 +320,7 @@ class Chrome(Browser):
 
     def __init__(self, wanted: Wanted) -> None:
         super().__init__(wanted)
+        self.in_sight = wanted.shown
         self._process: subprocess.Popen | None = None
         self._pipe: _Pipe | None = None
         #: The page: Chrome's name for it, also of its main frame, and for the
@@ -511,6 +512,8 @@ class Chrome(Browser):
 
     def _logged(self, words: dict, _: str) -> None:
         entry = _get(words, "entry", kind=dict)
+        if entry.get("url") == f"{self.address}/favicon.ico":
+            return  # Chrome asks every site for one, whatever the page says
         kind = {"error": "error", "warning": "warn"}.get(_get(entry, "level"))
         if kind:
             self._hear(f"{kind}: {_get(entry, 'text')} ({entry.get('url')})")
