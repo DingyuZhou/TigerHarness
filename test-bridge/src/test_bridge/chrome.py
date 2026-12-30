@@ -59,6 +59,9 @@ _SWITCHES = (
     "--disable-breakpad", "--mute-audio",
     "--disable-features=MediaRouter,DialMediaRouteProvider,OptimizationHints,"
     "Translate,Prerender2",
+    # Chrome drops keys and clicks for a page that it has not painted yet: a
+    # new window on a busy computer (5 of 56 on GitHub, none of 56 with this).
+    "--allow-pre-commit-input",
     # A window behind others goes on as if it were in front.
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",

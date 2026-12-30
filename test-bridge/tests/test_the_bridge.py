@@ -2068,38 +2068,6 @@ def test_safaris_scripts_in_a_real_browser(real, traps, tmp_path):
         page.stop()
 
 
-# FOR ONE RUN ON GITHUB ALONE, and gone with the next commit: how often a new
-# window drops what is typed at once, and what the page says of itself then.
-@pytest.mark.parametrize("turn", range(14))
-@pytest.mark.parametrize("more", [(), ("--allow-pre-commit-input",)])
-def test_measure(world, real, more, turn, monkeypatch):
-    if not real[1]:
-        pytest.skip("the window that shows is the one that failed")
-    monkeypatch.setattr(chrome, "_SWITCHES", (*chrome._SWITCHES, *more))
-    world.mac = {"chrome": real[0], "window": "shown"}
-    busy = [subprocess.Popen(["sh", "-c", "while :; do :; done"])
-            for _ in range(6)]
-    try:
-        measured(world)
-    finally:
-        for each in busy:
-            each.kill()
-            each.wait()
-
-
-def measured(world):
-    line = started(world, browser="chrome")
-    facts = ("const f = document.querySelector('#form input:not([type=hidden])'"
-             "); return JSON.stringify([f.value, document.hasFocus(), "
-             "document.activeElement.name, performance.now(), "
-             "performance.getEntriesByType('paint').map(x => x.startTime)]);")
-    before = line.browser._script(facts)
-    ok, said = ask(line, "type", target="Name", text="Gerda Pinfold")
-    after = line.browser._script(facts)
-    again = ok or ask(line, "type", target="Name", text="Gerda Pinfold")
-    assert ok, (before, after, again)
-
-
 def test_the_example_in_a_real_chrome(world, real):
     """The steps of the README's second try."""
     program, shown = real
