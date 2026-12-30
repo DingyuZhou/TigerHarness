@@ -1,6 +1,7 @@
 """The Mac's hand in this machine: ``bridge hand``, which its program runs over
-ssh. ``take`` prints the oldest request, ``answer`` writes an answer down, and
-``look`` tries the wall between the two.
+ssh. ``take`` prints the oldest request, ``answer`` writes an answer down,
+``look`` tries the wall between the two, and ``live`` (in port.py) goes on for
+as long as a live line does.
 
 Nobody else needs it. ``bridge ask`` is the command for the machine.
 """
@@ -187,6 +188,9 @@ def main(words: list[str]) -> int:
     """``bridge hand VERB FOLDER``."""
     verb, folder = words
     said = None
+    if verb == "live":
+        from . import port
+        return port.main(folder)
     if verb == "take":
         said = take(folder)
     elif verb == "answer":

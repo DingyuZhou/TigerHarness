@@ -380,7 +380,7 @@ def test_a_stranger_puts_no_word_on_the_screen(
 
 def test_an_offer_of_a_stranger_is_left_out():
     """ssh repeats it at another LogLevel than ours, or in another version."""
-    said = vm._reason("Unable to negotiate with 127.0.0.1 port 1: no matching "
+    said = vm.reason("Unable to negotiate with 127.0.0.1 port 1: no matching "
                       f"host key type found. Their offer: {LURE.decode()}")
     assert "no matching host key type" in said and "evil" not in said
 

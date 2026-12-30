@@ -16,13 +16,15 @@ import sys
 import time
 
 from .hand import opened
+from .requests import REMOTE
 
 #: How long the Mac's program has to take a request, in seconds.
 TAKEN = 20
 #: How long the answer may take: ``test`` waits for the Mac to fetch the commit
 #: (30 minutes at most, the first time), for a person, who may have three
-#: questions (5 each), and for ``start`` (15); ``run`` for its connector (15).
-WAIT = {"test": 3720, "run": 960}
+#: questions (5 each), and for ``start`` (15); ``run`` for its connector (15);
+#: ``chrome-remote-control`` for a person's one question.
+WAIT = {"test": 3720, "run": 960, REMOTE: 420}
 USUAL_WAIT = 90
 
 
@@ -108,19 +110,21 @@ def command_line() -> argparse.ArgumentParser:
             ("click", "click one thing", {"target": target}),
             ("type", "empty a field and type into it",
              {"target": target, "text": "the new text"}),
-            ("connectors", "what else the Mac can do for a test", {}),
-            ("run", "run one of the connectors",
-             {"name": "as connectors lists it"}),
+            ("actions", "what the Mac does for a test, and what is off there", {}),
+            ("run", "run one of the Mac's connectors",
+             {"name": "as actions lists it"}),
             ("picture", "a picture of the window", {"file": "a new .png here"}),
             ("text", "the words on the page", {}),
             ("console", "the errors in the console since the last time", {}),
+            (REMOTE, "open a port here that is the browser's own, for "
+                     "Playwright and its like: it prints the address", {}),
             ("done", "close the site and the browser", {})):
         verb = verbs.add_parser(name, help=about, description=about)
         for word, meaning in words.items():
             verb.add_argument(word, help=meaning)
         if name == "run":
             verb.add_argument("inputs", nargs="*", metavar="input",
-                              help="what it takes, as connectors says")
+                              help="what it takes, as actions says")
         if name == "test":
             verb.add_argument("--browser", metavar="NAME", help=(
                 "safari or chrome, if the Mac's settings allow it (default: "

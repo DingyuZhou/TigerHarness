@@ -29,6 +29,7 @@ Python's standard library is all it needs.
 | `bridge ask ...`, in the VM | Leaves a request in a folder and waits for the answer |
 | `~/test-bridge/`, on the Mac | The settings, the VM's key, the yeses, the log |
 | `connectors.toml` | Names each connector: a sentence, the command, a time limit, its inputs |
+| `bridge ask chrome-remote-control`, in the VM | The live line, off until the settings switch it on: an address in the VM that a client of the DevTools protocol connects to, such as Playwright |
 
 ## What we chose
 
@@ -63,6 +64,28 @@ Python's standard library is all it needs.
    while a page loads, so a person switches it on.
 8. **`others` is one list:** what a page may load from is also where it may go.
    A sign-in page at a second address needs both.
+9. **The live line looks like a Chrome with a debugging port**, in the VM, on
+   its loopback alone. So each tool works unchanged. The Mac opens one more
+   ssh connection, by the same rules, and the messages go over it into the pipe
+   that Chrome has already. Nothing new listens on the Mac, and Chrome's start
+   options stay as they are, with the walls they build.
+10. **The client gets a browser session of its own** (`attachToBrowserTarget`).
+    Its numbers are changed on the way, and a session that is not its own is
+    refused. So the bridge's own steps go on, and one command at the end takes
+    away all that the client attached. Its windows close then, too, and what
+    it said about downloads is taken back.
+11. **All of it ends together.** One client, once: when the client, the test,
+    the ssh connection, the VM or the filter goes, the rest closes. A line that
+    comes back by itself would need to know what the client missed.
+12. **A filter is the company's program, and without one all passes.** What a
+    client may do is a question about the company, not about the bridge, and a
+    list of ours would look like a wall and not be one. So a person reads what
+    it means and types yes, and a sample shows how it is done. With a filter
+    the rule is strict: no answer, no message, and no line either.
+13. **One list, `actions`, says what the VM may ask for.** A person takes a word
+    out to switch it off. `chrome-remote-control` is not in it at first: it can
+    do more than the others together. It has the browser in its name because
+    another browser's would speak another protocol, and get a switch of its own.
 
 ## What we chose not to do
 
@@ -76,6 +99,13 @@ Python's standard library is all it needs.
 - **Free text to a connector.** The day a company needs it, the connector can
   offer a list of named cases.
 - **Several tests at a time, Windows, Firefox, MCP.** Nobody has asked yet.
+- **`--remote-debugging-port` and an ssh tunnel.** Shorter by far, but each
+  program on the Mac could call that port, the VM would get the bridge's own
+  sessions too, and there is no place for a filter.
+- **A library for WebSockets.** The part that this needs is small, and the
+  bridge has no dependency so far.
+- **For the live line: Safari, several clients, a recording**, and a filter
+  that is on by itself.
 - **A program in the background.** A person must be there for the yes, so it
   lives in a Terminal window and ends with it.
 - **Our own ssh code, or a server on the Mac.** The Mac has ssh. A server
@@ -107,6 +137,13 @@ Python's standard library is all it needs.
 - **Another program on the Mac at the site's address**, while `start` is busy.
   Its page is taken for the site. To tell them apart would need to know how
   each stack listens (docker has a program of its own for that).
+- **What a client does over the live line**, if no filter refuses it. The
+  DevTools protocol reads files with the person's rights (into a form's file
+  field, for one) and writes some (downloads). Only the addresses stay
+  walled.
+- **A VM that sends the longest message there may be**, 100 MB of empty lists.
+  The Mac's program reads each one whole, so that can cost it some GB of
+  memory for a moment.
 - **What the page shows.** The VM sees it. So do the addresses in `others`.
 
 ## What only a Mac can show

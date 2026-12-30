@@ -4,12 +4,14 @@ Mac. So what is mounted here and where the Mac is come from files of the test:
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import sys
 from pathlib import Path
 
 # No variable of the Mac's comes along to say where it is.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from test_bridge import cli, hand  # noqa: E402
+from test_bridge import cli, hand, port  # noqa: E402
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
@@ -19,4 +21,9 @@ if __name__ == "__main__":
     # one that is forwarded, at the Mac's own.
     hand.HERE = tuple((folder / "ports").read_text().split())
     hand.OPEN = 1
+    # What the port of the live line does otherwise than in port.py.
+    with contextlib.suppress(FileNotFoundError):
+        for name, value in json.loads(
+                (folder / "port.json").read_text()).items():
+            setattr(port, name, value)
     sys.exit(cli.main(sys.argv[2:]))
