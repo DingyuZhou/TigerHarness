@@ -1045,6 +1045,34 @@ def test_the_warning(world, capsys):  # noqa: F811
         assert len(world.answers) == 1 - asked
 
 
+@pytest.mark.parametrize("how, why", [
+    ("time", "30 minutes are up"),
+    ("site", "start ended, and the site with it")])
+def test_a_yes_after_the_test_is_over(world, monkeypatch,  # noqa: F811
+                                      how, why):
+    """The person reads for a while, and the test ends meanwhile: there is no
+    line then, and the yes holds for the next test."""
+    made = started(world, browser="chrome")
+
+    def late(*_: object) -> str:
+        if how == "time":
+            made.over = time.monotonic()
+        else:
+            os.kill(made.site.pid, signal.SIGKILL)
+            made.site.wait()
+        return "yes"
+    with monkeypatch.context() as patch:
+        patch.setattr(bridge, "typed", late)
+        ok, said = ask(made, REMOTE)
+    assert not ok and "the test is over by now" in said
+    assert "test BRANCH" in said and why in world.log()
+    assert made.browser is None and made.live is None
+    assert not (world.folder / "ssh-calls").exists()  # nothing was opened
+    assert ask(made, "test", branch="main", browser="chrome")[0]
+    world.answers = []
+    assert ask(made, REMOTE)[0], "it asked again"
+
+
 def test_the_question_fits_in_a_row(world, capsys):  # noqa: F811
     for text in (None, ""):
         if text is not None:
