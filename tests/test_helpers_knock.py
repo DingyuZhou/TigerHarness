@@ -1402,6 +1402,28 @@ class TestSeveralAtOnce:
         assert "silent" in sent["51"]["told"]
         assert sent["52"]["told"] == []
 
+    def test_a_dead_session_costs_the_others_no_day(self, fake, path, root,
+                                                    tmp_path):
+        """The session of #51 is gone, and the other one answers each
+        knock: the job goes on, and the helper gets the next."""
+        made = [scaffold.new_task(prd_text=f"# Job {k}\n\nA brief.",
+                                  persona="A", paths=JournalPaths(root=root)
+                                  ).task_id for k in range(2)]
+        several(fake, 0, 2)
+        for_any(fake, path, made[0], tmp_path)
+        assert sent_to(made[0], "Sai", 51) in check(fake, path, root, 1)
+        take(fake)
+        for minutes in range(10, 900, 10):
+            several(fake, minutes - 1, 2, n51=minutes)
+            did = check(fake, path, root, minutes)
+            if any("withdrawn from Sai" in line for line in did):
+                break
+        assert minutes < 890 and "quiet" not in state(root)
+        several(fake, minutes, 1)
+        for_any(fake, path, made[1], tmp_path)
+        assert any(line.startswith(f"task {made[1]}") and "Sai" in line
+                   for line in check(fake, path, root, minutes + 1))
+
     def test_nothing_is_behind_one_with_a_place_free(self, fake, path, root,
                                                      tmp_path):
         queue(fake, path, root, tmp_path, 2)

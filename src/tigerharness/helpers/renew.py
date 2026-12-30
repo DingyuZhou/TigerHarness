@@ -699,6 +699,8 @@ class Keeper:
         if pid != session or len(helper.waits_running(working)) > 1:
             return "another session waits for work"
         now = self.clock()
+        if helper._offered(working, now):  # to another one, or this
+            return "an order was offered a moment ago"
         record = HELPER.record(HELPER.folder(self.env), helper.session_id(
             {helper.SESSION_ENV: name}))
         if not record:

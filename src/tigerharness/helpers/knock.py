@@ -223,7 +223,7 @@ def orders(data: dict[str, Any], h: Known, entry: dict[str, Any] | None,
     return hand, line
 
 
-def _line(ck: Check, data: dict[str, Any], name: str) -> dict[str, Any]:
+def line_of(ck: Check, data: dict[str, Any], name: str) -> dict[str, Any]:
     """Helper *name*'s line in the roll call, as this check or the last
     one that read it did."""
     lines = (ck.roll if ck.roll is not None
@@ -237,11 +237,11 @@ def full(ck: Check, data: dict[str, Any], name: str, ended: str = "",
     that the next stands in line? Or had it, with the one in issue *ended*?
     One that works one order: any at all. The orders of a helper that works
     several count too when the lead did not send them. *entry* is its line
-    in the roll call, else the one last read (:func:`_line`)."""
+    in the roll call, else the one last read (:func:`line_of`)."""
     h = ck.cfg.named(name)
     if h is None:
         return True
-    entry = _line(ck, data, name) if entry is None else entry
+    entry = line_of(ck, data, name) if entry is None else entry
     hand = {number for number, _rec in orders(data, h, entry)[0]} | {
         number for number in entry.get("several", {}).get("hand", {})
         if number not in data["sent"]} | {ended} - {""}
@@ -273,7 +273,7 @@ def waiting(ck: Check, data: dict[str, Any]) -> None:
 def _waits(ck: Check, data: dict[str, Any], h: Known,
            waits: dict[str, Any]) -> None:
     """:func:`waiting`, for helper *h*."""
-    _hand, line = orders(data, h, _line(ck, data, h.name))
+    _hand, line = orders(data, h, line_of(ck, data, h.name))
     named = [rec for _number, rec in line if "any" not in rec]
     if not named:
         waits.pop(h.name, None)

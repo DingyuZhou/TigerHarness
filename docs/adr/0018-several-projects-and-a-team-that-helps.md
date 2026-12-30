@@ -197,22 +197,39 @@
    - **Lease.** `take` still decides alone, under the take lock: it refuses once as
      many orders as the number are in progress, and always a second one for the
      same session. An order that ends touches its own lease only, and its place is
-     free.
+     free. Where no command can see a session (the sandbox on Linux), its lease now
+     counts for longer than six hours as long as its order's watcher runs: a
+     computer that slept must not give the order to a session that waits beside. So
+     a watcher runs only for a session that is there. No session returns another's
+     order, or stops its watcher, while that one works.
+   - **A newer order in the same issue.** No session gets it while another one's
+     sub-agent still works there on the order it replaced.
    - **Wait.** With a number above one the waits share `helper.lock`, which setup, an
      update, a renewal and the move still want alone. Before a wait ends for an
      order, it notes under the take lock whose session gets it, and for ten minutes
-     no other session is offered that one.
+     no other session is offered that one. With one place, a wait beside another
+     session's order is refused, as before.
    - **Notebook.** All orders at work share one saved copy, made while none was, and
-     each sub-agent reads a folder of its own made from it. So what one writes
-     reaches no other. The copy goes with the last order, and until then a session
-     writes no note.
+     each sub-agent reads a folder of its own made from it. What one writes
+     there reaches no other. What it writes in the notebook itself, against its
+     brief, is put back when any order begins or ends, and by `helper start` before a
+     session loads it. The copy goes with the last order, and until then a session
+     writes no note. As in ADR 0017, this guards against a careless note: a sub-agent
+     can write in all of `working/`.
    - **Watcher.** One for each order, as before. Whoever sees a knock first answers
      for all, under a lock: the one comment names every order in hand and when
      its work moved.
+   - **A session that ends in the middle of an order** while another goes on: that
+     one answers the lead, so the lead sees an order whose work stands still, not a
+     helper that is silent. Another session continues it six hours after its last
+     check, or the lead withdraws it as any stuck one. That bars the helper from no
+     other job, as its line says how many sessions still wait.
    - **Usage lines.** `check` stops each order on its own, and each session's wait
-     offers it its own again.
-   - **Renewal.** Only with no order in hand and no other session open: to end a
-     session that belongs to another terminal is not this one's to do.
+     offers it its own again, first.
+   - **Renewal.** Only with no order in hand, none offered a moment ago, and no other
+     session that waits or runs a command: to end a session that belongs to another
+     terminal is not this one's to do. One that is open and does nothing is not
+     noticed, and its next command is the new program's.
 
 ### 2. How a command finds its project (which trust file does a pre-push hook read?)
 

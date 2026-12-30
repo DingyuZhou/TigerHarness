@@ -999,8 +999,11 @@ means that a session is missing, or that the helper is at its usage line.
 - **The notebook.** Each sub-agent reads a copy of its own. While any order is in
   progress, a session writes no note: the end of an order puts the notebook back,
   and what was written meanwhile is kept aside.
+- **A session that ends in the middle of an order:** start it again with
+  `tigerharness helper start --continue`, and it goes on. Else another session
+  continues that order, six hours after its last check.
 - **It does not [keep itself current](#it-can-keep-itself-current)** while two of its
-  sessions are open: a renewal ends and starts its own session only. End all but one
+  sessions wait or work: a renewal ends and starts its own session only. End all but one
   now and then, or run `tigerharness helper update --all`, which wants all of them
   ended.
 - **To go back to one:** `tigerharness helper parallel 1`, and end the further
@@ -1106,6 +1109,7 @@ means that a session is missing, or that the helper is at its usage line.
   end. Only if you know that session is gone (ended, though its program
   may still run): `tigerharness helper notebook after --holder-gone
   <session id>`, with the id it printed.
+  With one order at a time, `wait` refuses so too, in a second session.
 - **`wait` or `notebook before` refuses: the notebook's saved copy cannot be
   read.** No order is taken meanwhile. Run
   `tigerharness helper notebook after --set-aside`, then compare the

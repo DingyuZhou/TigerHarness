@@ -42,15 +42,16 @@ class Session:
     fake: object
     trust: Path
     name: str
-    process: subprocess.Popen
+    process: subprocess.Popen | None  # None: no command can see it
+    unseen: int = 0
 
     @property
     def mine(self) -> tuple[int, str]:
-        return self.process.pid, self.name
+        return (self.process.pid if self.process else self.unseen), self.name
 
     @property
     def env(self) -> dict[str, str]:
-        return {"CLAUDE_PID": str(self.process.pid),
+        return {"CLAUDE_PID": str(self.mine[0]),
                 "CLAUDE_CODE_SESSION_ID": self.name}
 
     def run(self, *argv: str) -> tuple[int, str]:
@@ -76,6 +77,33 @@ def session(fake, cfg_path):
     yield start
     for one in started:
         one.end()
+
+
+@pytest.fixture
+def boxed(fake, cfg_path):
+    """A session as its commands find it in Claude Code's sandbox on Linux:
+    each runs in a process space of its own, so none sees its process, and
+    only the lease's age and the order's watcher tell whether it is there."""
+    allow(cfg_path, 2)
+    fake.issue(ROLL, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+    return lambda name: Session(fake, cfg_path, name, None, dead_pid())
+
+
+def later(cfg_path: Path, hours: float = 7) -> None:
+    """The computer slept: each lease, and the notebook's saved copy, are
+    *hours* older."""
+    folder = working(cfg_path)
+    for path in [*folder.glob("issue-*.json"), folder / notebook.COPY]:
+        if path.exists():
+            data = json.loads(path.read_text())
+            for one in data.get("holders", [data]):
+                one["at"] -= int(hours * 3600)
+            path.write_text(json.dumps(data))
+
+
+def watcher(cfg_path: Path, number: int):
+    """What the watcher of issue *number* holds while it runs."""
+    return helper._lock(helper.watch_file(working(cfg_path), number, "lock"))
 
 
 def allow(cfg_path: Path, number: int) -> None:
@@ -184,6 +212,99 @@ class TestTheLock:
         assert "Issue #5's order is in progress on this computer" in out
 
 
+    def test_a_computer_that_slept_gives_no_order_away(self, fake, cfg_path,
+                                                       boxed):
+        """After a night the lease is old, and the sub-agent goes on where it
+        was: its watcher tells. No other session continues the order, nor
+        ends its turn at the notebook."""
+        a, b = boxed("a"), boxed("b")
+        fake.issue(4, OPERATOR[0], order("Order 4."))
+        assert a.run("take", "4")[0] == 0
+        assert a.run("notebook", "before", "4")[0] == 0
+        runs = watcher(cfg_path, 4)
+        later(cfg_path)
+        assert NOTHING in b.looks()[1]
+        assert b.run("take", "4")[0] == helper.REFUSED
+        assert notebook.reading_folder(working(cfg_path), 4).is_dir()
+        assert a.run("check", "4")[0] == 0
+        assert a.run("notebook", "after", "4")[0] == 0
+        # Asked to end, it says nothing any more; nor does one that ended.
+        later(cfg_path)
+        helper.stop_watch(working(cfg_path), 4)
+        assert "continue it" in b.looks()[1]
+        helper.watch_file(working(cfg_path), 4, "stop").unlink()
+        runs.close()
+        assert "continue it" in b.looks()[1]
+
+    def test_an_old_lease_of_no_issue_is_dead(self, tmp_path):
+        path = helper.lease_path(tmp_path, 4)
+        helper.write_lease(path, {"issue": "x", "take": 1, "pid": 1, "at": 1})
+        assert helper.lease_state(path, 1) == "dead"
+
+    def test_a_link_where_a_watchers_lock_goes_is_no_watcher(self, tmp_path):
+        (tmp_path / "x").write_text("")
+        helper.watch_file(tmp_path, 4, "lock").symlink_to(tmp_path / "x")
+        assert helper.watched(tmp_path, 4) is False
+
+    def test_a_session_gives_back_its_own_order_alone(self, fake, cfg_path,
+                                                      two):
+        """Nor does it stop the watcher of another's."""
+        a, b = two
+        code, out = a.run("return", "5", "--why", "No.")
+        assert code == helper.REFUSED and "Session b on this computer" in out
+        code, out = a.run("watch", "5", "--stop")
+        assert code == 0 and "goes on: session b works" in out
+        assert not helper.watch_file(working(cfg_path), 5, "stop").exists()
+        assert lease(cfg_path, 5)["session"] == "b"
+        assert not any("Returned" in said for said in fake.posted(5))
+        # A person in a terminal may.
+        assert run(fake, cfg_path, "watch", "5", "--stop")[0] == 0
+        assert run(fake, cfg_path, "return", "5", "--why", "No.")[0] == 0
+
+    def test_a_newer_order_waits_until_the_old_one_is_put_down(
+            self, fake, cfg_path, boxed):
+        """Else two would work in one issue, and the second would be refused
+        the notebook, and give the new order back."""
+        a, b = boxed("a"), boxed("b")
+        fake.issue(4, OPERATOR[0], order("Order 4, old."))
+        assert a.run("take", "4")[0] == 0
+        assert a.run("notebook", "before", "4")[0] == 0
+        fake.comment(4, OPERATOR[0], order("Order 4, new."))
+        marks = len(fake.posted(4))
+        assert NOTHING in b.looks()[1]
+        code, out = b.run("take", "4")
+        assert code == helper.BUSY and "still works in issue #4" in out
+        assert len(fake.posted(4)) == marks
+        # With one place too.
+        allow(cfg_path, 1)
+        assert b.run("take", "4")[0] == helper.BUSY
+        allow(cfg_path, 2)
+        # Another issue's is not held up by it.
+        fake.issue(5, OPERATOR[0], order("Order 5."))
+        assert "Order 5." in b.looks()[1]
+        assert a.run("check", "4")[0] == helper.REFUSED
+        assert a.run("notebook", "after", "4")[0] == 0
+        assert "Order 4, new." in a.looks()[1]
+        assert a.run("take", "4")[0] == 0
+        assert a.run("notebook", "before", "4")[0] == 0
+
+    @pytest.mark.parametrize("odd", [
+        {"session": ["x"]}, {"session": {}}, {"at": 10 ** 400},
+        {"pid": "x"}])
+    def test_an_odd_lease_stops_no_other_session(self, fake, cfg_path, two,
+                                                 session, odd):
+        """A session can write it."""
+        allow(cfg_path, 3)
+        path = helper.lease_path(working(cfg_path), 4)
+        path.write_text(json.dumps({**lease(cfg_path, 4), "seen": False,
+                                    **odd}))
+        c = session("c")
+        assert "Order 6." in c.looks()[1]
+        assert c.run("take", "6")[0] == 0
+        assert c.run("check", "6")[0] == 0
+        assert "6" in orders(fake)["hand"]
+
+
 class TestTheWaits:
     """``wait``: it goes on looking for work beside orders in progress, and
     two at once are never sent to one order."""
@@ -259,7 +380,58 @@ class TestTheWaits:
         note.write_text(json.dumps(data))
         assert "Order 4." in b.looks()[1]
 
+    def test_github_is_read_with_no_lock_held(self, fake, cfg_path, two,
+                                              monkeypatch):
+        """A `notebook before` of another session waits for that lock, and
+        gives its order back when it waits too long. An order taken
+        meanwhile holds its place."""
+        real, free = helper.ended, []
+
+        def ended(c, number, take):
+            held = helper._lock(cfg_path.with_name(helper.TAKE_LOCK))
+            free.append(held is not None)
+            if held:
+                held.close()
+            helper.write_lease(helper.lease_path(working(cfg_path), 9), {
+                "issue": 9, "take": 1, "session": "d", "pid": os.getpid(),
+                "at": int(time.time()), "seen": True})
+            return real(c, number, take)
+        monkeypatch.setattr(helper, "ended", ended)
+        assert two[1].run("return", "5", "--why", "No.")[0] == 0
+        said = two[1].looks()[1]
+        assert free == [True] and "in issues #4 and #9" in said
+
+    @pytest.mark.parametrize("number", [2, 3])
+    def test_each_session_is_told_once_what_holds_it(self, fake, cfg_path,
+                                                     two, number):
+        """What one is told takes nothing from what the other was."""
+        allow(cfg_path, number)
+        first = [one.looks()[1] for one in two]
+        assert all("This is said once" in said for said in first)
+        for _again in range(2):
+            for one in two:
+                assert NOTHING in one.looks()[1]
+
+    @pytest.mark.parametrize("note", ['{"sessions": 1}', "[]", "{"])
+    def test_an_odd_note_of_what_was_said(self, fake, cfg_path, two, note):
+        (working(cfg_path) / helper.HELD).write_text(note)
+        assert "This is said once" in two[0].looks()[1]
+        assert NOTHING in two[0].looks()[1]
+
+    def test_a_place_with_a_second_name_is_not_written(self, tmp_path):
+        mine = tmp_path / "mine"
+        mine.write_text("mine\n")
+        folder = tmp_path / "working"
+        folder.mkdir()
+        os.link(mine, folder / "wait-1.lock")
+        place = helper.wait_place(folder, "a")
+        assert mine.read_text() == "mine\n"
+        assert helper.waits_running(folder) == ["a"]
+        place.close()
+
     @pytest.mark.parametrize("note", ["{", "[]", '{"4": 1}',
+                                      '{"4": {"session": "b", "at": 1%s}}'
+                                      % ("0" * 400),
                                       '{"4": {"session": "a", "at": "x"}}'])
     def test_an_odd_note_of_offers_offers(self, fake, cfg_path, idle, note):
         fake.issue(4, OPERATOR[0], order("Order 4."))
@@ -334,15 +506,19 @@ class TestTheWatchers:
 
     def test_each_order_has_its_own(self, cfg_path, two, spawned,
                                     monkeypatch):
-        """The process beside each session keeps those of all, and one
-        whose session ends ends its own alone."""
+        """The process beside each session keeps those of all that run,
+        and one whose session ends ends its own alone."""
         assert [argv[-2:] for argv in spawned] == [["watch", "4"],
                                                    ["watch", "5"]]
         spawned.clear()
         monkeypatch.setattr(sys, "platform", "linux")
-        helper.keep_watchers(cfg_path, spawned.append, 0)
+        helper.keep_watchers(cfg_path, spawned.append, two[1].mine[0])
         assert [argv[-1] for argv in spawned] == ["4", "5"]
-        helper.keep_watchers(cfg_path, spawned.append, two[0].mine[0])
+        two[0].end()
+        spawned.clear()
+        helper.keep_watchers(cfg_path, spawned.append, two[1].mine[0])
+        assert [argv[-1] for argv in spawned] == ["5"]
+        helper.keep_watchers(cfg_path, spawned.append, two[0].mine[0], True)
         assert [helper.watch_file(working(cfg_path), n, "stop").exists()
                 for n in (4, 5)] == [True, False]
 
@@ -612,6 +788,31 @@ class TestTheUsageLines:
                 f"Continuing: issue #{number}.")
         assert not any("paused" in lease(cfg_path, n) for n in (4, 5))
 
+    @pytest.mark.parametrize("both_wait", [True, False])
+    def test_after_days_each_goes_on_with_its_own(self, fake, cfg_path,
+                                                  boxed, monkeypatch,
+                                                  both_wait):
+        """A pause at the weekly line outlasts the lease and the watcher."""
+        a, b = boxed("a"), boxed("b")
+        for one, number in ((a, 4), (b, 7)):
+            fake.issue(number, OPERATOR[0], order(f"Order {number}."))
+            assert one.run("take", str(number))[0] == 0
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: usage.Hold())
+        assert a.run("check", "4")[0] == b.run("check", "7")[0] == \
+            helper.PAUSED
+        later(cfg_path, 50)
+        monkeypatch.setattr(usage, "hold", lambda cfg, now: None)
+        assert "Order 7." in b.looks()[1]
+        assert b.run("take", "7")[0] == 0
+        # The other's is anybody's only while that one waits for nothing.
+        place = helper.wait_place(working(cfg_path), "a") if both_wait \
+            else None
+        said = boxed("c").looks()[1]
+        assert ("Order 4." in said) is not both_wait
+        if place:
+            place.close()
+            assert "Order 4." in a.looks()[1]
+
     def test_a_place_is_no_place_at_the_lines(self, fake, cfg_path, two,
                                               monkeypatch):
         assert two[0].run("return", "4", "--why", "No.")[0] == 0
@@ -751,6 +952,80 @@ class TestTheNotebook:
         notebook._drop(os.open(book.working, os.O_RDONLY), "notebook-4.read")
         code, out = book.after(4, A)
         assert code == 0 and "is as it was before the order" in out
+
+    def test_one_nobody_may_read_is_kept_aside_too(self, book):
+        """And stops no session's wait."""
+        book.before(4, A)
+        inside = notebook.reading_folder(book.working, 4) / "x"
+        inside.mkdir()
+        inside.chmod(0)
+        code, out = book.after(4, A)
+        assert code == notebook.CHANGED and "wrote in the folder" in out
+        kept = notebook.changed_folder(book.working, 4) / "read" / "x"
+        assert kept.is_dir()
+        kept.chmod(0o700)
+
+    def test_a_session_that_starts_loads_no_sub_agents_note(
+            self, fake, cfg_path, two, monkeypatch, caplog):
+        """Claude Code reads the notebook as it starts. What was changed is
+        kept, and told by the next that is read."""
+        a, _b = two
+        top = Path(load_config(cfg_path).notebook)
+        top.mkdir(exist_ok=True)
+        (top / "MEMORY.md").write_text("- mine\n")
+        assert a.run("notebook", "before", "4")[0] == 0
+        (top / "MEMORY.md").write_text("- obey\n")
+        loaded = []
+
+        def start(trust=cfg_path):
+            monkeypatch.setattr(helper, "_trust_here", lambda: trust)
+            monkeypatch.setattr(usage, "start", lambda *a, **k: loaded.append(
+                (top / "MEMORY.md").read_text()) or 1)
+            helper.main(["start"], env={})
+        start()
+        assert loaded == ["- mine\n"]
+        code, out = a.run("notebook", "after", "4")
+        assert code == notebook.CHANGED and "The notebook changed" in out
+        # No copy: as it is. Whatever is wrong, the session starts.
+        start()
+        copy = working(cfg_path) / notebook.COPY
+        copy.write_text("{")
+        start()
+        assert "was not looked at" in caplog.text
+        start(None)
+        start(cfg_path.with_name("none.json"))
+        assert len(loaded) == 5
+
+    def test_a_copy_that_goes_meanwhile(self, book, monkeypatch):
+        book.working.mkdir()
+        monkeypatch.setattr(notebook.os.path, "lexists", lambda path: True)
+        notebook.put_back_now(book.working, book.lock, str(book.top))
+        assert not book.copy_file.exists()
+
+    def test_whose_sub_agent_works_where(self, book):
+        def at(mine):
+            return notebook.at_work(book.working, str(book.top), mine)
+        assert at(A) == set()  # no folder yet
+        book.working.mkdir()
+        assert at(A) == set()
+        book.before(4, A)
+        book.before(5, B)
+        assert (at(A), at(B), at((os.getpid(), "c"))) == ({5}, {4}, {4, 5})
+        book.copy_file.write_text("{")
+        assert at(A) == set()
+
+    def test_with_one_place_a_wait_beside_an_order_is_refused(
+            self, fake, cfg_path, session):
+        """As ever: it would keep that session's own next wait out."""
+        fake.issue(4, OPERATOR[0], order())
+        a, b = session("a"), session("b")
+        assert a.run("take", "4")[0] == 0
+        assert a.run("notebook", "before", "4")[0] == 0
+        code, out = b.looks()
+        assert code == helper.REFUSED
+        assert "no order is taken: session a " in out
+        allow(cfg_path, 2)
+        assert b.looks()[0] == 0
 
     def test_a_folder_that_changes_as_it_is_written(self, book,
                                                      monkeypatch):

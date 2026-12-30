@@ -782,7 +782,11 @@ def _ping_or_wait(ck: Check, data: dict[str, Any], number: int,
                   takes: int, raw: list[dict[str, Any]]) -> None:
     """Ask after half the waiting time with no sign of life; withdraw
     when a working read half a waiting time after the one that showed the
-    ask shows none since (rule 10)."""
+    ask shows none since (rule 10). The helper then gets no job for any
+    helper for a day, but for one that works several at once: its line says
+    how many sessions of it still wait, and this one is not among them."""
+    from .knock import line_of
+
     half = waiting_s(ck, task) / 2
     ping = rec.get("ping")
     life, answered = _seconds(rec["sent_at"]), 0
@@ -811,7 +815,8 @@ def _ping_or_wait(ck: Check, data: dict[str, Any], number: int,
         return write_state(ck.root, data)
     if ck.now - _seconds(ping["shown"]) >= half:
         _withdraw(ck, data, number, rec, helper, takes,
-                  "it did not answer whether it is still there", quiet=True,
+                  "it did not answer whether it is still there",
+                  quiet="several" not in line_of(ck, data, helper.name),
                   note=f"helper {helper.name} did not answer in issue "
                        f"#{number}; ")
 

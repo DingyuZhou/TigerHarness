@@ -30,7 +30,8 @@ from typing import Any, Callable
 from . import github
 from .github import SetupError
 from .helper import (
-    LEASE_S, PID_ENV, SESSION_ENV, issues, lease_path, pid_alive, read_note)
+    LEASE_S, PID_ENV, SESSION_ENV, issues, lease_path, pid_alive, read_note,
+    watched)
 from .tool import HELPER, TITLE, settings_path
 
 log = logging.getLogger(__name__)
@@ -260,7 +261,7 @@ MAX_ISSUE = 10 ** 9
 #: How long these wait for the take lock, in seconds: a process left
 #: running may hold it for good. Under Claude Code's two minutes for a
 #: command, so the session sees the refusal.
-LOCK_S = 60.0
+LOCK_S = 100.0
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -757,7 +758,7 @@ def _end_reading(wfd: int, issue: int, saved: dict[str, Entry]) -> bool:
     else:
         try:
             same = _entries_at(fd) == saved
-        except _TooBig:
+        except (OSError, _TooBig):  # one nobody may read, say
             same = False
         finally:
             os.close(fd)
@@ -776,12 +777,15 @@ def _end_reading(wfd: int, issue: int, saved: dict[str, Entry]) -> bool:
 
 
 def _finish(working: Path, wfd: int, top: Path, data: dict[str, Any],
-            gone: list[dict[str, Any]]) -> tuple[str, bool]:
+            gone: list[dict[str, Any]], quiet: bool = False
+            ) -> tuple[str, bool]:
     """Put the copy *data* back into the notebook *top*, for the orders of
     its holders *gone*, which end; the copy goes with the last holder, and
     stays as it is for the others:
     (the result in a sentence, whether the notebook had changed). Stopped
-    anywhere, it runs again with the same result."""
+    anywhere, it runs again and puts back the same; what is kept aside
+    already is not said twice. With *quiet* nobody reads the result: a
+    change found stays noted in the copy, for the next to tell."""
     saved = data["entries"]
     # With several at work, whose sub-agent wrote is not known.
     issue = (gone or data["holders"])[0]["issue"]
@@ -806,7 +810,7 @@ def _finish(working: Path, wfd: int, top: Path, data: dict[str, Any],
             where.append(_wrote_in(changed_folder(working, h["issue"])))
     data["holders"] = [h for h in data["holders"] if h not in gone]
     if data["holders"]:
-        data["changed"] = False
+        data["changed"] = quiet and data["changed"]
         _write_copy(wfd, data, saved)
     else:
         os.unlink(COPY, dir_fd=wfd)
@@ -860,14 +864,17 @@ def _ended(working: Path, holders: list[dict[str, Any]],
            mine: tuple[int, str]) -> list[dict[str, Any]]:
     """Those of *holders* whose turn is over (:func:`holder`). One whose
     session was not seen is judged by its age, and an order may take longer
-    than that: as its lease, which each ``check`` renews, counts too."""
+    than that: as its lease, which each ``check`` renews, counts too, and
+    its order's watcher while it runs (:func:`.helper.watched`)."""
     def checked(h: dict[str, Any]) -> int:
         try:
             lease = read_note(lease_path(working, h["issue"]))
             at = lease["at"] if lease["session"] == h["session"] else 0
         except (OSError, ValueError, RecursionError, KeyError, TypeError):
             return 0
-        return at if type(at) is int else 0
+        if type(at) is not int or not at:
+            return 0
+        return int(time.time()) if watched(working, h["issue"]) else at
     return [h for h in holders if holder(
         {**h, "at": max(h["at"], checked(h))}, mine) == "ended"]
 
@@ -1135,16 +1142,55 @@ def after(working: Path, lock: Path, folder: str, issue: int | None,
     return CHANGED if changed else 0
 
 
-def sweep(working: Path, lock: Path, folder: str, mine: tuple[int, str]
-          ) -> tuple[str, str]:
+def at_work(working: Path, folder: str, mine: tuple[int, str]) -> set[int]:
+    """The issues in which another live session's sub-agent works, as the
+    saved copy says; none for a copy that cannot be read (``wait`` refuses
+    for that itself). The caller holds the take lock."""
+    try:
+        wfd = os.open(working, _DIR)
+    except OSError:
+        return set()
+    try:
+        data = _read_copy(wfd, folder)
+    except ValueError:
+        return set()
+    finally:
+        os.close(wfd)
+    holders = data["holders"] if data else []
+    gone = _ended(working, holders, mine)
+    return {h["issue"] for h in holders if h not in gone}
+
+
+def put_back_now(working: Path, lock: Path, folder: str) -> None:
+    """Before a session starts and loads the notebook *folder*: put it back
+    as its copy holds it, with every order that holds the copy going on. A
+    change found is told by the next ``after`` or ``wait``."""
+    if not os.path.lexists(working / COPY):
+        return
+    top = _top(folder)
+    with _Held(working, lock, top) as wfd:
+        try:
+            data = _read_copy(wfd, folder)
+        except ValueError as exc:
+            raise Refusal(_unread(str(exc))) from None
+        if data:
+            _finish(working, wfd, top, data, [], quiet=True)
+
+
+def sweep(working: Path, lock: Path, folder: str, mine: tuple[int, str],
+          alone: bool = False) -> tuple[str, str]:
     """``wait``'s check: put back a copy that no other live session
     holds, as ``after`` would. Returns (what changed, to tell the
-    Operator; why a copy cannot be read), each "" when there is nothing to
-    say: ``before`` would refuse any order taken then. A copy other
-    sessions' orders hold keeps no wait from looking for work."""
+    Operator; why no order can be taken), each "" when there is nothing to
+    say. ``before`` would refuse any order taken while the copy cannot be
+    read. A copy other sessions' orders hold keeps no wait from looking for
+    work, but where the helper works one order at a time (*alone*): this
+    wait would be in the way of that session's next."""
     if not working.is_dir():
         return "", ""
     top = _top(folder)
     with _Held(working, lock, top) as wfd:
-        told, changed, stays, _left = _sweep(working, wfd, top, mine)
+        told, changed, stays, left = _sweep(working, wfd, top, mine)
+    if alone and left:
+        stays = _held(left["holders"][0])
     return (told if changed else ""), stays

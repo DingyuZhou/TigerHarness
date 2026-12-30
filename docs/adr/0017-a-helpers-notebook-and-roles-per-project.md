@@ -145,7 +145,8 @@ The rest sets a direction, and names the questions each later step must answer f
        names its holder itself: the session and the process noted in it, judged as
        ADR 0016 judges a lease (by its process where the command that saved it
        saw that process and this one sees its own session; else by its age,
-       alive for six hours: on Linux the sandbox runs each command in a process
+       alive for six hours, and since 2026-12-30 while its order's watcher runs: on
+       Linux the sandbox runs each command in a process
        space of its own), not by the issue's lease (a newer order in the same
        issue writes over that). A copy whose session is the one running the
        command counts as ended, as `lease_state` matches a lease's session: the
@@ -160,7 +161,9 @@ The rest sets a direction, and names the questions each later step must answer f
        as one more holder, and saves nothing new, so no sub-agent's note gets into a
        copy. It always makes a folder for this order alone,
        `working/notebook-<n>.read/`, with the notebook as the copy holds it, and prints it
-       as the folder the brief names: the sub-agent reads there, where no other writes;
+       as the folder the brief names: the sub-agent reads there, where no other is sent.
+       And `helper start` puts the notebook back as the copy holds it before the session
+       loads it, ending no order; the next `after` or `wait` tells what had changed;
      - if it refuses, it prints why, the copy's issue, and its holder's session id
        and process: while another live session holds that copy, the answer is to
        wait for that order, or, once the Operator knows that session is gone,
@@ -199,7 +202,7 @@ The rest sets a direction, and names the questions each later step must answer f
        anything back; last, it deletes the copy, and ends with exit 2. Stopped at
        any point, it runs again and finishes, with the same result;
      - `before`, `after` and `wait`'s check take the take lock once each, waiting
-       for it one minute at most, under Claude Code's two minutes for a command
+       for it 100 seconds at most, under Claude Code's two minutes for a command
        (then they refuse: a process left running may hold it); the check inside
        `before` runs under that same hold;
      - the session then tells the Operator, who looks at the `.changed` folder,
@@ -213,7 +216,8 @@ The rest sets a direction, and names the questions each later step must answer f
        Operator stopped the session itself. `helper wait` and the next `before` run
        `after` for such a copy, as above. When that finds a change, they print it
        before anything else, and the session tells the Operator as at step 5.
-       While a copy cannot be read,
+       While a copy cannot be read, or, with one order at a time, another live
+       session holds it,
        or the notebook is a link or not a folder, `wait` takes no order and says
        why, since `before` would refuse it;
      - when the Operator writes to the session directly, it runs `wait`'s check

@@ -245,6 +245,8 @@ held, the most urgent first and the older first among equals:
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.
+  One that works several orders at once is: its line in the roll call says how many
+  of its sessions still wait, and the quiet one is not among them.
 ### Who is around: the roll call
 
 - **The issue:** the lead opens one at its first check with a helper in its list, its
@@ -435,7 +437,7 @@ These come in addition to ADR 0015's rules.
    withdrawn for going quiet in the last day, is not paused at its usage lines by its
    line in the roll call, and was seen in the roll call today or yesterday with a
    `here v2` line; while the roll call cannot be read, by its hours
-   alone, among the helpers last seen with a `here v2` line and not paused. Within one check it names a helper at most once, counting the posts it noted.
+   alone, among the helpers last seen with a `here v2` line and not paused. Within one check it names a helper for no more orders than that, counting the posts it noted.
 5. The lead notes each post before it posts. A post in doubt is posted again only
    after a read that worked does not show it, and nothing else is posted in that issue
    meanwhile.
@@ -464,7 +466,8 @@ These come in addition to ADR 0015's rules.
     #<issue>` in its body), a draft too, is closed and never becomes a review task,
     also after the 30 days the lead keeps the withdrawal. One first seen open after
     those 30 days is read as any other pull request.
-15. A helper that lost an order for going quiet is not picked for a day.
+15. A helper that lost an order for going quiet is not picked for a day, unless it
+    works several at once.
 16. An issue of a taken order that cannot be read for longer than its waiting time is
     told to the Operator once; the order stays where it is. Unless it answered "not
     found" at every read all that time, while the project could be read: then the

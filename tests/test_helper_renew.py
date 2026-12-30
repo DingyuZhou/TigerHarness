@@ -451,6 +451,14 @@ class TestNothingIsRenewed:
         for place in places:
             place.close()
 
+    def test_an_order_another_session_was_just_offered(self, world):
+        """Its wait has ended, and it has not taken it yet."""
+        write_config(world.trust, replace(load_config(world.trust),
+                                          parallel=2))
+        helper.write_lease(world.working / helper.OFFERED, {
+            "4": {"session": "s-2", "at": int(time.time())}})
+        self.nothing(world, "not looked: an order was offered a moment ago")
+
     def test_an_order_whose_lease_cannot_be_read(self, world):
         helper.lease_path(world.working, 4).write_text("{")
         self.nothing(world, "the order in issue #4 is in progress")
@@ -1400,6 +1408,13 @@ class TestSetupAsks:
             assert out.count("Nothing differs, so nothing is asked") == 1
             assert "Written" not in out and "will take work orders" not in out
             assert [p.read_text() for p in self.paths(world)] == both
+        # What it adds to the clone's exclude file is said all the same.
+        exclude = world.clone / ".git" / "info" / "exclude"
+        exclude.write_text("")
+        code, out, asked = self.setup(world, monkeypatch, "--again")
+        assert code == 0 and asked == []
+        assert f"{project.EXCLUDED[0]}" in out and "exclude file" in out
+        assert project.EXCLUDED[0] in exclude.read_text()
         code, out, asked = self.setup(world, monkeypatch, "--again",
                                       "--ask-again")
         assert code == 0 and asked == [helper.OWN_LOGIN, renew.QUESTION,
@@ -1485,9 +1500,12 @@ class TestSetupAsks:
             self, world, monkeypatch, change, more):
         self.setup(world, monkeypatch, *self.FIRST)
         path = self.paths(world)[0]
-        write_config(path, replace(self.trust(), **change))
+        write_config(path, replace(self.trust(), parallel=3, **change))
         code, out, asked = self.setup(world, monkeypatch, *self.FIRST, *more)
         assert code == 0, out
+        # The number is this computer's: it stays, and is said.
+        assert "It works up to 3 orders at once, as it was set here" in out
+        assert self.trust().parallel == 3
         assert asked == [helper.OWN_LOGIN, renew.QUESTION,
                          self.write_question(world)]
 
