@@ -207,7 +207,7 @@ class Machine:
     def _known(self) -> None:
         """`Stranger` unless the file has a key at all."""
         with contextlib.suppress(OSError, ValueError):
-            if len(self.key.read_text("ascii").split()) == 3:
+            if len(self.key.read_text("utf-8").split()) >= 3:  # and a comment
                 return
         raise Stranger("this bridge was not introduced to a machine yet, or "
                        f"{self.key} lost its key. Run: bridge pair")

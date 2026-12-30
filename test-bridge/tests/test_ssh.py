@@ -20,7 +20,7 @@ import pytest
 from test_the_bridge import (PORTS, Terminal, World, box,  # noqa: F401
                              real_chrome, script, world)
 
-from test_bridge import mac, settings, wall
+from test_bridge import mac, settings, vm, wall
 from test_bridge.bridge import machine_of
 from test_bridge.requests import Failed
 from test_bridge.vm import Shut, Stranger
@@ -308,7 +308,7 @@ def test_the_key_that_changes_while_it_runs(
         if now is None:
             key.unlink()
         else:
-            key.write_text(f"test-bridge {server.key('stranger')}\n"
+            key.write_text(f"test-bridge {server.key('stranger')} me@mac\n"
                            if now == "another" else now)
         terminal.until("No connection: ")
         terminal.until(told)
@@ -370,6 +370,13 @@ def test_a_stranger_puts_no_word_on_the_screen(
         assert mac.pair(settings.load(world.settings())) == 1
     shown = capsys.readouterr().err
     assert "no machine answered: " in shown and "mend" not in shown
+
+
+def test_an_offer_of_a_stranger_is_left_out():
+    """ssh repeats it at another LogLevel than ours, or in another version."""
+    said = vm._reason("Unable to negotiate with 127.0.0.1 port 1: no matching "
+                      f"host key type found. Their offer: {LURE.decode()}")
+    assert "no matching host key type" in said and "evil" not in said
 
 
 def below(pid: int) -> set[int]:

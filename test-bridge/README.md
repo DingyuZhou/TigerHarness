@@ -298,8 +298,8 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
 - **One machine.** The bridge talks to the machine whose key you compared, and checks it
   each time. If another one answers at that address, or another program of the Mac at that
   port, it gets no connection, none of its requests is read, and `bridge serve` says so.
-- **No door on the Mac.** The bridge takes no request from a caller. Two things do open a
-  port, on `localhost` alone. While it tries the wall, some 10 seconds, the bridge listens
+- **No door on the Mac.** The bridge takes no request from a caller. Besides the site itself,
+  two things open a port, on `localhost` alone. While it tries the wall, some 10 seconds, the bridge listens
   for one word, and answers nothing. And during a test in Safari Apple's `safaridriver`
   listens, at a new number each time: other programs on this Mac can call there, those of
   another user too. Chrome opens none.
@@ -336,8 +336,8 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
   outside can write one: not the network, and not another machine that answers in its place.
   But each program that runs as the same user in the machine can, or as root, or that can sign
   in to it, and `bridge ask` would show its words or its picture as the Mac's. Must you be
-  sure? Look on the Mac: `log.txt` has each request with how it ended, and `picture.png` is
-  the last picture that the bridge took.
+  sure? Look on the Mac: `log.txt` has each request with how it ended (not the words of a page),
+  and `picture.png` is the last picture that the bridge took.
 - **What `start` does with the site is up to it.** If the site listens on all addresses, not
   on `localhost` alone, the machine and everybody in your network can use it without the
   bridge.
