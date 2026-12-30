@@ -33,6 +33,11 @@ ALIAS = "test-bridge"
 
 _ID = re.compile(r"[0-9a-f]{16}")
 
+#: Where ssh repeats what the other end said, before it looked at its key: words
+#: of anybody's, over several lines if they like.
+_THEIRS = re.compile(r"(Received disconnect from \S+ port \d+|Their offer"
+                     r"|Bad remote protocol version identification):.*", re.S)
+
 #: For every connection, whatever Lima's or the user's own settings for ssh
 #: say. An option on the command line goes before theirs.
 _ALWAYS = (
@@ -151,6 +156,13 @@ def run(words: list[str], *, seconds: float, most: int, data: bytes = b"",
         process.stderr.close()
 
 
+def _reason(err: str) -> str:
+    """The last line of what ssh said, without words of the other end: a person
+    would read them as the bridge's own."""
+    said = _THEIRS.sub(r"\1 (what it said is left out)", err).splitlines()
+    return clean(said[-1]) if said else "no reason given"
+
+
 class Stranger(Failed):
     """Another machine answers than the one the bridge was introduced to."""
 
@@ -192,17 +204,24 @@ class Machine:
                              env=small_environment("SSH_AUTH_SOCK"))
         return code, out, err.decode("utf-8", "replace").strip()
 
+    def _known(self) -> None:
+        """`Stranger` unless the file has a key at all."""
+        with contextlib.suppress(OSError, ValueError):
+            if len(self.key.read_text("ascii").split()) == 3:
+                return
+        raise Stranger("this bridge was not introduced to a machine yet, or "
+                       f"{self.key} lost its key. Run: bridge pair")
+
     def _hand(self, verb: str, data: bytes = b"") -> object:
-        if not self.key.is_file():
-            raise Stranger("this bridge was not introduced to a machine yet. "
-                           "Run: bridge pair")
+        self._known()
         code, out, err = self._run(verb, data)
         lines = [x for x in out.splitlines() if x.startswith(MARK)]
         if code == 255 and "Host key verification failed" in err:
+            self._known()  # it may have gone meanwhile
             raise Stranger("what answers there is not the machine this bridge "
                            "was introduced to: its key is another one. If you "
                            "made the machine anew, run: bridge pair")
-        why = clean(err.splitlines()[-1]) if err else "no reason given"
+        why = _reason(err)
         if code == 255:  # ssh's own
             raise Shut(f"ssh does not get in: {why}")
         if code or not lines:
@@ -221,8 +240,7 @@ class Machine:
         try:
             _, kind, key = fresh.read_text("ascii").split()[:3]
         except (OSError, ValueError):
-            raise Failed("no machine answered: " + clean(
-                err.splitlines()[-1] if err else "no reason given")) from None
+            raise Failed(f"no machine answered: {_reason(err)}") from None
         return f"{kind} {key}"
 
     def hello(self) -> None:
