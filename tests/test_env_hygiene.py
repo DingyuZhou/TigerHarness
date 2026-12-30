@@ -320,13 +320,18 @@ NOT_A_SETTING = {
         "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "JOURNAL_STREAM",
         "SERVICE_RESULT",
     ),
-    "`tigerharness helper start` sets it": ("TIGERHARNESS_HELPER_BESIDE",),
+    "`tigerharness helper start` sets it": ("TIGERHARNESS_HELPER_BESIDE",
+                                               "TIGERHARNESS_HELPER_KEPT"),
     "a unit tigerharness wrote sets it": (
         "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
         "TIGERHARNESS_WORKER_UNIT",
     ),
     "the GitHub CLI's own: helper setup lets the sandbox read the folder "
     "it names": ("GH_CONFIG_DIR",),
+    "git's own: a renewal sets it, so that git asks nobody": (
+        "GIT_TERMINAL_PROMPT",),
+    "the system's or its programs' own: a helper's update passes it on": (
+        "DBUS_SESSION_BUS_ADDRESS", "LC_ALL", "NO_PROXY", "SSL_CERT_DIR"),
     "git's own: the push scan sets it or leaves it out for the git it "
     "runs": ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE"),
     "git's own (it says which repository to use): helpers/project.py "

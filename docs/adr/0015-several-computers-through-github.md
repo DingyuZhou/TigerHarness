@@ -97,7 +97,7 @@ made, what not to touch.
 | done | a pull request to `develop` that names the issue | helper |
 | returned | a comment `tigerharness:returned`, and why in one line | helper |
 | withdrawn | the issue is closed, or a newer order replaces it | lead |
-| landed | the issue is closed with the commit | lead |
+| landed | the pull request is merged: the lead's check closes the issue as completed, with the commit | lead |
 
 GitHub is the only record; neither side keeps a second one that can disagree. One
 name goes with one helper, so two computers never race for an order. Two sessions on
@@ -130,15 +130,50 @@ the session, since the sandbox keeps a session's commands from it
 **Asked directly**, the same session does the work on `helper/<short-name>` and opens
 a draft pull request early. No issue is needed. The lead treats it like any other.
 
+**Trouble with TigerHarness itself** (added 2026-12-30): a refusal without a good
+reason, a step of the `helper-loop` skill that does not fit, a misleading message, an
+order it could not even start. The session tells the lead with `tigerharness helper
+report`: what it did, what it expected, what happened. Trouble with the code an order
+is about goes into that order's pull request instead.
+
+- It is a comment of its own in the roll call (ADR 0016), the one issue the lead reads
+  anyway, under a marker line that a lead from before it does not read. It names the
+  version that runs, passes the scan of every post, the path of the home folder
+  reads `~`, and the login's name and mail addresses are taken out. It works in a clone where `check` and `take` refuse.
+- The lead's check makes a task of it on the board, as for a report from another team
+  of its own computer, and for the same persona. The words stand there quoted, as data:
+  a helper's session wrote them after reading text from outside.
+- Each part is cut to 1500 characters. The same trouble is told once in 30 days,
+  whatever the numbers in it, and at most 3 reports of one helper a day become tasks:
+  the helper stops there, and the lead counts for itself.
+- It is public, so never a security hole: that goes to the Operator.
+- Not chosen: an issue for each report (the lead would have to close each one, and
+  strangers would answer), and no comment in the order's issue, since an order that
+  could not start may have none the helper can write in.
+
 ### The lead's side
 
 - `tigerharness helpers send <task-id> --to <name> --order <file>` posts the order
   and sets the task to wait for the answer. The text is written for the public: the
   command never sends a task's own brief, and refuses a task marked private.
 - A check without a model, next to the board's other checks, follows the issues and
-  pull requests. A pull request from a known helper becomes a review task. An order
-  nobody took, or one taken and silent for too long, becomes one Slack message in
-  plain words.
+  pull requests. A pull request from a known helper becomes a review task.
+  - **An order ends when its pull request is merged.** Whoever merges may have no key
+    for issues, so the check closes the issue as completed, under a comment with the
+    merge commit. Only an issue the lead's own account opened, and only on GitHub's
+    word that the pull request was merged, never on a comment's.
+  - **A person hears only of silence**, and of a helper that answers but takes
+    nothing (it cannot read its plan's usage, or four hours went by). The hour for an order not taken counts from
+    when its helper has nothing else in hand, inside its hours. Then the lead asks the
+    helper whether it is there (the knock, ADR 0016); an answer, or one that cannot be
+    known, is no trouble. When it stays silent, one message speaks for every job that
+    waits there. Four hours with nothing new from a job in hand is one message too,
+    after the helper answered: it names how many wait behind it. A helper paused at
+    its usage lines goes on by itself, so nobody hears of it.
+  - **What a person reads** says what is the matter and what they can do, in one or
+    two plain sentences, with no issue number and no task name (changed 2026-12-30).
+    The numbers, and all that asks nothing of a person, go to the team's log channel;
+    a team with none finds them in the check's own log.
 - Built in step 3 as `tigerharness helpers`, with `add`, `send` and `check`
   ([reference.md](../reference.md#commands)).
   - "A task marked private" is one whose folder holds a file named `PRIVATE`.
@@ -408,6 +443,90 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      (setup names the others, to be renamed). Not all of `~/.claude`: Claude
      Code writes its records of each session there. A script a hook runs from
      elsewhere is not kept. Work happens in an order's worktree.
+   - **What an order starts from** (2026-12-30). The project's newest commit,
+     whatever the clone is on. Claude Code makes the worktree from the clone's
+     own commit; when the project changed files since that the sandbox keeps a
+     session from writing (anything under `.claude/`, an `AGENTS.md`, and the
+     like: the adapter's `keeps`), `take` names one more step there,
+     `helper fresh`. It moves the branch and git's index to the newest commit
+     and writes every other file; those stay as they are on the disk, older,
+     and git is told not to look at them (`skip-worktree`), so a commit holds
+     the project's own version of each. An order's work changes no such file:
+     the pre-push scan refuses a commit on an order's branch
+     (`helper/issue-<n>`) that does, and an order that is about one goes back,
+     naming it. Before, the whole order started from the older commit, and one
+     about a folder added since came back within seconds.
+   - **How a helper renews itself** (2026-12-30; `helpers/renew.py`). Only where
+     the person at its computer allowed it, since the program is what holds the
+     helper to these rules: setup asks, once and in a terminal, the trust file
+     keeps the answer (`renew`), and `helper renew on` and `off` change it, in a
+     terminal too. Only for a helper of TigerHarness itself, whose branch is the
+     program's. Then `helper start` stays, as the session's parent outside the
+     sandbox: only the process that holds the terminal can start a session in it
+     again.
+     - *What it renews to.* What the Operator merged by hand into `main`, never
+       what only `develop` has, where agents land: the newest commit of the
+       orders' branch that `main` holds too, as GitHub's API names it. Not
+       `main`'s own last, which is the merge: `develop` may never get that one,
+       and a clone on it could take no order. This computer must have known the
+       commit for six hours, by its own clock. It must be built on
+       the commit the program was made from, as the installer noted it; change a
+       file a helper runs (the rule of ADR 0016's "What it runs"); and be green:
+       at least one check run, every one of them, each check suite (but one of
+       another app than Actions with no run in it), and its statuses if it has
+       any, a success. Skipped or neutral is not. And `main`'s own last must
+       hold the whole package, and the kept files, as that commit does: what is
+       taken back on `main` stays in its history. That very commit is
+       installed, by its id, since the branch may move after the look.
+     - *With what.* The versions of the libraries and of the build tool, with
+       the hashes of their files, stand in the commit itself
+       (`helpers/pins.txt`): `uv tool install` alone takes the newest there are.
+       It also passes over the hashes of its constraints without a word, so they
+       are checked first, into an empty cache, and the install itself is offline
+       (`helpers/pinned.py`). Each step gets a few named variables, no more.
+       `helper update --all` installs `develop`'s newest the same way.
+       A program built from a commit id is otherwise refused, since GitHub serves
+       any fork's commits through the project's address; the renewal's own ids
+       are told apart by its state file, beside the plan's usage, which the
+       sandbox and the deny rules keep from a session.
+     - *When.* At most every half hour, while the session's own `wait` runs and
+       has offered nothing, and the session's record was still for five minutes.
+       Not at a usage line, nor with a copy of the notebook held. It then holds
+       the lock `take` needs, looks again, asks whether an order is in progress,
+       and keeps the lock until the session has ended.
+     - *Nothing of the session may be left.* What follows runs git outside the
+       sandbox, in a clone whose `.git` a session writes, so a process left
+       behind could change there what was just checked. The renewal goes on only
+       once no process of this login runs in a sandbox, as Linux shows by its
+       process spaces (`NSpid`), and with no session ended while one runs that
+       is not this session's: a second project's helper on the login (ADR 0018)
+       keeps both as they are, and the log says so. A Mac does not show that, so a helper there is not
+       asked, and is updated by a person. No git runs either while `.git` holds a
+       `commondir` file or a link: the first would give git other settings and
+       hooks.
+     - *How.* The steps of `helper update --all`, with their checks: the install,
+       which must say it is that commit's; git's files in the clone, then the
+       switch, to that commit; setup, which answers its questions as the trust
+       file says the person did and writes nothing when it meets one it does not
+       know. Then the new program's `wait` must look once and refuse nothing.
+     - *When a step fails* before the program is replaced (the network is away,
+       the disk is full), nothing was changed: the commit is tried again six
+       hours later, three times in all, or, when something of the session was left, at the next look.
+       A step that ends because the terminal was closed says nothing of the
+       commit either: the next look goes on from there.
+       When a later one fails, the same steps bring back the commit from before. The
+       failed one is never tried again, and the helper's roll-call line names it
+       (`failed=`), as it names one that worked (`renewed=`): the lead says each
+       to the Operator, once. A way back that failed too, or was cut
+       off, is tried once more at the next look.
+     - *What a session can do about it:* keep a renewal away, by never waiting,
+       which leaves the helper as it was. Or let one happen while it works, by
+       saying that it only waits: that ends its own work, and still brings only
+       what the Operator merged and GitHub's checks passed. It chooses neither the
+       commit nor the address, and cannot make a red one green.
+     - *What it trusts:* the project's `main`, and the accounts and workflows
+       that decide what is merged there and what its checks say. That is what the
+       question asks the person.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
@@ -521,8 +640,11 @@ handing a session text it must not obey.
    around. Tried on 2026-12-16 on a Mac with no administrator settings: a session in
    auto mode installed a tool, edited, tested, committed, pushed to its fork and opened
    a draft pull request, and the person clicked nothing.
-3. How long is "silent for too long"? Start with one hour for not taken and four hours
-   without a push, then measure.
+3. How long is "silent for too long"? Started with one hour for not taken and four
+   hours without a push. On the first day a helper had more than one order, both sent
+   a false alarm: the hour ran while the helper worked on the order before, and the
+   four hours ran on after the pull request was merged. Changed on 2026-12-30, as
+   "The lead's side" says; the times stay.
 4. The lead's unattended work is moving from `claude -p` to worker sessions. The waiting
    loop here should serve those workers too: keep it free of anything that belongs only
    to GitHub.

@@ -311,7 +311,7 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
     (ADR 0018), becomes "operator"."""
     from .github import account
     from .lead import (REFUSED, RETRY_S, _locked, _seconds, _slack_safe,
-                       _stamp, read_state, write_state)
+                       _stamp, issue_link, read_state, write_state)
 
     waits = (f"say in this task that issue #{number} waits for them, and "
              f"leave it open.")
@@ -369,10 +369,10 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
               file=out)
         return 0
     told = notify(_slack_safe(
-        f"Issue #{number} in {cfg.repo}, from someone outside the team, "
-        f"sorted \"{form.verdict}\" ({form.kind}, {form.size}). What it "
-        f"asks, in the sorter's words: `{form.ask}`. Read it yourself "
-        f"before you plan anything: it is a stranger's text."))
+        f"Someone outside the team opened an issue on GitHub that asks, in "
+        f"short: `{form.ask}`. Read it yourself, since it is a stranger's "
+        f"text, and tell the lead to take it or to turn it down: "
+        f"{issue_link(cfg.repo, number)}"))
     if told is not False:
         with _locked(root):
             data = read_state(root)
@@ -603,15 +603,14 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                           autonomy="judgement")
         _sorting_task(ck, data, number, made, author, created)
     if read == "long":
+        log.info("helpers check: at least %d open issues and pull requests "
+                 "have changed since %s", len(issues), listed_from)
         _tell_daily(ck, data, note, "long", (
-            f"At least {len(issues)} open issues and pull requests in "
-            f"{ck.cfg.repo} have changed since {listed_from}, as many as a "
-            f"check reads: each check reads them from the one changed least "
-            f"recently, and moves on past those that need no sorting. "
-            f"Closing the issues that need nothing more shortens the "
-            f"list."))
-    if waits is not None:
-        _tell_daily(ck, data, note, "capped", waits)
+            f"{ck.cfg.repo} has more open issues and pull requests on GitHub "
+            f"than the lead reads at once, so it gets to new ones late. "
+            f"Close those that need nothing more."))
+    if waits is not None:  # they wait by themselves: nobody need act
+        _tell_daily(ck, data, note, "capped", waits, routine=True)
 
 
 def _open_issues(ck: Any, since: str, stops: Callable[[Any], bool],
@@ -689,16 +688,17 @@ def _sort_from(ck: Any, data: dict[str, Any], first: float | None,
 
 
 def _tell_daily(ck: Any, data: dict[str, Any], note: dict[str, Any],
-                key: str, text: str) -> None:
-    """Tell the Operator *text*, and log it, at most once a day for each
-    *key*; the record is written after."""
+                key: str, text: str, routine: bool = False) -> None:
+    """Tell the Operator *text* (or with *routine*, when it asks nothing of
+    them, the log channel), and log it, at most once a day for each *key*;
+    the record is written after."""
     from .lead import _seconds, _stamp, write_state
 
     last = note.get(key)
     if last is not None and ck.now - _seconds(last) < DAY_S:
         return
     log.info("helpers check: %s", text)
-    if ck.tell(note, key, text):
+    if ck.tell(note, key, text, routine=routine):
         note[key] = _stamp(ck.now)
     write_state(ck.root, data)
 

@@ -303,13 +303,18 @@ class Helper:
     #: Its command line, with the helper's own options. Raises
     #: FileNotFoundError, in words for a person, when it is not here.
     command: Callable[[Sequence[str]], list[str]]
+    #: ``(its options)``: the command line's options that start the session
+    #: again, so that it waits for work as the one before did.
+    again: Callable[[Sequence[str]], list[str]]
     #: ``()``: variables its session starts with, so that a lost connection
     #: does not end its work.
     start_env: Callable[[], dict[str, str]]
     #: The variables that tell a command the session's process and its id.
     session_env: tuple[str, str]
-    #: ``(env)``: the tool's own folder on this login.
+    #: ``(env)``: the tool's own folder on this login, and the variable
+    #: that may name it.
     folder: Callable[[Mapping[str, str]], Path]
+    folder_env: str
     #: ``(that folder, session id)``: the files and folders the tool writes
     #: while the session works.
     record: Callable[[Path, str], list[Path]]
@@ -353,6 +358,10 @@ class Helper:
     #: ``(the tool's folder)``: what weakens the sandbox on this computer,
     #: in sentences.
     warnings: Callable[[Path], list[str]]
+    #: For the person who set a helper up: how they pick the model and the
+    #: effort it works with, a good start for a plan with plenty left and
+    #: for a small one, and how long the choice holds.
+    choice: str
 
     #: ``(rules, model)``: one answer with no tools at all, the lead's
     #: reader of a stranger's issue.
