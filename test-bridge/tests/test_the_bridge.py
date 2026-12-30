@@ -340,6 +340,22 @@ def test_a_branch_that_the_settings_do_not_name(world):
     assert not (world.home / "commits.git").exists()
 
 
+def test_a_moved_folder_keeps_its_yeses(world, monkeypatch):
+    """What README.md says of keeping both folders in another place."""
+    line = started(world)
+    assert ask(line, "done")[0]
+    place = world.folder / "Work" / "bridge"
+    place.mkdir(parents=True)
+    world.home = world.home.rename(place / "test-bridge")
+    world.connectors = world.connectors.rename(place / "my-connectors")
+    monkeypatch.setenv("TEST_BRIDGE_FOLDER", str(world.home))
+    assert settings.folder() == world.home
+    ok, said = ask(world.line(), "test", branch="main")  # and nobody types yes
+    assert ok, said
+    assert world.bridges[-1].folder == world.home
+    assert not (world.folder / "mac").exists()
+
+
 def test_no_yes_no_start_and_no_second_question(world, capsys):
     line = world.line()
     world.answers = ["y", "yes"]
@@ -970,6 +986,17 @@ def test_connectors_that_are_refused(old, new, why):
         of(GOOD.replace(old, new, 1))
 
 
+def test_a_number_of_64_bits_is_an_input():
+    low, high = -(1 << 63), (1 << 64) - 1
+    one = connectors.read({"connectors.toml": (False, GOOD.replace(
+        "from = 1, to = 2", f"from = {low}, to = {high}").encode())})["fill"]
+    for number in (low, 0, high):
+        assert one.words([str(number)]) == ["./fill", str(number)]
+    for number in (low - 1, high + 1, 10 ** 30):
+        with pytest.raises(requests.Refused, match="a whole number from"):
+            one.words([str(number)])
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
 def test_a_connector_that_cannot_be_read(world):
     """Is told, and the bridge goes on."""
@@ -1274,12 +1301,16 @@ def test_how_chrome_is_started(world, in_chrome):
     assert (f"--host-resolver-rules=MAP localhost:{world.port} localhost, "
             "MAP * ^NOTFOUND") in asked
     for switch in ("--deny-permission-prompts", "--use-mock-keychain",
-                   "--no-proxy-server",
+                   "--no-proxy-server", "--disable-updater-scheduler",
                    "--webrtc-ip-handling-policy=disable_non_proxied_udp"):
         assert switch in asked
     without = next(x for x in asked if x.startswith("--disable-blink-"))
     assert {"WebBluetooth", "GetDisplayMedia", "WebUSB"} <= set(
         without.partition("=")[2].split(","))
+    # One list: of two such switches Chrome reads only the last.
+    [off] = [x for x in asked if x.startswith("--disable-features=")]
+    assert {"MacAppCodeSignClone", "MediaRouter", "Prerender2"} <= set(
+        off.partition("=")[2].split(","))
     assert world.calls("WebAuthn.enable") == [{"enableUI": False}]
     assert world.calls("Emulation.setFocusEmulationEnabled") == [
         {"enabled": True}]
@@ -2305,6 +2336,7 @@ def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
     ("vm-bridge", "vm bridge", "bridge is not allowed"),
     ('branches = ["main"]', 'branches = ["--all"]', "branches is not allowed"),
     ('branches = ["main"]', "branches = []", "branches is not allowed"),
+    ('branches = ["main"]', 'branches = ["caf\u00e9"]', "plain letters"),
     ('folder = "site"', 'folder = "../x"', "folder"),
     ('folder = "site"', 'folder = "a/../../x"', "must stay"),
     ("http://localhost", "https://example.com", "address is not allowed"),
@@ -2369,6 +2401,22 @@ def test_the_settings_that_bridge_new_writes(tmp_path, monkeypatch, capsys):
     assert mac.new(str(tmp_path / "empty")) == 0
     assert (tmp_path / "own" / "settings.toml").read_text() == "mine"
     assert f'connectors = "{tmp_path}/empty"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("place", ["own", ".", "link"])
+def test_the_connectors_get_a_folder_of_their_own(
+        tmp_path, monkeypatch, capsys, place):
+    """Not the bridge's, nor one around it: what it writes there would be new
+    connectors at the next test."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (tmp_path / "link").symlink_to(home)
+    monkeypatch.setenv("TEST_BRIDGE_FOLDER", str(home / "own"))
+    assert mac.new(str(home / place if place != "link" else
+                       tmp_path / "link" / "own")) == 2
+    assert "own is the bridge's own folder" in capsys.readouterr().err
+    assert not list(home.iterdir())
+    assert mac.new(str(home / "my-connectors")) == 0
 
 
 # The machine's side.
