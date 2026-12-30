@@ -37,10 +37,12 @@ class File(NamedTuple):
 
 
 class Repository:
-    """The settings' repository, with a copy of it in *folder*."""
+    """The settings' repository, with a copy of it in *folder*. Of a commit
+    only what is in its folder *site* counts: nothing else is shown to a
+    person, and nothing else is written out."""
 
-    def __init__(self, url: str, folder: Path) -> None:
-        self.url, self.folder = url, folder
+    def __init__(self, url: str, folder: Path, site: str = ".") -> None:
+        self.url, self.folder, self.site = url, folder, site
 
     def _git(self, *words: str, own: bool = False, seconds: float = 60,
              most: int = 20_000_000) -> bytes:
@@ -88,37 +90,32 @@ class Repository:
             return False
 
     def files(self, commit: str) -> dict[bytes, File]:
-        """The files of *commit* by their path."""
+        """The site's files in *commit*, by their path."""
         files = {}
         listing = self._git("ls-tree", "-r", "-l", "-z", "--full-tree", commit)
         for line in listing.split(b"\0")[:-1]:
             facts, _, path = line.partition(b"\t")
             mode, _, blob, size = facts.decode("ascii").split()
-            files[path] = File(mode, blob, 0 if size == "-" else int(size))
+            if _in(path, self.site):
+                files[path] = File(mode, blob, 0 if size == "-" else int(size))
         if len(files) > MOST_FILES:
             raise Refused(f"the commit has more than {MOST_FILES} files")
         if sum(f.size for f in files.values()) > MOST_BYTES:
             raise Refused(f"the commit has more than {MOST_BYTES} bytes")
         return files
 
-    def holds(self, commit: str, folder: str) -> bool:
-        """Whether *commit* has files in *folder*, by its exact name."""
-        return any(_in(path, folder) for path in self.files(commit))
-
     def nothing(self) -> str:
         """The id of the empty tree, to compare a first commit with."""
         return self._git("hash-object", "-t", "tree", "--stdin").decode(
             "ascii").strip()
 
-    def changes(self, commit: str, last: str | None,
-                first: str) -> list[tuple[str, str]]:
-        """What *commit* has that *last* had not: what happened to a file, and
-        its path. Those in the folder *first* stand before the others."""
+    def changes(self, commit: str, last: str | None) -> list[tuple[str, str]]:
+        """What *commit*'s site has that *last*'s had not: what happened to a
+        file, and its path."""
         new = self.files(commit)
         old = self.files(last) if last else {}
         found = []
-        for path in sorted(new.keys() | old.keys(), key=lambda p: (
-                not _in(p, first), p)):
+        for path in sorted(new.keys() | old.keys()):
             if new.get(path) == old.get(path):
                 continue
             what = ("deleted" if path not in new else
@@ -145,7 +142,7 @@ class Repository:
         return len(names), sorted(set(names))
 
     def write_out(self, commit: str, folder: Path) -> None:
-        """Write the files of *commit* into the new *folder*. Links become
+        """Write the site's files in *commit* into the new *folder*. Links become
         small files that hold their target; submodules stay out."""
         files = {path: file for path, file in self.files(commit).items()
                  if file.mode != _MODULE}
