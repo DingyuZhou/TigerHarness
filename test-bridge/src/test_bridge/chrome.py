@@ -268,11 +268,12 @@ class Pipe:
             message["sessionId"] = session
         data = memoryview(json.dumps(message).encode("ascii") + b"\0")
         with self._writing:
-            # Some more time for a long one: half of it would be nonsense.
-            end = time.monotonic() + 5 + len(data) / 10_000_000
+            # It has 5 s to take something, and more than that for all of a
+            # long one, 30 s at most: half of it would be nonsense.
+            end = time.monotonic() + 5 + len(data) / 4_000_000
             while data:
-                if not select.select([], [self._out], [],
-                                     max(0, end - time.monotonic()))[1]:
+                if not select.select([], [self._out], [], min(
+                        5, max(0, end - time.monotonic())))[1]:
                     raise Failed("the browser does not listen any more")
                 try:
                     data = data[os.write(self._out.fileno(), data):]

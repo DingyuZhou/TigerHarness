@@ -35,11 +35,12 @@ class Chrome:
 
     def read(self) -> dict:
         """The next message; the end when nobody is there any more."""
-        while b"\0" not in self.rest:
-            piece = os.read(3, 65536)
-            if not piece:
+        pieces = [self.rest]
+        while b"\0" not in pieces[-1]:  # not in all of it: some are long
+            pieces.append(os.read(3, 65536))
+            if not pieces[-1]:
                 sys.exit()
-            self.rest += piece
+        self.rest = b"".join(pieces)
         one, _, self.rest = self.rest.partition(b"\0")
         message = json.loads(one)
         with open(FOLDER / "calls", "a", encoding="utf-8") as calls:
@@ -50,7 +51,7 @@ class Chrome:
 
     def send(self, message: dict) -> None:
         """One message to the program."""
-        data = json.dumps(message).encode() + b"\0"
+        data = memoryview(json.dumps(message).encode() + b"\0")
         while data:
             data = data[os.write(4, data):]
 
