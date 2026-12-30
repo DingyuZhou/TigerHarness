@@ -21,8 +21,9 @@ from .hand import opened
 TAKEN = 20
 #: How long the answer may take: ``test`` waits for the Mac to fetch the commit
 #: (30 minutes at most, the first time), for a person, who may have three
-#: questions (5 each), and for ``start`` (15); ``run`` for its connector (15).
-WAIT = {"test": 3720, "run": 960}
+#: questions (5 each), and for ``start`` (15); ``run`` for its connector (15);
+#: ``live`` for a person's one question.
+WAIT = {"test": 3720, "run": 960, "live": 420}
 USUAL_WAIT = 90
 
 
@@ -114,6 +115,8 @@ def command_line() -> argparse.ArgumentParser:
             ("picture", "a picture of the window", {"file": "a new .png here"}),
             ("text", "the words on the page", {}),
             ("console", "the errors in the console since the last time", {}),
+            ("live", "open a port here that is the browser's own, for "
+                     "Playwright and its like: it prints the address", {}),
             ("done", "close the site and the browser", {})):
         verb = verbs.add_parser(name, help=about, description=about)
         for word, meaning in words.items():

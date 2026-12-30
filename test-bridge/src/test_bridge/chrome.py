@@ -10,6 +10,9 @@ Chrome resolves no other name and connects to no other number or port
 (``--host-resolver-rules``): that is the wall, for WebSockets and workers too.
 And it asks about each request first (``Fetch``), which stops a page from
 leaving and says in the console what was held back.
+
+A client of the live line (live.py) may use this Chrome too, in a session of
+its own. Both of these hold for its pages as well.
 """
 from __future__ import annotations
 
@@ -22,10 +25,11 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 from urllib.parse import urlsplit
 
 from .browser import AIM, FIND, HELD, MOST_ANSWER, Browser, Left, Wanted
+from .line import MOST_MESSAGE
 from .requests import Failed, clean
 from .vm import no_stop_yet, small_environment, stop
 
@@ -115,15 +119,21 @@ _QUIET = """(() => {
     put(kind.prototype, "showPicker", () => say("a picker"));
 })();"""
 
-#: What every page and every frame of its own process is told before it starts.
-_SETUP = (
+#: What our page is told so that the steps work in it.
+_STEPS = (
     ("Page.enable", {}),
     ("Runtime.enable", {}),
     ("Log.enable", {}),
     ("Runtime.addBinding", {"name": _HEARD, "executionContextName": _WORLD}),
+    ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
+)
+#: What every page and every frame of its own process is told before it starts:
+#: the same, and what answers in a person's place. A client of the live line
+#: does that itself, so while there is one our page has the steps alone.
+_SETUP = (
+    *_STEPS,
     ("Page.setInterceptFileChooserDialog", {"enabled": True, "mode": "cancel"}),
     ("WebAuthn.enable", {"enableUI": False}),
-    ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
     ("Page.addScriptToEvaluateOnNewDocument",
      {"source": _QUIET, "runImmediately": True}),
     ("Target.setAutoAttach", {
@@ -183,6 +193,15 @@ _KEYS = {char: (code, number, char != pair[0]) for pair, code, number in (
 _SHIFT = 8
 
 
+class Guest(Protocol):
+    """Who else uses this Chrome: the live line."""
+    #: Whether a client is connected to it.
+    busy: bool
+
+    def take(self, message: dict, size: int) -> bool:
+        """Whether *message* from Chrome is for the client."""
+
+
 class _Thing(NamedTuple):
     """Something on the page, by Chrome's name for it."""
     number: str
@@ -204,7 +223,7 @@ def _get(value: object, *path: str | int, kind: type = str) -> object:
     return value
 
 
-class _Pipe:
+class Pipe:
     """Messages to Chrome and back. A thread of its own reads all the time:
     a page's requests wait for our word, also while the machine is silent."""
 
@@ -217,15 +236,24 @@ class _Pipe:
         self._writing = threading.Lock()
         self._news = threading.Condition()
         self._asked, self._answer = 0, None
+        #: Whoever else uses Chrome takes its own messages here, each with its
+        #: length, and says whether it was one.
+        self.guest: Callable[[dict, int], bool] | None = None
+        #: The longest message that Chrome may send, in bytes.
+        self.most = MOST_ANSWER
         #: Why nothing comes any more, once that is so.
         self.over = ""
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
+    def number(self) -> int:
+        """One that no other message has."""
+        return next(self._numbers)
+
     def tell(self, method: str, words: dict, session: str = "",
              number: int = 0) -> None:
         """Send one message. Its answer is not waited for."""
-        message = {"id": number or next(self._numbers), "method": method,
+        message = {"id": number or self.number(), "method": method,
                    "params": words}
         if session:
             message["sessionId"] = session
@@ -244,7 +272,7 @@ class _Pipe:
     def ask(self, method: str, words: dict, session: str,
             until: float) -> dict:
         """The answer to one message, by *until* at the latest."""
-        number = next(self._numbers)
+        number = self.number()
         with self._news:
             self._asked, self._answer = number, None
         self.tell(method, words, session, number)
@@ -293,21 +321,24 @@ class _Pipe:
             for part in more:
                 if time.monotonic() - since > _WHILE:
                     count, since = 0, time.monotonic()
-                count += 1
+                count += self._take(bytes(rest))
                 if count > _MOST_MESSAGES:
                     raise Failed("the page keeps the browser too busy")
-                self._take(bytes(rest))
                 rest = bytearray(part)
-            if len(rest) > MOST_ANSWER:
+            if len(rest) > self.most:
                 raise Failed("the browser's answer is too long")
 
-    def _take(self, raw: bytes) -> None:
+    def _take(self, raw: bytes) -> bool:
+        """Do what the message *raw* asks for: whether it was for us."""
         try:
             message = json.loads(raw)
         except (ValueError, RecursionError):
             raise _Nonsense from None
         if not isinstance(message, dict):
             raise _Nonsense
+        guest = self.guest
+        if guest is not None and guest(message, len(raw)):
+            return False
         if "id" in message:
             with self._news:
                 if message["id"] == self._asked:
@@ -318,6 +349,7 @@ class _Pipe:
                        _get(message, "params", kind=dict),
                        _get(message, "sessionId") if "sessionId" in message
                        else "")
+        return True
 
     def close(self) -> None:
         """Let go, once Chrome has ended."""
@@ -336,7 +368,7 @@ class Chrome(Browser):
         super().__init__(wanted)
         self.in_sight = wanted.shown
         self._process: subprocess.Popen | None = None
-        self._pipe: _Pipe | None = None
+        self._pipe: Pipe | None = None
         #: The page: Chrome's name for it, also of its main frame, and for the
         #: messages about it.
         self._page = self._session = ""
@@ -345,6 +377,10 @@ class Chrome(Browser):
         self._gone, self._crashed, self._strayed = False, False, ""
         self._words = itertools.count(1)
         self._word, self._clicked = "", threading.Event()
+        #: The live line, while there is one, and the session that all its
+        #: client does here hangs on.
+        self._guest: Guest | None = None
+        self._lent = ""
 
     def _ask(self, method: str, words: dict | None = None,
              session: str | None = None) -> dict:
@@ -383,7 +419,7 @@ class Chrome(Browser):
                 env=small_environment("LANG"), cwd="/", bufsize=0,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, start_new_session=True)
-        self._pipe = _Pipe(self._process, self._event)
+        self._pipe = Pipe(self._process, self._event)
         with _sense():
             self._begin()
 
@@ -396,10 +432,7 @@ class Chrome(Browser):
             "url": "about:blank", **({"newWindow": True, "background": True}
                                      if self.wanted.shown else {})})
         self._page = _get(made, "targetId")
-        self._session = _get(self._ask("Target.attachToTarget", {
-            "targetId": self._page, "flatten": True}, ""), "sessionId")
-        for method, words in _SETUP:
-            self._ask(method, words)
+        self._sit(_SETUP)
         # Any other window waits, asks for nothing, and is closed.
         self._ask("Target.setAutoAttach", {
             "autoAttach": True, "waitForDebuggerOnStart": True,
@@ -416,6 +449,58 @@ class Chrome(Browser):
         got = self._ask("Browser.getWindowForTarget")
         self.size = (_get(got, "bounds", "width", kind=int),
                      _get(got, "bounds", "height", kind=int))
+
+    def _sit(self, setup: tuple[tuple[str, dict], ...]) -> None:
+        """Speak with our page, and tell it *setup* first."""
+        self._session = _get(self._ask("Target.attachToTarget", {
+            "targetId": self._page, "flatten": True}, ""), "sessionId")
+        for method, words in setup:
+            self._ask(method, words)
+
+    # The live line.
+
+    def lend(self, guest: Guest) -> tuple[Pipe, str]:
+        """Let *guest* use this Chrome too: the pipe, and the session for all
+        that its client says. Until `take_back` windows may open, and dialogs,
+        files and sign-ins are the client's."""
+        self._guest = guest
+        with _sense():
+            self._ask("Target.setAutoAttach", {
+                "autoAttach": False, "waitForDebuggerOnStart": False,
+                "flatten": True}, "")
+            self._ask("Fetch.enable", {}, "")
+            before, self._session = self._session, ""
+            self._ask("Target.detachFromTarget", {"sessionId": before}, "")
+            self._sit(_STEPS)
+            self._lent = _get(self._ask("Target.attachToBrowserTarget", {},
+                                        ""), "sessionId")
+        self._pipe.most = MOST_MESSAGE
+        self._pipe.guest = guest.take
+        return self._pipe, self._lent
+
+    @property
+    def lent(self) -> bool:
+        """Whether `lend` was called, and `take_back` not yet."""
+        return self._guest is not None
+
+    def take_back(self) -> None:
+        """End all that the client left here, and begin again with a new page:
+        it may have led ours away, or closed it."""
+        with _sense():
+            if self._lent:
+                with contextlib.suppress(Failed):  # it is gone already
+                    self._ask("Target.detachFromTarget",
+                              {"sessionId": self._lent}, "")
+            self._pipe.guest, self._pipe.most = None, MOST_ANSWER
+            self._page = self._session = self._lent = ""
+            self._gone, self._crashed, self._strayed = False, False, ""
+            self._begin()  # which closes all other pages
+            left = self._ask("Target.getBrowserContexts", {}, "")
+            for one in _get(left, "browserContextIds", kind=list):
+                with contextlib.suppress(Failed):  # it is just going
+                    self._ask("Target.disposeBrowserContext",
+                              {"browserContextId": one}, "")
+        self._guest = None
 
     def stop(self) -> None:
         """Close Chrome, whatever state it is in."""
@@ -468,6 +553,8 @@ class Chrome(Browser):
             "authChallengeResponse": {"response": "CancelAuth"}})
 
     def _dialog(self, words: dict, session: str) -> None:
+        if self._guest and self._guest.busy:
+            return  # its client answers
         kind = _get(words, "type")
         fine = kind in ("alert", "beforeunload")
         self._pipe.tell("Page.handleJavaScriptDialog", {"accept": fine},
@@ -480,6 +567,8 @@ class Chrome(Browser):
         self._note("blocked: the page asked for a file, and got none")
 
     def _download(self, words: dict, _: str) -> None:
+        if self._guest and self._guest.busy:
+            return  # its client says what becomes of it
         self._note("blocked: a download, not saved: "
                    f"{_get(words, 'suggestedFilename')}")
 
@@ -491,8 +580,9 @@ class Chrome(Browser):
             for method, more in _SETUP:
                 self._pipe.tell(method, more, child)
             self._pipe.tell("Runtime.runIfWaitingForDebugger", {}, child)
-        elif target != self._page:
-            self._note("blocked: another window")
+        elif kind != "browser" and target != self._page:
+            if not self._guest:  # else it is one that the client left
+                self._note("blocked: another window")
             self._pipe.tell("Target.closeTarget", {"targetId": target})
 
     def _detached(self, words: dict, _: str) -> None:
@@ -558,8 +648,12 @@ class Chrome(Browser):
 
     def check(self) -> None:
         """Raise `Left` unless the page is at an allowed address. Others were
-        closed as they came."""
+        closed as they came. While the live line is open its client may lead
+        our page anywhere: then only this step fails."""
         if self._gone:
+            if self._guest:
+                raise Failed("the client of the live line closed the bridge's "
+                             "page")
             raise Left("a window that is gone")
         with _sense():
             # From the browser itself, not from the page.
@@ -567,6 +661,9 @@ class Chrome(Browser):
             url = _get(seen, "entries", _get(seen, "currentIndex", kind=int),
                        "url")
         if not self._allowed(url):
+            if self._guest:
+                raise Failed("the client of the live line led the bridge's "
+                             "page to another address")
             raise Left(clean(url))
 
     def _call(self, script: str, arguments: tuple[object, ...],

@@ -128,6 +128,7 @@ FIELDS = {
     "picture": {},
     "text": {},
     "console": {},
+    "live": {},
     "done": {},
 }
 #: What a request may leave out: the settings say it then.

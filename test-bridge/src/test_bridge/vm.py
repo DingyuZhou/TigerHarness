@@ -21,6 +21,7 @@ import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import IO
 
 from .requests import LONGEST, Failed, clean
 
@@ -53,6 +54,9 @@ _ALWAYS = (
     "ForwardX11=no", "Tunnel=no", "PermitLocalCommand=no",
     "GSSAPIDelegateCredentials=no", "RemoteCommand=none", "RequestTTY=no",
     "ConnectTimeout=10", "LogLevel=ERROR")
+#: For one that stays open: ssh itself asks whether the other end is still
+#: there, and ends when it hears nothing for some 15 seconds.
+STAYS = ("ServerAliveInterval=5", "ServerAliveCountMax=3")
 
 
 #: What ends this program: Ctrl-C, Ctrl-\\, a closed window, ``kill``.
@@ -156,7 +160,7 @@ def run(words: list[str], *, seconds: float, most: int, data: bytes = b"",
         process.stderr.close()
 
 
-def _reason(err: str) -> str:
+def reason(err: str) -> str:
     """The last line of what ssh said, without words of the other end: a person
     would read them as the bridge's own."""
     said = _THEIRS.sub(r"\1 (what it said is left out)", err).splitlines()
@@ -180,9 +184,11 @@ class Machine:
         self.way, self.name, self.bridge = way, name, bridge
         self.folder, self.key = folder, key
 
-    def words(self, verb: str, *, key: Path | None = None) -> list[str]:
-        """The command that has ``bridge hand`` do *verb* in the machine. With
-        *key*, a new file, it takes whatever key answers and notes it there."""
+    def words(self, verb: str, *, key: Path | None = None,
+              more: tuple[str, ...] = ()) -> list[str]:
+        """The command that has ``bridge hand`` do *verb* in the machine, with
+        *more* options for ssh. With *key*, a new file, it takes whatever key
+        answers and notes it there."""
         options = [*_ALWAYS, f'UserKnownHostsFile="{key or self.key}"',
                    f"StrictHostKeyChecking={'accept-new' if key else 'yes'}"]
         there = self.name
@@ -190,7 +196,7 @@ class Machine:
         if self.way == "lima":
             there = f"lima-{self.name}"
             way += ["-F", str(lima_config(self.name))]
-        for option in options:
+        for option in (*options, *more):
             way += ["-o", option]
         # ssh hands one line to the shell over there. The settings allow no
         # character in it that a shell obeys, but for a ~/ at the start.
@@ -216,21 +222,36 @@ class Machine:
         self._known()
         code, out, err = self._run(verb, data)
         lines = [x for x in out.splitlines() if x.startswith(MARK)]
-        if code == 255 and "Host key verification failed" in err:
-            self._known()  # it may have gone meanwhile
-            raise Stranger("what answers there is not the machine this bridge "
-                           "was introduced to: its key is another one. If you "
-                           "made the machine anew, run: bridge pair")
-        why = _reason(err)
-        if code == 255:  # ssh's own
-            raise Shut(f"ssh does not get in: {why}")
         if code or not lines:
-            raise Failed("the machine's bridge did not answer (exit "
-                         f"{code}): {why}")
+            raise self.trouble(code, err)
         try:
             return json.loads(lines[-1][len(MARK):])
         except (ValueError, RecursionError):
             raise Failed("the machine's answer is not JSON") from None
+
+    def trouble(self, code: int, err: str) -> Failed:
+        """What it means that ``bridge hand`` gave no answer: ssh's exit code
+        was *code*, and its errors *err*."""
+        if code == 255 and "Host key verification failed" in err:
+            self._known()  # it may have gone meanwhile
+            return Stranger("what answers there is not the machine this "
+                            "bridge was introduced to: its key is another "
+                            "one. If you made the machine anew, run: bridge "
+                            "pair")
+        if code == 255:  # ssh's own
+            return Shut(f"ssh does not get in: {reason(err)}")
+        return Failed("the machine's bridge did not answer (exit "
+                      f"{code}): {reason(err)}")
+
+    def begin(self, verb: str, errors: IO[bytes]) -> subprocess.Popen:
+        """Have ``bridge hand`` do *verb* over a connection that stays, with
+        what ssh says in *errors*. It is `trouble` when it ends. Whoever calls
+        this holds Ctrl-C back until the process is noted."""
+        self._known()
+        return subprocess.Popen(
+            self.words(verb, more=STAYS), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=errors, bufsize=0, cwd="/",
+            env=small_environment("SSH_AUTH_SOCK"), start_new_session=True)
 
     def key_of(self, folder: Path) -> str:
         """The key of whatever answers now: ``ssh-ed25519 AAAA...``. Noted in
@@ -240,7 +261,7 @@ class Machine:
         try:
             _, kind, key = fresh.read_text("ascii").split()[:3]
         except (OSError, ValueError):
-            raise Failed(f"no machine answered: {_reason(err)}") from None
+            raise Failed(f"no machine answered: {reason(err)}") from None
         return f"{kind} {key}"
 
     def hello(self) -> None:

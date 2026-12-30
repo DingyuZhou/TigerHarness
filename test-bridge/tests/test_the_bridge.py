@@ -1666,7 +1666,7 @@ def test_chrome_that_reads_nothing_any_more(monkeypatch):
     process = subprocess.Popen(["sleep", "60"], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, bufsize=0)
     try:
-        pipe = chrome._Pipe(process, lambda *_: None)
+        pipe = chrome.Pipe(process, lambda *_: None)
         now = time.monotonic
         monkeypatch.setattr(chrome.time, "monotonic",
                             lambda: now() * 20)
