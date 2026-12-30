@@ -144,7 +144,8 @@ uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.
 **When is it worth doing?** When a file that the helper's own commands are made
 of changed since its install, or one in the clone that the sandbox keeps a
 session from writing (all under `.claude/`, and the like): until the update, its
-orders start from the older files. Other landings ask for none.
+sessions follow the older ones. Other landings ask for none: each order gets the
+project's newest files by itself, but those.
 
 ## Change it to fit you
 
@@ -913,10 +914,15 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   --all`, which starts it again.
 - **`take` says the order works from this clone's own `develop`, older than the
   project's.** The project changed files since that the sandbox keeps a
-  session from writing (under `.claude/`, and the like), so the order starts
-  from the older commit, which is safe. Once no order is in progress, bring
-  the clone up to date as in the line above: the session then loads the
-  project's newer rules too.
+  session from writing (under `.claude/`, and the like). `take` then names one
+  more step, `tigerharness helper fresh`, which the order's session runs in its
+  worktree: every other file becomes the project's newest, and those stay
+  older. Nothing for you to do, unless an order comes back because it is about
+  one of those files: such an order is not for a helper.
+- **A push is refused: "an order changes no file the sandbox keeps a session
+  from writing".** The commit would undo or change such a file. The session
+  takes it out of the commit, or gives the order back when it is about that
+  file.
 - **`take` says the settings do not start an order's worktree from this
   clone's commit.** The clone was set up before setup wrote that: run step 3
   again in this folder.

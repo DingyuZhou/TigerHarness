@@ -130,7 +130,8 @@ class TestStatus:
     def test_an_old_clone_asks_for_one(self, fake, path, root, commits):
         del commits[NEW][1][".claude/skills/x.md"]  # gone counts too
         says(fake, root, program=OLD, clone=OLD)
-        assert ("worth doing: its orders start from those older files. Once"
+        assert ("worth doing: its sessions follow the older rules and "
+                "skills there. Once"
                 in self.status(fake, path))
 
     @pytest.mark.parametrize("executable_in", [NEW, OLD])
@@ -139,7 +140,8 @@ class TestStatus:
         """The same content, another mode: an order's start differs."""
         fake.executable = {executable_in: {".claude/skills/x.md"}}
         says(fake, root, program=OLD, clone=OLD)
-        assert ("worth doing: its orders start from those older files. Once"
+        assert ("worth doing: its sessions follow the older rules and "
+                "skills there. Once"
                 in self.status(fake, path))
 
     def test_a_commit_the_project_does_not_have_is_not_shown(
@@ -194,8 +196,8 @@ class TestSend:
         assert out.startswith(
             "Note: Sai is older than develop: it runs the program of "
             "2026-12-10 (aaaaaaaa) and the project's files of 2026-12-10 "
-            "(aaaaaaaa), and its orders start from those older files. An "
-            "order that needs newer code will come back.")
+            "(aaaaaaaa), and its sessions follow the older rules and "
+            "skills there. An order that needs newer code will come back.")
 
     @pytest.mark.parametrize("runs", [{}, {"program": OLD, "clone": OLD}])
     def test_no_word_when_it_is_not_or_does_not_say(

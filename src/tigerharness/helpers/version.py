@@ -2,9 +2,10 @@
 
 Two things on a helper's computer can be old, and nothing updates either
 by itself: its **program** (``tigerharness``, built from the project's
-``develop`` on the day of its install) and its **clone** of the project,
-whose files an order starts from when the project changed one the sandbox
-keeps a session from writing (:func:`.base.choose`). The version number
+``develop`` on the day of its install) and its **clone** of the project.
+An order gets the project's newest files whatever the clone is on, but
+those the sandbox keeps a session from writing, which stay as the clone
+has them (:func:`.base.fresh`). The version number
 says too little: it stays the same for weeks of ``develop``. So the helper
 names the commit of each in its roll-call comment
 (:data:`.github.RUNS_HEAD`), and the lead looks both up on GitHub.
@@ -14,7 +15,7 @@ when, between that commit and ``develop`` now,
 
 - a file the helper's program is made of differs (:data:`PROGRAM`), or
 - a file the sandbox keeps differs, for the clone: until the update, its
-  orders start from the older files.
+  sessions follow the older ones (its skills, its ``AGENTS.md``).
 
 What a helper says of itself is text from outside: only a commit id of 40
 hex digits is taken from it, never shown before GitHub's API finds it
@@ -173,7 +174,7 @@ def _what(found: Runs) -> str:
 def _why(found: Runs) -> str:
     return " and ".join(why for part, why in (
         (found.program, "the program's own code changed since"),
-        (found.clone, "its orders start from those older files")) if
+        (found.clone, "its sessions follow the older rules and skills there")) if
         part is not None and part.old)
 
 

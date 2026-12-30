@@ -408,6 +408,19 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      (setup names the others, to be renamed). Not all of `~/.claude`: Claude
      Code writes its records of each session there. A script a hook runs from
      elsewhere is not kept. Work happens in an order's worktree.
+   - **What an order starts from** (2026-12-30). The project's newest commit,
+     whatever the clone is on. Claude Code makes the worktree from the clone's
+     own commit; when the project changed files since that the sandbox keeps a
+     session from writing (anything under `.claude/`, an `AGENTS.md`, and the
+     like: the adapter's `keeps`), `take` names one more step there,
+     `helper fresh`. It moves the branch and git's index to the newest commit
+     and writes every other file; those stay as they are on the disk, older,
+     and git is told not to look at them (`skip-worktree`), so a commit holds
+     the project's own version of each. An order's work changes no such file:
+     the pre-push scan refuses a commit on an order's branch
+     (`helper/issue-<n>`) that does, and an order that is about one goes back,
+     naming it. Before, the whole order started from the older commit, and one
+     about a folder added since came back within seconds.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
