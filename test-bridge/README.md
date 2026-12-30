@@ -365,7 +365,9 @@ sudo apt-get update && sudo apt-get install -y libatomic1
 ```
 
 Without it, Playwright stops before it reaches the bridge, with
-`error while loading shared libraries: libatomic.so.1`. Then connect to the address:
+`error while loading shared libraries: libatomic.so.1`.
+
+Then connect to the address:
 
 ```python
 chrome = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222")
