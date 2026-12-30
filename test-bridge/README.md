@@ -184,7 +184,7 @@ settings, and the same in `TEST_BRIDGE_FOLDER` in the machine.
 
 **To stop:** `bridge ask done` ends one test, and so do `minutes` in the settings. Ctrl-C
 in the bridge's window, or closing it, ends all of it, the site and the browser too. To
-take back every yes: `cd ~/test-bridge && rm -rf allowed.json connectors.yes live.yes`. To
+take back every yes: `rm -r ~/test-bridge/allowed.json ~/test-bridge/connectors.yes`. To
 remove it all, on both sides: `uv tool uninstall test-bridge` and `rm -r ~/test-bridge`.
 
 **Trouble?** `tail -3 ~/test-bridge/log.txt` on the Mac says why. What `start` said is in
@@ -325,6 +325,7 @@ browserURL: ... })`. All of `bridge ask` works meanwhile, in the bridge's own ta
   tabs too. What a page asks (`alert`) and downloads is the client's to handle. Until it says
   otherwise, there are no downloads.
 - In the bridge's own tab, `window.open` works once the page has loaded again (`page.reload()`).
+- To take back the yes for it: `rm ~/test-bridge/live.yes`. The next `bridge ask live` asks again.
 - One message may have 100 MB, which is Chrome's own limit. A client that reads slowly loses
   nothing: up to 512 MB wait on the machine's disk, then the line closes.
 - `browser.close()` in Puppeteer ends Chrome, and so the test. Use `browser.disconnect()`. In
