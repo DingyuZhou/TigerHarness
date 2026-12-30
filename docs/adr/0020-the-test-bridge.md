@@ -1,6 +1,6 @@
 # ADR 0020 — The test bridge
 
-- Status: proposed
+- Status: accepted (2026-12-30, after the check on a real Mac)
 - Date: 2026-12-30
 - Deciders: Operator (the direction: a small product of its own, and
   connectors that each company writes), a helper (the design)
@@ -146,4 +146,14 @@ Python's standard library is all it needs.
 
 The tests run on Linux: a stand-in for each browser, a real ssh server, and a
 real Chrome where there is one. Safari, Lima itself, the front window and
-Chrome for macOS have to be seen once on a Mac. The pull request lists them.
+Chrome for macOS have to be seen once on a Mac. The guide's [check on a real
+Mac](../../test-bridge/README.md#a-check-on-a-real-mac-ten-minutes) lists them.
+
+The Operator walked it on 2026-12-30, on macOS 15.7 with a Lima machine, in
+Chrome and in Safari, and all of it held. One thing came up that no stand-in
+shows: a banner of macOS, "Terminal was prevented from modifying apps on your
+Mac", when Chrome started. Chrome links its own program into a copy of its app
+at each start (`MacAppCodeSignClone`), and that is most likely what macOS
+stopped. The bridge now switches it off, and Chrome's wake-up call to its
+updater, which others saw bring the same banner. Whether it is gone, only the
+next start on a Mac says.

@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from .browser import Browser
 from .chrome import Chrome
-from .requests import is_branch
+from .requests import BRANCH, is_branch
 from .safari import Safari
 
 #: The browsers, by their names in the settings and in a request.
@@ -119,7 +119,8 @@ def load(path: Path) -> Settings:
         mac["browser"] = [mac["browser"]]
     for table, key, fits, why in (
             (site, "branches", lambda x: isinstance(x, str) and is_branch(x),
-             "a list of branches, each by its full name"),
+             "a list of branches, each by its full name. The bridge takes "
+             f"names of {BRANCH}"),
             (site, "others", lambda x: isinstance(x, str)
              and (o := _OTHER.fullmatch(x))
              and _is_port((o[2] or ":443")[1:]), "a list of addresses such as "

@@ -773,9 +773,10 @@ the same way. Each limit's line is, first found:
 3. 75.
 
 `journal usage` and `drive-timer status` show each line and where it comes
-from. A new line takes effect at the next check. At 100, drives pause only
-when the plan is all but used up (Claude Code rounds up). A file that is
-there but holds anything else is not read as 75: the gate exits 255, no
+from. A new line holds new work back at once, and work that runs from the
+next check on; one that `journal usage` raises ends a pause at once. At
+100, drives pause only when the plan is all but used up (Claude Code rounds
+up). A file that is there but holds anything else is not read as 75: the gate exits 255, no
 drive starts, and the Operator gets a `gate:usage` note naming the file. A
 team with both lines of its own does not read the computer's file, so a
 typo there stops only the teams that use it.
@@ -804,7 +805,9 @@ team's own lines just do not count while older code runs.
   uses) reads it after each tool call and tells the drive to finish its
   step, log where it got to and release its task with work left. So a
   drive hears of it within about ten minutes, and stops after the step it
-  is on.
+  is on. Whatever lets new work start (the gate, a worker's wait) looks at
+  the plan and the lines itself, and ends a pause left in that file that no
+  longer holds, so that work it starts is not stopped at its first step.
 - *The tasks are not `paused`:* that state waits for a person. A task
   stopped so is in the queue like any task released with work left, and
   any check after the pause starts it again. A claim released during a

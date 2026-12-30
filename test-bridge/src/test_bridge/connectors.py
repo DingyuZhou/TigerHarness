@@ -51,7 +51,8 @@ class Input(NamedTuple):
         if self.values:
             if given in self.values:
                 return given
-        elif re.fullmatch(r"-?[0-9]{1,18}", given, re.ASCII) \
+        # 20 digits hold each number of 64 bits, and so the longest IDs.
+        elif re.fullmatch(r"-?[0-9]{1,20}", given, re.ASCII) \
                 and self.low <= int(given) <= self.high:
             return str(int(given))
         raise Refused(f"{self.name} must be {self.rule()}")

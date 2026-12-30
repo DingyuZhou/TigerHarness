@@ -88,7 +88,8 @@ def server(world, monkeypatch):  # noqa: F811
     (world.bin / "ssh").unlink()
     for name in ("SSH_AUTH_SOCK", "SSH_CONNECTION"):
         monkeypatch.delenv(name, raising=False)
-    (world.folder / "lima" / "helper" / "ssh.config").write_text(f"""\
+    config = world.folder / "lima" / "helper" / "ssh.config"
+    config.write_text(f"""\
 Host lima-helper
   IdentityFile "{made.folder}/user"
   StrictHostKeyChecking no
@@ -109,6 +110,11 @@ Host lima-helper
     made.answers_as("machine")
     yield made
     made.stop()
+    if (made.folder / "s").exists():
+        # ControlPersist: that ssh went on in the background, as another
+        # process than the one the test started.
+        subprocess.run([SSH, "-F", config, "-O", "exit", "lima-helper"],
+                       check=True, capture_output=True)
 
 
 def introduced(world: World, key: str) -> None:  # noqa: F811
