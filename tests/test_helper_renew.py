@@ -425,6 +425,40 @@ class TestNothingIsRenewed:
         self.nothing(world, f"not renewed to {NEW}: the order in issue #4 "
                             f"is in progress")
 
+    @pytest.mark.parametrize("in_hand, why", [
+        ((4, 5), "the orders in issues #4 and #5 are in progress"),
+        ((5,), "the order in issue #5 is in progress")])
+    def test_any_order_of_several(self, world, in_hand, why):
+        """Only with nothing at all in hand, and not because one of two
+        places is free."""
+        write_config(world.trust, replace(load_config(world.trust),
+                                          parallel=3))
+        for number in (4, 5):
+            world.fake.issue(number, OPERATOR[0], order(), state=(
+                "open" if number in in_hand else "closed"))
+            world.fake.comment(number, BOT[0], mark(TAKEN_HEAD, "Sai"))
+            helper.write_lease(helper.lease_path(world.working, number), {
+                "issue": number, "take": 1, "pid": 1, "session": "s"})
+        self.nothing(world, f"not renewed to {NEW}: {why}")
+
+    def test_another_session_that_waits_beside(self, world):
+        """The last wait to start is this session's; the other one runs in
+        another terminal, which this process cannot start again."""
+        write_config(world.trust, replace(load_config(world.trust),
+                                          parallel=2))
+        places = [helper.wait_place(world.working, s) for s in ("s-1", "s-2")]
+        self.nothing(world, "not looked: another session waits")
+        for place in places:
+            place.close()
+
+    def test_an_order_another_session_was_just_offered(self, world):
+        """Its wait has ended, and it has not taken it yet."""
+        write_config(world.trust, replace(load_config(world.trust),
+                                          parallel=2))
+        helper.write_lease(world.working / helper.OFFERED, {
+            "4": {"session": "s-2", "at": int(time.time())}})
+        self.nothing(world, "not looked: an order was offered a moment ago")
+
     def test_an_order_whose_lease_cannot_be_read(self, world):
         helper.lease_path(world.working, 4).write_text("{")
         self.nothing(world, "the order in issue #4 is in progress")
@@ -1354,6 +1388,136 @@ class TestSetupAsks:
         assert code == 0, out
         assert renew.QUESTION not in asked and self.trust().renew == kept
 
+    def paths(self, world) -> tuple[Path, Path]:
+        return (project.folder("owner/project") / project.TRUST,
+                notebook.settings_path(world.clone))
+
+    def write_question(self, world) -> str:
+        path, settings = self.paths(world)
+        return (f"{helper.WRITE_THIS} {path}, and Claude Code's sandbox and "
+                f"memory to {settings}? [y/N] ")
+
+    def test_what_was_answered_is_not_asked_again(self, world, monkeypatch):
+        """Three updates in a day asked the same three questions each
+        time. With nothing changed setup says so in one line."""
+        self.setup(world, monkeypatch, *self.FIRST)
+        both = [p.read_text() for p in self.paths(world)]
+        for how in (("--again",), self.FIRST):
+            code, out, asked = self.setup(world, monkeypatch, *how)
+            assert code == 0 and asked == [], out
+            assert out.count("Nothing differs, so nothing is asked") == 1
+            assert "Written" not in out and "will take work orders" not in out
+            assert [p.read_text() for p in self.paths(world)] == both
+        # What it adds to the clone's exclude file is said all the same.
+        exclude = world.clone / ".git" / "info" / "exclude"
+        exclude.write_text("")
+        code, out, asked = self.setup(world, monkeypatch, "--again")
+        assert code == 0 and asked == []
+        assert f"{project.EXCLUDED[0]}" in out and "exclude file" in out
+        assert project.EXCLUDED[0] in exclude.read_text()
+        code, out, asked = self.setup(world, monkeypatch, "--again",
+                                      "--ask-again")
+        assert code == 0 and asked == [helper.OWN_LOGIN, renew.QUESTION,
+                                       self.write_question(world)]
+        assert "will take work orders in owner/project" in out
+        assert [p.read_text() for p in self.paths(world)] == both
+
+    def test_asked_again_an_old_answer_goes(self, world, monkeypatch):
+        self.setup(world, monkeypatch, *self.FIRST)
+        code, _out, asked = self.setup(world, monkeypatch, "--again",
+                                       "--ask-again",
+                                       answers={renew.QUESTION: "n"})
+        assert code == 0 and self.trust().renew == "no"
+        # Where that question cannot be put, its answer stays.
+        on_a_mac(monkeypatch)
+        code, _out, asked = self.setup(world, monkeypatch, "--again",
+                                       "--ask-again")
+        assert code == 0 and renew.QUESTION not in asked
+        assert self.trust().renew == "no"
+
+    @pytest.mark.parametrize("answer", ["y", "n"])
+    def test_settings_it_would_write_otherwise_are_shown(
+            self, world, monkeypatch, answer):
+        """A newer program closes one more file to the sessions: that is
+        asked, with what comes and goes, and no more than that."""
+        self.setup(world, monkeypatch, *self.FIRST)
+        settings = self.paths(world)[1]
+        data = json.loads(settings.read_text())
+        closed = data["permissions"]["deny"].pop()
+        data["env"]["MINE"] = "kept-and-not-shown"
+        data["sandbox"]["enabled"] = False
+        settings.write_text(json.dumps(data))
+        question = self.write_question(world)
+        code, out, asked = self.setup(world, monkeypatch, "--again",
+                                      answers={question: answer})
+        assert asked == [question]
+        shown = out.partition("(- goes, + comes):\n")[2].splitlines()
+        assert shown[0] == f"  {settings}:"
+        assert [line.strip().replace("  ", "") for line in shown[1:4]] == [
+            '-"enabled": false', '+"enabled": true', f'+"{closed}"']
+        assert "kept-and-not-shown" not in out
+        now = json.loads(settings.read_text())
+        if answer == "y":
+            assert code == 0 and f"Written: {settings}" in out
+            assert closed in now["permissions"]["deny"]
+            assert now["env"]["MINE"] == "kept-and-not-shown"
+        else:
+            assert code == helper.REFUSED and "Nothing was written" in out
+            assert now == data
+
+    def test_a_trust_file_it_would_write_otherwise_is_shown(
+            self, world, monkeypatch):
+        self.setup(world, monkeypatch, *self.FIRST)
+        question = self.write_question(world)
+        code, out, asked = self.setup(
+            world, monkeypatch, "--again", "--base", "release",
+            "--private-word", "Hush")
+        assert code == 0 and asked == [question]
+        assert (f"  {self.paths(world)[0]}:\n"
+                f'    base: "main" -> "release"\n'
+                f"    private_words: 0 -> 1 of them\n") in out
+        assert "Hush" not in out
+        assert self.trust().private_words == ("Hush",)
+
+    def test_a_clone_that_runs_another_program_is_shown(self, world,
+                                                        monkeypatch):
+        self.setup(world, monkeypatch, *self.FIRST)
+        subprocess.run(["git", "config", project.PROGRAM_KEY, "/old/program"],
+                       cwd=world.clone, check=True)
+        hook = world.clone / ".git" / "hooks" / "pre-push"
+        hook.unlink()
+        code, out, asked = self.setup(world, monkeypatch, "--again")
+        assert code == 0 and asked == [self.write_question(world)]
+        assert (f"    {project.PROGRAM_KEY}: /old/program -> "
+                f"{helper.program_path()}\n") in out
+        assert "the hook that scans each push is not there" in out
+        assert hook.exists()
+
+    @pytest.mark.parametrize("change, more", [
+        ({"helper": "Kim"}, ("--replace",)),
+        ({"account": 4242}, ("--replace",))])
+    def test_another_helper_or_account_is_asked_it_all(
+            self, world, monkeypatch, change, more):
+        self.setup(world, monkeypatch, *self.FIRST)
+        path = self.paths(world)[0]
+        write_config(path, replace(self.trust(), parallel=3, **change))
+        code, out, asked = self.setup(world, monkeypatch, *self.FIRST, *more)
+        assert code == 0, out
+        # The number is this computer's: it stays, and is said.
+        assert "It works up to 3 orders at once, as it was set here" in out
+        assert self.trust().parallel == 3
+        assert asked == [helper.OWN_LOGIN, renew.QUESTION,
+                         self.write_question(world)]
+
+    def test_another_project_is_asked_it_all(self, world, monkeypatch):
+        """Where one trust file serves two (``--config``)."""
+        write_config(world.trust, replace(load_config(world.trust),
+                                          repo="owner/other", login="own"))
+        code, out, asked = self.setup(world, monkeypatch, *self.FIRST,
+                                      config=True)
+        assert code == 0 and len(asked) == 2, out
+        assert asked[0] == helper.OWN_LOGIN
+
     def test_one_from_before_is_asked_at_its_next(self, world, monkeypatch):
         self.setup(world, monkeypatch, *self.FIRST)
         path = project.folder("owner/project") / project.TRUST
@@ -1361,8 +1525,10 @@ class TestSetupAsks:
         del data["renew"]
         path.write_text(json.dumps(data))
         assert self.trust().renew == ""
-        code, _out, asked = self.setup(world, monkeypatch, "--again")
-        assert code == 0 and renew.QUESTION in asked
+        code, out, asked = self.setup(world, monkeypatch, "--again")
+        assert code == 0
+        assert asked == [renew.QUESTION, self.write_question(world)]
+        assert '    renew: "" -> "yes"\n' in out
         assert self.trust().renew == "yes"
 
     def test_not_on_a_login_a_person_shares(self, world, monkeypatch):
@@ -1387,6 +1553,19 @@ class TestSetupAsks:
                                       "--unattended")
         assert code == 0 and asked == [], out
         assert self.trust() == before
+
+    def test_a_renewal_writes_what_a_newer_program_writes_otherwise(
+            self, world, monkeypatch):
+        """The person allowed that with the renewal."""
+        self.setup(world, monkeypatch, *self.FIRST)
+        settings = notebook.settings_path(notebook.clone_root())
+        was = settings.read_text()
+        settings.write_text(json.dumps({**json.loads(was), "sandbox": {}}))
+        code, out, asked = self.setup(world, monkeypatch, "--again",
+                                      "--unattended")
+        assert code == 0 and asked == [], out
+        assert "Written otherwise than it is now" in out
+        assert json.loads(settings.read_text()) == json.loads(was)
 
     @pytest.mark.parametrize("change", [
         {"renew": "no"}, {"renew": ""}, {"login": ""}])
@@ -1433,6 +1612,10 @@ class TestSetupAsks:
                                       "--unattended")
         assert code == helper.REFUSED and "goes with --again" in out
         assert asked == []
+        # Nobody is there to be asked again.
+        code, out, asked = self.setup(world, monkeypatch, "--again",
+                                      "--unattended", "--ask-again")
+        assert code == helper.REFUSED and asked == []
 
     @pytest.mark.parametrize("value", ["on", 1, None])
     def test_a_trust_file_with_another_word(self, world, value):

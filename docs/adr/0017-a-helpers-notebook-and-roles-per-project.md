@@ -115,7 +115,8 @@ The rest sets a direction, and names the questions each later step must answer f
    - The brief also says not to write the notebook. That is a request to a model, so
      a check brackets each run of the sub-agent, with one saved copy per computer
      (one per project since
-     [ADR 0018](0018-several-projects-and-a-team-that-helps.md), section 1):
+     [ADR 0018](0018-several-projects-and-a-team-that-helps.md), section 1; shared by
+     all its orders since 2026-12-30, item 6 there):
      - at step 4, right before the sub-agent starts (a continued order too),
        `tigerharness helper notebook before <n>` saves a copy of the trust file's
        notebook folder in one file, `working/notebook-copy.json`, with the issue,
@@ -144,7 +145,8 @@ The rest sets a direction, and names the questions each later step must answer f
        names its holder itself: the session and the process noted in it, judged as
        ADR 0016 judges a lease (by its process where the command that saved it
        saw that process and this one sees its own session; else by its age,
-       alive for six hours: on Linux the sandbox runs each command in a process
+       alive for six hours, and since 2026-12-30 while its order's watcher runs: on
+       Linux the sandbox runs each command in a process
        space of its own), not by the issue's lease (a newer order in the same
        issue writes over that). A copy whose session is the one running the
        command counts as ended, as `lease_state` matches a lease's session: the
@@ -152,8 +154,16 @@ The rest sets a direction, and names the questions each later step must answer f
        its old process is not known to run. With no
        session id or no process to note, `before` saves no copy, and refuses with
        the one that is missing: a copy that names no holder could not be told from
-       one another session holds. It
-       refuses while any copy remains, so two orders never share one;
+       one another session holds.
+       Amended 2026-12-30, for several orders at once: a copy that other live sessions
+       hold for other orders serves this one too. `before` first puts the notebook
+       back as that copy holds it (what a sub-agent wrote is kept aside), notes this order
+       as one more holder, and saves nothing new, so no sub-agent's note gets into a
+       copy. It always makes a folder for this order alone,
+       `working/notebook-<n>.read/`, with the notebook as the copy holds it, and prints it
+       as the folder the brief names: the sub-agent reads there, where no other is sent.
+       And `helper start` puts the notebook back as the copy holds it before the session
+       loads it, ending no order; the next `after` or `wait` tells what had changed;
      - if it refuses, it prints why, the copy's issue, and its holder's session id
        and process: while another live session holds that copy, the answer is to
        wait for that order, or, once the Operator knows that session is gone,
@@ -166,10 +176,13 @@ The rest sets a direction, and names the questions each later step must answer f
        take and give back every later order;
      - `helper notebook after <n>` compares the notebook with the copy, entry by
        entry, never following a link. It reads only the trust file's folder.
-       It refuses (exit 1) when no copy is saved, when the copy is for another
-       issue, or when another live session holds it (as above). So it never puts
-       back what it does not have, nor under a sub-agent still at work. Given no
-       issue, it takes the copy's own, and with no copy there it ends with exit 0;
+       It refuses (exit 1) when no copy is saved, when the copy is not for this
+       issue, or when another live session holds it for it (as above). Given no
+       issue, it ends every order whose session is this one or gone, and with no copy
+       there it ends with exit 0. The copy stays until its last order ends; until then
+       `after` says to write no note, since the next one that ends would keep it
+       aside. It removes the folder the sub-agent read, or, when that was written in,
+       keeps it whole in the `.changed` folder;
      - a holder can look alive for good: a session that ended in a process that
        lives on (a Remote Control server, an editor). So `after --holder-gone
        <session id>` skips the hold check for the copy that session holds. Only the
@@ -189,7 +202,7 @@ The rest sets a direction, and names the questions each later step must answer f
        anything back; last, it deletes the copy, and ends with exit 2. Stopped at
        any point, it runs again and finishes, with the same result;
      - `before`, `after` and `wait`'s check take the take lock once each, waiting
-       for it one minute at most, under Claude Code's two minutes for a command
+       for it 100 seconds at most, under Claude Code's two minutes for a command
        (then they refuse: a process left running may hold it); the check inside
        `before` runs under that same hold;
      - the session then tells the Operator, who looks at the `.changed` folder,
@@ -203,7 +216,8 @@ The rest sets a direction, and names the questions each later step must answer f
        Operator stopped the session itself. `helper wait` and the next `before` run
        `after` for such a copy, as above. When that finds a change, they print it
        before anything else, and the session tells the Operator as at step 5.
-       While a copy stays (another live session holds it, or it cannot be read),
+       While a copy cannot be read, or, with one order at a time, another live
+       session holds it,
        or the notebook is a link or not a folder, `wait` takes no order and says
        why, since `before` would refuse it;
      - when the Operator writes to the session directly, it runs `wait`'s check

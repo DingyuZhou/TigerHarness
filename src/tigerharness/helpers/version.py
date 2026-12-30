@@ -47,8 +47,8 @@ BRANCH = "develop"
 PROGRAM = (
     *(f"src/tigerharness/helpers/{name}.py" for name in (
         "base", "github", "helper", "hours", "moving", "notebook",
-        "pinned", "project", "reach", "renew", "sandbox", "tool", "usage",
-        "version")),
+        "parallel", "pinned", "project", "reach", "renew", "sandbox",
+        "tool", "usage", "version")),
     "src/tigerharness/helpers/pins.txt",
     "src/tigerharness/usage_guard.py",
     "src/tigerharness/wait_loop.py",

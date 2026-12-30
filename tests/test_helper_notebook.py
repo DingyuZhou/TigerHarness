@@ -837,7 +837,7 @@ class TestBeforeAndAfter:
             outside / "id_ed25519")
         assert book.before()[0] == 0
         assert sorted(p.name for p in book.working.iterdir()) == [
-            ".tigerharness-99998.tmp", notebook.COPY]
+            ".tigerharness-99998.tmp", "notebook-7.read", notebook.COPY]
         untouched(outside)
 
 
@@ -850,7 +850,7 @@ class TestWhoHoldsTheCopy:
         assert f"session {OTHER[1]} (process" in str(caught.value)
         assert f"--holder-gone {OTHER[1]}" in str(caught.value)
         with pytest.raises(notebook.Refusal, match="still holds"):
-            book.before(8)
+            book.before(7)
         assert (book.top / "a.md").read_text() == "still at work\n"
         assert book.copy()["issue"] == 7
 
@@ -1120,7 +1120,8 @@ class TestNothingOutsideIsTouched:
                 shutil.rmtree(book.top / "new")
             return found
         monkeypatch.setattr(notebook, "_entries_at", then_gone)
-        assert book.after()[0] == notebook.CHANGED and len(calls) == 2
+        # The third is of the folder the sub-agent read.
+        assert book.after()[0] == notebook.CHANGED and len(calls) == 3
         monkeypatch.undo()
         assert book.state() == was
 
@@ -1468,9 +1469,8 @@ class TestWaitAndTheCommandLine:
         assert not os.path.lexists(cfg_path.parent / "working"
                                    / notebook.COPY)
 
-    @pytest.mark.parametrize("left", ["held", "unreadable"])
-    def test_wait_takes_no_order_while_a_copy_stays(self, fake, cfg_path,
-                                                    left):
+    def test_wait_takes_no_order_for_a_copy_it_cannot_read(self, fake,
+                                                           cfg_path):
         """``before`` would refuse the order, which then goes back."""
         top = Path(load_config(cfg_path).notebook)
         top.mkdir()
@@ -1478,14 +1478,12 @@ class TestWaitAndTheCommandLine:
         run(fake, cfg_path, "notebook", "before", "7",
             env=self.env(session="07e4"))
         (top / "a.md").write_text("at work\n")
-        if left == "unreadable":
-            (working / notebook.COPY).write_text("{")
+        (working / notebook.COPY).write_text("{")
         code, out = run(fake, cfg_path, "wait", "--minutes", "0",
                         env=self.env())
         assert code == helper.REFUSED, out
-        assert "no order is taken while a copy of the notebook stays" in out
-        assert ("cannot be read" if left == "unreadable"
-                else "session 07e4") in out
+        assert "no order is taken: the saved copy of the notebook cannot " \
+            "be read" in out
         assert (top / "a.md").exists() and fake.calls == []
 
     def test_wait_refuses_when_the_check_cannot_finish(self, fake,

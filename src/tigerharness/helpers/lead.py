@@ -70,8 +70,8 @@ from . import hours as hours_
 from . import project as project_
 
 from .github import (
-    NAME_MAX, ORDER_END, ORDER_HEAD, PAUSED_LINE, RUNS_PARTS, TAKEN_HEAD,
-    TEXT_MAX, Config, GitHub, Gone, Refused, SetupError, TooLong, Unknown,
+    NAME_MAX, ORDER_END, ORDER_HEAD, PARALLEL_MAX, PAUSED_LINE, RUNS_PARTS,
+    TAKEN_HEAD, TEXT_MAX, Config, GitHub, Gone, Refused, SetupError, TooLong, Unknown,
     _fold, account, bounded, clean, find_order, has_line, has_mark, is_commit,
     is_login, is_name, is_repo, leaks, mark, same_name, too_long_at,
 )
@@ -1131,12 +1131,24 @@ ANY_FIELDS: Fields = {
     "left": (_is_text, False),
 }
 
+def _is_several(value: Any) -> bool:
+    """What a helper says of several orders at once, as
+    :func:`.github.read_orders` gives it?"""
+    return (isinstance(value, dict)
+            and all(type(value.get(name)) is int for name in ("takes", "most"))
+            and 0 <= value["takes"] <= value["most"] <= PARALLEL_MAX
+            and isinstance(value.get("hand"), dict) and all(
+                _is_key(number) and type(minutes) is int and minutes >= 0
+                for number, minutes in value["hand"].items()))
+
+
 #: A helper's line in the roll call, as the record keeps it.
 ROLL_LINE_FIELDS: Fields = {
     "line": (_is_text, True), "day": (_is_text, True),
     "v2": (_is_bool, True), "account": (_is_number, True),
     "at": (_is_stamp, False), "hears": (_is_bool, False),
     "moved": (_is_number, False),
+    "several": (_is_several, False),
     **{name: (is_commit, False) for name in RUNS_PARTS},
     "answer": (lambda v: type(v) is int and v >= 0, False)}
 
@@ -1947,8 +1959,10 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     time, while the project could be read, ends its order. An order that
     this look found finished kept its helper busy until now, for all the
     lead knows: it may not have looked for hours (:func:`.knock.waiting`).
-    Not one closed that no look saw taken: the helper did nothing."""
+    Not one closed that no look saw taken: the helper did nothing; nor one
+    of a helper that had a place free beside it."""
     from .choose import _say, end, is_unfinished, waiting_s
+    from .knock import full
 
     rec = data["sent"][str(number)]
     was_unfinished = is_unfinished(rec)
@@ -2023,7 +2037,8 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
             rec["looked"] = _stamp(ck.now)
         if was_unfinished and not (str(number) in data["sent"]
                                    and is_unfinished(rec)) and (
-                "taken" in rec or not rec.get("ended")):
+                "taken" in rec or not rec.get("ended")) and full(
+                    ck, data, rec["helper"], str(number)):
             data.setdefault("waits", {}).setdefault(
                 rec["helper"], {})["busy"] = _stamp(ck.now)
         write_state(ck.root, data)
@@ -2674,7 +2689,7 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     told, once, when the helper has no question of the lead's left to
     answer."""
     from .choose import closed_pulls, taken_back
-    from .knock import MOVES_MIN, away, heard, orders
+    from .knock import MOVES_MIN, away, full, heard, orders
 
     head = f"{helper.login}:{branch(number, takes)}"
     try:
@@ -2727,8 +2742,9 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         entry = ck.roll.get(helper.name, {})
         if entry.get("line", "").startswith(f"{PAUSED_LINE} at "):
             return None  # at its usage line: it goes on by itself
-        last = max(last, heard(ck, helper))  # its work moves
-        behind = len(orders(data, helper, entry)[1])
+        last = max(last, heard(ck, helper, number))  # its work moves
+        behind = (len(orders(data, helper, entry)[1])
+                  if full(ck, data, helper.name) else 0)
         key = "silent"
         text = (f"Nothing new from the work of your helper {helper.name} "
                 f"since {when(ck.now, last)}" + (

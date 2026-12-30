@@ -152,7 +152,7 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     kw.setdefault("clone", notebook.clone_root)
     kw.setdefault("mac", False)
     out = io.StringIO()
-    if argv[:1] in (("wait",), ("notebook",), ("update",)):
+    if argv[:1] in (("wait",), ("notebook",), ("update",), ("parallel",)):
         # These take no --config: their trust file is the one of the
         # project the clone names, in the login's own home. They read the
         # clone with git.
@@ -1434,9 +1434,10 @@ class TestContinue:
     def test_who_held_a_lease_is_read_when_it_can_be(self, tmp_path):
         path = tmp_path / "lease.json"
         assert helper._held_by(path) == {}
-        for text, held in (("{", {}), ("[]", {}), ('{"at": 1}', {}),
+        for text, held in (("{", {}), ("[]", {}), ('{"take": 1}', {}),
+                           ('{"at": "soon"}', {}),
                            ('{"pid": 7, "session": "s", "at": 1}',
-                            {"pid": 7, "session": "s"})):
+                            {"pid": 7, "session": "s", "at": 1})):
             path.write_text(text)
             assert helper._held_by(path) == held
 
@@ -1919,7 +1920,8 @@ class TestKnock:
 
     def test_an_answer_says_how_long_ago_the_work_moved(self, fake, c):
         self.ask(fake, 3)
-        helper.answer_knock(c, "on #4", "", (), moved=lambda: 7)
+        helper.answer_knock(c, "on #4", "", (), own=4,
+                            moved=lambda n: n + 3)
         assert fake.posted(50)[0].endswith(
             "\n" + numbered_mark(github.MOVED_HEAD, "Sai", 7))
 
@@ -2116,9 +2118,11 @@ class TestOneOrderPerProject:
 
     def test_without_a_working_folder_nothing_holds(self, fake, cfg, tmp_path):
         c = ctx(fake, cfg)
-        assert helper.holding(c, 1, False) is None
-        assert helper._locked_holding(c, 1, False) is None
-        assert helper._told(None, (1, 1)) is True
+        assert helper.holding(c, 1, False) == []
+        assert helper._offer(c, [], "s", 0) == (None, [])
+        work = helper.Waiting(1, "Do it.", 0)
+        assert helper._offer(c, [work], "s", 0) == (work, [])
+        assert helper._told(None, [(1, 1)]) is True
         assert helper.leases(tmp_path / "missing") == []
         (tmp_path / "file").write_text("")
         with pytest.raises(SetupError, match="cannot be read"):
@@ -4042,8 +4046,8 @@ class TestWatch:
         c, tree = self.setup(fake, cfg, tmp_path)
         os.utime(tree, (WATCH_AT - 1800, WATCH_AT - 1800))
         said = []
-        monkeypatch.setattr(helper, "answer_knock", lambda *a, moved:
-                            said.append(moved()) or "")
+        monkeypatch.setattr(helper, "answer_knock", lambda *a, own, moved:
+                            said.append(moved(own)) or "")
 
         def then(clock):
             if len(said) == 3 and tree.exists():
@@ -4168,17 +4172,17 @@ class TestKeepWatchers:
     def trust(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
         helper.write_lease(tmp_path / "working" / "issue-4.json",
-                           {"issue": 4, "take": 1})
+                           {"issue": 4, "take": 1, "pid": 7})
         return tmp_path / "helper.json"
 
     def test_it_starts_the_one_that_is_not_running(self, trust):
         started = []
-        helper.keep_watchers(trust, started.append, 0)
+        helper.keep_watchers(trust, started.append, 7)
         assert started == [[helper.program_path(), "helper", "--config",
                             str(trust), "watch", "4"]]
         held = helper._lock(helper.watch_file(trust.with_name("working"), 4,
                                               "lock"))
-        helper.keep_watchers(trust, started.append, 0)
+        helper.keep_watchers(trust, started.append, 7)
         held.close()
         assert len(started) == 1
 
@@ -4188,12 +4192,13 @@ class TestKeepWatchers:
         (working / "issue-6.json").write_text("{")
         helper.write_lease(working / "issue-7.json", [])
         helper.stop_watch(working, 4)
-        helper.keep_watchers(trust, started.append, 0)
+        helper.keep_watchers(trust, started.append, 7)
         assert started == []
         # A few at most: a session writes the leases.
         for n in range(10, 20):
-            helper.write_lease(working / f"issue-{n}.json", {"take": 1})
-        helper.keep_watchers(trust, started.append, 0)
+            helper.write_lease(working / f"issue-{n}.json",
+                               {"take": 1, "pid": 7})
+        helper.keep_watchers(trust, started.append, 7)
         assert len(started) == helper.KEEP_MAX
 
     def test_at_the_sessions_end_its_own_are_asked_to_end(self, trust):
@@ -4201,31 +4206,54 @@ class TestKeepWatchers:
         working = trust.with_name("working")
         helper.write_lease(working / "issue-4.json", {"pid": 70})
         helper.write_lease(working / "issue-5.json", {"pid": 71})
-        helper.keep_watchers(trust, None, 70)
+        helper.keep_watchers(trust, None, 70, True)
         assert [helper.watch_file(working, n, "stop").exists()
                 for n in (4, 5)] == [True, False]
 
+    @pytest.mark.parametrize("lease, kept", [
+        ({"pid": os.getpid(), "seen": False, "at": time.time}, True),
+        ({"pid": os.getpid(), "seen": False, "at": lambda: 1}, False),
+        ({"pid": 0, "at": time.time}, True),    # no session said which
+        ({"pid": None, "at": time.time}, False),
+        ({"pid": "x", "at": time.time}, True)])  # it cannot be told
+    def test_another_sessions_only_while_that_is_there(self, trust, lease,
+                                                       kept):
+        """A watcher says that its session is there: none is started for one
+        that is gone, or whose lease is old."""
+        started = []
+        pid = lease["pid"]
+        if pid is None:
+            gone = subprocess.Popen([sys.executable, "-c", "pass"])
+            gone.wait()
+            pid = gone.pid
+        helper.write_lease(trust.with_name("working") / "issue-4.json", {
+            "issue": 4, "take": 1, **lease, "pid": pid,
+            "at": int(lease["at"]())})
+        helper.keep_watchers(trust, started.append, 7)
+        assert bool(started) is kept
+
     def test_on_a_mac_it_starts_none(self, trust, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")
-        helper.keep_watchers(trust, None, 0)
+        helper.keep_watchers(trust, None, 7)
 
     def test_a_failure_is_said_and_stops_nothing(self, trust, caplog):
         def fails(argv):
             raise OSError("no")
-        helper.keep_watchers(trust, fails, 0)
+        helper.keep_watchers(trust, fails, 7)
         assert "watcher was not started: no" in caplog.text
 
     def test_the_reader_calls_it_at_each_look(self, cfg_path, monkeypatch):
         calls, parents = [], iter([7, 7, 1])
         monkeypatch.setattr(helper, "keep_watchers",
-                            lambda *a: calls.append((a[0], a[2])))
+                            lambda *a: calls.append((a[0], *a[2:])))
         follow = usage.follow
         monkeypatch.setattr(usage, "follow", lambda pid, **kw: follow(
             7, read=lambda *a, **k: None, ppid=lambda: next(parents),
             sleep=lambda s: None, **kw))
         assert helper.main(["--config", str(cfg_path), "usage", "--follow",
                             "7"], env={}, out=io.StringIO()) == 0
-        assert calls == [(cfg_path, 0), (cfg_path, 0), (cfg_path, 7)]
+        assert calls == [(cfg_path, 7, False), (cfg_path, 7, False),
+                         (cfg_path, 7, True)]
 
     def test_a_helper_with_it_answers_pings_on_linux(self, monkeypatch):
         monkeypatch.setattr(helper, "here_head", REAL_HERE_HEAD)
@@ -5397,9 +5425,10 @@ class TestSandbox:
             "worktree": {"baseRef": "fresh", "sparsePaths": ["src"]}}))
         exclude = clone / ".git" / "info" / "exclude"
         exclude.write_text("# git's own\n/.claude/worktrees/")
-        for _ in range(2):  # a second run changes nothing more
+        for said in (f"Written: {settings}", "Nothing differs"):
+            # A second run changes nothing more, and says so.
             code, out = run(fake, path, *SETUP, clone=lambda: clone)
-            assert code == 0 and f"Written: {settings}" in out
+            assert code == 0 and said in out
             data = json.loads(settings.read_text())
             assert data["model"] == "opus"
             # A sub-agent's worktree starts from the clone's HEAD; the

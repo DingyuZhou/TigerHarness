@@ -21,7 +21,7 @@ import logging
 from typing import Any, Callable, TextIO
 
 from . import version
-from .choose import ROLL_BODY, read_roll, unfinished
+from .choose import ROLL_BODY, read_roll, takes, unfinished
 from .github import (
     OFF_LINE, PAUSED_LINE, PING_HEAD, Unknown, numbered, numbered_mark,
 )
@@ -210,7 +210,8 @@ def orders(data: dict[str, Any], h: Known, entry: dict[str, Any] | None,
     def says(order: tuple[str, dict[str, Any]]) -> bool:
         # A line from before the order went out is about an earlier one in
         # the same issue.
-        return (seen.get("line") == f"on #{order[0]}"
+        return ((seen.get("line") == f"on #{order[0]}"
+                 or order[0] in seen.get("several", {}).get("hand", {}))
                 and ("at" not in seen or _seconds(seen["at"])
                      >= _seconds(order[1]["sent_at"])))
 
@@ -222,11 +223,36 @@ def orders(data: dict[str, Any], h: Known, entry: dict[str, Any] | None,
     return hand, line
 
 
+def line_of(ck: Check, data: dict[str, Any], name: str) -> dict[str, Any]:
+    """Helper *name*'s line in the roll call, as this check or the last
+    one that read it did."""
+    lines = (ck.roll if ck.roll is not None
+             else data.get("roll", {}).get("seen", {}))
+    return lines.get(name, {})
+
+
+def full(ck: Check, data: dict[str, Any], name: str, ended: str = "",
+         entry: dict[str, Any] | None = None) -> bool:
+    """Has helper *name* as many orders in hand as it works at once, so
+    that the next stands in line? Or had it, with the one in issue *ended*?
+    One that works one order: any at all. The orders of a helper that works
+    several count too when the lead did not send them. *entry* is its line
+    in the roll call, else the one last read (:func:`line_of`)."""
+    h = ck.cfg.named(name)
+    if h is None:
+        return True
+    entry = line_of(ck, data, name) if entry is None else entry
+    hand = {number for number, _rec in orders(data, h, entry)[0]} | {
+        number for number in entry.get("several", {}).get("hand", {})
+        if number not in data["sent"]} | {ended} - {""}
+    return len(hand) >= max(takes(entry), 1)
+
+
 def waiting(ck: Check, data: dict[str, Any]) -> None:
     """For a check: tell the Operator, once and in one message, of a
     helper that gives no sign of life while jobs named for it wait. The
     hour (:data:`.lead.NOT_TAKEN_S`) counts from when a check first saw it
-    with nothing else in hand, in its hours; then it is asked whether it is
+    with a place free (:func:`full`), in its hours; then it is asked whether it is
     there, and its silence is told, or that it answers and takes nothing
     (:func:`_idle`). A job for any helper is not counted: it goes to the
     next by itself. An answer that is unknown is no silence."""
@@ -247,9 +273,7 @@ def waiting(ck: Check, data: dict[str, Any]) -> None:
 def _waits(ck: Check, data: dict[str, Any], h: Known,
            waits: dict[str, Any]) -> None:
     """:func:`waiting`, for helper *h*."""
-    known = ck.roll if ck.roll is not None else data.get("roll", {}).get(
-        "seen", {})
-    hand, line = orders(data, h, known.get(h.name))
+    _hand, line = orders(data, h, line_of(ck, data, h.name))
     named = [rec for _number, rec in line if "any" not in rec]
     if not named:
         waits.pop(h.name, None)
@@ -259,7 +283,8 @@ def _waits(ck: Check, data: dict[str, Any], h: Known,
     if not sent:  # taken meanwhile, or not: what was told stands
         return
     note = waits.setdefault(h.name, {})
-    if not hand and h.inside(ck.now):
+    works = full(ck, data, h.name)
+    if not works and h.inside(ck.now):
         since = max(min(sent), _seconds(note.get("busy", _stamp(0))))
         if ck.now - since < NOT_TAKEN_S:
             return
@@ -267,7 +292,7 @@ def _waits(ck: Check, data: dict[str, Any], h: Known,
             ck.go()
             ck.roll = _look(ck, data)
     entry = (ck.roll or {}).get(h.name, {})
-    works = (hand or orders(data, h, entry)[0] or _deaf(entry)
+    works = (works or full(ck, data, h.name, entry=entry) or _deaf(entry)
              and "at" in entry and ck.now - _seconds(entry["at"]) < DEAF_S)
     if works:  # heard of, whatever was told before
         note.pop("told", None)
@@ -327,12 +352,16 @@ def _idle(ck: Check, data: dict[str, Any], h: Known, note: dict[str, Any],
                        f"{jobs(n)}")
 
 
-def heard(ck: Check, h: Known) -> float:
-    """When the work of helper *h* last moved, as its last answer in the
-    roll call this check read says; 0 when it says nothing."""
+def heard(ck: Check, h: Known, number: int) -> float:
+    """When the work of helper *h* on the order in issue *number* last
+    moved, as its last answer in the roll call this check read says; 0 when
+    it says nothing. One that works several tells of each: that another
+    moves says nothing of this one."""
     entry = (ck.roll or {}).get(h.name, {})
-    return (_seconds(entry["at"]) - entry["moved"] * 60
-            if "moved" in entry and "at" in entry else 0.0)
+    moved = (entry["several"]["hand"].get(str(number)) if "several" in entry
+             else entry.get("moved"))
+    return (_seconds(entry["at"]) - moved * 60
+            if moved and "at" in entry else 0.0)
 
 
 def _wait(ck: Check, data: dict[str, Any], name: str, out: TextIO,
@@ -408,7 +437,7 @@ def _describe(ck: Check, data: dict[str, Any], h: Known,
     line, seen = entry["line"], _when(ck, entry)
     if line == OFF_LINE:
         return f"{h.name}: off, it said so {seen}."
-    said = f"{h.name}: last seen {seen}, {line}. "
+    said = f"{h.name}: last seen {seen}, {line}. {_places(entry)}"
     if not entry.get("hears"):
         return said + ("Its tigerharness is too old to answer: update it on "
                        "that computer.")
@@ -431,21 +460,41 @@ def _describe(ck: Check, data: dict[str, Any], h: Known,
                        if line.startswith("on #") else ""))
 
 
+def _places(entry: dict[str, Any]) -> str:
+    """How many orders a helper that may work several takes and has."""
+    said = entry.get("several")
+    if said is None:
+        return ""
+    has = len(said["hand"])
+    return (f"It takes {said['takes']} order(s) at once now and has {has}" + (
+        f"; its Operator allows {said['most']}"
+        if said["takes"] < said["most"] else "") + ". ")
+
+
 def _working(ck: Check, entry: dict[str, Any]) -> str:
-    """Of a helper that is on: is its order's work going on, or stuck?
-    Its last answer says; one too old to tell says neither: the work may
+    """Of a helper that is on: is the work of its order, or of each of
+    several, going on, or stuck (:func:`_moving`)?"""
+    if "several" in entry:
+        return " ".join(["On.", *(
+            f"#{number}: {_moving(ck, entry, moved)}" for number, moved in
+            sorted(entry["several"]["hand"].items(), key=lambda x: int(x[0]))
+            if moved)])
+    return _moving(ck, entry, entry["moved"]) if "moved" in entry else "On."
+
+
+def _moving(ck: Check, entry: dict[str, Any], minutes: int) -> str:
+    """The helper's last answer said that an order's work moved *minutes*
+    before; one too old to tell says neither: the work may
     have moved since, and a helper at work is asked only every 20
     minutes."""
-    if "moved" not in entry:
-        return "On."
     since = int(max(ck.now - _seconds(entry["at"]), 0) // 60)
-    moved = entry["moved"] + since
-    if entry["moved"] >= STUCK_MIN:
+    moved = minutes + since
+    if minutes >= STUCK_MIN:
         return (f"Stuck: it is on, but its work has not moved for {moved} "
                 f"minutes.")
     if moved > STUCK_MIN:
         return (f"Whether its work still moves is not known: {since} "
-                f"minute(s) ago it had last moved {entry['moved']} minute(s) "
+                f"minute(s) ago it had last moved {minutes} minute(s) "
                 f"before. --ask asks it.")
     return f"Working: its work moved in the last {moved} minute(s)."
 
@@ -475,11 +524,12 @@ def _queue(ck: Check, data: dict[str, Any], h: Known,
         return f"issue #{number} (task {rec['task']}), {word} {ago}"
 
     hand, line = orders(data, h, entry)
+    behind = hand and full(ck, data, h.name, entry=entry or {})
     return [f"{what}: " + "; ".join(say(n, rec, word, at)
                                     for n, rec in found) + "."
             for what, found, word, at in (
                 ("In hand", hand, "taken", "taken"),
-                ("In line" + (" behind it" if hand else ""), line, "sent",
+                ("In line" + (" behind it" if behind else ""), line, "sent",
                  "sent_at")) if found]
 
 
