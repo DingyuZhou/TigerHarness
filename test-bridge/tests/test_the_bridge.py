@@ -2746,6 +2746,11 @@ def test_a_shared_folder_that_is_shut(world):
     (world.folder / "mounts").write_text(f"x {shut} vboxsf rw 0 0\n")
     with pytest.raises(wall.Open, match="which only root may look at"):
         wall.look(world.line().machine, world.home)
+    # Each Linux has some of its own, and they share nothing with a Mac.
+    (world.folder / "mounts").write_text("".join(
+        f"{kind} {shut} {kind} rw 0 0\n" for kind in (
+            "debugfs", "tracefs", "bpf", "ramfs", "overlay", "fuse.portal")))
+    wall.look(world.line().machine, world.home)
 
 
 @pytest.mark.parametrize(("mount", "of", "way"), [

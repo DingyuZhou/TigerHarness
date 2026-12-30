@@ -15,3 +15,6 @@ sys.path.insert(0, SOURCE)
 def product(monkeypatch):
     """What a test starts finds the code too, and no other test's program."""
     monkeypatch.setenv("PYTHONPATH", SOURCE)
+    # Whoever runs the tests from a shell with job control may hand this on:
+    # each `sh` would then put what it starts into a group of its own.
+    monkeypatch.delenv("SHELLOPTS", raising=False)

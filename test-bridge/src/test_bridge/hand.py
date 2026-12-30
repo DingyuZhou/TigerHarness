@@ -154,20 +154,28 @@ def listen(word: str, ports: list[int]) -> None:
                 socket.create_server((address, port)),)).start()
 
 
+#: How a folder of another computer is mounted here. Any Linux has more mounts
+#: that only root may look into (``/sys/kernel/debug``), and those are its own.
+SHARES = re.compile(r"virtiofs|9p|nfs4?|cifs|smb3|vboxsf|prl_\w+"
+                    r"|fuse(?!\.(portal|gvfsd-fuse|lxcfs)$).*")
+
+
 def shared(paths: list[str]) -> str | None:
     """Where one of *paths*, files of the Mac, shows in this machine. A folder
     that the Mac shares is mounted here, and holds the end of the path."""
     with open(MOUNTS, encoding="utf-8", errors="surrogateescape") as file:
-        mounts = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)),
-                         line.split()[1]) for line in file]
+        mounts = [(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)),
+                          line.split()[1]), line.split()[2]) for line in file]
     for path in paths:
         parts = path.strip("/").split("/")
-        for mount in mounts:
+        for mount, kind in mounts:
             for n in range(len(parts)):
                 there = os.path.join(mount, *parts[n:])
                 try:
                     os.lstat(there)
                 except PermissionError:
+                    if not SHARES.fullmatch(kind):
+                        break
                     return f"{there}, which only root may look at"
                 except OSError:
                     continue
