@@ -34,8 +34,12 @@ SILENT = 20
 ANSWER = 45
 #: How much may wait for a client that reads slowly, on the disk, in bytes.
 ROOM = 1 << 29
-#: How long a client gets to read its last words, in seconds.
+#: How long a client gets to read its last words, and the Mac to take ours, in
+#: seconds.
 GOODBYE = 2
+#: How long the Mac may leave one frame lying, in seconds. It reads no other one
+#: while its filter or Chrome is busy with the last.
+STUCK = 60
 #: The names for this machine that a client may call it by. A page in a browser
 #: here that had its own name lead to this port comes with that one.
 _HERE = re.compile(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?", re.I)
@@ -159,7 +163,7 @@ class Port(socketserver.ThreadingTCPServer):
                 self.spool.finish()
                 self.gone.wait(GOODBYE)
         with contextlib.suppress(OSError):
-            self.send.send(OVER, why.encode("utf-8"))
+            self.send.send(OVER, why.encode("utf-8"), GOODBYE)
 
 
 class _Caller(BaseHTTPRequestHandler):
@@ -296,7 +300,7 @@ def main(folder: str) -> int:
     # Nothing else that this program may say gets between the frames.
     out = os.dup(1)
     os.dup2(2, 1)
-    with Port(folder, Frames(0, SILENT), Sender(out)) as port:
+    with Port(folder, Frames(0, SILENT), Sender(out, STUCK)) as port:
         first = json.dumps({"address": port.address})
         port.send.raw(f"\n{MARK}{first}\n".encode("ascii"))
         port.serve()

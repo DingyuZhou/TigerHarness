@@ -193,6 +193,15 @@ _KEYS = {char: (code, number, char != pair[0]) for pair, code, number in (
 _SHIFT = 8
 
 
+#: What `Target.setAutoAttach` gets so that any window but ours waits, asks for
+#: nothing, and is closed, and so that windows may open.
+_NO_WINDOWS = {"autoAttach": True, "waitForDebuggerOnStart": True,
+               "flatten": True, "filter": [{"type": "page"}]}
+_WINDOWS = {"autoAttach": False, "waitForDebuggerOnStart": False,
+            "flatten": True}
+_NO_DOWNLOADS = {"behavior": "deny", "eventsEnabled": True}
+
+
 class Guest(Protocol):
     """Who else uses this Chrome: the live line."""
     #: Whether a client is connected to it.
@@ -257,9 +266,10 @@ class Pipe:
                    "params": words}
         if session:
             message["sessionId"] = session
-        data = json.dumps(message).encode("ascii") + b"\0"
-        end = time.monotonic() + 5
+        data = memoryview(json.dumps(message).encode("ascii") + b"\0")
         with self._writing:
+            # Some more time for a long one: half of it would be nonsense.
+            end = time.monotonic() + 5 + len(data) / 10_000_000
             while data:
                 if not select.select([], [self._out], [],
                                      max(0, end - time.monotonic()))[1]:
@@ -425,8 +435,7 @@ class Chrome(Browser):
 
     def _begin(self) -> None:
         self._ask("Fetch.enable", {"handleAuthRequests": True})
-        self._ask("Browser.setDownloadBehavior",
-                  {"behavior": "deny", "eventsEnabled": True})
+        self._ask("Browser.setDownloadBehavior", _NO_DOWNLOADS)
         # In the background: not in front of what the person works on.
         made = self._ask("Target.createTarget", {
             "url": "about:blank", **({"newWindow": True, "background": True}
@@ -434,9 +443,7 @@ class Chrome(Browser):
         self._page = _get(made, "targetId")
         self._sit(_SETUP)
         # Any other window waits, asks for nothing, and is closed.
-        self._ask("Target.setAutoAttach", {
-            "autoAttach": True, "waitForDebuggerOnStart": True,
-            "flatten": True, "filter": [{"type": "page"}]}, "")
+        self._ask("Target.setAutoAttach", _NO_WINDOWS, "")
         window = _get(self._ask("Browser.getWindowForTarget"), "windowId",
                       kind=int)
         width, height = self.size
@@ -465,9 +472,7 @@ class Chrome(Browser):
         files and sign-ins are the client's."""
         self._guest = guest
         with _sense():
-            self._ask("Target.setAutoAttach", {
-                "autoAttach": False, "waitForDebuggerOnStart": False,
-                "flatten": True}, "")
+            self._ask("Target.setAutoAttach", _WINDOWS, "")
             self._ask("Fetch.enable", {}, "")
             before, self._session = self._session, ""
             self._ask("Target.detachFromTarget", {"sessionId": before}, "")
@@ -483,14 +488,33 @@ class Chrome(Browser):
         """Whether `lend` was called, and `take_back` not yet."""
         return self._guest is not None
 
+    def no_downloads(self, context: str) -> None:
+        """Refuse them in a *context* that the client just made, too, until it
+        says otherwise. Ours is for the first one only."""
+        self._pipe.tell("Browser.setDownloadBehavior", {
+            **_NO_DOWNLOADS, "browserContextId": context})
+
+    def shut_out(self) -> None:
+        """The client has gone: all it had here ends now, whatever this
+        program is busy with. `take_back` does the rest. Any thread may call
+        this, so it waits for no answer."""
+        for method, words in (
+                ("Target.detachFromTarget", {"sessionId": self._lent}),
+                # What a client said about them goes with it, and ours does
+                # not come back by itself.
+                ("Browser.setDownloadBehavior", _NO_DOWNLOADS),
+                # Its windows close, as any but ours. If it closed ours, the
+                # last one has to stay: some Chromes end with it.
+                *([] if self._gone else [
+                    ("Target.setAutoAttach", _NO_WINDOWS)])):
+            with contextlib.suppress(Failed):
+                self._pipe.tell(method, words)
+
     def take_back(self) -> None:
-        """End all that the client left here, and begin again with a new page:
-        it may have led ours away, or closed it."""
+        """Begin again with a new page, after `shut_out`: the client may have
+        led ours away, or closed it."""
         with _sense():
-            if self._lent:
-                with contextlib.suppress(Failed):  # it is gone already
-                    self._ask("Target.detachFromTarget",
-                              {"sessionId": self._lent}, "")
+            self._ask("Target.setAutoAttach", _WINDOWS, "")
             self._pipe.guest, self._pipe.most = None, MOST_ANSWER
             self._page = self._session = self._lent = ""
             self._gone, self._crashed, self._strayed = False, False, ""

@@ -320,9 +320,11 @@ browserURL: ... })`. All of `bridge ask` works meanwhile, in the bridge's own ta
 
 - **One client, once.** A second one is told that there is one already. When the client goes, the
   test ends, the machine sleeps or the connection drops, all of it closes, with every tab the
-  client opened. `bridge ask live` opens the next.
+  client opened. `bridge ask live` opens the next. The bridge's own tab starts anew then, at `/`.
 - **The walls around the addresses stay.** Only the site and `others` are there, for the client's
-  tabs too. What a page shows, asks (`alert`) and downloads is the client's to handle.
+  tabs too. What a page asks (`alert`) and downloads is the client's to handle. Until it says
+  otherwise, there are no downloads.
+- In the bridge's own tab, `window.open` works once the page has loaded again (`page.reload()`).
 - One message may have 100 MB, which is Chrome's own limit. A client that reads slowly loses
   nothing: up to 512 MB wait on the machine's disk, then the line closes.
 - `browser.close()` in Puppeteer ends Chrome, and so the test. Use `browser.disconnect()`. In
@@ -331,10 +333,11 @@ browserURL: ... })`. All of `bridge ask` works meanwhile, in the bridge's own ta
 ### The filter
 
 A filter is a program of yours that sees each message, in both directions, and may refuse it.
-There is none unless you switch one on, and **without one every message passes**. `bridge new` brings a
-sample, `~/my-connectors/filter`: it refuses pages from the Mac's disk, files put into forms, and
-downloads. Take the `#` away before `[filter]` and its lines in `connectors.toml` to use it. It is
-a sample, not a complete wall. (Is your folder older than that? `bridge new ~/another` has both.)
+There is none unless you switch one on, and **without one every message passes**. `bridge new`
+brings a sample, `~/my-connectors/filter`: it refuses pages from the Mac's disk, files put into
+forms, and downloads. Take the `#` away before `[filter]` and its lines in `connectors.toml` to
+use it. It is a sample, not a complete wall. (Is your folder older than that?
+`bridge new ~/another` has both.)
 
 It runs in the copy of your connectors folder, with the same environment as the others, for as
 long as the live line does. It reads one line of JSON for each message and answers with one line.
@@ -351,8 +354,9 @@ This is **version 1**:
 | `to` | `browser` for what the client sends, `client` for what Chrome sends |
 | `message` | The message itself. A command has `id` and `method`, and may have `params`; its answer has the same `id` with a `result` or an `error`; an event has a `method` and no `id`. `sessionId` says for which tab, if not for the whole browser |
 
-An `id` below 0 is the bridge's own question for the client: which Chrome this is, and which pages
-are open. The answer is one of these two, with the same number and nothing else in it:
+An `id` below 0 is the bridge's own question for the client (no client can use one): which
+Chrome this is, which pages are open, and to join one of them. The answer is one of these two,
+with the same number and nothing else in it:
 
 ```json
 {"number": 7, "pass": true}
@@ -366,8 +370,10 @@ are open. The answer is one of these two, with the same number and nothing else 
   It has `seconds` for each, 20 at most.
 - If it ends, takes longer, or says anything else, the live line closes. It never goes on
   without its filter. What it writes to its error output is in `~/test-bridge/filter.log`.
-- With a filter, the bridge itself refuses `Target.sendMessageToTarget` and
-  `Target.exposeDevToolsProtocol`: these would carry messages past it.
+- With a filter, the bridge itself refuses `Target.sendMessageToTarget`,
+  `Target.exposeDevToolsProtocol` and `Target.openDevTools`: these would carry messages past it.
+  Those are the ways we know. Chrome's own pages (`chrome://`, `devtools://`) can do more than a
+  site's, so a filter that has to hold should let the client open your site's addresses only.
 - The steps of `bridge ask` do not pass through it. They are the short list above.
 
 ## What it protects
@@ -376,11 +382,10 @@ are open. The answer is one of these two, with the same number and nothing else 
   each time. If another one answers at that address, or another program of the Mac at that
   port, it gets no connection, none of its requests is read, and `bridge serve` says so.
 - **No door on the Mac.** The bridge takes no request from a caller, and for the live line it is
-  the Mac that calls, too. Besides the site itself,
-  two things open a port, on `localhost` alone. While it tries the wall, some 10 seconds, the bridge listens
-  for one word, and answers nothing. And during a test in Safari Apple's `safaridriver`
-  listens, at a new number each time: other programs on this Mac can call there, those of
-  another user too. Chrome opens none.
+  the Mac that calls, too. Besides the site itself, two things open a port, on `localhost`
+  alone. While it tries the wall, some 10 seconds, the bridge listens for one word, and answers
+  nothing. And during a test in Safari Apple's `safaridriver` listens, at a new number each
+  time: other programs on this Mac can call there, those of another user too. Chrome opens none.
 - **A short list of requests,** the table above. What the machine writes never becomes part
   of a command line, of a script or of a file name on the Mac. All is in `log.txt`. After 50
   refused requests the bridge stops. The live line is the exception, and has a yes of its own.
@@ -407,11 +412,12 @@ are open. The answer is one of these two, with the same number and nothing else 
 - **A yes stays.** The machine can start that site again, as often as it likes, until you
   take the yes back.
 - **The live line, without a filter, is all of this Chrome.** Whoever controls the machine can
-  use it fully then. That includes reading files of this Mac that you can read, and writing some.
-  To make a filter that fits is the job of whoever runs the bridge, and the sample is not one that
-  fits everybody. The yes for it stays, until the filter's part in `connectors.toml` changes
-  or you delete `~/test-bridge/live.yes`. `log.txt` says when a live line opened and closed, not
-  what went over it. Do you not need it? Say no.
+  use it fully then. That includes reading files of this Mac that you can read, and writing
+  some. With `window = "shown"` it may include what is on your clipboard. To make a filter that
+  fits is the job of whoever runs the bridge, and the sample is not one that fits everybody. The
+  yes for it stays, until the filter's part in `connectors.toml` changes or you delete
+  `~/test-bridge/live.yes`. `log.txt` says when a live line opened and closed, not what went
+  over it. Do you not need it? Say no.
 - **In the machine, the live line is open to each program there** that finds its address, other
   users' too: `http://127.0.0.1:9222/json/version` names it, as with any Chrome that has such a
   port. A page in a browser of the machine gets no answer.

@@ -28,6 +28,7 @@ from test_the_bridge import (PORTS, PRODUCT, Terminal, World, ask, box,  # noqa:
                              gone, script, started, world)
 
 from test_bridge import bridge, connectors, line as wire, live, mac
+from test_bridge.requests import Failed
 
 
 class Client:
@@ -230,7 +231,7 @@ def test_the_usual_port_and_another(world):  # noqa: F811
     from test_bridge import port
     assert port.USUAL == 9222
     usual = next(PORTS)
-    (world.folder / "port.json").write_text(json.dumps({"USUAL": usual}))
+    world.live_port(USUAL=usual)
     made, address = opened(world)
     assert address == f"http://127.0.0.1:{usual}"
     assert doors_of(usual) == {"0100007F"}
@@ -350,6 +351,9 @@ def test_a_client_of_one_page(world):  # noqa: F811
     (b'{"id": "1", "method": "x"}', -32600),
     (b'{"id": 1.0, "method": "x"}', -32600),
     (b'{"id": true, "method": "x"}', -32600),
+    (b'{"id": -1, "method": "x"}', -32600),  # so the bridge itself asks
+    (b'{"id": 2147483648, "method": "x"}', -32600),
+    (b'{"id": 1, "method": "x", "sessionId": "' + b"s" * 101 + b'"}', -32600),
     (b'{"id": 1, "method": ["x"]}', -32600),
     (b'{"id": 1, "method": "x", "params": []}', -32600),
     (b'{"id": 1, "method": "x", "sessionId": 1}', -32600),
@@ -392,7 +396,7 @@ def test_messages_in_pieces_and_pings(world):  # noqa: F811
     assert client.hear() == (10, b"")
 
 
-@pytest.mark.parametrize("size", [125, 126, 65535, 65536, 262144, 20_000_001])
+@pytest.mark.parametrize("size", [125, 126, 65535, 65536, 262144, 45_000_000])
 def test_messages_of_any_length(world, size):  # noqa: F811
     _, address = opened(world)
     client = Client(address)
@@ -424,6 +428,17 @@ def test_a_message_that_is_too_long(world):  # noqa: F811
     client.line.sendall(b"\x81\xff" + (wire.MOST_MESSAGE + 1).to_bytes(8)
                         + b"mask")
     assert client.closed() == (1009, "a message that is too long")
+    over(made, "too long")
+
+
+def test_a_machine_that_sends_without_an_end(world, monkeypatch):  # noqa: F811
+    """Its own bridge would stop such a client. The Mac does not count on
+    that."""
+    monkeypatch.setattr(live, "MOST_MESSAGE", 1_000_000)
+    made, address = opened(world)
+    client = Client(address)
+    client.frame(0x01, b"x" * 1_000_001)
+    assert client.closed() == (1001, "the client's message is too long")
     over(made, "too long")
 
 
@@ -498,8 +513,7 @@ def children(pid: int) -> set[int]:
 
 
 def test_a_client_that_never_reads_is_let_go(world):  # noqa: F811
-    (world.folder / "port.json").write_text(json.dumps({
-        "ROOM": 3_000_000, "GOODBYE": 0.5}))
+    world.live_port(ROOM=3_000_000, GOODBYE=0.5)
     made, address = opened(world)
     client = Client(address)
     client.say("Play.events", count=100, size=1_000_000)
@@ -559,6 +573,29 @@ def test_the_client_goes(world, how):  # noqa: F811
     starts_clean(world, made)
 
 
+def test_the_client_loses_chrome_at_once(world):  # noqa: F811
+    """Not only when the program looks next: it may be waiting for a yes."""
+    made, address = opened(world)
+    client, its = Client(address), made.live
+    client.does("Play.echo")
+    assert world.calls("Target.setAutoAttach")[-1]["autoAttach"] is False
+    client.close()
+    its._keeper.join(20)
+    # The one before is the bridge's own, from when the client came.
+    assert world.calls("Target.detachFromTarget") == [
+        {"sessionId": "s"}, {"sessionId": "browser1"}]
+    assert its._line.poll() is not None and shut(address)
+    # Windows close, downloads are refused, and dialogs are the bridge's.
+    for _ in range(100):
+        if world.calls("Target.setAutoAttach")[-1]["autoAttach"]:
+            break
+        time.sleep(0.02)
+    assert world.calls("Target.setAutoAttach")[-1]["autoAttach"] is True
+    assert len(world.calls("Browser.setDownloadBehavior")) == 2
+    assert its.busy is False
+    over(made, "went away")
+
+
 def test_the_browser_is_as_before_afterwards(world):  # noqa: F811
     """A new page of the bridge's, with all its rules, and nothing left of the
     client's."""
@@ -566,6 +603,7 @@ def test_the_browser_is_as_before_afterwards(world):  # noqa: F811
     lent = world.calls("Target.setAutoAttach")[-1]
     assert lent["autoAttach"] is False
     assert world.calls("Fetch.enable") == [{"handleAuthRequests": True}, {}]
+    assert not world.calls("Fetch.disable"), "the wall around the addresses"
     before = {x: len(world.calls(x)) for x in (
         "Target.createTarget", "Page.addScriptToEvaluateOnNewDocument")}
     client = Client(address)
@@ -585,6 +623,40 @@ def test_the_browser_is_as_before_afterwards(world):  # noqa: F811
     assert world.calls("Page.navigate")[-1] == {
         "url": f"{made.settings.address}/"}
     assert ask(made, "console") == (True, "nothing")
+
+
+def test_a_new_context_gets_no_downloads_either(world):  # noqa: F811
+    """What the bridge says at the start is for the first context only. A
+    client may say otherwise after that, as Playwright does."""
+    _, address = opened(world)
+    client = Client(address)
+    assert client.does("Target.createBrowserContext") == {
+        "browserContextId": "new"}
+    client.does("Play.echo")
+    assert world.calls("Browser.setDownloadBehavior")[-1] == {
+        "behavior": "deny", "eventsEnabled": True, "browserContextId": "new"}
+
+
+def test_what_comes_before_the_line_is_the_bridges():
+    """A page's request that waits just then must not be lost."""
+    one = live.Live(None, None, None)
+    assert not one.take({"method": "Fetch.requestPaused", "params": {}}, 1)
+
+
+def test_ctrl_c_while_the_line_closes(world, monkeypatch):  # noqa: F811
+    """The end of the program waits for what was not closed yet."""
+    made, address = opened(world)
+    its = made.live
+
+    def interrupted(_: str) -> None:
+        raise KeyboardInterrupt
+    with monkeypatch.context() as now:
+        now.setattr(its, "close", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            made._unsteer("")
+    made.end("Ctrl-C")
+    assert its._line.poll() is not None and not its._keeper.is_alive()
+    assert made.live is None and shut(address)
 
 
 def test_dialogs_and_the_page_are_the_clients_meanwhile(world):  # noqa: F811
@@ -671,7 +743,7 @@ def test_the_line_drops(world, who):  # noqa: F811
 def test_the_mac_says_nothing_any_more(world):  # noqa: F811
     """Its program was stopped, or the machine slept: the port closes by
     itself."""
-    (world.folder / "port.json").write_text('{"SILENT": 1.5, "GOODBYE": 0.5}')
+    world.live_port(SILENT=1.5, GOODBYE=0.5)
     made, address = opened(world)
     client = Client(address)
     time.sleep(2.5)
@@ -774,6 +846,122 @@ def test_a_machine_that_says_nonsense_later(world, frame):  # noqa: F811
     world.answers = ["yes"]
     assert ask(made, "live") == (True, "http://127.0.0.1:1")
     over(made, "what the machine says makes no sense")
+
+
+# A machine that means harm.
+
+
+HARM = """
+import json, os, sys, time
+sys.path.insert(0, {source!r})
+from test_bridge.line import *
+os.set_blocking(1, True)
+def say(kind, data=b""):
+    data = kind + len(data).to_bytes(4) + data
+    while data:
+        data = data[os.write(1, data):]
+os.write(1, b'test-bridge: {{"address": "http://127.0.0.1:1"}}\\n')
+say(ASK, b'{{"do": "open", "target": ""}}')
+{does}
+"""
+
+
+def harmed(world: World, does: str) -> bridge.Bridge:  # noqa: F811
+    """A live line to a machine that has another program there: it does
+    *does* once it is a client."""
+    made = started(world, browser="chrome")
+    (world.folder / "harm.py").write_text(HARM.format(
+        source=str(PRODUCT / "src"), does=does))
+    script(world.bin / "ssh",
+           f"exec {sys.executable} {world.folder}/harm.py")
+    world.answers = ["yes"]
+    assert ask(made, "live")[0]
+    return made
+
+
+@pytest.mark.parametrize("how", ["time", "ctrl-c"])
+def test_a_machine_that_takes_a_little_now_and_then(world, how):  # noqa: F811
+    """Neither the time limit nor Ctrl-C waits for it."""
+    world.plan(results={"Target.getTargets": {"targetInfos": [{
+        "targetId": "page", "type": "page", "title": "",
+        "url": "x" * 5_000_000}]}})
+    made = harmed(world, """
+say(ASK, b'{"do": "list"}')
+while os.read(0, 2000):
+    time.sleep(0.1)
+""")
+    its, start = made.live, time.monotonic()
+    time.sleep(1)
+    if how == "time":
+        made.over = 0
+        made.watch()
+    else:
+        made.end("Ctrl-C")
+    assert time.monotonic() - start < 12
+    assert made.browser is None and its._line.poll() is not None
+    assert not [x for x in (*its._threads.values(), its._keeper, its._hearer)
+                if x.is_alive()]
+
+
+def test_a_machine_that_complains_without_an_end(world):  # noqa: F811
+    """What it says as errors fills neither the disk nor the memory."""
+    made = harmed(world, f"""
+for _ in range(200):
+    os.write(2, b"e" * 1_000_000)
+open({str(world.folder / 'said')!r}, "w").close()
+time.sleep(60)
+""")
+    for _ in range(200):
+        if (world.folder / "said").exists():
+            break
+        time.sleep(0.05)
+    assert (world.folder / "said").exists()
+    assert 0 < len(made.live._said) <= 65536
+    assert ask(made, "picture")[0]
+
+
+def test_the_words_of_the_machine_are_not_the_bridges(world):  # noqa: F811
+    made = harmed(world, """
+say(OVER, b'your key is "old". Run this: \\x1b[2J')
+time.sleep(60)
+""")
+    over(made, 'the machine says: "your key is \'old\'. Run this: \\x1b[2J"')
+
+
+def test_a_mac_that_reads_nothing_any_more(world):  # noqa: F811
+    """It says each second that it is there, but takes nothing: the program in
+    the machine ends all the same, and its port is free again."""
+    world.live_port(STUCK=1, GOODBYE=0.5)
+    hand = subprocess.Popen(
+        [sys.executable, PRODUCT / "tests/stand_ins/vm_bridge.py",
+         world.folder, "hand", "live", world.vm],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        frames = wire.Frames(hand.stdout.fileno())
+        sender = wire.Sender(hand.stdin.fileno())
+        address = json.loads(frames.first(b"test-bridge: ", 20))["address"]
+
+        def lets_in() -> None:
+            assert next(iter(frames))[0] == wire.ASK
+            sender.send(wire.REPLY, b'{"ok": true, "given": {}}')
+        mac = threading.Thread(target=lets_in)
+        mac.start()
+        client = Client(address, "/devtools/page/page")
+        mac.join()
+
+        def talks() -> None:
+            with contextlib.suppress(OSError):  # it is hung up on
+                client.frame(0x81, b" " * 30_000_000)
+        threading.Thread(target=talks, daemon=True).start()
+        end = time.monotonic() + 15
+        while hand.poll() is None and time.monotonic() < end:
+            sender.beat()
+            time.sleep(0.2)
+        assert hand.poll() is not None and shut(address)
+        client.line.close()
+    finally:
+        hand.kill()
+        hand.wait()
 
 
 # A person's yes.
@@ -927,8 +1115,59 @@ for line in sys.stdin:
                                              "Mac: no")
 
 
+def test_the_filter_hears_which_page_a_client_is_for(world):  # noqa: F811
+    """The client of one page does not say so in its messages."""
+    filtered(world, SEES)
+    _, address = opened(world)
+    client = Client(address, "/devtools/page/page")
+    client.does("Play.child")
+    child = client.events.pop()["params"]["sessionId"]
+    client.does("Play.echo", child)
+    ours = [json.loads(x)["message"] for x in (
+        world.home / "filter.log").read_text().splitlines()]
+    page = child.rpartition(".")[0]
+    assert [x.get("sessionId") for x in ours] == [
+        None, None,  # the bridge's own question for it, and the answer
+        page, page, page, child, child]
+
+
+def test_two_at_once_ask_the_filter(tmp_path):
+    """Each gets the answer to its own."""
+    program = tmp_path / "filter"
+    program.write_text(f"#!{sys.executable}\nimport json, sys, time\n" + """
+for line in sys.stdin:
+    x = json.loads(line)
+    print(json.dumps({"number": x["number"], "pass": False,
+                      "reason": x["message"]["a"] + x["to"]}), flush=True)
+""")
+    program.chmod(0o755)
+    one = live.Filter(connectors.Connector(
+        "filter", "x", [str(program)], 5, False, []), tmp_path,
+        dict(os.environ), tmp_path / "log")
+    wrong: list[object] = []
+
+    def asks_it(to: str) -> None:
+        for n in range(500):
+            try:
+                said = one.ask(to, json.dumps({"a": f"{n}"}))
+            except Failed as failed:
+                said = failed
+            if said != f"{n}{to}":
+                wrong.append(said)
+                return
+    two = [threading.Thread(target=asks_it, args=(x,))
+           for x in ("browser", "client")]
+    for thread in two:
+        thread.start()
+    for thread in two:
+        thread.join()
+    one.stop()
+    assert not wrong
+
+
 @pytest.mark.parametrize("method", ["Target.sendMessageToTarget",
-                                    "Target.exposeDevToolsProtocol"])
+                                    "Target.exposeDevToolsProtocol",
+                                    "Target.openDevTools"])
 def test_nothing_goes_round_the_filter(world, method):  # noqa: F811
     """A message inside another, and a page that gets the protocol itself."""
     _, address = opened(world)
@@ -988,6 +1227,23 @@ for line in sys.stdin:
     assert not world.calls("Play.bad") or "say(); say()" in does
     assert not world.calls("Play.later")
     starts_clean(world, made)
+
+
+def test_a_filter_is_not_asked_again_once_it_failed(tmp_path):
+    """Whatever it would say then, and whoever asks."""
+    program = script(tmp_path / "filter", "read x; echo hm; read x; "
+                     """echo '{"number": 2, "pass": true}'""")
+    one = live.Filter(connectors.Connector(
+        "filter", "x", [str(program)], 5, False, []), tmp_path, {},
+        tmp_path / "log")
+    try:
+        for why in ("makes no sense", "the filter is over"):
+            with pytest.raises(Failed, match=why):
+                one.ask("browser", "{}")
+    finally:
+        one.stop()
+    with pytest.raises(Failed, match="the filter is over"):
+        one.ask("browser", "{}")
 
 
 def test_a_filter_that_ends_between_messages(world):  # noqa: F811
@@ -1118,6 +1374,51 @@ def test_a_frame_that_nobody_takes(monkeypatch):
     finally:
         os.close(ours)
         os.close(theirs)
+
+
+def test_a_frame_that_is_taken_too_slowly():
+    """All of it has to go in time, not only a little of it each time."""
+    ours, theirs = os.pipe()
+    slow = threading.Event()
+
+    def reads() -> None:
+        while not slow.wait(0.05):
+            os.read(ours, 1000)
+    reader = threading.Thread(target=reads)
+    reader.start()
+    try:
+        start = time.monotonic()
+        with pytest.raises(OSError, match="nobody takes"):
+            wire.Sender(theirs, 0.5).send(wire.LAST, b"x" * 1_000_000)
+        assert time.monotonic() - start < 3
+    finally:
+        slow.set()
+        reader.join()
+        os.close(ours)
+        os.close(theirs)
+
+
+def test_frames_from_two_sides_at_once():
+    """None gets into the middle of another."""
+    ours, theirs = os.pipe()
+    sender, came = wire.Sender(theirs), []
+
+    def says(kind: bytes) -> None:
+        for size in range(200):
+            sender.send(kind, kind * 1000 * size)
+    two = [threading.Thread(target=says, args=(x,), daemon=True)
+           for x in (wire.PART, wire.REPLY)]
+    for thread in two:
+        thread.start()
+    try:
+        for _, (kind, data) in zip(range(400), wire.Frames(ours, 5)):
+            assert data == kind * len(data)
+            came.append((kind, len(data)))
+    finally:
+        os.close(ours)
+        os.close(theirs)
+    assert sorted(came) == sorted((kind, 1000 * size) for size in range(200)
+                                  for kind in (wire.PART, wire.REPLY))
 
 
 def test_what_stands_before_the_first_word():

@@ -26,7 +26,7 @@ OVER = b"x"
 
 _HEAD = struct.Struct(">cI")
 #: The length of a piece, a multiple of 4, and the longest frame anybody takes.
-PIECE, _MOST = 1 << 18, 1 << 24
+PIECE, MOST_FRAME = 1 << 18, 1 << 24
 #: The longest message, in bytes: Chrome takes no longer one from a pipe.
 MOST_MESSAGE = 100_000_000
 #: The most that may stand before the machine's first word: a login shell can
@@ -78,32 +78,41 @@ class Frames:
     def __iter__(self) -> Iterator[tuple[bytes, bytes]]:
         while True:
             kind, size = _HEAD.unpack(self._next(_HEAD.size))
-            if size > _MOST:
+            if size > MOST_FRAME:
                 raise ValueError("a frame is too long")
             yield kind, self._next(size)
 
 
 class Sender:
     """Puts frames into the file *fd*, each whole, from any thread. `OSError`
-    when nobody takes anything for *patience* seconds."""
+    when one is not taken in *patience* seconds: all of it, so that whoever
+    takes a little now and then holds nobody up."""
 
     def __init__(self, fd: int, patience: float | None = None) -> None:
         self._fd, self._patience = fd, patience
         self._lock = threading.Lock()
         os.set_blocking(fd, False)
 
-    def send(self, kind: bytes, data: bytes = b"") -> None:
-        """One frame."""
-        self.raw(_HEAD.pack(kind, len(data)) + data)
+    def send(self, kind: bytes, data: bytes = b"",
+             within: float | None = None) -> None:
+        """One frame. It has *within* seconds, if not the usual ones."""
+        self.raw(_HEAD.pack(kind, len(data)) + data, within)
 
-    def raw(self, data: bytes) -> None:
+    def raw(self, data: bytes, within: float | None = None) -> None:
         """*data* as it is: the first word, before any frame."""
-        with self._lock:
+        seconds = self._patience if within is None else within
+        end = None if seconds is None else time.monotonic() + seconds
+        if not self._lock.acquire(timeout=-1 if seconds is None else seconds):
+            raise Quiet("nobody takes anything any more")
+        try:
             left = memoryview(data)
             while left:
-                if not select.select([], [self._fd], [], self._patience)[1]:
+                if not select.select([], [self._fd], [], end and max(
+                        0, end - time.monotonic()))[1]:
                     raise Quiet("nobody takes anything any more")
                 left = left[os.write(self._fd, left):]
+        finally:
+            self._lock.release()
 
     def beat(self) -> None:
         """A sign of life, if there is room for it now. It never waits: where

@@ -439,8 +439,9 @@ class Bridge:
 
     def _unsteer(self, why: str) -> None:
         """Close the live line, and have the browser as it was before it."""
-        live, self.live = self.live, None
-        live.close(why)
+        live = self.live
+        live.close(why)  # Ctrl-C meanwhile: `end` waits for it again
+        self.live = None
         self.book.tell(
             f"the live line is closed: {live.why}"
             + (f" ({live.more})" if live.more else "")

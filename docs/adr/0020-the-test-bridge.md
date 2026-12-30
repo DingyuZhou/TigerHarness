@@ -72,7 +72,8 @@ Python's standard library is all it needs.
 10. **The client gets a browser session of its own** (`attachToBrowserTarget`).
     Its numbers are changed on the way, and a session that is not its own is
     refused. So the bridge's own steps go on, and one command at the end takes
-    away all that the client attached.
+    away all that the client attached. Its windows close then, too, and what
+    it said about downloads is taken back.
 11. **All of it ends together.** One client, once: when the client, the test,
     the ssh connection, the VM or the filter goes, the rest closes. A line that
     comes back by itself would need to know what the client missed.
@@ -136,6 +137,9 @@ Python's standard library is all it needs.
   DevTools protocol reads files with the person's rights (into a form's file
   field, for one) and writes some (downloads). Only the addresses stay
   walled.
+- **A VM that sends the longest message there may be**, 100 MB of empty lists.
+  The Mac's program reads each one whole, so that can cost it some GB of
+  memory for a moment.
 - **What the page shows.** The VM sees it. So do the addresses in `others`.
 
 ## What only a Mac can show

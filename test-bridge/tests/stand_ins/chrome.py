@@ -204,6 +204,8 @@ class Chrome:
                  "url": ""},
                 {"targetId": "page", "type": "page", "title": "Customers",
                  "url": self.url}]}
+        if method == "Target.createBrowserContext":
+            return {"browserContextId": "new"}
         if method == "Target.getBrowserContexts":
             return {"browserContextIds": ["left"]}
         if method == "Target.attachToTarget" and session:

@@ -202,9 +202,13 @@ def test_a_machine_that_falls_asleep(world, by_ssh, server):  # noqa: F811
     assert client.closed()[0] == 1001 and shut(address), "it woke up"
 
 
-def test_a_client_in_a_real_chrome(world, real):  # noqa: F811
+def test_a_client_in_a_real_chrome(
+        world, real, tmp_path, monkeypatch):  # noqa: F811
     """What the stand-in only plays, and the wall around the addresses."""
     program, shown = real
+    home = tmp_path / "home"
+    (home / "Downloads").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
     world.mac = {"chrome": program, "browser": "chrome",
                  "window": "shown" if shown else "hidden"}
     made, other = started(world), Elsewhere()
@@ -244,6 +248,8 @@ def test_a_client_in_a_real_chrome(world, real):  # noqa: F811
         picture = base64.b64decode(client.does("Page.captureScreenshot", one)[
             "data"])
         assert picture.startswith(b"\x89PNG")
+        # Nearly the longest that Chrome takes, there and back.
+        assert len(runs(one, f"'{'x' * 95_000_000}'")) == 95_000_000
         # Popups are not closed under the client's hands.
         client.does("Runtime.evaluate", one, expression="open('/customers')",
                     userGesture=True)
@@ -272,8 +278,31 @@ def test_a_client_in_a_real_chrome(world, real):  # noqa: F811
                     assert page["targetId"]
         time.sleep(0.5)
         assert other.came == []
-        client.does("Page.navigate", one, url="file:///etc/hostname")
+        assert client.does("Page.navigate", one, url="file:///etc/hostname")[
+            "errorText"] == "net::ERR_BLOCKED_BY_CLIENT"
+        # Nobody allowed downloads, also not in a context of the client's.
+        context = client.does("Target.createBrowserContext")
+        runs(tab(**context), """(() => {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob(["left"]));
+            link.download = "left.txt";
+            document.body.append(link);
+            link.click();
+        })()""")
+        time.sleep(1)
+        assert not list(home.rglob("*left*"))
+        # What it had is gone at once, not only when the program looks.
+        its = made.live
         client.close()
+        its._keeper.join(20)
+        for _ in range(100):
+            kept = made.browser._ask("Target.getTargets", {}, "")
+            if len([x for x in kept["targetInfos"] if x["type"] == "page"]
+                   ) == 1:
+                break
+            time.sleep(0.05)
+        assert [x["targetId"] for x in kept["targetInfos"]
+                if x["type"] == "page"] == [made.browser._page]
         over(made, "went away")
         kept = made.browser._ask("Target.getTargets", {}, "")["targetInfos"]
         assert [x["targetId"] for x in kept if x["type"] == "page"] == [

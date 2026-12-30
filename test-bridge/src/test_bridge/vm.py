@@ -21,7 +21,6 @@ import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import IO
 
 from .requests import LONGEST, Failed, clean
 
@@ -243,14 +242,14 @@ class Machine:
         return Failed("the machine's bridge did not answer (exit "
                       f"{code}): {reason(err)}")
 
-    def begin(self, verb: str, errors: IO[bytes]) -> subprocess.Popen:
-        """Have ``bridge hand`` do *verb* over a connection that stays, with
-        what ssh says in *errors*. It is `trouble` when it ends. Whoever calls
-        this holds Ctrl-C back until the process is noted."""
+    def begin(self, verb: str) -> subprocess.Popen:
+        """Have ``bridge hand`` do *verb* over a connection that stays. What
+        its errors say is `trouble` when it ends. Whoever calls this holds
+        Ctrl-C back until the process is noted."""
         self._known()
         return subprocess.Popen(
             self.words(verb, more=STAYS), stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=errors, bufsize=0, cwd="/",
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, cwd="/",
             env=small_environment("SSH_AUTH_SOCK"), start_new_session=True)
 
     def key_of(self, folder: Path) -> str:

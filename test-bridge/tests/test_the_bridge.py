@@ -94,6 +94,8 @@ class World:
         self.connectors = folder / "connectors"
         assert mac.new(str(self.connectors)) == 0
         self.yes()
+        # The usual port of the live line is one for all tests at once.
+        self.live_port(USUAL=next(PORTS))
         self.driver = folder / "driver"
         self.driver.mkdir()
         for name in ("safaridriver", "chrome"):
@@ -121,6 +123,12 @@ class World:
         self.others: list[str] = []
         self.answers: list[str | None] = []
         self.bridges: list[bridge.Bridge] = []
+
+    def live_port(self, **given: float) -> None:
+        """What the live line's port does otherwise than in port.py."""
+        path = self.folder / "port.json"
+        before = json.loads(path.read_text()) if path.exists() else {}
+        path.write_text(json.dumps({**before, **given}))
 
     def yes(self) -> None:
         """A person's yes to the connectors as they are."""

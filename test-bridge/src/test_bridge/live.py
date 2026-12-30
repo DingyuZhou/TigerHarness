@@ -19,7 +19,6 @@ import queue
 import re
 import select
 import subprocess
-import tempfile
 import threading
 import time
 from collections import deque
@@ -28,8 +27,8 @@ from pathlib import Path
 
 from .chrome import Chrome, Pipe
 from .connectors import Connector, begin
-from .line import (ASK, LAST, MOST_MESSAGE, OVER, PART, REPLY, Frames,
-                   Sender)
+from .line import (ASK, LAST, MOST_FRAME, MOST_MESSAGE, OVER, PART, REPLY,
+                   Frames, Sender)
 from .requests import Failed, clean
 from .vm import MARK, Machine, no_stop_yet, reason, stop
 
@@ -39,8 +38,10 @@ VERSION = 1
 _MOST_ANSWER = 10_000
 #: How long the machine has for its first word, in seconds.
 _FIRST = 30
-#: How long the line may take nothing, in seconds.
+#: How long the line has for one frame, in seconds.
 _STUCK = 15
+#: How much is kept of what ssh says, in bytes: the machine can say more.
+_MOST_SAID = 65536
 #: How much may wait here for the line, in bytes. The machine's end takes all
 #: that comes, so more than this waits only when the line itself is too slow.
 _MOST_WAITING = 2 * MOST_MESSAGE
@@ -49,9 +50,11 @@ _ANSWER = 10
 #: How long what came before the end still has to go out, in seconds.
 _REST = 2
 
-#: What takes a message past the filter: one inside another, and a way to the
-#: protocol for the page itself. With a filter, these are refused.
-_ROUND_IT = ("Target.sendMessageToTarget", "Target.exposeDevToolsProtocol")
+#: What takes a message past the filter: one inside another, a way to the
+#: protocol for the page itself, and a window that speaks the protocol. With a
+#: filter, these are refused.
+_ROUND_IT = ("Target.sendMessageToTarget", "Target.exposeDevToolsProtocol",
+             "Target.openDevTools")
 #: The parts of a message, and what each has to be.
 _PARTS = {"id": int, "method": str, "params": dict, "sessionId": str}
 #: The protocol's own numbers for what is wrong with a message.
@@ -166,9 +169,11 @@ def read(raw: bytes) -> dict:
         raise ValueError("JSON: not UTF-8") from None
     if not isinstance(message, dict) or not {"id", "method"} <= set(
             message) <= set(_PARTS) or not all(
-            type(message[x]) is _PARTS[x] for x in message):
-        raise Unfit("a message has a whole number as id, a method, and may "
-                    "have params and a sessionId, no more")
+            type(message[x]) is _PARTS[x] for x in message) \
+            or not 0 <= message["id"] < 1 << 31 \
+            or len(message.get("sessionId", "")) > 100:
+        raise Unfit("a message has a whole number from 0 as id, a method, and "
+                    "may have params and a sessionId, no more")
     return message
 
 
@@ -195,7 +200,7 @@ class Live:
         self.busy = False
         self._filter: Filter | None = None
         self._line: subprocess.Popen | None = None
-        self._errors = tempfile.TemporaryFile()
+        self._said = b""
         self._frames: Frames | None = None
         self._send: Sender | None = None
         self._pipe: Pipe | None = None
@@ -203,9 +208,9 @@ class Live:
         #: the client's without any means, and those that are the client's.
         self._base = self._root = ""
         self._sessions: set[str] = set()
-        #: What Chrome was asked, by our number: the client's own number, and
-        #: who waits for the answer if it is not the client.
-        self._asked: dict[int, tuple[int, queue.SimpleQueue | None]] = {}
+        #: What Chrome was asked, by our number: the message, and who waits
+        #: for the answer if it is not the client.
+        self._asked: dict[int, tuple[int, str, queue.SimpleQueue | None]] = {}
         self._own = 0
         #: On its way to the client: the message, how long it was, who waits
         #: for it, and whether the filter has a say.
@@ -219,6 +224,7 @@ class Live:
                                              daemon=True)
                          for x in (self._inward, self._outward)}
         self._keeper = threading.Thread(target=self._keep, daemon=True)
+        self._hearer = threading.Thread(target=self._hear, daemon=True)
 
     # The start and the end.
 
@@ -228,7 +234,8 @@ class Live:
             with no_stop_yet():
                 self._filter = self._begun()
         with no_stop_yet():
-            self._line = self._machine.begin("live", self._errors)
+            self._line = self._machine.begin("live")
+        self._hearer.start()
         self._frames = Frames(self._line.stdout.fileno())
         self._send = Sender(self._line.stdin.fileno(), _STUCK)
         self.address = self._first()
@@ -258,9 +265,15 @@ class Live:
         """The exit code of a connection that is gone, and what ssh said."""
         with contextlib.suppress(subprocess.TimeoutExpired):
             self._line.wait(5)
-        self._errors.seek(0)
-        return self._line.returncode or 0, self._errors.read(65536).decode(
+        self._hearer.join(1)
+        return self._line.returncode or 0, self._said.decode(
             "utf-8", "replace").strip()
+
+    def _hear(self) -> None:
+        """Take all that ssh and the machine say as errors, keep the last."""
+        with contextlib.suppress(OSError):
+            while piece := os.read(self._line.stderr.fileno(), 1 << 16):
+                self._said = (self._said + piece)[-_MOST_SAID:]
 
     def over(self) -> bool:
         """Whether it has ended by itself."""
@@ -307,28 +320,26 @@ class Live:
         inward, outward = self._threads.values()
         if outward.ident is not None:
             outward.join(_REST)
-        stuck, self._cut = outward.is_alive(), True
+        self._cut, self.busy = True, False
         if self._base:
-            # All that the client had in Chrome hangs on this one.
-            with contextlib.suppress(Failed):
-                self._pipe.tell("Target.detachFromTarget",
-                                {"sessionId": self._base})
+            self._browser.shut_out()
         if self._line is not None:
-            if self._send is not None and not stuck:
-                with contextlib.suppress(OSError):
-                    self._send.send(OVER, self.why.encode("utf-8", "replace"))
-                with contextlib.suppress(subprocess.TimeoutExpired):
+            if self._send is not None:
+                # Whoever is in the middle of a frame may be stuck there.
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    self._send.send(
+                        OVER, self.why.encode("utf-8", "replace"), _REST)
                     self._line.wait(3)  # it says goodbye to the client
             stop(self._line)
         if self._filter is not None:
             self._filter.stop()
-        for thread in (inward, outward):
+        for thread in (inward, outward, self._hearer):
             if thread.ident is not None:
                 thread.join(5)
         if self._line is not None and not inward.is_alive():
-            self._line.stdin.close()
-            self._line.stdout.close()
-        self._errors.close()
+            for pipe in (self._line.stdin, self._line.stdout,
+                         self._line.stderr):
+                pipe.close()
 
     def _work(self, loop: Callable[[], None]) -> None:
         """One of the two directions, until it ends or fails."""
@@ -368,7 +379,9 @@ class Live:
             elif kind == ASK:
                 self._answer(json.loads(data))
             elif kind == OVER:
-                raise Failed(clean(data.decode("utf-8", "replace")))
+                words = clean(data.decode("utf-8", "replace"))
+                raise Failed("the machine says: \"%s\""
+                             % words.replace('"', "'"))
             else:
                 raise ValueError
 
@@ -377,6 +390,9 @@ class Live:
         place where it is asked, for all that goes either way."""
         if self._filter is None:
             return ""
+        if self._root != self._base and message.get("id", 0) >= 0:
+            # A client of one page does not say so each time. The filter hears.
+            message = {"sessionId": self._root, **message}
         why = self._filter.ask(to, json.dumps(message))
         if not why and message.get("method") in _ROUND_IT:
             why = "it would take other messages past the filter"
@@ -411,7 +427,7 @@ class Live:
         if self._over.is_set():
             return
         ours = self._pipe.number()
-        self._asked[ours] = message["id"], box
+        self._asked[ours] = message["id"], message["method"], box
         self._pipe.tell(message["method"], message.get("params", {}), session,
                         ours)
 
@@ -449,7 +465,10 @@ class Live:
             said = {"ok": True, "given": given}
         except Refusal as refused:
             said = {"ok": False, "why": str(refused)}
-        self._send.send(REPLY, json.dumps(said).encode("ascii"))
+        data = json.dumps(said).encode("ascii")
+        if len(data) > MOST_FRAME:
+            data = b'{"ok": false, "why": "the answer is too long"}'
+        self._send.send(REPLY, data)
 
     def _open(self, target: str) -> None:
         """A client comes, for the browser or for its page *target*."""
@@ -468,6 +487,8 @@ class Live:
     def take(self, message: dict, size: int) -> bool:
         """Whether *message*, *size* bytes from Chrome, belongs here. It runs
         in the thread that reads Chrome's pipe, so it never waits."""
+        if not self._base:
+            return False  # `start` is not that far yet
         number, session = message.get("id"), message.get("sessionId", "")
         asked = self._asked.pop(number, None) if type(number) is int else None
         if asked is None and session != self._base \
@@ -477,7 +498,11 @@ class Live:
             return True
         box = None
         if asked is not None:
-            message["id"], box = asked
+            message["id"], method, box = asked
+            if method == "Target.createBrowserContext" \
+                    and isinstance(message.get("result"), dict):
+                self._browser.no_downloads(
+                    str(message["result"].get("browserContextId")))
             if session in (self._base, self._root):
                 message.pop("sessionId", None)
         else:
@@ -497,7 +522,7 @@ class Live:
         self._put(message, size, box, True)
         return True
 
-    def _put(self, message: dict, size: int = 500,
+    def _put(self, message: dict, size: int = 1000,
              box: queue.SimpleQueue | None = None, asks: bool = False) -> None:
         with self._news:
             self._queue.append((message, size, box, asks))
