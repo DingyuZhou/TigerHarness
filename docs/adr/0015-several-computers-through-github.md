@@ -429,14 +429,25 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      program's. Then `helper start` stays, as the session's parent outside the
      sandbox: only the process that holds the terminal can start a session in it
      again.
-     - *What it renews to.* The repository and the branch are the trust file's,
-       the commit the one GitHub's API names for that branch. It must be built on
+     - *What it renews to.* What the Operator merged by hand into `main`, never
+       what only `develop` has, where agents land: the newest commit of the
+       orders' branch that `main` holds too, as GitHub's API names it. Not
+       `main`'s own last, which is the merge: `develop` may never get that one,
+       and a clone on it could take no order. This computer must have known the
+       commit for six hours, by its own clock. It must be built on
        the commit the program was made from, as the installer noted it; change a
        file a helper runs (the rule of ADR 0016's "What it runs"); and be green:
        at least one check run, every one of them, each check suite (but one of
        another app than Actions with no run in it), and its statuses if it has
        any, a success. Skipped or neutral is not. That very commit is
        installed, by its id, since the branch may move after the look.
+     - *With what.* The versions of the libraries and of the build tool, with
+       the hashes of their files, stand in the commit itself
+       (`helpers/pins.txt`): `uv tool install` alone takes the newest there are.
+       It also passes over the hashes of its constraints without a word, so they
+       are checked first, into an empty cache, and the install itself is offline
+       (`helpers/pinned.py`). Each step gets a few named variables, no more.
+       `helper update --all` installs `develop`'s newest the same way.
        A program built from a commit id is otherwise refused, since GitHub serves
        any fork's commits through the project's address; the renewal's own ids
        are told apart by its state file, beside the plan's usage, which the
@@ -463,15 +474,16 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        know. Then the new program's `wait` must look once and refuse nothing.
      - *When a step fails,* the same steps bring back the commit from before. The
        failed one is never tried again, and the helper's roll-call line names it
-       (`failed=`), so the lead says so. A way back that failed too, or was cut
+       (`failed=`), as it names one that worked (`renewed=`): the lead says each
+       to the Operator, once. A way back that failed too, or was cut
        off, is tried once more at the next look.
      - *What a session can do about it:* keep a renewal away, by never waiting,
        which leaves the helper as it was. Or let one happen while it works, by
        saying that it only waits: that ends its own work, and still brings only
-       what the lead landed and GitHub's checks passed. It chooses neither the
+       what the Operator merged and GitHub's checks passed. It chooses neither the
        commit nor the address, and cannot make a red one green.
-     - *What it trusts:* the project's branch, and the accounts and workflows
-       that decide what lands there and what its checks say. That is what the
+     - *What it trusts:* the project's `main`, and the accounts and workflows
+       that decide what is merged there and what its checks say. That is what the
        question asks the person.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone

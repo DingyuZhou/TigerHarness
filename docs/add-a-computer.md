@@ -156,10 +156,10 @@ project's newest files by itself, but those.
 A helper of TigerHarness itself can do the above alone, on Linux (the machine above
 is one; on a Mac by hand it cannot, and is not asked). Setup asks once whether it
 may; a helper set up before 2026-12-30 is asked at its next setup, and nothing
-changes until then. **What a yes means:** the project's `develop` may change the program that
+changes until then. **What a yes means:** the project's `main` may change the program that
 guards this helper, and the clone's rules and skills, with nobody looking here.
-Whoever lands a commit there whose checks on GitHub are all green decides what runs
-on this login, outside the sandbox. In a terminal, in the clone:
+Whoever merges into it decides what runs on this login, outside the sandbox, six
+hours later, once its checks on GitHub are all green. In a terminal, in the clone:
 
 ```sh
 tigerharness helper renew        # may it, what runs now, and the log's end
@@ -168,9 +168,9 @@ tigerharness helper renew on     # from the next `tigerharness helper start`
 ```
 
 While the helper waits for work, it looks at GitHub at most every half hour. When
-`develop` changed something that a helper runs (the list under "When is it worth
-doing?" above), and every check of that commit ended in success, it ends the waiting
-session, installs exactly that commit, brings the clone to it, does the setup as you
+something that a helper runs (the list under "When is it worth doing?" above) was
+merged into `main`, every check of that commit ended in success, and the helper has
+known it for six hours, it ends the waiting session, installs exactly that commit, with the libraries it names, brings the clone to it, does the setup as you
 answered it, tries the new program, and starts the session again with the options you
 gave `tigerharness helper start`. That is a new conversation; `/resume` in it finds
 the old one.
@@ -184,6 +184,10 @@ the old one.
 - **When the new program fails** (it does not install, does not start, or its wait
   refuses), the one from before comes back and starts, that commit is not tried
   again, and `tigerharness helpers status` on the lead's computer says so.
+- **You hear of each one:** the lead tells its Operator when a helper renewed itself,
+  and `tigerharness helper renew` shows the last ones here.
+- **It only goes forward.** After a `tigerharness helper update --all`, which takes
+  `develop`'s newest, it waits until `main` holds that too.
 - **The log** is `renew.log` in `~/.local/state/tigerharness/`: when, from which
   commit to which, and why not.
 - It needs a helper started in a terminal with `tigerharness helper start`

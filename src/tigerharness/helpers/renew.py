@@ -6,16 +6,23 @@ file says ``"renew": "yes"``: then it stays, outside the session's
 sandbox, as the session's parent (:class:`Keeper`), since only the process
 that holds the terminal can start a session in it again. While the
 session waits for work, it looks at most every :data:`LOOK_S` whether the
-project's branch has something newer that a helper runs. It then ends the
+project's :data:`.project.MAIN` has something newer that a helper runs,
+and has had it for :data:`AGE_S`. It then ends the
 session, does what ``helper update --all`` does, tries the new program,
 and becomes the new program's ``helper start``. When the new one fails, it
 puts the commit from before back, and never tries that one again.
 
 What a session could steer is not read:
 
-- the project and its branch are the trust file's, the commit is the one
-  GitHub's API names for that branch, and every check GitHub shows for it
-  is green (:func:`not_green`);
+- the project is the trust file's, the branch is the one the Operator
+  merges into by hand, never the one agents land on, the commit is
+  GitHub's answer (:func:`newer`), and every check GitHub shows for it is
+  green (:func:`not_green`);
+- this computer has known the commit for six hours by its own clock, since
+  a commit's date is whatever its author wrote: time to take a bad one
+  back;
+- the libraries and the build tool are those the commit names, by their
+  hashes, and a step gets a few named variables, no more (:mod:`.pinned`);
 - what runs now is the installer's own note of the program's commit, not
   the clone's HEAD, which a session can move;
 - exactly that commit is installed, by its id, since the branch may move
@@ -53,7 +60,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence, TextIO
 
-from . import base, github, project, usage
+from . import base, github, pinned, project, usage
 from .github import Config, GitHub, SetupError, Unknown, is_commit
 from .tool import HELPER, settings_path
 
@@ -61,6 +68,8 @@ log = logging.getLogger(__name__)
 
 #: At most this often GitHub is asked for something newer.
 LOOK_S = 1800.0
+#: How long this computer must have known a commit before it installs it.
+AGE_S = 6 * 3600.0
 #: How often the parent looks whether the helper waits, once a look at
 #: GitHub is due.
 QUIET_S = 60.0
@@ -93,10 +102,11 @@ PLAIN_SCREEN = ("\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l"
                 "\x1b[?1006l\x1b[?2004l\x1b[0m\r\n")
 
 #: What setup asks the person, and ``renew on`` says.
-MEANS = ("the project's {base} may then change the program that guards this "
-         "helper, and this clone's rules and skills, with nobody looking "
-         "here. Whoever lands a commit there whose checks on GitHub are all "
-         "green decides what runs on this login, outside the sandbox. It "
+MEANS = (f"the project's {project.MAIN} may then change the program that "
+         f"guards this helper, and this clone's rules and skills, with "
+         f"nobody looking here. Whoever merges into it decides what runs on "
+         f"this login, outside the sandbox, {AGE_S / 3600:.0f} hours later, "
+         f"once its checks on GitHub are all green. It "
          "happens only while the helper waits for work and has no order in "
          "progress, and a commit that fails here is taken back")
 QUESTION = "May this helper keep itself current? [y/N] "
@@ -113,8 +123,9 @@ def folder() -> Path:
 def read_state() -> dict[str, Any]:
     """The renewal's state: ``installed`` (the commits it installs by
     their id), ``failed`` (those never tried again), ``failing`` (the one
-    that failed last, until another works), ``looked`` (when GitHub was
-    asked last) and ``under_way`` (from which commit to which, while it
+    that failed last, until another works), ``renewed`` (the one that
+    worked last), ``looked`` (when GitHub was asked last), ``seen`` (the
+    commit to renew to, and since when it is known) and ``under_way`` (from which commit to which, while it
     runs). Empty when there is none; :class:`.github.SetupError` for one
     that cannot be read, since a commit that failed must not be
     forgotten."""
@@ -130,7 +141,10 @@ def read_state() -> dict[str, Any]:
             and all(isinstance(data.get(key, []), list)
                     and all(is_commit(c) for c in data.get(key, []))
                     for key in ("installed", "failed", "under_way"))
-            and isinstance(data.get("looked", 0), (int, float))):
+            and isinstance(data.get("looked", 0), (int, float))
+            and isinstance(data.get("seen", {}), dict)
+            and isinstance(data.get("seen", {}).get("at", 0),
+                           (int, float))):
         raise SetupError(f"{path} is not as the renewal writes it: with it "
                          f"deleted, the renewals begin anew")
     return data
@@ -161,11 +175,12 @@ def installed() -> tuple[str, ...]:
         return ()
 
 
-def failing() -> str:
-    """The commit whose renewal failed last, for the roll call; "" when
-    none did, or another worked since."""
+def last(what: str) -> str:
+    """For the roll call: the commit whose renewal failed last
+    (``failing``), "" when none did or another worked since; or the one
+    that worked last (``renewed``)."""
     try:
-        commit = read_state().get("failing")
+        commit = read_state().get(what)
     except SetupError as exc:
         log.warning("helper: %s", exc)
         return ""
@@ -333,11 +348,22 @@ def not_green(gh: GitHub, repo: str, commit: str) -> str:
 
 def newer(gh: GitHub, cfg: Config, before: str, failed: Sequence[str]
           ) -> tuple[str, str]:
-    """The commit of the project's branch to renew to from *before*, or ""
-    and why not."""
+    """The commit to renew to from *before*, or "" and why not: the newest
+    of the orders' own branch that :data:`.project.MAIN` holds too. Not
+    MAIN's own newest: that is the merge, which the other branch may never
+    get, and a clone on it could take no order (:func:`.base.choose`)."""
     from . import version
-    looked = version.Project(gh, cfg.base)
-    tip = looked.tip()
+    held = version.Project(gh, cfg.base).tip()
+    main = version.Project(gh, project.MAIN).tip()
+    # Page 2 of a comparison: its state, without every file's changes.
+    answer = gh.call("GET", f"/repos/{cfg.repo}/compare/{held}...{main}",
+                     {"per_page": 1, "page": 2})
+    met = answer.get("merge_base_commit") if isinstance(answer, dict) else 0
+    tip = met.get("sha") if isinstance(met, dict) else None
+    if not is_commit(tip):
+        raise Unknown(f"{project.MAIN} beside {cfg.base}: an answer of an "
+                      f"unknown shape")
+    looked = version.Project(gh, cfg.base, tip)
     if tip == before:
         return "", f"{before} is the newest"
     if tip in failed:
@@ -349,7 +375,6 @@ def newer(gh: GitHub, cfg: Config, before: str, failed: Sequence[str]
     if not part.old:
         return "", (f"nothing that a helper runs changed from {before} to "
                     f"{tip}")
-    # Page 2 of the comparison: its state, without every file's changes.
     answer = gh.call("GET", f"/repos/{cfg.repo}/compare/{before}...{tip}",
                      {"per_page": 1, "page": 2})
     if not isinstance(answer, dict) or answer.get("status") != "ahead":
@@ -418,17 +443,12 @@ class Keeper:
 
     def __post_init__(self) -> None:
         home = github.real_home()
-        # The helper's own sign-in, which a terminal may not name, and
-        # uv's own place, for one that does not look there.
-        self.own_env = {
+        # With the helper's own sign-in, which a terminal may not name.
+        self.own_env = pinned.small_env({
             **self.env,
             "GH_CONFIG_DIR": str(HELPER.gh_folder(
                 self.env, HELPER.read(settings_path(self.clone)), self.clone,
-                home)),
-            "PATH": os.pathsep.join([self.env.get("PATH") or os.defpath,
-                                     str(home / ".local" / "bin")]),
-            # git asks nobody: a sign-in it wants is a failure.
-            "GIT_TERMINAL_PROMPT": "0"}
+                home))})
 
     # ------------------------------------------------------- the session
 
@@ -567,8 +587,13 @@ class Keeper:
             self.run, env=self.own_env, cwd="/")), self.api)
         try:
             # On its way back from one that failed: there is no other.
-            after, why = ((cut[1], "") if before in cut and cut[1] in failed
-                          else newer(gh, cfg, before, failed))
+            if before in cut and cut[1] in failed:
+                after, why = cut[1], ""
+            else:
+                after, why = newer(gh, cfg, before, failed)
+                young = self._young(state, after) if after else ""
+                if young:
+                    after, why = "", young
         except Unknown as exc:
             after, why = "", f"GitHub's answer is unknown ({exc})"
         if not after:
@@ -607,6 +632,19 @@ class Keeper:
             write_state(installed=[before, after], under_way=[before, after])
             self._end(session)
         return before, after
+
+    def _young(self, state: dict[str, Any], commit: str) -> str:
+        """Why *commit* is too new to install, "" when it is not: noted at
+        the first look that would have renewed to it."""
+        now, seen = self.clock(), state.get("seen", {})
+        since = seen.get("at", now) if seen.get("commit") == commit else now
+        if since >= now:  # first seen now, or the clock was put back
+            since = now
+            write_state(seen={"commit": commit, "at": now})
+        if now - since >= AGE_S:
+            return ""
+        when = datetime.fromtimestamp(since + AGE_S, timezone.utc)
+        return f"{commit} is new: not before {when:%Y-%m-%dT%H:%M:%SZ}"
 
     def _busy(self, cfg: Config, session: int) -> str:
         """Why the helper does more than wait, as this computer's own
@@ -659,7 +697,8 @@ class Keeper:
                 try:
                     self._bring(after)
                     self._try()
-                    write_state(installed=[after], under_way=[], failing="")
+                    write_state(installed=[after], under_way=[], failing="",
+                                renewed=after)
                     self._tell(f"renewed from {before} to {after}")
                     return
                 except Busy as exc:
@@ -711,7 +750,7 @@ class Keeper:
 
     def _bring(self, commit: str) -> None:
         """What ``helper update --all`` does, for exactly *commit*: the
-        program, which must then say that it is that commit's; the clone,
+        program (:func:`.pinned.install`), which must then say that it is that commit's; the clone,
         once git's files in it are checked (:func:`.base.update`); and the
         setup, by the program just installed."""
         cfg = github.load_config(self.trust)
@@ -721,10 +760,7 @@ class Keeper:
                 base.refuse_links(self.clone / ".git")
             except SetupError as exc:
                 raise Busy(str(exc)) from None
-            self._step("the install", [
-                "uv", "tool", "install", "--no-config", "--reinstall",
-                f"tigerharness[all] @ git+{project.PROJECT_URL}@{commit}"],
-                Path("/"))
+            pinned.install(commit, self._step)
             says = self._step("the new program", [
                 self.program, "helper", "renew", "commit"]).split()
             if says != [commit]:
@@ -739,14 +775,14 @@ class Keeper:
         self._step("its wait", [self.program, "helper", "wait", "--minutes",
                                 "0"])
 
-    def _step(self, what: str, argv: list[str], cwd: Path | None = None
-              ) -> str:
-        """Run *argv*, bounded: what it said. Into a file, not a pipe,
+    def _step(self, what: str, argv: list[str], cwd: Path | None = None,
+              more: dict[str, str] | None = None) -> str:
+        """Run *argv*, bounded, with *more* variables: what it said. Into a file, not a pipe,
         which a process it leaves behind would hold open."""
         with tempfile.TemporaryFile() as said:
             try:
-                done = self.run(argv, env=self.own_env, cwd=cwd or self.clone,
-                                stdout=said, stderr=subprocess.STDOUT,
+                done = self.run(argv, env={**self.own_env, **(more or {})},
+                                cwd=cwd or self.clone, stdout=said, stderr=subprocess.STDOUT,
                                 timeout=STEP_S)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise Failed(f"{what} did not run to its end "
@@ -813,7 +849,7 @@ def allow(path: Path, cfg: Config, on: bool, out: TextIO) -> int:
         return 1
     github.write_config(path, replace(cfg, renew="yes" if on else "no"))
     said = (f"This helper may keep itself current: "
-            f"{MEANS.format(base=cfg.base)}. It begins the next time "
+            f"{MEANS}. It begins the next time "
             f"`tigerharness helper start` runs. `tigerharness helper renew "
             f"off` ends it at once." if on else
             "This helper does not keep itself current any more: somebody "

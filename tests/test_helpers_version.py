@@ -257,6 +257,26 @@ class TestARenewalThatFailed:
             "failed there") in said
 
 
+class TestARenewalThatWorked:
+    SAID = ("Sai renewed itself to the version of 2026-12-17 (bbbbbbbb): "
+            "nothing to do. When it did so, and from which: `tigerharness "
+            "helper renew`, in its clone on that computer.")
+
+    def test_the_operator_is_told_once(self, fake, path, root, commits):
+        says(fake, root, program=NEW, renewed=NEW)
+        for _ in range(2):
+            said = lead_run(fake, path, "status", "Sai")[1]
+            assert f"  {self.SAID}" in said.splitlines()
+            assert [t["text"] for t in lead.read_state(root).get("tell", [])
+                    if "renewed" in t["text"]] == [self.SAID]
+
+    def test_not_once_a_person_installed_another(self, fake, path, root,
+                                                 commits):
+        says(fake, root, program=OLD, renewed=NEW)
+        assert "renewed" not in lead_run(fake, path, "status", "Sai")[1]
+        assert not lead.read_state(root).get("tell")
+
+
 class TestGivenBack:
     def back(self, fake, path, root, task, tmp_path) -> int:
         """Sai gives an order back, and the check hears it."""
@@ -441,7 +461,8 @@ class TestUpdateAll:
                 # Not echo: Ubuntu's sh makes a line end of \\n in a name.
                 "#!/bin/sh\nprintf '%s\\n' "
                 f'"{name} $*|$PWD|$GH_CONFIG_DIR" >> '
-                f'{folder}/log\n[ ! -e "{folder}/fail-{name}-$2" ]\n')
+                f'{folder}/log\n[ ! -e "{folder}/fail-{name}-$2" ] && '
+                f'[ ! -e "{folder}/fail-{name}-$2-$3" ]\n')
             tool.chmod(0o755)
         (folder / "fail-tmux--t").touch()  # no session of that name
         monkeypatch.setattr(helper, "program_path",
@@ -483,8 +504,7 @@ class TestUpdateAll:
         assert out == "" and ran.returncode == 0, ran.stderr
         assert self.log(programs) == [f"{line}|/the/helpers" for line in (
             f"tmux has-session -t ={clone.name}|{clone}",
-            "uv tool install --no-config --reinstall tigerharness[all] @ "
-            "git+https://github.com/DingyuZhou/TigerHarness@develop|/",
+            f"tigerharness helper update --program|{clone}",
             f"tigerharness helper update|{clone}",
             f"tigerharness helper setup --again|{clone}",
             f"helper-up {clone}|{clone}")]
@@ -500,7 +520,8 @@ class TestUpdateAll:
             "helper loop|")
 
     @pytest.mark.parametrize("fails,step,calls", [
-        ("uv-install", 1, 2), ("tigerharness-update", 2, 3),
+        ("tigerharness-update---program", 1, 2),
+        ("tigerharness-update-", 2, 3),
         ("tigerharness-setup", 3, 4), ("helper-up-", 4, 5)])
     def test_the_first_that_fails_ends_it_and_says_what_to_do(
             self, bot, trust, clone, programs, monkeypatch, fails, step,
@@ -514,7 +535,8 @@ class TestUpdateAll:
         assert step != 1 or helper.INSTALL in ran.stderr
 
     @pytest.mark.parametrize("fails", [
-        "uv-install", "tigerharness-update", "tigerharness-setup"])
+        "tigerharness-update---program", "tigerharness-update-",
+        "tigerharness-setup"])
     @pytest.mark.parametrize("name", [
         "Kim's Tiger Harness", 'a "b" $HOME `id` \\n %s'])
     def test_the_line_to_run_again_works_in_any_folder(

@@ -72,7 +72,7 @@ from secrets import token_hex
 from typing import (
     Any, Callable, Iterator, NamedTuple, Sequence, TextIO)
 
-from . import base, github, hours, project, reach, renew, usage
+from . import base, github, hours, pinned, project, reach, renew, usage
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -535,7 +535,8 @@ INSTALL = ("uv tool install --no-config --reinstall "
 
 #: The one command that brings a helper up to date (``helper update
 #: --all``), as a shell script: its first step replaces the program that
-#: started it, so none of that program's code may run after it. Its
+#: runs it (:func:`install_newest`), so none of that program's code may run
+#: after it. Its
 #: words: the new program's path (the old one's), the clone, and the clone
 #: quoted for a shell, for the line a person pastes. Each step is a
 #: command of its own, of the newest program; the first that fails ends
@@ -559,7 +560,7 @@ if [ -n "$up" ] && tmux has-session -t "=$session" 2> /dev/null; then
   exit 1
 fi
 say 'Step 1 of 4: the newest program'
-(cd / && {INSTALL}) || stop 1 "The new program was
+"$program" helper update --program || stop 1 "The new program was
 not installed: the lines above say why (often the network was away).
 $again
 If tigerharness is not found then, run this line first:
@@ -779,8 +780,8 @@ class Context:
 
 def what_runs() -> dict[str, str]:
     """The commit this program was built from, the one the clone it runs
-    in is on, and the one a renewal failed on last (:mod:`.renew`), for
-    the lead (:mod:`.version`); what cannot be told is left out."""
+    in is on, and those a renewal failed on and made last
+    (:mod:`.renew`), for the lead (:mod:`.version`); what cannot be told is left out."""
     from . import notebook as nb
     try:
         clone = base.head(nb.clone_root())
@@ -789,7 +790,8 @@ def what_runs() -> dict[str, str]:
         clone = ""
     return {name: commit for name, commit in (
         ("program", project.program_commit()), ("clone", clone),
-        ("failed", renew.failing())) if commit}
+        ("failed", renew.last("failing")),
+        ("renewed", renew.last("renewed"))) if commit}
 
 
 class LockError(SetupError, OSError):
@@ -3103,6 +3105,35 @@ def update_all(ctx: Context, folder: Path, clone: Path,
     return REFUSED  # only a stand-in for execv comes back
 
 
+def install_newest(env: dict[str, str], out: TextIO,
+                   run: Callable[..., subprocess.CompletedProcess]
+                   = subprocess.run) -> int:
+    """``helper update --program``, the first step of ``update --all``:
+    the project's newest commit, installed as a renewal does
+    (:func:`.pinned.install`), noted first as one of ours
+    (:func:`.project.other_source`). uv's own words go to the terminal."""
+    env = pinned.small_env(env)
+
+    def step(what: str, argv: list[str], cwd: Path,
+             more: dict[str, str]) -> None:
+        code = run(argv, env={**env, **more}, cwd=cwd).returncode
+        if code:
+            raise SetupError(f"{what} ended with exit code {code}")
+    try:
+        tip = base.remote_tip(run, Path("/"), f"{project.PROJECT_URL}.git",
+                              "develop", fetch=False)
+        if not tip:
+            raise SetupError("the project's develop was not found on GitHub")
+        print(f"The project's newest commit is {tip}.", file=out, flush=True)
+        renew.write_state(installed=sorted(
+            {tip, project.program_commit()} - {""}))
+        pinned.install(tip, step)
+    except (OSError, SetupError, Unknown) as exc:
+        print(f"tigerharness helper: {exc}", file=out)
+        return REFUSED
+    return 0
+
+
 #: Setup's questions: whether the login is the helper's alone, and, with
 #: the places it names, whether to write.
 OWN_LOGIN = ("Is this computer login the helper's alone: no person's own "
@@ -3418,7 +3449,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         # program is this project's own, or its branch says nothing of it.
         if (not renew.no_linux() and own.strip().lower() == "y" and not allowed and in_clone
                 and repo.lower() == project.PROJECT_REPO.lower()):
-            print(f"It can keep itself current: {renew.MEANS.format(base=base)}"
+            print(f"It can keep itself current: {renew.MEANS}"
                   f". With n, somebody runs `tigerharness helper update "
                   f"--all` here. `tigerharness helper renew` changes it "
                   f"later.", file=out)
@@ -3782,6 +3813,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="all it takes to bring the helper up to date, once "
                         "it has ended: the newest program, this clone, setup "
                         "again, and the helper's start")
+    p.add_argument("--program", action="store_true",
+                   help="the first step of --all, and no more: the newest "
+                        "program, with the libraries it names")
     p = sub.add_parser("renew", help="show, allow (on) or end (off) that "
                                      "this helper keeps itself current: the "
                                      "person at this computer, in a terminal")
@@ -4072,6 +4106,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       "of its own.", file=out)
                 return REFUSED
             return code
+        if args.cmd == "update" and args.program:
+            return install_newest(env, out)
         from . import notebook as nb
         if args.cmd == "update":
             # In the clone's top, as the page says: before the git commands

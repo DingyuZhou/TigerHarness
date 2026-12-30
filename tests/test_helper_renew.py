@@ -27,7 +27,7 @@ from tests.test_helper import (  # noqa: F401 - the fixtures
     order,
 )
 from tigerharness.helpers import (
-    base, github, helper, notebook, project, renew, usage, version,
+    base, github, helper, notebook, pinned, project, renew, usage, version,
 )
 from tigerharness.helpers.github import (
     ROLL_CALL, TAKEN_HEAD, Config, GitHub, SetupError, Unknown, load_config,
@@ -50,7 +50,9 @@ runs=$(cat runs)
 fails() {{ [ -e "fail-$1-$runs" ]; }}
 case "$(basename "$0") $*" in
   "gh "*) echo {token}; exit 0 ;;
-  "uv "*) new=${{5##*@}}
+  "git "*) exit 0 ;;
+  "uv pip "*) exit 0 ;;
+  "uv "*) for new; do :; done; new=${{new##*@}}
     [ -e "fail-uv-$new" ] && {{ echo "uv says no"; exit 2; }}
     echo "$new" > runs; exit 0 ;;
   "tigerharness helper renew commit") fails start && exit 1
@@ -75,7 +77,7 @@ class World:
     def __init__(self, tmp_path, fake, monkeypatch) -> None:
         self.fake, self.here = fake, tmp_path / "programs"
         self.here.mkdir()
-        for name in ("tigerharness", "uv", "gh"):
+        for name in ("tigerharness", "uv", "gh", "git"):
             tool = self.here / name
             tool.write_text(PROGRAM.format(here=self.here, token=TOKEN,
                                            other=NEXT))
@@ -108,6 +110,7 @@ class World:
         monkeypatch.setattr(base, "update", self.update)
         for module, name, value in (
                 (renew, "QUIET_S", 0), (renew, "NAP_S", 0.01),
+                (renew, "AGE_S", 0),  # TestWhichCommit has the real one
                 (helper, "LOCK_RETRY_S", 0.02), (helper, "LOCK_WAIT_S", 3)):
             monkeypatch.setattr(module, name, value)
 
@@ -175,16 +178,16 @@ class World:
         made = renew.Keeper(
             list(args), self.trust, self.clone,
             str(self.here / "tigerharness"),
-            {"PATH": f"{self.here}:/usr/bin:/bin", "MINE": "1",
+            {"PATH": f"{self.here}:{os.environ['PATH']}", "MINE": "1",
              "CLAUDE_CONFIG_DIR": str(self.here / "claude")},
             io.StringIO(), api=self.fake.url, proc=self.proc, **kw)
         look = made._look
 
         def once(session):
-            self.up()
             self.looks += 1
             due = None
             try:
+                self.up()
                 due = look(session)
             finally:
                 if due is None:
@@ -210,9 +213,12 @@ class World:
 
     @property
     def log(self) -> list[str]:
-        """What was asked of the stand-ins, but the token."""
-        return [line for line in (self.here / "log").read_text().splitlines()
-                if not line.startswith("gh ")]
+        """What was asked of the stand-ins, but the token, and what comes
+        before an install (``TestPinned``)."""
+        return [line if not line.startswith("uv tool") else
+                f"install {line.split('@')[-1]}"
+                for line in (self.here / "log").read_text().splitlines()
+                if not line.startswith(("gh ", "git ", "uv pip "))]
 
     @property
     def said(self) -> list[str]:
@@ -225,8 +231,7 @@ def on_a_mac(monkeypatch) -> None:
 
 
 def install(commit: str) -> str:
-    return (f"uv tool install --no-config --reinstall tigerharness[all] @ "
-            f"git+https://github.com/DingyuZhou/TigerHarness@{commit}")
+    return f"install {commit}"
 
 
 @pytest.fixture
@@ -526,7 +531,7 @@ class TestNothingIsRenewed:
         assert world.keep() == 7
         assert "renew.json cannot be read" in world.said[-1]
         assert world.runs == OLD
-        assert renew.installed() == () and renew.failing() == ""
+        assert renew.installed() == () and renew.last("failing") == ""
 
     @pytest.mark.parametrize("state", [
         [], {"failed": "x"}, {"failed": ["x"]}, {"looked": "x"}])
@@ -555,6 +560,74 @@ class TestNothingIsRenewed:
         assert world.said == ["a", "b", "a"]
 
 
+class TestWhichCommit:
+    """The newest that the Operator merged into ``main``, once this
+    computer has known it for six hours."""
+
+    def test_what_main_holds_of_develop(self, world):
+        """``main`` is on its merge, which ``develop`` does not have: a
+        clone on that one could take no order. What agents landed since is
+        not taken either."""
+        merge = "d" * 40
+        world.fake.develop, world.fake.main = NEXT, merge
+        world.fake.met[f"{NEXT}...{merge}"] = NEW
+        world.keep()
+        assert world.runs == NEW
+        assert renew.read_state()["installed"] == [NEW]
+
+    def test_nothing_new_was_merged(self, world):
+        merge = "d" * 40
+        world.fake.develop, world.fake.main = NEXT, merge
+        world.fake.met[f"{NEXT}...{merge}"] = OLD
+        assert world.keep() == 7 and world.runs == OLD
+        assert world.said == [f"not renewed: {OLD} is the newest"]
+
+    def test_an_answer_with_no_such_commit(self, world):
+        world.fake.met[f"{NEW}...{NEW}"] = "main"
+        assert world.keep() == 7 and world.runs == OLD
+        assert "main beside develop: an answer of an unknown shape" in (
+            world.said[-1])
+
+    def test_it_is_known_for_six_hours_first(self, world, monkeypatch):
+        monkeypatch.setattr(renew, "AGE_S", 6 * 3600.0)
+        at = [1_000_000.0]
+        young = world.keeper(clock=lambda: at[0])._young
+
+        def look(commit: str) -> bool:
+            return not young(renew.read_state(), commit)
+        assert not look(NEW)
+        assert young(renew.read_state(), NEW).endswith(
+            "is new: not before 1970-01-12T19:46:40Z")
+        at[0] += renew.AGE_S - 1
+        assert not look(NEW)
+        at[0] += 1
+        assert look(NEW)
+        assert not look(NEXT)  # another begins its own six hours
+        at[0] += renew.AGE_S
+        assert look(NEXT)
+        at[0] -= 10 * renew.AGE_S  # the clock was put back
+        assert not look(NEXT)
+        assert renew.read_state()["seen"] == {"commit": NEXT, "at": at[0]}
+
+    def test_a_new_one_leaves_the_session_alone(self, world, monkeypatch):
+        monkeypatch.setattr(renew, "AGE_S", 6 * 3600.0)
+        assert world.keep() == 7 and world.runs == OLD
+        assert f"not renewed: {NEW} is new: not before" in world.said[-1]
+        renew.write_state(looked=0, seen={
+            "commit": NEW, "at": time.time() - renew.AGE_S - 1})
+        (world.here / "end").unlink()
+        world.keep()
+        assert world.runs == NEW
+
+    def test_a_step_gets_a_small_environment(self, world):
+        keeper = world.keeper()
+        assert "MINE" in keeper.env and "MINE" not in keeper.own_env
+        assert keeper.own_env["CLAUDE_CONFIG_DIR"] == str(
+            world.here / "claude")
+        assert set(keeper.own_env) <= {*pinned.KEEP, "HOME", "PATH",
+                                       "GIT_TERMINAL_PROMPT"}
+
+
 class TestItCannot:
     """What it lacks is said at the start, and at each look."""
 
@@ -577,7 +650,7 @@ class TestItCannot:
         if lacks == "linux":
             on_a_mac(monkeypatch)
         if lacks == "uv":
-            (world.here / "uv").unlink()
+            monkeypatch.setattr(renew.shutil, "which", lambda *a, **k: None)
         if lacks == "install":
             monkeypatch.setattr(helper, "install_problem",
                                 lambda clone: "installed in this clone")
@@ -590,7 +663,7 @@ class TestItCannot:
         assert why in out.getvalue()
 
     def start(self, world, out, plain, **kw) -> int:
-        kw.setdefault("env", {"PATH": f"{world.here}:/usr/bin:/bin"})
+        kw.setdefault("env", {"PATH": f"{world.here}:{os.environ['PATH']}"})
         kw.setdefault("terminal", lambda: True)
         kw.setdefault("trust", world.trust)
 
@@ -669,7 +742,7 @@ class TestOneThatFails:
         renew.write_state(looked=0)
         world.fake.develop = NEXT
         world.keep()
-        assert world.runs == NEXT and renew.failing() == ""
+        assert world.runs == NEXT and renew.last("failing") == ""
         assert renew.read_state()["failed"] == [NEW]
 
     def test_a_surprise_goes_back_too(self, world, monkeypatch):
@@ -685,7 +758,7 @@ class TestOneThatFails:
         world.keep()
         assert "it could not go back" in world.said[-1]
         assert "once more" in world.said[-1]
-        assert renew.failing() == NEW and len(world.became) == 1
+        assert renew.last("failing") == NEW and len(world.became) == 1
         # The network was away, say: the next look goes back, and asks for
         # nothing newer first. Then it is left to a person.
         renew.write_state(looked=0)
@@ -716,7 +789,7 @@ class TestOneThatFails:
                 return due
             keeper._look = look
             keeper.keep()
-        assert world.runs == OLD and renew.failing() == ""
+        assert world.runs == OLD and renew.last("failing") == ""
         assert "not renewed: another wait or take" in world.said[-1]
         assert renew.read_state()["under_way"] == []
 
@@ -748,7 +821,7 @@ class TestOneThatFails:
         if ends:
             assert len(naps) == 3 and world.runs == NEW
         else:
-            assert world.runs == OLD and renew.failing() == ""
+            assert world.runs == OLD and renew.last("failing") == ""
             assert world.said[-1] == (
                 "not renewed: a sandboxed process is left (process 60)")
 
@@ -765,7 +838,7 @@ class TestOneThatFails:
         assert "not renewed: " in world.said[-1]
         assert "commondir is there" in world.said[-1]
         assert not [line for line in world.log if line.startswith("uv")]
-        assert renew.failing() == "" and len(world.became) == 1
+        assert renew.last("failing") == "" and len(world.became) == 1
 
     def test_two_that_fail_are_both_remembered(self, world):
         world.fails(f"wait-{NEW}", f"wait-{NEXT}")
@@ -774,7 +847,7 @@ class TestOneThatFails:
         renew.write_state(looked=0)
         world.keep()
         assert renew.read_state()["failed"] == [NEW, NEXT]
-        assert renew.failing() == NEXT and world.runs == OLD
+        assert renew.last("failing") == NEXT and world.runs == OLD
 
     def test_which_processes_are_sandboxed(self, world):
         world.process(20, 1)
@@ -1067,7 +1140,7 @@ class TestTheCommand:
         plain = []
         monkeypatch.setattr(usage, "start", lambda args, out, **kw:
                             plain.append((args, kw["env"])) or 3)
-        env = {"PATH": f"{world.here}:/usr/bin:/bin"}
+        env = {"PATH": f"{world.here}:{os.environ['PATH']}"}
 
         def go(env, **kw):
             return helper.main(["start", "--model", "opus"], env=env,
@@ -1193,7 +1266,7 @@ class TestSetupAsks:
         assert not (renew.folder() / renew.STATE).exists()
         renew.write_state(failing=NEW, failed=[NEW], under_way=[OLD, NEW])
         self.setup(world, monkeypatch, "--again", "--unattended")
-        assert renew.failing() == NEW
+        assert renew.last("failing") == NEW
         assert self.setup(world, monkeypatch, "--again")[0] == 0
         assert renew.read_state() == {"failing": "", "failed": [NEW],
                                       "under_way": []}
@@ -1243,6 +1316,13 @@ class TestWhatTheOthersSee:
         renew.write_state(failing="")
         assert helper.roll_call(self.ctx(world), "waiting", ())
         assert "failed" not in read_runs(world.fake.posted(9)[-1], "Sai")
+
+    def test_and_the_one_that_worked(self, world):
+        world.fake.issue(9, OPERATOR[0], ROLL_CALL)
+        world.keep()
+        assert helper.roll_call(self.ctx(world), "waiting", ())
+        assert read_runs(world.fake.posted(9)[-1], "Sai") == {
+            "program": NEW, "renewed": NEW}
 
 
 def test_the_words_that_start_the_loop():

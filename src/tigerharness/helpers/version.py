@@ -47,8 +47,9 @@ BRANCH = "develop"
 PROGRAM = (
     *(f"src/tigerharness/helpers/{name}.py" for name in (
         "base", "github", "helper", "hours", "moving", "notebook",
-        "project", "reach", "renew", "sandbox", "tool", "usage",
+        "pinned", "project", "reach", "renew", "sandbox", "tool", "usage",
         "version")),
+    "src/tigerharness/helpers/pins.txt",
     "src/tigerharness/usage_guard.py",
     "src/tigerharness/wait_loop.py",
     *(f"src/tigerharness/vendors/{VENDOR}/{name}.py" for name in (
@@ -87,13 +88,15 @@ class Runs:
 
 class Project:
     """The commits of :data:`PROJECT` this command asked GitHub for, each
-    read once, and its *branch*."""
+    read once, and its *branch*, whose newest is *tip* where that is
+    known."""
 
-    def __init__(self, gh: GitHub, branch: str = BRANCH) -> None:
+    def __init__(self, gh: GitHub, branch: str = BRANCH, tip: str = ""
+                 ) -> None:
         self.gh = gh
         self.branch = branch
         self._files: dict[str, dict[str, str]] = {}
-        self._tip = ""
+        self._tip = tip
 
     def _get(self, path: str) -> dict[str, Any]:
         answer = self.gh.call("GET", f"/repos/{PROJECT}/git/{path}")
@@ -201,19 +204,33 @@ def describe(name: str, found: Runs | None) -> str:
     return said + "No update is needed: nothing it runs has changed since."
 
 
+def _shown(project: Project, commit: str) -> str:
+    try:
+        return Part(commit, project.day(commit)).shown()
+    except Unknown:
+        return Part(commit).shown()
+
+
+def renewed(project: Project, name: str, said: dict[str, Any]) -> str:
+    """Of helper *name*, whose roll-call line (*said*) names the commit it
+    ``renewed`` itself to last; "" once a person installed another."""
+    if said.get("program") != said["renewed"]:
+        return ""
+    return (f"{name} renewed itself to the version "
+            f"{_shown(project, said['renewed'])}: nothing to do. When it did "
+            f"so, and from which: `tigerharness helper renew`, in its clone "
+            f"on that computer.")
+
+
 def failed(project: Project, name: str, said: dict[str, Any]) -> str:
     """Of helper *name*, whose roll-call line (*said*) names the commit its
     own renewal ``failed`` on."""
     commit = said["failed"]
-    try:
-        day = project.day(commit)
-    except Unknown:
-        day = ""
     now = ("it could not go back to the one from before"
            if said.get("program") == commit else
            "it runs the one from before, and does not try that commit again")
     return (f"{name} tried to renew itself to the version "
-            f"{Part(commit, day).shown()}, which failed there: {now}. Why: "
+            f"{_shown(project, commit)}, which failed there: {now}. Why: "
             f"`tigerharness helper renew`, in its clone on that computer.")
 
 

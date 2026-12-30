@@ -491,7 +491,7 @@ NUMBER_MAX = 999_999
 #: -->`` (:mod:`.version`). Either may be missing; an older helper writes
 #: no such line, and an older lead does not read it.
 RUNS_HEAD = "<!-- tigerharness:runs v1 helper="
-RUNS_PARTS = ("program", "clone", "failed")
+RUNS_PARTS = ("program", "clone", "failed", "renewed")
 
 
 def is_commit(value: Any) -> bool:

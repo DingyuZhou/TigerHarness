@@ -144,9 +144,11 @@ def _have(run: Run, clone: Path, commit: str) -> bool:
     return True
 
 
-def remote_tip(run: Run, clone: Path, url: str, branch: str) -> str:
+def remote_tip(run: Run, clone: Path, url: str, branch: str,
+               fetch: bool = True) -> str:
     """The last commit of *branch* as the repository at *url* says now,
-    fetched into the clone when it lacks it (no ref moved); "" when there
+    fetched into the clone when it lacks it (no ref moved), unless not to
+    *fetch*; "" when there
     is no such branch. :class:`.github.Unknown` when it cannot be asked."""
     ref = f"refs/heads/{branch}"
     # What git says of a remote may hold the remote's own words: logged,
@@ -163,7 +165,7 @@ def remote_tip(run: Run, clone: Path, url: str, branch: str) -> str:
     if len(found) != 1:
         return ""
     tip = found.pop()
-    if not _have(run, clone, tip):
+    if fetch and not _have(run, clone, tip):
         try:
             _git(run, clone, "fetch", "-q", "--no-tags",
                  "--no-write-fetch-head", "--no-recurse-submodules", url, ref)

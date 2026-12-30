@@ -274,6 +274,9 @@ PROJECT_URL = "https://github.com/DingyuZhou/TigerHarness"
 PROJECT_SOURCE = PROJECT_URL.lower()
 #: The same as owner/name.
 PROJECT_REPO = PROJECT_URL.removeprefix("https://github.com/")
+#: The branch only the Operator merges into, by hand: what a helper renews
+#: itself to (:mod:`.renew`).
+MAIN = "main"
 
 
 def other_source() -> str:
