@@ -426,6 +426,10 @@ class Bridge:
             raise Failed("the live line is there for a test in Chrome alone")
         one = self.connectors.get("filter")
         self._may_steer(one)
+        self.watch()  # a person takes minutes to answer
+        if self.browser is None:
+            raise Failed("the test is over by now. Start another with test "
+                         "BRANCH, and ask again: the yes at the Mac holds")
         self.browser.until = time.monotonic() + STEP
         self.live = Live(self.machine, self.browser, one and (lambda: Filter(
             one, self.run / "connectors", self.environment,
