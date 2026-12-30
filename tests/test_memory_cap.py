@@ -77,9 +77,11 @@ def test_after_the_told():
     bytearray(1_000_000_000)
 
 def test_told_with_pytest_skip():
+    spare = bytearray(10_000_000)  # with none left, the skip itself may fail
     try:
         naps_for_ever()
     except MemoryError:
+        del spare
         pytest.skip("no naps here")
 
 def test_after_the_skipped():
