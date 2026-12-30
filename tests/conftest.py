@@ -146,17 +146,19 @@ def with_room_to_report(step: "Callable[..., None]") -> "Callable[..., None]":
 
 
 def give_steps_room(config: pytest.Config) -> None:
-    """Put :func:`with_room_to_report` around pytest's own three steps of a
-    test. Not in a hook wrapper of ours: between a step and its wrappers,
+    """Put :func:`with_room_to_report` around whatever sets a test up,
+    runs it and ends it: pytest's own three steps, and what stands beside them
+    (one words the error of a test's dead thread, whose list is still full
+    then). Not in a hook wrapper of ours: between those and the wrappers,
     pluggy itself needs a few bytes (``reversed(teardowns)``). With none left
     it ran no wrapper at all, and the whole run ended with a bare
     ``MemoryError`` (it stopped two landings on 2026-12-30)."""
     for hook in (config.hook.pytest_runtest_setup,
                  config.hook.pytest_runtest_call,
                  config.hook.pytest_runtest_teardown):
-        (own,) = (impl for impl in hook.get_hookimpls()
-                  if impl.plugin_name == "runner")
-        own.function = with_room_to_report(own.function)
+        for step in hook.get_hookimpls():
+            if not (step.wrapper or step.hookwrapper):
+                step.function = with_room_to_report(step.function)
 
 
 @pytest.hookimpl(tryfirst=True)

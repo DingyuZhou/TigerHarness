@@ -144,6 +144,24 @@ def test_after_them():
     assert "reversed" not in PLUGGY
 """
 
+#: A thread whose error nobody asks for: pytest words it after the test.
+IN_A_THREAD = """\
+from threading import Thread
+
+def fill():
+    naps = []
+    while True:
+        naps.append(1.5 * len(naps))
+
+def test_a_thread():
+    thread = Thread(target=fill)
+    thread.start()
+    thread.join()
+
+def test_after_it():
+    bytearray(1_000_000_000)
+"""
+
 #: In a run started with less than the cap.
 LOWER = """\
 import resource
@@ -224,6 +242,14 @@ def test_a_runaway_that_leaves_not_a_byte_does_not_end_the_run(
                  "_ ERROR at teardown of test_in_its_end _"):
         assert name in said, said
     assert said.count("Look for a loop that never") == 3, said
+
+
+def test_a_runaway_thread_does_not_end_the_run(tmp_path: Path) -> None:
+    said = run_inner(tmp_path, IN_A_THREAD, limit=2_000_000_000,
+                     cap=1_500_000_000)
+    # pytest only warns of a dead thread, but fails the test where no memory
+    # was left to word the warning in: that differs by Python version.
+    assert re.search(r"^(1 failed, 1|2) passed", said, re.M), said
 
 
 @pytest.mark.parametrize(("limit", "hard"), [
