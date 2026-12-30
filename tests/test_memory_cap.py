@@ -6,6 +6,7 @@ import re
 import resource
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -77,9 +78,11 @@ def test_after_the_told():
     bytearray(1_000_000_000)
 
 def test_told_with_pytest_skip():
+    spare = bytearray(10_000_000)  # with none left, the skip itself may fail
     try:
         naps_for_ever()
     except MemoryError:
+        del spare
         pytest.skip("no naps here")
 
 def test_after_the_skipped():
@@ -101,6 +104,99 @@ def limit_after_a_failure():
 
 def test_that_fails_under_its_cap(limit_after_a_failure):
     assert False
+"""
+
+#: Memory so full that pluggy gets no iterator over a hook's wrappers, until
+#: somebody raises the limit. Whether a real runaway leaves so little is chance
+#: (its last free bytes), so here pluggy is told that it did.
+NOT_A_BYTE_LEFT = """\
+import resource
+import pytest
+from pluggy._callers import _multicall
+
+PLUGGY = _multicall.__globals__
+
+def not_a_byte_left():
+    def needs_some(teardowns):
+        if resource.getrlimit(resource.RLIMIT_DATA)[0] <= 1_500_000_000:
+            raise MemoryError
+        del PLUGGY["reversed"]
+        return reversed(teardowns)
+    PLUGGY["reversed"] = needs_some
+    raise MemoryError
+
+@pytest.fixture
+def at_setup():
+    not_a_byte_left()
+
+@pytest.fixture
+def at_teardown():
+    yield
+    not_a_byte_left()
+
+def test_in_a_fixture(at_setup):
+    pass
+
+def test_in_the_test():
+    not_a_byte_left()
+
+def test_in_its_end(at_teardown):
+    pass
+
+def test_after_them():
+    assert "reversed" not in PLUGGY
+"""
+
+#: Memory is gone while pytest notes the test's error in ``sys``: it fails half
+#: way with a ``MemoryError`` that knows nothing of the test, and its next call
+#: does not take the half note back.
+HALF_NOTED = """\
+import sys
+from _pytest import runner
+
+class Noting:
+    def __getattr__(self, name):
+        return getattr(sys, name)
+    def __delattr__(self, name):
+        delattr(sys, name)
+    def __setattr__(self, name, value):
+        if name != "last_traceback":
+            return setattr(sys, name, value)
+        runner.sys = sys
+        bare = MemoryError()
+        try:
+            raise bare
+        finally:
+            bare.__context__ = None
+
+def test_at_the_cap():
+    naps = [0.0] * 150_000_000
+    for name in ("last_type", "last_value", "last_traceback", "last_exc"):
+        vars(sys).pop(name, None)
+    runner.sys = Noting()
+    raise MemoryError
+
+def test_after_it():
+    assert runner.sys is sys
+    bytearray(1_000_000_000)
+"""
+
+#: A thread whose error nobody asks for: pytest words it after the test.
+IN_A_THREAD = """\
+from threading import Thread
+
+def fill():
+    naps = []
+    while True:
+        naps.append(1.5 * len(naps))
+
+def test_a_thread():
+    thread = Thread(target=fill)
+    thread.start()
+    thread.join()
+
+def test_after_it():
+    bytearray(1_000_000_000)
 """
 
 #: In a run started with less than the cap.
@@ -154,8 +250,8 @@ def run_inner(folder: Path, tests: str, limit: int, *, cap: int,
     return run.stdout + run.stderr
 
 
-def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
-    said = run_inner(tmp_path, RUNAWAY, limit=2_000_000_000, cap=1_500_000_000)
+def assert_each_runaway_failed_alone(said: str) -> None:
+    """What pytest should say of :data:`RUNAWAY`."""
     # The second test passes before its fixture's end fails.
     assert "6 failed, 8 passed, 1 skipped, 2 errors" in said, said
     # Each names its test and the reason. Not always the line: with no memory
@@ -171,6 +267,57 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
     # A skip is said to be in the test, not in pytest's own file.
     assert re.search(r"SKIPPED \[1\] \S*test_runaway\.py:\d+: no naps here", said), said
     assert said.count("Look for a loop that never") == 8, said
+
+
+def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
+    """Up to three runs, each a new process; one good one is enough.
+
+    How many bytes a real runaway leaves is chance, and a rare run ends
+    otherwise than it should (seen on 3.12, in a whole suite run as a systemd
+    service; it stopped two landings on 2026-12-30). Known, fixed, and tested
+    one by one below, with one run each: pluggy without a byte for its
+    wrappers, and an error only ``sys`` still held. Not known: why one run in
+    many failed after those fixes (maybe ``pytest.skip`` with nothing left,
+    which RUNAWAY now keeps a little for). A cap that is broken fails all
+    three; a run that failed before a good one is told as a warning. One that
+    hangs is not tried again: three of those would take six minutes."""
+    for left in (2, 1, 0):
+        said = run_inner(tmp_path, RUNAWAY, limit=2_000_000_000,
+                         cap=1_500_000_000)
+        try:
+            return assert_each_runaway_failed_alone(said)
+        except AssertionError:
+            if not left:
+                raise
+            warnings.warn("a run of the memory cap's test failed, and is tried "
+                          f"again; it ended with:\n{said[-3000:]}", stacklevel=1)
+
+
+def test_a_runaway_that_leaves_not_a_byte_does_not_end_the_run(
+        tmp_path: Path) -> None:
+    said = run_inner(tmp_path, NOT_A_BYTE_LEFT, limit=2_000_000_000,
+                     cap=1_500_000_000)
+    assert "1 failed, 2 passed, 2 errors" in said, said
+    for name in ("_ ERROR at setup of test_in_a_fixture _",
+                 "_ test_in_the_test _",
+                 "_ ERROR at teardown of test_in_its_end _"):
+        assert name in said, said
+    assert said.count("Look for a loop that never") == 3, said
+
+
+def test_what_only_pytests_own_note_of_the_error_holds_is_let_go(
+        tmp_path: Path) -> None:
+    said = run_inner(tmp_path, HALF_NOTED, limit=2_000_000_000,
+                     cap=1_500_000_000)
+    assert "1 failed, 1 passed" in said, said
+
+
+def test_a_runaway_thread_does_not_end_the_run(tmp_path: Path) -> None:
+    said = run_inner(tmp_path, IN_A_THREAD, limit=2_000_000_000,
+                     cap=1_500_000_000)
+    # pytest only warns of a dead thread, but fails the test where no memory
+    # was left to word the warning in: that differs by Python version.
+    assert re.search(r"^(1 failed, 1|2) passed", said, re.M), said
 
 
 @pytest.mark.parametrize(("limit", "hard"), [
