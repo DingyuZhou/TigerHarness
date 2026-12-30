@@ -67,6 +67,14 @@ class Server:
             self.process.kill()
             self.process.wait()
             self.process = None
+            # What it had just started for a caller has its port for some
+            # milliseconds more.
+            for _ in range(100):
+                with contextlib.suppress(OSError):
+                    socket.create_server(("127.0.0.1", self.port)).close()
+                    return
+                time.sleep(0.05)
+            pytest.fail(f"port {self.port} is still taken: see `ss -tanp`")
 
     def key(self, name: str) -> str:
         """The public key called *name*."""
