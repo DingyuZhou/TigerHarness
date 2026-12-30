@@ -2077,6 +2077,17 @@ def test_measure(world, real, more, turn, monkeypatch):
         pytest.skip("the window that shows is the one that failed")
     monkeypatch.setattr(chrome, "_SWITCHES", (*chrome._SWITCHES, *more))
     world.mac = {"chrome": real[0], "window": "shown"}
+    busy = [subprocess.Popen(["sh", "-c", "while :; do :; done"])
+            for _ in range(6)]
+    try:
+        measured(world)
+    finally:
+        for each in busy:
+            each.kill()
+            each.wait()
+
+
+def measured(world):
     line = started(world, browser="chrome")
     facts = ("const f = document.querySelector('#form input:not([type=hidden])'"
              "); return JSON.stringify([f.value, document.hasFocus(), "
