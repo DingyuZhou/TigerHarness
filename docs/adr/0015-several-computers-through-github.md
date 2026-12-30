@@ -435,7 +435,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        file a helper runs (the rule of ADR 0016's "What it runs"); and be green:
        at least one check run, every one of them, each check suite (but one of
        another app than Actions with no run in it), and its statuses if it has
-       any, a success. Skipped or neutral is not. That very commit is installed, by its id, since the branch may move after the look.
+       any, a success. Skipped or neutral is not. That very commit is
+       installed, by its id, since the branch may move after the look.
        A program built from a commit id is otherwise refused, since GitHub serves
        any fork's commits through the project's address; the renewal's own ids
        are told apart by its state file, beside the plan's usage, which the
@@ -450,7 +451,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        behind could change there what was just checked. The renewal goes on only
        once no process of this login runs in a sandbox, as Linux shows by its
        process spaces (`NSpid`), and with no session ended while one runs that
-       is not this session's. A Mac does not show that, so a helper there is not
+       is not this session's: a second project's helper on the login (ADR 0018)
+       keeps both as they are, and the log says so. A Mac does not show that, so a helper there is not
        asked, and is updated by a person. No git runs either while `.git` holds a
        `commondir` file or a link: the first would give git other settings and
        hooks.

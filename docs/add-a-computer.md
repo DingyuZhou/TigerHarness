@@ -178,6 +178,9 @@ the old one.
 - **Never in the middle of something:** not while an order is in progress or
   offered, at a usage line, while the notebook's copy is held, or when the session
   did anything in the last five minutes, such as talk with you.
+- **Not beside another sandboxed session on this login,** another project's helper
+  included, whether that one works or waits: end it, or run
+  `tigerharness helper update --all` yourself. The log names the process.
 - **When the new program fails** (it does not install, does not start, or its wait
   refuses), the one from before comes back and starts, that commit is not tried
   again, and `tigerharness helpers status` on the lead's computer says so.
