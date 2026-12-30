@@ -1946,7 +1946,8 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     goes to the Operator. An issue that answered "not found" all that
     time, while the project could be read, ends its order. An order that
     this look found finished kept its helper busy until now, for all the
-    lead knows: it may not have looked for hours (:func:`.knock.waiting`)."""
+    lead knows: it may not have looked for hours (:func:`.knock.waiting`).
+    Not one closed that no look saw taken: the helper did nothing."""
     from .choose import _say, end, is_unfinished, waiting_s
 
     rec = data["sent"][str(number)]
@@ -2021,7 +2022,8 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         if str(number) in data["sent"]:
             rec["looked"] = _stamp(ck.now)
         if was_unfinished and not (str(number) in data["sent"]
-                                   and is_unfinished(rec)):
+                                   and is_unfinished(rec)) and (
+                "taken" in rec or not rec.get("ended")):
             data.setdefault("waits", {}).setdefault(
                 rec["helper"], {})["busy"] = _stamp(ck.now)
         write_state(ck.root, data)

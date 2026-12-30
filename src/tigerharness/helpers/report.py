@@ -72,7 +72,9 @@ CODES = frozenset(("http", "status", "code", "error", "errno", "exit",
 BETWEEN = frozenset(("with", "a", "an", "the", "of", "is", "was"))
 #: Words after which even a number like an HTTP error's is an issue's or a
 #: line's.
-NO_CODES = frozenset(("issue", "order", "take", "check", "watch", "line"))
+NO_CODES = frozenset(("issue", "issues", "pull", "request", "pr", "order",
+                      "take", "check", "watch", "line", "lines", "py",
+                      "pid"))
 
 
 def _id(words: str) -> str:

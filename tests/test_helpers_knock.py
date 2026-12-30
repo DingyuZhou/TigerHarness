@@ -833,6 +833,16 @@ class TestWaiting:
         [said] = slack.said
         assert "has taken no job for 4 hours, and 1 job is waiting" in said
 
+    def test_a_job_closed_before_it_was_taken_starts_nothing_anew(
+            self, fake, path, root, tmp_path):
+        """The helper did nothing: its silence is told no later."""
+        queue(fake, path, root, tmp_path, 2)
+        slack = Slack()
+        checks(fake, path, root, 50, slack=slack)
+        fake.issues[ISSUE].state = "closed"
+        checks(fake, path, root, 80, start=60, slack=slack, logged=Slack())
+        assert no_sign(clock(0), 1) in slack.said
+
     def test_a_knock_first_and_one_message_for_all_that_waits(
             self, fake, path, root, tmp_path):
         queue(fake, path, root, tmp_path, 3)

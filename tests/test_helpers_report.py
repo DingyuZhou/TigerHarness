@@ -201,7 +201,9 @@ class TestTheHelper:
         ("error {}: refused", ("12:30", "14:07")),
         ("exited {}", ("2026-12-17", "2026-12-18")),
         ("it hung for {} seconds", (31, 47)),
-        ("knock.py, line {}", (404, 512))])
+        ("knock.py, line {}", (404, 512)),
+        ("knock.py:{}: AssertionError", (404, 512)),
+        ("pull request {} was refused", (412, 455))])
     def test_any_other_number_is_the_same_trouble(
             self, fake, cfg, said, then):  # noqa: F811
         for number in then:
