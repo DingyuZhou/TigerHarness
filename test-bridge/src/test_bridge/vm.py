@@ -18,10 +18,12 @@ import selectors
 import signal
 import subprocess
 import tempfile
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from .line import OVER, Frames, Sender, frame
 from .requests import LONGEST, Failed, clean
 
 #: What ``hand.py`` puts before its one line: a login shell may print others.
@@ -298,6 +300,127 @@ class Machine:
         self._hand("answer", json.dumps(
             {"id": number, "ok": ok, "said": said, "picture": picture},
         ).encode("ascii"))
+
+
+#: How long the machine has for its first word on a live line, in seconds.
+_FIRST = 30
+#: How much is kept of what ssh says, in bytes: the machine can say more.
+_MOST_SAID = 65536
+
+
+class Line:
+    """One connection that stays, and the port that the machine opens for it:
+    what each live line has. Nothing of it is used twice."""
+
+    def __init__(self, machine: Machine) -> None:
+        self._machine = machine
+        self.address = ""
+        #: Why it is over, once it is, and more of that for the Mac alone.
+        self.why = self.more = ""
+        self._line: subprocess.Popen | None = None
+        self._said = b""
+        self._frames: Frames | None = None
+        self._send: Sender | None = None
+        self._over, self._ending = threading.Event(), threading.Lock()
+        self._hearer = threading.Thread(target=self._hear, daemon=True)
+
+    def _connect(self, verb: str, stuck: float) -> None:
+        """Have ``bridge hand`` do *verb*. The line has *stuck* seconds for
+        one frame."""
+        with no_stop_yet():
+            self._line = self._machine.begin(verb)
+        self._hearer.start()
+        self._frames = Frames(self._line.stdout.fileno())
+        self._send = Sender(self._line.stdin.fileno(), stuck)
+
+    def _first(self, before: str = "") -> str:
+        """Where the machine listens, by its first word: *before*, and a port
+        of its loopback."""
+        try:
+            word = json.loads(self._frames.first(MARK, _FIRST))
+            if isinstance(word, dict) and isinstance(word.get("address"), str) \
+                    and re.fullmatch(before + r"127\.0\.0\.1:[0-9]{1,5}",
+                                     word["address"]):
+                return word["address"]
+        except EOFError:
+            code, said = self._last_words()
+            if code == 2:
+                raise Failed("the machine's bridge knows no live line. Update "
+                             "it there: uv tool upgrade test-bridge") from None
+            raise self._machine.trouble(code, said) from None
+        except (OSError, ValueError, RecursionError):
+            pass
+        raise Failed("the machine did not say where it listens")
+
+    def _last_words(self) -> tuple[int, str]:
+        """The exit code of a connection that is gone, and what ssh said."""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._line.wait(5)
+        self._hearer.join(1)
+        return self._line.returncode or 0, self._said.decode(
+            "utf-8", "replace").strip()
+
+    def _hear(self) -> None:
+        """Take all that ssh and the machine say as errors, keep the last."""
+        with contextlib.suppress(OSError):
+            while piece := os.read(self._line.stderr.fileno(), 1 << 16):
+                self._said = (self._said + piece)[-_MOST_SAID:]
+
+    def over(self) -> bool:
+        """Whether it has ended by itself."""
+        return self._over.is_set()
+
+    def _end(self, why: str, more: str = "") -> None:
+        """It is over. The first one to say so gives the reason."""
+        with self._ending:
+            if not self._over.is_set():
+                self.why, self.more = why, more
+                self._over.set()
+
+    def _work(self, loop: Callable[[], None]) -> None:
+        """Do *loop* until it ends or fails."""
+        try:
+            loop()
+        except Failed as failed:
+            self._end(str(failed), failed.why)
+        except EOFError:
+            if not self._over.is_set():
+                code, said = self._last_words()
+                self._end(
+                    # So ssh ends when its own questions get no answer.
+                    "nothing comes from the machine any more: it may sleep"
+                    if code == 255 and not said else
+                    f"the line to the machine dropped: {reason(said)}")
+        except OSError:
+            self._end("the line to the machine takes nothing any more")
+        except (ValueError, KeyError, TypeError, RecursionError):
+            self._end("what the machine says makes no sense")
+
+    @staticmethod
+    def _theirs(data: bytes) -> Failed:
+        """Why the machine says that it is over."""
+        words = clean(data.decode("utf-8", "replace"))
+        return Failed("the machine says: \"%s\"" % words.replace('"', "'"))
+
+    def _hang_up(self, rest: float, before: bytes = b"") -> None:
+        """Say why it is over, after what still has to go out *before* that,
+        if the machine takes it in *rest* seconds. Then end ssh."""
+        if self._line is None:
+            return
+        if self._send is not None:
+            # Whoever is in the middle of a frame may be stuck there.
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                self._send.raw(before + frame(
+                    OVER, self.why.encode("utf-8", "replace")), rest)
+                self._line.wait(3)  # it says goodbye to the client
+        stop(self._line)
+
+    def _close_pipes(self) -> None:
+        """Once nobody reads or writes there any more."""
+        if self._line is not None:
+            for pipe in (self._line.stdin, self._line.stdout,
+                         self._line.stderr):
+                pipe.close()
 
 
 def lima_config(name: str) -> Path:
