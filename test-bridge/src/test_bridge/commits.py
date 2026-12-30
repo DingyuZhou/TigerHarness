@@ -16,12 +16,15 @@ import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
-from line_requests import Failed, Refused, clean
-from line_vm import run, small_environment
+from .requests import Failed, Refused, clean
+from .vm import run, small_environment
 
 #: The most a commit may hold.
 MOST_FILES = 50_000
 MOST_BYTES = 500_000_000
+
+#: How long a fetch may take, in seconds: the first one brings all there is.
+FIRST, NEXT = 1800, 300
 
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _LINK, _MODULE = "120000", "160000"
@@ -68,14 +71,23 @@ class Repository:
                          why[-1] if why else f"exit {code}")
         return out
 
+    def empty(self) -> bool:
+        """Whether nothing was fetched yet."""
+        try:
+            return not self._git("for-each-ref", "--count=1")
+        except Failed:
+            return True
+
     def fetch(self, branch: str) -> str:
         """The id of the commit *branch* is at now. *branch* is one of the
         settings' own."""
+        seconds = FIRST if self.empty() else NEXT
         # Each time: it mends a copy that a Ctrl-C left half made.
         self._git("init", "--quiet", "--bare")
         self._git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
                   "--no-write-fetch-head", "--", self.url,
-                  f"+refs/heads/{branch}:{_ASKED}", own=True, seconds=180)
+                  f"+refs/heads/{branch}:{_ASKED}", own=True,
+                  seconds=seconds)
         commit = self._git("rev-parse", "--verify", f"{_ASKED}^{{commit}}")
         found = commit.decode("ascii").strip()
         if not _COMMIT.fullmatch(found):

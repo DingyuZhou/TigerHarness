@@ -1,6 +1,5 @@
-#!/usr/bin/env python3
-"""Ask the Mac this virtual machine runs on to test a site in its Safari or
-Chrome.
+"""``bridge ask``: ask the Mac this virtual machine runs on to test a site in
+its browser.
 
 It leaves a request in a folder, where the Mac's program looks, and waits for
 the answer. Exit codes: 0 done, 1 refused or did not work, 2 a wrong command
@@ -16,13 +15,14 @@ import os
 import sys
 import time
 
-from hand import opened
+from .hand import opened
 
 #: How long the Mac's program has to take a request, in seconds.
 TAKEN = 20
 #: How long the answer may take: ``test`` waits for the Mac to fetch the commit
-#: (3 minutes at most) and for a person, who may have two questions (5 each).
-WAIT = {"test": 900}
+#: (30 minutes at most, the first time), for a person, who may have three
+#: questions (5 each), and for ``start`` (15); ``run`` for its connector (15).
+WAIT = {"test": 3720, "run": 960}
 USUAL_WAIT = 90
 
 
@@ -30,7 +30,7 @@ class Nobody(Exception):
     """No answer, and why."""
 
 
-def ask(folder: str, request: dict[str, str], wait: float) -> dict:
+def ask(folder: str, request: dict, wait: float) -> dict:
     """The Mac's answer to *request*, or `Nobody`."""
     requests, answers = opened(folder, "requests"), opened(folder, "answers")
     number = f"{time.time_ns():016x}"
@@ -55,9 +55,9 @@ def ask(folder: str, request: dict[str, str], wait: float) -> dict:
                 raise Nobody(
                     f"Nobody is there: no program on the Mac took the request "
                     f"in {min(TAKEN, wait):.0f} s. A person has to start "
-                    "browser_line.py in the Mac's Terminal; if it runs, it is "
-                    "busy with another request, or looks in another folder "
-                    f"than {folder}.")
+                    "it in the Mac's Terminal, with bridge serve. If it runs, "
+                    "it is busy with another request, or looks in another "
+                    f"folder than {folder}.")
         while time.monotonic() - start < wait:
             try:
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=answers)
@@ -90,11 +90,11 @@ def shown(text: str) -> str:
 def command_line() -> argparse.ArgumentParser:
     """The commands, each with its words."""
     parser = argparse.ArgumentParser(
-        prog="ask.py", description="Test a site in a browser of the Mac.")
+        prog="bridge ask", description="Test a site in a browser of the Mac.")
     parser.add_argument("--folder", default=os.environ.get(
-        "BROWSER_LINE_FOLDER", os.path.expanduser("~/browser-line")),
-        help="where the Mac looks (default: BROWSER_LINE_FOLDER, or "
-             "~/browser-line)")
+        "TEST_BRIDGE_FOLDER", os.path.expanduser("~/test-bridge")),
+        help="where the Mac looks (default: TEST_BRIDGE_FOLDER, or "
+             "~/test-bridge)")
     parser.add_argument("--wait", type=float, metavar="SECONDS",
                         help=f"for the answer (default: {USUAL_WAIT}; test: "
                              f"{WAIT['test']}, for a person has to say yes)")
@@ -108,6 +108,9 @@ def command_line() -> argparse.ArgumentParser:
             ("click", "click one thing", {"target": target}),
             ("type", "empty a field and type into it",
              {"target": target, "text": "the new text"}),
+            ("connectors", "what else the Mac can do for a test", {}),
+            ("run", "run one of the connectors",
+             {"name": "as connectors lists it"}),
             ("picture", "a picture of the window", {"file": "a new .png here"}),
             ("text", "the words on the page", {}),
             ("console", "the errors in the console since the last time", {}),
@@ -115,6 +118,9 @@ def command_line() -> argparse.ArgumentParser:
         verb = verbs.add_parser(name, help=about, description=about)
         for word, meaning in words.items():
             verb.add_argument(word, help=meaning)
+        if name == "run":
+            verb.add_argument("inputs", nargs="*", metavar="input",
+                              help="what it takes, as connectors says")
         if name == "test":
             verb.add_argument("--browser", metavar="NAME", help=(
                 "safari or chrome, if the Mac's settings allow it (default: "
@@ -122,7 +128,7 @@ def command_line() -> argparse.ArgumentParser:
     return parser
 
 
-def main(words: list[str] | None = None) -> int:
+def main(words: list[str]) -> int:
     """Ask, and show the answer."""
     given = vars(command_line().parse_args(words))
     folder, wait = given.pop("folder"), given.pop("wait")
@@ -131,6 +137,10 @@ def main(words: list[str] | None = None) -> int:
     picture = given.pop("file", None)  # stays here: the Mac needs no name
     if picture and os.path.lexists(picture):
         print(f"{picture} is there already: give a new name.", file=sys.stderr)
+        return 2
+    if picture and not os.access(os.path.dirname(picture) or ".", os.W_OK):
+        print(f"{picture} cannot be written: no such folder, or not yours.",
+              file=sys.stderr)
         return 2
     try:
         answer = ask(folder, given,
@@ -149,6 +159,3 @@ def main(words: list[str] | None = None) -> int:
         print(shown(answer["said"]))
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())

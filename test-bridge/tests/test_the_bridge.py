@@ -1,22 +1,25 @@
-"""The example ``examples/browser-line/``: a virtual machine tests a site in
-the Safari or the Chrome of the Mac it runs on.
+"""The test bridge: a virtual machine tests a site in the browser of the Mac it
+runs on.
 
-No Mac here. ``browser_line/safaridriver.py`` speaks safaridriver's HTTP and
-``browser_line/chrome.py`` Chrome's DevTools protocol, a script called
-``limactl`` runs its words on this computer, and the site comes from a
-throwaway git repository. The program between them is the real one. Three tests
-need a real Chrome or Chromium, and skip where there is none.
+No Mac here. ``stand_ins/safaridriver.py`` speaks safaridriver's HTTP and
+``stand_ins/chrome.py`` Chrome's DevTools protocol, a script called ``ssh`` runs
+its line on this computer, and the site comes from a throwaway git repository.
+The program between them is the real one. ``test_ssh.py`` has a real ssh server.
+Three tests here need a real Chrome or Chromium, and skip where there is none.
 """
 from __future__ import annotations
 
+import ast
 import base64
 import contextlib
 import http.client
 import http.server
+import itertools
 import json
 import os
 import pty
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -29,25 +32,19 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "examples" / "browser-line"
-_FOLDERS = [str(EXAMPLE / "mac"), str(EXAMPLE / "box")]
-sys.path[:0] = _FOLDERS
-import ask as ask_box  # noqa: E402
-import browser_line  # noqa: E402
-import hand  # noqa: E402
-import line_browser  # noqa: E402
-import line_chrome  # noqa: E402
-import line_front  # noqa: E402
-import line_git  # noqa: E402
-import line_requests  # noqa: E402
-import line_safari  # noqa: E402
-import line_vm  # noqa: E402
-from line_requests import Failed, Refused  # noqa: E402
+from test_bridge import (ask as ask_box, bridge, browser, chrome, commits,
+                         connectors, front, hand, mac, requests, safari,
+                         settings, vm, wall)
+from test_bridge.requests import Failed, Refused
 
-del sys.path[:len(_FOLDERS)]
-
+PRODUCT = Path(__file__).resolve().parents[1]
+STAND_INS = Path(__file__).resolve().parent / "stand_ins"
 ESCAPE = "\x1b[2J\x1b]0;gone\x07"
+#: Ports that no system hands out by itself (Linux begins at 32768), a share
+#: for each worker of pytest-xdist: one that was only free a moment ago is
+#: another test's by the time that a site wants it.
+PORTS = itertools.count(20000 + 500 * (
+    int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) % 24))
 
 
 def git(folder: Path, *words: str) -> str:
@@ -87,38 +84,54 @@ class World:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.home = folder / "mac"
-        self.home.mkdir()
         self.vm = folder / "vm"
         self.origin = folder / "origin"
-        shutil.copytree(EXAMPLE / "site", self.origin / "site",
+        shutil.copytree(PRODUCT / "sample", self.origin / "site",
                         ignore=shutil.ignore_patterns("__pycache__"))
         git(self.origin, "init", "-q", "-b", "main")
         self.first = self.commit("the site")
+        # What `bridge new` makes, with a yes from before.
+        self.connectors = folder / "connectors"
+        assert mac.new(str(self.connectors)) == 0
+        self.yes()
         self.driver = folder / "driver"
         self.driver.mkdir()
         for name in ("safaridriver", "chrome"):
             script(self.driver / name, shlex.join([
-                "exec", sys.executable,
-                str(ROOT / "tests" / "browser_line" / f"{name}.py"),
+                "exec", sys.executable, str(STAND_INS / f"{name}.py"),
                 str(self.driver)]) + ' "$@"')
         self.bin = folder / "bin"
         self.bin.mkdir()
-        script(self.bin / "limactl",
+        # The last word is the line for the shell over there.
+        script(self.bin / "ssh",
+               f'echo "$@" >> {shlex.quote(str(folder / "ssh-calls"))}\n'
                'echo "This computer is ready for a helper."\n'
-               '[ "$1 $2 $3 $4" = "shell --workdir / helper" ] || exit 9\n'
-               'shift 4; exec "$@"')
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            self.port = free.getsockname()[1]
-        self.database = folder / "customers.db"
-        subprocess.run([sys.executable, EXAMPLE / "site" / "fill.py",
-                        self.database], check=True, capture_output=True)
-        self.command = [sys.executable, "app.py", "--port", str(self.port)]
-        self.environment: dict[str, str] = {}
+               'for line; do :; done\nexec sh -c "$line"')
+        (folder / "lima" / "helper").mkdir(parents=True)
+        (folder / "lima" / "helper" / "ssh.config").write_text("")
+        (self.home / "machine.key").write_text("test-bridge ssh-ed25519 AAAA\n")
+        script(folder / "vm-bridge", shlex.join([
+            "exec", sys.executable, str(STAND_INS / "vm_bridge.py"),
+            str(folder)]) + ' "$@"')
+        for name in ("mounts", "routes", "macs"):
+            (folder / name).write_text("")
+        (folder / "ports").write_text("127.0.0.9 127.0.0.9")
+        self.port = next(PORTS)
         self.mac: dict[str, object] = {}
         self.others: list[str] = []
         self.answers: list[str | None] = []
-        self.lines: list[browser_line.Line] = []
+        self.bridges: list[bridge.Bridge] = []
+
+    def yes(self) -> None:
+        """A person's yes to the connectors as they are."""
+        shutil.rmtree(self.home / "connectors.yes", ignore_errors=True)
+        connectors.write(connectors.look(self.connectors),
+                         self.home / "connectors.yes")
+
+    def start(self, text: str) -> None:
+        """Another connector `start`, a script for ``sh``, with a yes."""
+        script(self.connectors / "start", text)
+        self.yes()
 
     def commit(self, message: str) -> str:
         """Commit all there is in the repository."""
@@ -126,44 +139,39 @@ class World:
         git(self.origin, "commit", "-q", "--allow-empty", "-m", message)
         return git(self.origin, "rev-parse", "HEAD")
 
-    def settings(self, path: Path) -> Path:
+    def settings(self) -> Path:
         """Write the settings file."""
         text = lambda x: json.dumps(x)  # noqa: E731  JSON's texts are TOML's
-        extra = "\n".join(f"{k} = {text(v)}"
-                          for k, v in self.environment.items())
-        mac = "\n".join(f"{k} = {text(v)}" for k, v in {
-            "chrome": str(self.driver / "chrome"), **self.mac}.items())
+        more = "\n".join(f"{k} = {text(v)}" for k, v in {
+            "chrome": str(self.driver / "chrome"),
+            # Most tests want both. A new settings file has Chrome alone.
+            "browser": ["safari", "chrome"], **self.mac}.items())
+        path = self.home / "settings.toml"
         path.write_text(f"""
             [vm]
-            way = "limactl"
+            way = "lima"
             name = "helper"
-            box = {text(str(EXAMPLE / "box"))}
+            bridge = {text(str(self.folder / "vm-bridge"))}
             folder = {text(str(self.vm))}
             [site]
             repository = {text(self.origin.as_uri())}
             branches = ["main"]
             folder = "site"
-            command = {text(self.command)}
             address = "http://localhost:{self.port}"
             others = {text(self.others)}
-            database_variable = "SITE_DATABASE"
-            database = {text(str(self.database))}
-            [site.environment]
-            {extra}
             [mac]
-            folder = {text(str(self.home))}
+            connectors = {text(str(self.connectors))}
             driver = {text(str(self.driver / "safaridriver"))}
             minutes = 30
-            {mac}
+            {more}
             """)
         return path
 
-    def line(self) -> browser_line.Line:
+    def line(self) -> bridge.Bridge:
         """The Mac's program, up to its loop."""
-        line = browser_line.Line(
-            browser_line.load(self.settings(self.folder / "settings.toml")))
-        self.lines.append(line)
-        return line
+        made = bridge.Bridge(settings.load(self.settings()))
+        self.bridges.append(made)
+        return made
 
     def plan(self, **how: object) -> None:
         """How the browser misbehaves from now on."""
@@ -184,24 +192,25 @@ class World:
 def world(tmp_path, monkeypatch):
     """A `World` whose person at the Mac types what ``world.answers`` has (or
     is away, at None), and then no."""
+    monkeypatch.setenv("TEST_BRIDGE_FOLDER", str(tmp_path / "mac"))
+    monkeypatch.setenv("LIMA_HOME", str(tmp_path / "lima"))
     made = World(tmp_path)
     monkeypatch.setenv("PATH", f"{made.bin}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.delenv("SITE_DATABASE", raising=False)
     monkeypatch.setenv("COLUMNS", "80")
-    monkeypatch.setattr(browser_line, "typed", lambda *_: made.answers.pop(0)
+    monkeypatch.setattr(bridge, "typed", lambda *_: made.answers.pop(0)
                         if made.answers else "no")
     yield made
-    for line in made.lines:
-        line.end("the test's own end")
+    for each in made.bridges:
+        each.end("the test's own end")
 
 
-def ask(line: browser_line.Line, do: str, **fields: str) -> tuple[bool, str]:
+def ask(line: bridge.Bridge, do: str, **fields: str) -> tuple[bool, str]:
     """What the program answers to one request."""
     ok, said, _ = line.handle(json.dumps({"do": do, **fields}))
     return ok, said
 
 
-def started(world: World, **fields: str) -> browser_line.Line:
+def started(world: World, **fields: str) -> bridge.Bridge:
     """The program with a test of ``main`` that runs."""
     world.answers = ["yes"]
     line = world.line()
@@ -236,7 +245,14 @@ def in_chrome(world):
     ("[" * 5000, "not JSON"),
     ('"test"', "not an object"),
     ('{"do": ["test"]}', "not an object"),
-    ('{"do": "run", "command": "id"}', "no request called run"),
+    ('{"do": "run", "command": "id"}', "exactly these fields: name, inputs"),
+    ('{"do": "shell"}', "no request called shell"),
+    ('{"do": "run", "name": "x", "inputs": "20"}', "inputs must be at most 10"),
+    ('{"do": "run", "name": "x", "inputs": [20]}', "inputs must be at most 10"),
+    ('{"do": "run", "name": "x", "inputs": ["a\\nb"]}', "inputs must be"),
+    ('{"do": "run", "name": ["x"], "inputs": []}', "name must be"),
+    (json.dumps({"do": "run", "name": "x", "inputs": ["1"] * 11}),
+     "inputs must be at most 10"),
     ('{"do": "stop"}', "no request called stop"),
     ('{"do": "__init__"}', "no request called __init__"),
     ('{"do": "done", "path": "/"}', "exactly these fields: none"),
@@ -281,7 +297,7 @@ def test_after_many_refusals_the_program_stops(world, monkeypatch):
     monkeypatch.setattr(line.machine, "take", lambda: ("0" * 16, "junk"))
     monkeypatch.setattr(line.machine, "answer", lambda *x: given.append(x))
     line.serve()
-    assert len(given) == browser_line.MOST_REFUSED
+    assert len(given) == bridge.MOST_REFUSED
     assert "stopped" in world.log().splitlines()[-1]
 
 
@@ -299,6 +315,23 @@ def test_the_screen_and_the_log_show_no_escape_codes(
 # The commit, and the yes.
 
 
+def test_the_first_fetch_has_more_time(world, monkeypatch):
+    """It brings all there is. A person at the Mac is told."""
+    seconds = []
+
+    def run(words, **more):
+        if "fetch" in words:
+            seconds.append(more["seconds"])
+        return vm.run(words, **more)
+    monkeypatch.setattr(commits, "run", run)
+    line = started(world)
+    assert "for the first time: 30 minutes at most" in world.log()
+    assert ask(line, "test", branch="main")[0]
+    assert seconds == [1800, 300]
+    assert world.log().count("for the first time") == 1
+    assert ask_box.WAIT["test"] > 1800 + 3 * bridge.QUESTION + connectors.LONGEST
+
+
 def test_a_branch_that_the_settings_do_not_name(world):
     git(world.origin, "branch", "other")
     world.answers = ["yes"]
@@ -313,6 +346,7 @@ def test_no_yes_no_start_and_no_second_question(world, capsys):
     for why in ("did not say yes", "said no to this commit"):
         ok, said = ask(line, "test", branch="main")
         assert not ok and why in said
+        assert "until the bridge starts anew: Ctrl-C, then bridge" in said
     assert world.answers == ["yes"]
     assert "it says it is by: Ada <ada@example.com>" in capsys.readouterr().out
     assert not (world.home / "allowed.json").exists()
@@ -328,13 +362,6 @@ def test_a_commit_that_got_a_yes_runs_again_without_one(world, running, capsys):
     assert "NEW:" not in capsys.readouterr().out
 
 
-def test_a_yes_is_for_one_command(world, running):
-    assert ask(running, "done")[0]
-    world.command = [*world.command, "--port", str(world.port)]
-    ok, said = ask(world.line(), "test", branch="main")
-    assert not ok and "did not say yes" in said
-
-
 def test_nobody_answers_and_the_next_question_is_told_apart(world, capsys):
     """Else a yes meant for the commit they read about could go to a later
     one, whose question looks the same."""
@@ -348,12 +375,12 @@ def test_nobody_answers_and_the_next_question_is_told_apart(world, capsys):
     assert "nobody at the Mac" in ask(line, "test", branch="main")[1]
     shown = capsys.readouterr().out
     assert (f"The question about commit {world.first[:12]} is over. A new one "
-            f"is about ANOTHER COMMIT, {second[:12]}.") in shown
+            f"is about SOMETHING ELSE: commit {second[:12]}.") in shown
     assert "NEW:" not in shown
     world.answers = ["yes", "yes"]  # the first is only an Enter
     ok, said = ask(line, "test", branch="main")
     assert ok and second[:12] in said and world.answers == []
-    assert "is about ANOTHER COMMIT" in capsys.readouterr().out
+    assert "is about SOMETHING ELSE: commit" in capsys.readouterr().out
 
 
 def test_a_commit_cannot_paint_a_question_of_its_own(world, running, capsys):
@@ -370,14 +397,14 @@ def test_a_commit_cannot_paint_a_question_of_its_own(world, running, capsys):
     ask(running, "test", branch="main")
     rows = capsys.readouterr().out.splitlines()
     theirs = [x for x in rows if re.match(r" +(new  |it says it does:)", x)]
-    assert len(theirs) == browser_line.LISTED + 1
+    assert len(theirs) == bridge.LISTED + 1
     for row in theirs:
         assert "  " not in re.sub(r"^ +(new|it says it does:) +", "", row), row
         assert len(row) + row.count("\u4e16") <= 80  # that one is two wide
         assert "\u3164" not in row
     assert [x for x in rows if x.startswith("NEW:")] == [
         x for x in rows if x.startswith("NEW: the machine asks to run commit "
-                                        f"{running.asked}")]
+                                        f"{running.asked[7:]}")]
     assert "  7 files in site changed since then:" in rows
     assert "    AND 1 MORE, NOT SHOWN HERE" in rows
 
@@ -419,11 +446,10 @@ def test_the_longest_question_fits_in_a_small_window(world, running, capsys):
     assert "AND 7 MORE PEOPLE" in shown and "AND 3 MORE, NOT" in shown
     # As long as the example's own lines would be.
     for theirs, usual in (
-            (str(world.home), "/Users/somebody/browser-line"),
+            (str(world.home), "/Users/somebody/test-bridge"),
             (world.origin.as_uri(), "https://github.com/DingyuZhou/"
                                     "TigerHarness.git"),
-            (" -- site", " -- examples/browser-line/site"),
-            (shlex.join(world.command), "python3 app.py --port 3100")):
+            (" -- site", " -- test-bridge/sample")):
         assert theirs in shown
         shown = shown.replace(theirs, usual)
     rows = sum(max(1, -(-len(x) // 80)) for x in shown.splitlines())
@@ -456,7 +482,7 @@ def test_the_question_shows_what_changed_and_nothing_a_commit_draws(
     (world.origin / "site" / "app.py").write_text("changed")
     (world.origin / "site" / "fill.py").unlink()
     (world.origin / "site" / "away").symlink_to("/etc")
-    for n in range(browser_line.LISTED):
+    for n in range(bridge.LISTED):
         (world.origin / "site" / f"z{n}").write_text("x")
     last = world.first
     new = world.commit(f"harmless{ESCAPE}")
@@ -480,12 +506,12 @@ def test_the_commit_on_the_screen_is_the_one_that_runs(world, monkeypatch):
         (world.origin / "site" / "app.py").write_text("raise SystemExit(7)")
         world.commit("moved")
         return "yes"
-    monkeypatch.setattr(browser_line, "typed", yes)
+    monkeypatch.setattr(bridge, "typed", yes)
     line = world.line()
     ok, said = ask(line, "test", branch="main")
     assert ok and world.first[:12] in said
     assert (line.run / "site/site/app.py").read_bytes() == (
-        EXAMPLE / "site/app.py").read_bytes()
+        PRODUCT / "sample/app.py").read_bytes()
 
 
 def test_what_a_test_changed_in_its_folder_is_not_run_again(world, running):
@@ -544,14 +570,15 @@ def test_a_copy_that_was_left_half_made_is_mended(world):
 def test_a_site_that_ends_at_once_is_not_the_one_that_answered(
         world, monkeypatch):
     """Somebody else is at its address then."""
-    def opened(safari, _):
+    def opened(*_):
         line.site.kill()
         line.site.wait()
-    monkeypatch.setattr(line_safari.Safari, "open", opened)
+    monkeypatch.setattr(safari.Safari, "open", opened)
     world.answers = ["yes"]
     line = world.line()
     ok, said = ask(line, "test", branch="main")
-    assert not ok and "the site ended at once" in said and line.run is None
+    assert not ok and "start ended with exit code -9" in said
+    assert line.run is None
 
 
 def test_names_that_a_mac_takes_for_one_are_refused(world):
@@ -567,19 +594,19 @@ def test_names_that_a_mac_takes_for_one_are_refused(world):
     b"../out", b"a/../../b", b"/etc/x", b".GIT/config", b"a//b", b"./a"])
 def test_names_that_leave_the_folder_are_refused(name):
     with pytest.raises(Refused, match="not allowed"):
-        line_git._refuse_bad_names({name: line_git.File("100644", "0", 1)})
+        commits._refuse_bad_names({name: commits.File("100644", "0", 1)})
 
 
 def test_a_file_is_never_written_over_or_through_a_link(tmp_path):
     (tmp_path / "there").symlink_to(tmp_path / "target")
     with pytest.raises(Refused):
-        line_git._write(os.fsencode(tmp_path / "there"), b"x", 0o600)
+        commits._write(os.fsencode(tmp_path / "there"), b"x", 0o600)
     assert not (tmp_path / "target").exists()
 
 
 @pytest.mark.parametrize("most", ["MOST_FILES", "MOST_BYTES"])
 def test_a_commit_that_is_too_big_is_refused(world, monkeypatch, most):
-    monkeypatch.setattr(line_git, most, 3)
+    monkeypatch.setattr(commits, most, 3)
     world.answers = ["yes"]
     ok, said = ask(world.line(), "test", branch="main")
     assert not ok and said.startswith("refused: the commit has more than 3")
@@ -598,42 +625,261 @@ def test_git_runs_nothing_that_the_users_settings_name_after_the_fetch(
     assert ok, said
 
 
-# The database, and what the site gets.
+# The connectors.
 
 
-@pytest.mark.parametrize("where", ["settings", "terminal"])
-def test_another_database_address_does_not_start(world, monkeypatch, where):
-    other = "postgres://me:secret@production"
-    if where == "settings":
-        world.environment = {"SITE_DATABASE": other}
-    else:
-        monkeypatch.setenv("SITE_DATABASE", other)
-    world.answers = ["yes"]
-    ok, said = ask(world.line(), "test", branch="main")
-    assert not ok and "database address" in said
-    assert "secret" not in said + world.log()
-    assert world.answers == ["yes"], "it asked for a yes first"
+def test_what_bridge_new_makes_works_at_once(world):
+    """With the sample site: `start` brings it up, `fill-data` fills it."""
+    line = started(world)
+    assert ask(line, "connectors") == (True, (
+        "fill-data how-many\n"
+        "    Adds invented customers to the test's database.\n"
+        "    how-many: a whole number from 1 to 500"))
+    assert ask(line, "run", name="fill-data", inputs=["20"]) == (
+        True, "exit code 0\n20 invented customers")
+    assert ask(line, "open", path="/")[0]
+    assert ask(line, "text")[1].count("EditDelete") == 0
+    assert ask(line, "click", target="Edit") == (
+        False, "it did not work: 26 on this page are called Edit: say which "
+               "with css:...")
 
 
-def test_the_site_gets_a_small_environment_of_its_own(world, monkeypatch):
-    monkeypatch.setenv("MY_TOKEN", "secret")
-    world.environment = {"MODE": "test"}
-    app = world.origin / "site" / "app.py"
-    app.write_text(app.read_text().replace(
-        "def main() -> int:", "def main() -> int:\n"
-        "    print(json.dumps(dict(os.environ)), file=sys.stderr)"))
-    world.commit("tell")
+def test_a_question_comes_before_connectors_run(world, capsys):
+    """Nothing of theirs runs before it, and what runs is what it showed."""
+    shutil.rmtree(world.home / "connectors.yes")
+    (world.connectors / ".DS_Store").write_text("x")
+    (world.connectors / ".git").mkdir()
+    (world.connectors / ".git" / "config").write_text("x")
+    line = world.line()
+    world.answers = ["no", "yes"]
+    for why in ("did not say yes", "said no to these connectors"):
+        ok, said = ask(line, "test", branch="main")
+        assert not ok and why in said
+    assert world.answers == ["yes"] and line.run is None
+    shown = capsys.readouterr().out
+    assert "NEW: the machine" not in shown, "the site was asked about too"
+    rows = [x.strip() for x in shown.splitlines()]
+    first = rows.index("5 files (your first yes: nothing to compare with):")
+    assert rows[first - 1] == f"NEW: the connectors in {world.connectors}"
+    assert rows[first + 1:first + 6] == [f"new      {x}" for x in (
+        ".gitignore", "README.md", "connectors.toml", "fill-data", "start")]
+    command = next(x for x in rows if x.startswith("diff -aruN "))
+    read = subprocess.run(["sh", "-c", command.replace("less", "cat")],
+                          capture_output=True, text=True, check=True).stdout
+    assert '+exec python3 app.py --port "$BRIDGE_PORT"' in read
+    assert "start, fill-data" in rows
+    # Another start of the program, and a yes.
+    line = world.line()
+    world.answers = ["yes", "yes"]
+    assert ask(line, "test", branch="main")[0]
+    assert "yes to the connectors" in world.log()
+    assert ask(line, "done")[0]
+    # The same ones need no second yes.
+    assert ask(line, "test", branch="main")[0]
+
+
+def test_connectors_that_changed_are_asked_about_again(world, running, capsys):
+    """And a test goes on with those it began with."""
+    capsys.readouterr()
+    script(world.connectors / "fill-data", "echo another")
+    (world.connectors / "README.md").unlink()
+    assert "invented" in ask(running, "run", name="fill-data",
+                             inputs=["1"])[1]
+    ok, said = ask(running, "test", branch="main")
+    assert not ok and "did not say yes" in said
+    shown = capsys.readouterr().out
+    assert "  2 files changed since your last yes:\n" in shown
+    assert "    deleted  README.md\n    changed  fill-data\n" in shown
     world.answers = ["yes"]
     line = world.line()
     assert ask(line, "test", branch="main")[0]
-    got = json.loads((world.home / "site.log").read_text().splitlines()[0])
-    assert got.pop("LC_CTYPE", None) in (None, "C.UTF-8")  # Python's own
-    got.pop("LD_LIBRARY_PATH", None)  # NixOS: set by what starts Python there
+    assert ask(line, "run", name="fill-data", inputs=["1"]) == (
+        True, "exit code 0\nanother")
+    # Only that it is a program now: no byte of it changed.
+    # Then the printed comparison shows nothing, so the question says it.
+    (world.connectors / "connectors.toml").chmod(0o755)
+    (world.connectors / "fill-data").chmod(0o644)
+    assert not ask(line, "test", branch="main")[0]
+    assert ("    may run  connectors.toml\n    may not run fill-data\n"
+            in capsys.readouterr().out)
+
+
+def test_connectors_that_change_after_the_question_do_not_run(
+        world, monkeypatch):
+    shutil.rmtree(world.home / "connectors.yes")
+
+    def yes(*_):
+        script(world.connectors / "start", "exit 7")
+        return "yes"
+    monkeypatch.setattr(bridge, "typed", yes)
+    assert ask(world.line(), "test", branch="main")[0]
+
+
+def test_an_unanswered_question_about_connectors_is_told_apart(world, capsys):
+    shutil.rmtree(world.home / "connectors.yes")
+    line = world.line()
+    world.answers = [None]
+    assert "nobody at the Mac" in ask(line, "test", branch="main")[1]
+    world.yes()  # by another start of the program, say
+    world.answers = ["", "yes"]
+    assert ask(line, "test", branch="main")[0]
+    shown = capsys.readouterr().out
+    assert re.search(r"The question about the connectors \([0-9a-f]{12}\) is "
+                     r"over. A new one is about SOMETHING ELSE: commit ", shown)
+
+
+def test_a_file_name_of_a_connector_draws_nothing(world, capsys):
+    (world.connectors / f"a{ESCAPE}\nNEW: nothing").write_text("x")
+    assert not ask(world.line(), "test", branch="main")[0]
+    shown = capsys.readouterr().out
+    assert set(shown) - {"\n"} == {c for c in set(shown) if c.isprintable()}
+    assert r"    new      a\x1b[2J\x1b]0;gone\x07\nNEW: nothing" in shown
+
+
+@pytest.mark.parametrize(("name", "given", "why"), [
+    ("fill-data", [], "fill-data takes 1: how-many"),
+    ("fill-data", ["1", "2"], "fill-data takes 1: how-many"),
+    ("fill-data", ["0"], "how-many must be a whole number from 1 to 500"),
+    ("fill-data", ["501"], "from 1 to 500"),
+    ("fill-data", ["20; id"], "from 1 to 500"),
+    ("fill-data", ["$(id)"], "from 1 to 500"),
+    ("fill-data", ["1e2"], "from 1 to 500"),
+    ("fill-data", [" 20"], "from 1 to 500"),
+    ("fill-data", ["+20"], "from 1 to 500"),
+    ("fill-data", ["\u0662\u0660"], "from 1 to 500"),  # 20, in Arabic digits
+    ("fill-data", ["9" * 200], "from 1 to 500"),
+    ("choose", ["Team"], "plan must be one of free, team"),
+    ("choose", ["--help"], "plan must be one of free, team"),
+    ("start", [], "no connector start to run"),
+    ("stop", [], "no connector stop to run"),
+    ("app.py", [], "name must be a connector's name"),
+    ("../start", [], "name must be a connector's name"),
+    ("nope", [], "no connector nope to run")])
+def test_the_machine_writes_no_word_of_a_command(world, name, given, why):
+    script(world.connectors / "fill-data", "touch ran; echo ran")
+    with open(world.connectors / "connectors.toml", "a") as file:
+        file.write('[choose]\nabout = "x"\ncommand = ["./fill-data"]\n'
+                   'seconds = 9\ninputs = [{name = "plan", '
+                   'values = ["free", "team"]}]\n')
+    world.yes()
+    line = started(world)
+    ok, said = ask(line, "run", name=name, inputs=given)
+    assert not ok and said.startswith("refused: ") and why in said, said
+    assert not (line.run / "connectors" / "ran").exists()
+    assert line.refused == 1
+    assert ask(line, "run", name="choose", inputs=["team"])[0]
+    assert (line.run / "connectors" / "ran").exists()
+
+
+def test_what_a_connector_gets(world, monkeypatch):
+    """Its inputs as words, where the test is, and none of the Terminal's own
+    variables."""
+    monkeypatch.setenv("MY_TOKEN", "secret")
+    script(world.connectors / "fill-data",
+           'pwd; echo "$# <$1>"; env; cat; echo done; exit 3')
+    world.yes()
+    line = started(world)
+    ok, said = ask(line, "run", name="fill-data", inputs=["007"])
+    assert not ok and said.startswith("it did not work: exit code 3\n")
+    lines = (world.home / "fill-data.log").read_text().splitlines()
+    assert lines[:2] == [str(line.run / "connectors"), "1 <7>"]
+    got = dict(x.partition("=")[::2] for x in lines[2:-1])
+    for name in ("LC_CTYPE", "PWD", "OLDPWD", "SHLVL", "_", "LD_LIBRARY_PATH",
+                 "PYTHONPATH"):
+        got.pop(name, None)
+    kept = ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "SHELL")
     assert got == {
-        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-        "LANG": "en_US.UTF-8", "MODE": "test",
-        "SITE_DATABASE": str(world.database),
-        "HOME": str(line.run / "home"), "TMPDIR": str(line.run / "home")}
+        **{x: os.environ[x] for x in kept if x in os.environ},
+        "BRIDGE_SITE": str(line.run / "site" / "site"),
+        "BRIDGE_ADDRESS": f"http://localhost:{world.port}",
+        "BRIDGE_PORT": str(world.port), "BRIDGE_TEMP": str(line.run / "temp")}
+
+
+def test_the_machine_sees_output_only_where_the_entry_allows_it(world):
+    names = world.connectors / "connectors.toml"
+    script(world.connectors / "fill-data",
+           "seq 1000; echo 'a key: secret' >&2; exit $1")
+    world.yes()
+    line = started(world)
+    said = ask(line, "run", name="fill-data", inputs=["2"])[1]
+    assert said.splitlines()[0] == "it did not work: exit code 2"
+    assert said.splitlines()[1:] == [
+        *map(str, range(982, 1001)), "a key: secret"]
+    names.write_text(names.read_text().replace("output = true",
+                                               "output = false"))
+    script(world.connectors / "start", "echo 'a key: secret'; exit 5")
+    world.yes()
+    ok, said = ask(line, "test", branch="main")
+    assert not ok and said == (
+        "it did not work: start ended with exit code 5. It has to go on for "
+        "as long as the site runs (start.log on the Mac says more)")
+    assert "secret" in (world.home / "start.log").read_text()
+    assert "secret" not in world.log().splitlines()[-1]
+
+
+def test_a_connector_that_takes_too_long_ends_with_all_it_started(world):
+    names = world.connectors / "connectors.toml"
+    names.write_text(names.read_text().replace("seconds = 20", "seconds = 1"))
+    script(world.connectors / "fill-data",
+           "sleep 300 & echo $! >&2; sleep 300")
+    world.yes()
+    line = started(world)
+    ok, said = ask(line, "run", name="fill-data", inputs=["1"])
+    assert not ok and said.endswith("it took longer than 1 s, and was ended")
+    assert gone(int((world.home / "fill-data.log").read_text()))
+    assert ask(line, "text")[0]  # the test goes on
+
+
+def test_what_a_connector_leaves_behind_ends_with_it(world):
+    script(world.connectors / "fill-data", "sleep 300 & echo $!")
+    world.yes()
+    said = ask(started(world), "run", name="fill-data", inputs=["1"])[1]
+    assert gone(int(said.splitlines()[-1]))
+
+
+def test_connectors_need_a_test_that_runs(world):
+    line = world.line()
+    assert ask(line, "run", name="fill-data", inputs=["1"]) == (
+        False, "it did not work: no test runs now: ask for one with test "
+               "BRANCH")
+    assert ask(line, "connectors")[1].startswith("fill-data how-many\n")
+    names = world.connectors / "connectors.toml"
+    names.write_text(names.read_text().partition("[fill-data]")[0])
+    assert ask(line, "connectors") == (True, "none")
+    names.write_text("[")
+    ok, said = ask(line, "connectors")
+    assert not ok and str(world.folder) not in said
+    assert "connectors: " in world.log() and "not in order" in said
+
+
+def test_stop_runs_at_the_end_and_its_trouble_is_told(world):
+    """After the site has ended, and not when the site never began."""
+    def with_stop(text: str) -> None:
+        script(world.connectors / "stop", text)
+        world.yes()
+    with open(world.connectors / "connectors.toml", "a") as file:
+        file.write('[stop]\nabout = "x"\ncommand = ["./stop"]\nseconds = 1\n')
+    ended = world.folder / "ended"
+    with_stop(f'cat "$BRIDGE_TEMP/pid" > {ended}')
+    app = 'echo $$ > "$BRIDGE_TEMP/pid"\n' + (
+        world.connectors / "start").read_text().replace("#!/bin/sh\n", "")
+    world.start(app)
+    line = started(world)
+    assert not ended.exists()
+    assert ask(line, "done")[0]
+    assert gone(int(ended.read_text())) and "did not work" not in world.log()
+    for text, why in (("exit 4", "exit code 4"), ("sleep 60", "longer than 1 s")):
+        with_stop(text)
+        assert ask(line, "test", branch="main")[0]
+        assert ask(line, "done")[0]
+        told = world.log().splitlines()[-3:]
+        assert "stop did not work: " in told[0] and why in told[0]
+        assert "the test is over: done" in told[1]
+    ended.unlink()
+    with_stop(f"touch {ended}")
+    with socket.create_server(("127.0.0.1", world.port)):
+        assert not ask(line, "test", branch="main")[0]
+    assert not ended.exists()
 
 
 def test_an_address_where_another_program_answers(world):
@@ -641,24 +887,124 @@ def test_an_address_where_another_program_answers(world):
         world.answers = ["yes"]
         ok, said = ask(world.line(), "test", branch="main")
     assert not ok and "another program is at" in said
-    assert not (world.home / "site.log").exists()
+    assert not (world.home / "start.log").exists()
 
 
-@pytest.mark.parametrize(("command", "why"), [
-    ([sys.executable, "-c", "pass"], "the site did not start"),
-    (["no-such-program"], "the site's command does not start")])
-def test_a_site_that_does_not_start(world, command, why):
-    world.command, world.answers = command, ["yes"]
+@pytest.mark.parametrize(("text", "why"), [
+    ("echo hm; exit 0", "start ended with exit code 0. It has to go on for as "
+                        "long as the site runs (start.log on the Mac says "
+                        "more)\nhm"),
+    ("echo hm; sleep 60", "start took longer than 1 s: nothing is at the "
+                          "address yet (start.log on the Mac says more)\nhm")])
+def test_a_site_that_does_not_start(world, text, why):
+    names = world.connectors / "connectors.toml"
+    names.write_text(names.read_text().replace("seconds = 60", "seconds = 1"))
+    world.start(text)
+    world.answers = ["yes"]
     line = world.line()
     ok, said = ask(line, "test", branch="main")
-    assert not ok and why in said
+    assert (ok, said) == (False, f"it did not work: {why}")
     assert line.run is None and not list(world.home.glob("run-*"))
+
+
+def test_a_command_that_is_no_program(world):
+    (world.connectors / "start").chmod(0o644)
+    world.yes()
+    world.answers = ["yes"]
+    ok, said = ask(world.line(), "test", branch="main")
+    assert (ok, said) == (
+        False, "it did not work: its command does not start: the log on the "
+               "Mac says why")
+    assert ("(./start: Permission denied. Make it a program: chmod +x ./start "
+            "in the connectors folder)") in world.log()
+
+
+GOOD = """
+[start]
+about = "x"
+command = ["./start"]
+seconds = 9
+inputs = []
+[fill]
+about = "x"
+command = ["./fill"]
+seconds = 9
+inputs = [{name = "a", from = 1, to = 2}]
+"""
+
+
+@pytest.mark.parametrize(("old", "new", "why"), [
+    ("[start]", "[begin]", r"there is no \[start\]"),
+    ("[fill]", "[Fill]", r"\[Fill\]: a name has"),
+    ("[fill]", '["../x"]', "a name has"),
+    ("[start]", "x = 1\n[start]", r"\[x\]: it has to be a table"),
+    ("inputs = []", "shell = true", "no others: not shell"),
+    ("inputs = []", 'inputs = [{name = "a", from = 1, to = 2}]',
+     "takes no inputs"),
+    ('about = "x"\ncommand = ["./start"]', 'command = ["./start"]',
+     "it needs about"),
+    ('about = "x"\ncommand = ["./fill"]', 'about = "x\\ny"\n'
+     'command = ["./fill"]', "about has to be one line"),
+    ('["./fill"]', '"./fill"', "command has to be a list"),
+    ('["./fill"]', "[]", "command has to be a list"),
+    ('["./fill"]', '["./fill", 1]', "command has to be a list"),
+    ("seconds = 9\ninputs = [{", "seconds = 901\ninputs = [{", "1 to 900"),
+    ("seconds = 9\ninputs = [{", "seconds = true\ninputs = [{", "1 to 900"),
+    ("inputs = [{", 'output = "yes"\ninputs = [{', "true or false"),
+    ('[{name = "a", from = 1, to = 2}]', '"a"', "a list of at most 10"),
+    ('{name = "a", from = 1, to = 2}', "{from = 1, to = 2}", "needs a name"),
+    ("from = 1, to = 2", "from = 2, to = 1", "the input a needs either"),
+    ("from = 1, to = 2", "from = 1.5, to = 2", "the input a needs either"),
+    ("from = 1, to = 2", "from = 1", "the input a needs either"),
+    ("from = 1, to = 2", "values = []", "the input a needs either"),
+    ("from = 1, to = 2", "values = [1]", "the input a needs either"),
+    ("from = 1, to = 2", 'from = 1, to = 2, values = ["b"]',
+     "the input a needs either"),
+    ("[start]", "[start", "Expected")])
+def test_connectors_that_are_refused(old, new, why):
+    def of(text: str) -> dict:
+        return connectors.read({"connectors.toml": (False, text.encode())})
+    assert list(of(GOOD)) == ["start", "fill"]
+    assert old in GOOD
+    with pytest.raises(ValueError, match=why):
+        of(GOOD.replace(old, new, 1))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_a_connector_that_cannot_be_read(world):
+    """Is told, and the bridge goes on."""
+    line = world.line()
+    (world.connectors / "start").chmod(0)
+    assert not ask(line, "test", branch="main")[0]
+    assert "start: Permission denied" in world.log()
+
+
+def test_a_folder_of_connectors_that_is_refused(world, monkeypatch):
+    folder = world.connectors
+    assert set(connectors.look(folder)) == {
+        "connectors.toml", "start", "fill-data", "README.md", ".gitignore"}
+    for make, why in (
+            (lambda x: x.symlink_to("/etc/passwd"), "x is a link"),
+            (lambda x: x.symlink_to("/etc"), "x is a link"),
+            (os.mkfifo, "x is a link or no file"),
+            (lambda x: x.write_bytes(b"x" * 20_000_001), "20 MB")):
+        make(folder / "x")
+        with pytest.raises(ValueError, match=why):
+            connectors.look(folder)
+        (folder / "x").unlink()
+    monkeypatch.setattr(connectors, "MOST_FILES", 4)
+    with pytest.raises(ValueError, match="more than 4 files"):
+        connectors.look(folder)
+    with pytest.raises(ValueError, match="No such file"):
+        connectors.look(folder / "none")
+    with pytest.raises(ValueError, match="there is no connectors.toml"):
+        connectors.read({})
 
 
 # The browser.
 
 
-def name_of(line: browser_line.Line) -> str:
+def name_of(line: bridge.Bridge) -> str:
     """Which browser a test runs in, by its name in the settings."""
     return line.browser.name.lower()
 
@@ -713,12 +1059,12 @@ def test_a_click_that_did_nothing_is_not_done(world, browsing):
 
 def test_a_page_that_loads_after_a_click_is_waited_for(
         world, browsing, monkeypatch):
-    monkeypatch.setattr(line_browser, "SETTLE", 0)
+    monkeypatch.setattr(browser, "SETTLE", 0)
     page, tries = browsing.browser, []
     given = page._script
 
     def loading(script, *words):
-        if script == line_browser._LOADED:
+        if script == browser._LOADED:
             tries.append(1)
             if len(tries) < 3:
                 raise Failed("between two pages")
@@ -817,19 +1163,19 @@ def test_a_browser_that_ends(world, browsing):
     assert browsing.browser is None  # and the site with it
 
 
-@pytest.mark.parametrize("browser", ["safari", "chrome"])
-def test_the_window_gets_the_size_of_the_settings(world, browser):
+@pytest.mark.parametrize("name", ["safari", "chrome"])
+def test_the_window_gets_the_size_of_the_settings(world, name):
     """Or what the screen has room for: 1280 x 775 at 0, 25 here."""
     world.mac = {"size": [1000, 700], "window": "shown"}
-    line = started(world, browser=browser)
+    line = started(world, browser=name)
     assert line.browser.size == (1000, 700)
     ask(line, "done")
     world.mac["size"] = [1440, 700]
     line = world.line()
-    ok, said = ask(line, "test", branch="main", browser=browser)
+    ok, said = ask(line, "test", branch="main", browser=name)
     assert ok and said.endswith("and / is open. The window became 1280 x 700, "
                                 "not 1440 x 700")
-    if browser == "safari":
+    if name == "safari":
         asked = [x for x in world.calls("/window/rect") if x]
     else:
         asked = [x["bounds"] for x in world.calls("Browser.setWindowBounds")]
@@ -888,8 +1234,8 @@ def test_a_driver_that_says_no(world, running):
 def test_a_browser_that_says_a_little_all_the_time_is_cut():
     """A timeout for each read never ends that one."""
     with socket.create_server(("127.0.0.1", 0)) as server:
-        safari = line_safari.Safari(wanted())
-        safari._port = server.getsockname()[1]
+        page = safari.Safari(wanted())
+        page._port = server.getsockname()[1]
 
         def trickle():
             line = server.accept()[0]
@@ -901,9 +1247,9 @@ def test_a_browser_that_says_a_little_all_the_time_is_cut():
         thread = threading.Thread(target=trickle, daemon=True)
         thread.start()
         start = time.monotonic()
-        safari.until = start + 0.5
+        page.until = start + 0.5
         with pytest.raises(Failed):
-            safari._call("GET", "/status")
+            page._call("GET", "/status")
         assert time.monotonic() - start < 3
         thread.join()
 
@@ -912,9 +1258,9 @@ def test_a_browser_that_says_a_little_all_the_time_is_cut():
 
 
 def wanted(program: str = "", folder: Path = Path(), **more: object
-           ) -> line_browser.Wanted:
+           ) -> browser.Wanted:
     """What the settings say about a browser."""
-    return line_browser.Wanted(**{
+    return browser.Wanted(**{
         "program": program, "address": "http://localhost:3000", "others": (),
         "size": (1000, 700), "shown": False, "folder": folder, **more})
 
@@ -989,10 +1335,10 @@ def test_a_click_and_keys_are_real_ones(world, in_chrome):
 def test_every_key_has_its_name():
     """All that a US keyboard writes, and nothing twice."""
     plain = {chr(n) for n in range(32, 127) if not chr(n).isalnum()}
-    assert set(line_chrome._KEYS) == plain | set("0123456789")
-    assert line_chrome._KEYS["\""] == ("Quote", 222, True)
-    assert line_chrome._KEYS["7"] == ("Digit7", 55, False)
-    assert line_chrome._KEYS[" "] == ("Space", 32, False)
+    assert set(chrome._KEYS) == plain | set("0123456789")
+    assert chrome._KEYS["\""] == ("Quote", 222, True)
+    assert chrome._KEYS["7"] == ("Digit7", 55, False)
+    assert chrome._KEYS[" "] == ("Space", 32, False)
 
 
 def test_what_is_not_in_the_settings_is_not_asked_for(world):
@@ -1027,9 +1373,23 @@ def test_what_is_not_in_the_settings_is_not_asked_for(world):
         "cdn.example, MAP * ^NOTFOUND")
 
 
-def test_a_page_that_wants_to_leave_stays(world):
-    """Also to an address that a picture may come from."""
+def test_a_page_goes_to_an_address_of_the_settings(world):
+    """Such as one to sign in at, in each browser. `open` leads back."""
     world.others = ["https://docs.example"]
+    app = world.origin / "site" / "app.py"
+    app.write_text(app.read_text().replace(
+        "<table>", '<a href="https://docs.example/x">Docs</a>'))
+    world.commit("another address")
+    line = started(world)
+    for name in ("safari", "chrome"):
+        assert ask(line, "test", branch="main", browser=name)[0]
+        assert ask(line, "click", target="Docs") == (True, "done")
+        assert "Alva" not in ask(line, "text")[1]
+        assert ask(line, "open", path="/")[0]
+        assert "Alva" in ask(line, "text")[1]
+
+
+def test_a_page_that_wants_to_leave_stays(world):
     app = world.origin / "site" / "app.py"
     app.write_text(app.read_text().replace(
         "<table>", '<a href="https://docs.example/x?token=secret">Docs</a>'))
@@ -1037,7 +1397,8 @@ def test_a_page_that_wants_to_leave_stays(world):
     line = started(world, browser="chrome")
     ok, said = ask(line, "click", target="Docs")
     assert not ok and "secret" not in said
-    assert "the page wanted to go to https://docs.example, which is" in said
+    assert ("the page wanted to go to https://docs.example, which is not in "
+            "the settings on the Mac (others)") in said
     assert "token=secret" in world.log()
     assert "Alva" in ask(line, "text")[1]
     assert ask(line, "console")[1].splitlines()[-1] == (
@@ -1080,8 +1441,8 @@ def test_a_click_that_crashes_the_page(world, in_chrome, monkeypatch):
 
 def test_many_messages_over_a_long_time_are_fine(
         world, in_chrome, monkeypatch):
-    monkeypatch.setattr(line_chrome, "_MOST_MESSAGES", 60)
-    monkeypatch.setattr(line_chrome, "_WHILE", 0.2)
+    monkeypatch.setattr(chrome, "_MOST_MESSAGES", 60)
+    monkeypatch.setattr(chrome, "_WHILE", 0.2)
     line = event("Runtime.consoleAPICalled", type="log", args=[])
     world.plan(events={"Page.captureScreenshot": [line] * 30})
     for _ in range(4):
@@ -1170,7 +1531,7 @@ def test_a_console_that_never_stops_is_cut(world, in_chrome):
     world.plan(events={"Page.captureScreenshot": [line] * 1000})
     assert ask(in_chrome, "picture")[0]
     heard = ask(in_chrome, "console")[1].splitlines()
-    assert len(heard) == line_browser._MOST_HEARD + 1
+    assert len(heard) == browser._MOST_HEARD + 1
     assert heard[-1] == "(there was more, and it was not kept)"
     assert max(map(len, heard)) < 700
     assert ask(in_chrome, "console") == (True, "nothing")
@@ -1305,9 +1666,9 @@ def test_chrome_that_reads_nothing_any_more(monkeypatch):
     process = subprocess.Popen(["sleep", "60"], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, bufsize=0)
     try:
-        pipe = line_chrome._Pipe(process, lambda *_: None)
+        pipe = chrome._Pipe(process, lambda *_: None)
         now = time.monotonic
-        monkeypatch.setattr(line_chrome.time, "monotonic",
+        monkeypatch.setattr(chrome.time, "monotonic",
                             lambda: now() * 20)
         with pytest.raises(Failed, match="does not listen"):
             pipe.tell("x", {"y": "z" * 1_000_000})
@@ -1324,22 +1685,22 @@ def test_chrome_that_reads_nothing_any_more(monkeypatch):
 
 def test_the_program_in_front_gets_its_place_back(tmp_path, monkeypatch):
     """macOS's two commands, played by a file that says who is in front."""
-    front, calls = tmp_path / "front", tmp_path / "calls"
-    monkeypatch.setattr(line_front, "_LSAPPINFO", str(script(
+    who, calls = tmp_path / "front", tmp_path / "calls"
+    monkeypatch.setattr(front, "_LSAPPINFO", str(script(
         tmp_path / "lsappinfo", f"""echo "$@" >> {calls}
         case $1 in
           front) echo "ASN:0x0-1c01c:";;
           info) [ "$4" = "ASN:0x0-0x1c01c:" ] || exit 1
-                echo "\\"CFBundleIdentifier\\"=\\"$(cat {front})\\"";;
+                echo "\\"CFBundleIdentifier\\"=\\"$(cat {who})\\"";;
         esac""")))
-    monkeypatch.setattr(line_front, "_OPEN", str(script(
+    monkeypatch.setattr(front, "_OPEN", str(script(
         tmp_path / "open", f'echo "open $@" >> {calls}')))
 
     def during(before: str, after: str) -> list[str]:
-        front.write_text(before)
+        who.write_text(before)
         calls.write_text("")
-        with pytest.raises(Failed), line_front.keeps_its_place("com.browser"):
-            front.write_text(after)
+        with pytest.raises(Failed), front.keeps_its_place("com.browser"):
+            who.write_text(after)
             raise Failed("also then")
         return [x for x in calls.read_text().splitlines() if "open" in x]
     assert during("com.editor", "com.browser") == ["open -b com.editor"]
@@ -1361,7 +1722,7 @@ def test_a_click_that_opens_a_window(world, monkeypatch, name, window, kept):
     def keeps(bundle: str):
         yield
         seen.append(bundle)
-    monkeypatch.setattr(line_browser, "keeps_its_place", keeps)
+    monkeypatch.setattr(browser, "keeps_its_place", keeps)
     line = started(world, browser=name)
     try:
         # As soon as the window is there, and when the first page is.
@@ -1575,19 +1936,19 @@ def test_a_real_chrome(real, traps, tmp_path):
     address, other = traps
     folder = tmp_path / "profile"
     folder.mkdir()
-    chrome = line_chrome.Chrome(wanted(program, folder, address=address,
-                                       shown=shown, size=(1100, 700)))
+    page = chrome.Chrome(wanted(program, folder, address=address,
+                                shown=shown, size=(1100, 700)))
 
     def does(verb: str, *words: str) -> object:
-        chrome.until = time.monotonic() + 40
-        return getattr(chrome, verb)(*words)
+        page.until = time.monotonic() + 40
+        return getattr(page, verb)(*words)
 
     def fails(why: str, verb: str, *words: str) -> None:
         with pytest.raises(Failed, match=why):
             does(verb, *words)
     try:
         does("start")
-        assert chrome.size == (1100, 700)
+        assert page.size == (1100, 700)
         does("open", "/")
         heard = does("console")
         for line in ("error: early Error: boom",
@@ -1608,12 +1969,12 @@ def test_a_real_chrome(real, traps, tmp_path):
         fails("does not hold", "type", "Closed", "Two")
         fails("does not hold", "type", "Read", "2021-03-04")
         does("type", "Notes", "new words")
-        assert chrome._script(
+        assert page._script(
             "return Array.from(document.querySelectorAll('input, select'),"
             " (x) => x.value);") == ["Ann O'Neil \u4e16", "2021-03", "g", "",
                                     "abc", "One", "", "#aabbcc", "One",
                                     "Here"]
-        assert chrome._script("return document.title;") == "keys 11"
+        assert page._script("return document.title;") == "keys 11"
         fails("it is a list", "click", "Country")
         fails("got no click", "click", "Off")
         fails("got no click", "click", "Slip")
@@ -1663,16 +2024,16 @@ def test_a_real_chrome(real, traps, tmp_path):
         fails("a file to download", "open", "/file")
         assert other.came == []
     finally:
-        pid = chrome._process and chrome._process.pid
+        pid = page._process and page._process.pid
         does("stop")
     assert not pid or gone(pid)
     shutil.rmtree(folder)
 
 
-class SafarisWay(line_chrome.Chrome):
+class SafarisWay(chrome.Chrome):
     """A browser that is here, with Safari's scripts to click and to type."""
 
-    _hit, _write = line_safari.Safari._hit, line_safari.Safari._write
+    _hit, _write = safari.Safari._hit, safari.Safari._write
 
 
 def test_safaris_scripts_in_a_real_browser(real, traps, tmp_path):
@@ -1680,33 +2041,33 @@ def test_safaris_scripts_in_a_real_browser(real, traps, tmp_path):
     program, shown = real
     folder = tmp_path / "profile"
     folder.mkdir()
-    browser = SafarisWay(wanted(program, folder, address=traps[0],
-                                shown=shown))
-    browser.until = time.monotonic() + 60
+    page = SafarisWay(wanted(program, folder, address=traps[0],
+                             shown=shown))
+    page.until = time.monotonic() + 60
     try:
-        browser.start()
-        browser.open("/")
-        browser.click("Go")
-        browser.click("Bar")
-        browser.type("Name", "Ann O'Neil \u4e16")
-        browser.type("Name", "Ann")
-        browser.type("Notes", "new words")
-        text = browser.text()
+        page.start()
+        page.open("/")
+        page.click("Go")
+        page.click("Bar")
+        page.type("Name", "Ann O'Neil \u4e16")
+        page.type("Name", "Ann")
+        page.type("Notes", "new words")
+        text = page.text()
         assert "trusted false" in text and "new words" in text
-        assert browser._script("return document.querySelector("
+        assert page._script("return document.querySelector("
                                "'[aria-label=Bar] + text').textContent;") == "bar"
-        assert browser._script("return [document.title, document"
+        assert page._script("return [document.title, document"
                                ".getElementById('name').value];") == [
             "Traps", "Ann"], "no key was pressed"
         for name, words in (("Short", "abcd"), ("File", "/etc/passwd")):
             with pytest.raises(Failed, match="does not hold"):
-                browser.type(name, words)
+                page.type(name, words)
         for name, why in (("Off", "got no click"), ("Under", "lies over it"),
                           ("Country", "it is a list")):
             with pytest.raises(Failed, match=why):
-                browser.click(name)
+                page.click(name)
     finally:
-        browser.stop()
+        page.stop()
 
 
 def test_the_example_in_a_real_chrome(world, real):
@@ -1725,17 +2086,40 @@ def test_the_example_in_a_real_chrome(world, real):
     assert ask(line, "done")[0] and not folder.exists()
 
 
-# The page of the README.
+# The product, and its pages.
 
 
-def test_the_page_of_the_readme_asks_as_ask_does():
-    """Every ``ask.py`` line on the page is one that ``ask.py`` takes, and
-    the page has them all."""
-    page = (EXAMPLE / "README.md").read_text(encoding="utf-8")
-    lines = re.findall(r"python3 ask\.py ([^;`\n]+)|`ask\.py ([^`]+)`", page)
+def imported(folder: Path) -> set[str]:
+    """What the code in *folder* imports, by the first word of its name."""
+    found = set()
+    for path in folder.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                found |= {x.name.partition(".")[0] for x in node.names}
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                found.add(node.module.partition(".")[0])
+    return found
+
+
+def test_it_needs_nothing_but_python():
+    """And TigerHarness, in the same repository, does not need it."""
+    assert "json" in imported(PRODUCT / "src")
+    assert imported(PRODUCT / "src") <= sys.stdlib_module_names
+    assert imported(PRODUCT / "sample") <= sys.stdlib_module_names
+    assert "test_bridge" not in imported(PRODUCT.parent / "src")
+
+
+def test_the_page_asks_as_bridge_does():
+    """Every ``bridge`` line on the page is one that ``bridge`` takes, and the
+    page has all of them."""
+    page = (PRODUCT / "README.md").read_text(encoding="utf-8")
+    lines = re.findall(r"bridge ask ([^;`|\n]+)", page)
     parser = ask_box.command_line()
-    asked = {parser.parse_args(shlex.split(a or b)).do for a, b in lines}
-    assert asked == set(line_requests.FIELDS)
+    asked = {parser.parse_args(shlex.split(x)).do for x in lines}
+    assert asked == set(requests.FIELDS)
+    commands = set(re.findall(r"^ *(?:\S+ )*bridge (new|pair|serve|ask)\b", page,
+                              re.MULTILINE))
+    assert commands == {"new", "pair", "serve", "ask"}
 
 
 # The end of a test.
@@ -1755,7 +2139,7 @@ def test_the_site_and_the_browser_end(world, browsing, how):
         os.kill(browsing.site.pid, signal.SIGKILL)
         browsing.site.wait()
         browsing.watch()
-        assert "the site ended" in world.log()
+        assert "start ended, and the site with it" in world.log()
     assert all(map(gone, pids))
     assert len(world.calls("Browser.close" if name == "chrome" else
                            "/session/s%201")) == 1
@@ -1763,21 +2147,39 @@ def test_the_site_and_the_browser_end(world, browsing, how):
 
 
 def test_what_the_site_started_ends_too(world):
-    world.command = ["sh", "-c",
-                     f"sleep 300 & echo $! >&2; exec {sys.executable} app.py "
-                     f"--port {world.port}"]
+    world.start("sleep 300 & echo $! >&2\n" + (
+        world.connectors / "start").read_text())
     world.answers = ["yes"]
     line = world.line()
     assert ask(line, "test", branch="main")[0]
-    child = int((world.home / "site.log").read_text().splitlines()[0])
+    child = int((world.home / "start.log").read_text().splitlines()[0])
     ask(line, "done")
     assert gone(child)
+
+
+@pytest.mark.parametrize(("tidy", "done"), [("sleep 0.5; ", True),
+                                            ("sleep 30; ", False)])
+def test_what_start_started_has_time_to_tidy_up(world, tidy, done):
+    """Also when the shell that started it is gone at once."""
+    child = world.folder / "child"
+    ready = world.folder / "ready"
+    process = subprocess.Popen(["sh", "-c", (
+        f"sh -c 'trap \"{tidy}touch {child}; exit\" TERM; touch {ready}; "
+        "while :; do sleep 0.05; done' & wait")], start_new_session=True)
+    while not ready.exists():
+        time.sleep(0.02)
+    begun = time.monotonic()
+    vm.stop(process, 2)
+    assert child.exists() == done
+    assert (time.monotonic() - begun < 1.9) == done
+    with pytest.raises(ProcessLookupError):
+        os.killpg(process.pid, 0)
 
 
 @pytest.fixture
 def signals():
     """The test may change what signals do."""
-    before = {number: signal.getsignal(number) for number in line_vm.STOPS}
+    before = {number: signal.getsignal(number) for number in vm.STOPS}
     yield
     for number, handler in before.items():
         signal.signal(number, handler)
@@ -1787,7 +2189,7 @@ def signals():
 def test_ctrl_c_waits_until_a_new_program_is_noted():
     noted = []
     with pytest.raises(KeyboardInterrupt):
-        with line_vm.no_stop_yet():
+        with vm.no_stop_yet():
             os.kill(os.getpid(), signal.SIGINT)
             noted.append(1)
     assert noted == [1]
@@ -1797,8 +2199,8 @@ def test_ctrl_c_waits_until_a_new_program_is_noted():
 def test_only_the_first_signal_ends_the_program():
     """A second one would cut short what ends the site."""
     with pytest.raises(KeyboardInterrupt):
-        line_vm.stop_now()
-    for number in line_vm.STOPS:
+        vm.stop_now()
+    for number in vm.STOPS:
         os.kill(os.getpid(), number)
 
 
@@ -1807,13 +2209,16 @@ def test_only_the_first_signal_ends_the_program():
 
 def test_nothing_from_the_machine_reaches_a_shell(tmp_path):
     """ssh hands its last word to a shell: it is made of the settings."""
-    machine = line_vm.Machine("ssh", "me@vm", "/a/box", "/b")
+    machine = vm.Machine("ssh", "me@vm", "~/.local/bin/bridge", "/b",
+                         tmp_path / "key")
     words = machine.words("take")
-    assert words[-1] == "python3 /a/box/hand.py take /b"
+    assert words[-1] == "~/.local/bin/bridge hand take /b"
     assert words[-3:-1] == ["--", "me@vm"]
     for option in ("ClearAllForwardings=yes", "ForwardAgent=no",
                    "ForwardX11=no", "BatchMode=yes", "Tunnel=no",
-                   "GSSAPIDelegateCredentials=no"):
+                   "GSSAPIDelegateCredentials=no", "ControlPath=none",
+                   "StrictHostKeyChecking=yes", "KnownHostsCommand=none",
+                   f'UserKnownHostsFile="{tmp_path}/key"'):
         assert words[words.index(option) - 1] == "-o"
 
 
@@ -1821,8 +2226,8 @@ def test_the_connection_carries_none_of_the_users_variables(
         world, monkeypatch):
     """ssh's own settings may send some along."""
     monkeypatch.setenv("MY_TOKEN", "secret")
-    script(world.bin / "limactl", f"env > {world.folder}/env\n"
-           "echo 'browser-line: null'")
+    script(world.bin / "ssh", f"env > {world.folder}/env\n"
+           "echo 'test-bridge: null'")
     assert world.line().machine.take() is None
     got = (world.folder / "env").read_text()
     assert "PATH=" in got and "secret" not in got
@@ -1830,53 +2235,60 @@ def test_the_connection_carries_none_of_the_users_variables(
 
 @pytest.mark.parametrize(("says", "why"), [
     ("exit 3", "did not answer"),
+    ("echo 'Permission denied' >&2; exit 255",
+     "ssh does not get in: Permission denied"),
     ("echo hello", "did not answer"),
-    ("echo 'browser-line: ['", "not JSON"),
-    ("echo 'browser-line: [1]'", "not a request"),
-    ("""echo 'browser-line: {"id": "../../x", "request": "{}"}'""",
+    ("echo 'test-bridge: ['", "not JSON"),
+    ("echo 'test-bridge: [1]'", "not a request"),
+    ("""echo 'test-bridge: {"id": "../../x", "request": "{}"}'""",
      "not a request"),
-    ("""echo 'browser-line: {"id": "0123456789abcdef", "request": 1}'""",
+    ("""echo 'test-bridge: {"id": "0123456789abcdef", "request": 1}'""",
      "not a request"),
     ("head -c 100000 /dev/zero", "more than 65536 bytes"),
     ("head -c 100000 /dev/zero >&2", "more than 65536 bytes"),
 ])
 def test_a_machine_that_answers_nonsense(world, says, why):
-    script(world.bin / "limactl", says)
+    script(world.bin / "ssh", says)
     with pytest.raises(Failed, match=why):
         world.line().machine.take()
 
 
 def test_a_connection_that_hangs_is_cut(tmp_path):
     with pytest.raises(Failed, match="took longer"):
-        line_vm.run(["sleep", "60"], seconds=0.3, most=10)
+        vm.run(["sleep", "60"], seconds=0.3, most=10)
     with pytest.raises(Failed, match="took longer"):
-        line_vm.run(["sh", "-c", "exec >&- 2>&-; sleep 60"], seconds=0.3,
+        vm.run(["sh", "-c", "exec >&- 2>&-; sleep 60"], seconds=0.3,
                     most=10)
 
 
 def test_a_connection_that_leaves_a_program_behind_is_over():
     """ssh's shared connection stays, and holds the pipe open."""
     start = time.monotonic()
-    code, out, _ = line_vm.run(["sh", "-c", "sleep 5 & echo hi"], seconds=4,
+    code, out, _ = vm.run(["sh", "-c", "sleep 5 & echo hi"], seconds=4,
                                most=10)
     assert (code, out) == (0, b"hi\n")
     assert time.monotonic() - start < 3
 
 
 def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
+    """And the wall is looked at each time before a request is taken."""
     line = world.line()
+    looks = []
+    monkeypatch.setattr(wall, "look", lambda *_: looks.append(1))
     tries = []
 
     def take():
         tries.append(1)
-        if len(tries) > 3:
+        if len(tries) > 5:
             raise KeyboardInterrupt
-        raise Failed("away")
+        raise Failed("away" if len(tries) < 4 else "something else")
     monkeypatch.setattr(line.machine, "take", take)
-    monkeypatch.setattr(browser_line.time, "sleep", lambda _: None)
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
     with pytest.raises(KeyboardInterrupt):
         line.serve()
-    assert world.log().count("no connection") == 1
+    assert world.log().count("No connection: away. Trying again.") == 1
+    assert world.log().count("No connection: something else.") == 1
+    assert len(looks) == len(tries)
 
 
 # The settings.
@@ -1884,19 +2296,24 @@ def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
 
 @pytest.mark.parametrize(("old", "new", "why"), [
     ("[mac]", "[more]\n[mac]", "no others"),
-    ('way = "limactl"', "", r"\[vm\] needs"),
-    ('way = "limactl"', 'way = "sh"', "way is not allowed"),
+    ('way = "lima"', "", r"\[vm\] needs"),
+    ('way = "lima"', 'way = "sh"', "way is not allowed"),
     ('name = "helper"', 'name = "-oProxyCommand=id"', "name is not allowed"),
+    ('name = "helper"', 'name = "../helper"', "name is not allowed"),
+    ("[vm]", '[vm]\npassword = "x"', "no others"),
+    ("vm-bridge", "vm-bridge; id", "bridge is not allowed"),
+    ("vm-bridge", "vm bridge", "bridge is not allowed"),
     ('branches = ["main"]', 'branches = ["--all"]', "branches is not allowed"),
     ('branches = ["main"]', "branches = []", "branches is not allowed"),
     ('folder = "site"', 'folder = "../x"', "folder"),
     ('folder = "site"', 'folder = "a/../../x"', "must stay"),
     ("http://localhost", "https://example.com", "address is not allowed"),
+    ("connectors = ", 'connectors = "there" # ', "connectors is not allowed"),
     ("minutes = 30", "minutes = 0", "1 to 240"),
     ("minutes = 30", "minutes = true", "1 to 240"),
-    ("minutes = 30", 'minutes = 30\nbrowser = "firefox"', "browser is not"),
-    ("minutes = 30", "minutes = 30\nbrowser = []", "browser is not"),
-    ("minutes = 30", "minutes = 30\nbrowser = [[]]", "browser is not"),
+    ('browser = ["safari", "chrome"]', 'browser = "firefox"', "browser is not"),
+    ('browser = ["safari", "chrome"]', "browser = []", "browser is not"),
+    ('browser = ["safari", "chrome"]', "browser = [[]]", "browser is not"),
     ("minutes = 30", "minutes = 30\nsize = [1440]", "size is not"),
     ("minutes = 30", "minutes = 30\nsize = [1440, true]", "size is not"),
     ("minutes = 30", "minutes = 30\nsize = [1440, 9000]", "size is not"),
@@ -1909,49 +2326,61 @@ def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
     ("others = []", 'others = ["https://a.example:70000"]', "others is not"),
     ('address = "http://localhost:', 'address = "http://localhost:70000" # "',
      "no such port"),
-    ("[site.environment]", "[site.environment]\nA = 1", "texts only"),
 ])
 def test_settings_that_are_refused(world, old, new, why):
-    path = world.settings(world.folder / "settings.toml")
+    path = world.settings()
     text = path.read_text()
     assert old in text
-    path.write_text(text.replace(old, new))
+    path.write_text(text.replace(old, new, 1))
     with pytest.raises(ValueError, match=why):
-        browser_line.load(path)
+        settings.load(path)
 
 
-def test_the_settings_to_copy_are_allowed(monkeypatch):
+def test_a_folder_whose_name_ssh_would_read(tmp_path):
+    for name in ("100%", 'a"b', "$HOME", "a\\b"):
+        with pytest.raises(ValueError, match="ssh does not take"):
+            settings.load(tmp_path / name / "settings.toml")
+
+
+def test_the_settings_that_bridge_new_writes(tmp_path, monkeypatch, capsys):
+    """They need one change at most, and hold what their words say."""
     monkeypatch.setenv("HOME", "/Users/kim")
-    found = browser_line.load(EXAMPLE / "mac" / "settings.example.toml")
-    assert found.database == "/Users/kim/browser-line/customers.db"
-    assert found.programs == {
-        "safari": "/usr/bin/safaridriver",
-        "chrome": "/Applications/Google Chrome.app/Contents/MacOS/"
-                  "Google Chrome"}
-    assert (found.browsers, found.window, found.size, found.others) == (
-        ["safari", "chrome"], "hidden", (1440, 900), [])
-    assert (ROOT / found.site_folder / found.command[1]).is_file()
-
-
-def test_a_settings_file_from_before_chrome_still_works(tmp_path):
-    """Somebody who has one gets Chrome with the new copy alone."""
-    now = EXAMPLE / "mac" / "settings.example.toml"
-    newer = [key for rules in browser_line._NEWER.values() for key in rules]
-    old = [x for x in now.read_text().splitlines()
-           if x.partition(" =")[0] not in newer]
-    assert len(old) == len(now.read_text().splitlines()) - len(newer)
-    (tmp_path / "old.toml").write_text("\n".join(old))
-    assert browser_line.load(tmp_path / "old.toml") == browser_line.load(now)
+    monkeypatch.setenv("TEST_BRIDGE_FOLDER", str(tmp_path / "own"))
+    place = tmp_path / 'my "own" \u4e16'
+    assert mac.new(str(place)) == 0
+    found = settings.load(tmp_path / "own" / "settings.toml")
+    assert found == settings.Settings(
+        tmp_path / "own", "lima", "helper", "~/.local/bin/bridge",
+        "~/test-bridge", "https://github.com/DingyuZhou/TigerHarness.git",
+        ["main", "develop"], "test-bridge/sample", "http://localhost:3000", [],
+        place, ["chrome"], {
+            "safari": "/usr/bin/safaridriver",
+            "chrome": "/Applications/Google Chrome.app/Contents/MacOS/"
+                      "Google Chrome"}, "hidden", (1440, 900), 30)
+    assert (PRODUCT.parent / found.site_folder / "app.py").is_file()
+    assert (tmp_path / "own").stat().st_mode & 0o777 == 0o700
+    assert os.access(place / "start", os.X_OK)
+    assert "CHANGE" in capsys.readouterr().out
+    # Again: nothing that is there is written over.
+    assert mac.new(str(place)) == 2
+    assert mac.new(str(place / "start")) == 2
+    (tmp_path / "own" / "settings.toml").write_text("mine")
+    (tmp_path / "empty").mkdir()
+    assert mac.new(str(tmp_path / "empty")) == 0
+    assert (tmp_path / "own" / "settings.toml").read_text() == "mine"
+    assert f'connectors = "{tmp_path}/empty"' in capsys.readouterr().out
 
 
 # The machine's side.
 
 
+ASK = [sys.executable, "-m", "test_bridge", "ask"]
+
+
 def box(*words: str, folder: Path, cwd: Path) -> subprocess.CompletedProcess:
-    """``ask.py`` with *words*."""
-    return subprocess.run(
-        [sys.executable, EXAMPLE / "box" / "ask.py", "--folder", folder,
-         *words], capture_output=True, text=True, cwd=cwd, timeout=60)
+    """``bridge ask`` with *words*."""
+    return subprocess.run([*ASK, "--folder", folder, *words], cwd=cwd,
+                          capture_output=True, text=True, timeout=60)
 
 
 def test_ask_says_when_nobody_is_there(tmp_path):
@@ -1961,10 +2390,27 @@ def test_ask_says_when_nobody_is_there(tmp_path):
     assert os.listdir(tmp_path / "f" / "requests") == []
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
+def test_a_picture_that_cannot_be_written(tmp_path):
+    """Said before the Mac takes one."""
+    (tmp_path / "shut").mkdir(mode=0o500)
+    for name in ("shut/a.png", "none/a.png"):
+        done = box("picture", name, folder=tmp_path / "vm", cwd=tmp_path)
+        assert done.returncode == 2 and "cannot be written" in done.stderr
+    assert not (tmp_path / "vm").exists()
+
+
+def test_an_answer_that_is_taken_while_old_ones_go(tmp_path, monkeypatch):
+    """Whoever asked takes it as soon as it is there."""
+    listed = os.listdir
+    monkeypatch.setattr(hand.os, "listdir", lambda x: [*listed(x), "gone"])
+    hand.answer(str(tmp_path), {"id": "0" * 16, "said": "x"})
+    assert (tmp_path / "answers" / f"{'0' * 16}.json").exists()
+
+
 def test_ask_says_when_the_answer_does_not_come(tmp_path):
-    asked = subprocess.Popen(
-        [sys.executable, EXAMPLE / "box" / "ask.py", "--folder", tmp_path,
-         "--wait", "3", "text"], stderr=subprocess.PIPE, text=True)
+    asked = subprocess.Popen([*ASK, "--folder", tmp_path, "--wait", "3",
+                              "text"], stderr=subprocess.PIPE, text=True)
     assert json.loads(hand.take(str(tmp_path), 10)["request"]) == {"do": "text"}
     assert "gave no answer in 3 s" in asked.communicate(timeout=30)[1]
     assert asked.returncode == 3
@@ -2003,18 +2449,25 @@ def test_the_hand_follows_no_links(tmp_path):
 
 
 def test_the_defects_are_still_in_the_site():
-    page = (EXAMPLE / "site" / "app.py").read_text()
-    code = (EXAMPLE / "site" / "page.js").read_text()
+    page = (PRODUCT / "sample" / "app.py").read_text()
+    code = (PRODUCT / "sample" / "page.js").read_text()
     assert 'id="export-list"' in page and '"export-list"' not in code
     assert 'getElementById("count")' in code and 'id="count"' not in page
     assert 'type="month"' in page
 
 
 def test_the_site_keeps_customers(world):
+    database = world.folder / "customers.db"
+
+    def fill(*more: str) -> int:
+        return subprocess.run([sys.executable, PRODUCT / "sample" / "fill.py",
+                               database, *more], capture_output=True).returncode
+    assert (fill("3"), fill(), fill(), fill("3")) == (1, 0, 1, 0)
     app = subprocess.Popen(
-        world.command, cwd=EXAMPLE / "site", stderr=subprocess.DEVNULL,
+        [sys.executable, "app.py", "--port", str(world.port)],
+        cwd=PRODUCT / "sample", stderr=subprocess.DEVNULL,
         stdout=subprocess.PIPE, text=True,
-        env={"SITE_DATABASE": str(world.database), "PYTHONUNBUFFERED": "1"})
+        env={"SITE_DATABASE": str(database), "PYTHONUNBUFFERED": "1"})
     try:
         assert "http://localhost" in app.stdout.readline()
 
@@ -2023,15 +2476,15 @@ def test_the_site_keeps_customers(world):
                     "localhost", world.port, timeout=10)) as line:
                 line.request(method, path, body, {"Content-Type": kind})
                 return line.getresponse().read().decode()
-        new = {"name": "<b>Gerda", "email": "g@example.com", "city": "Oake",
+        new = {"name": "<b>Zora", "email": "g@example.com", "city": "Oake",
                "since": "2025-01"}
         assert send("POST", "/customers", json.dumps(new)) == "Saved."
-        assert "&lt;b&gt;Gerda" in send("GET", "/customers")
+        assert "&lt;b&gt;Zora" in send("GET", "/customers")
         new["city"] = "Lanner"
-        assert send("PUT", "/customers/7", json.dumps(new)) == "Saved."
+        assert send("PUT", "/customers/10", json.dumps(new)) == "Saved."
         assert "<td>Lanner<td>January 2025" in send("GET", "/customers/rows")
-        assert send("DELETE", "/customers/7") == "Saved."
-        assert "Gerda" not in send("GET", "/customers/rows")
+        assert send("DELETE", "/customers/10") == "Saved."
+        assert "Zora" not in send("GET", "/customers/rows")
         assert "needs a month" in send(
             "POST", "/customers", json.dumps({**new, "since": "January"}))
         assert send("DELETE", "/customers/1", kind="text/plain") == "Send JSON."
@@ -2046,23 +2499,22 @@ def test_the_site_keeps_customers(world):
 class Terminal:
     """The Mac's program in a terminal of its own."""
 
-    def __init__(self, world: World) -> None:
-        mac = world.folder / "program"
-        shutil.copytree(EXAMPLE / "mac", mac,
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        world.settings(mac / "settings.toml")
+    def __init__(self, world: World, verb: str = "serve") -> None:
+        world.settings()
         self.keys, self.theirs = pty.openpty()
         # A session's first program that opens a terminal gets it as its own,
         # so that Ctrl-C reaches it.
         self.program = subprocess.Popen(
-            ["sh", "-c", 'exec "$0" "$1" <>"$2" >&0 2>&1', sys.executable,
-             str(mac / "browser_line.py"), os.ttyname(self.theirs)],
+            ["sh", "-c", 'exec "$0" -m test_bridge "$1" <>"$2" >&0 2>&1',
+             sys.executable, verb, os.ttyname(self.theirs)],
             start_new_session=True)
         self.shown = ""
 
     def until(self, text: str) -> None:
         """Read what it shows up to *text*."""
         while text not in self.shown:
+            if not select.select([self.keys], [], [], 40)[0]:
+                pytest.fail(f"went quiet without {text!r}:\n{self.shown}")
             try:
                 self.shown += os.read(self.keys, 65536).decode()
             except OSError:
@@ -2080,15 +2532,18 @@ class Terminal:
 def test_the_whole_chain(world, tmp_path, end, name):
     size = "" if name == "Chrome" else (
         ". The window became 1280 x 775, not 1440 x 900")
+    left = world.home / "run-killed" / "browser"  # by one that was killed
+    left.mkdir(parents=True)
     terminal = Terminal(world)
     try:
         terminal.until("looking for requests")
         os.close(terminal.theirs)  # the program has it open by now
+        assert not left.parent.exists()
         terminal.type("yes\n")  # too early: for no question
         asked = subprocess.Popen(
-            [sys.executable, EXAMPLE / "box" / "ask.py", "--folder", world.vm,
-             "test", "main", *(["--browser", "chrome"] if name == "Chrome"
-                               else [])],  # else the settings' first one
+            [*ASK, "--folder", world.vm, "test", "main",
+             *(["--browser", "chrome"] if name == "Chrome"
+               else [])],  # else the settings' first one
             stdout=subprocess.PIPE, text=True)
         terminal.until("anything else for no:")
         time.sleep(0.3)
@@ -2121,24 +2576,220 @@ def test_the_whole_chain(world, tmp_path, end, name):
             terminal.until("the test is over: the program stops")
             assert terminal.program.wait(20) == 0
         assert gone(driver)
-        assert not browser_line.someone_at(f"http://localhost:{world.port}")
+        assert not bridge.someone_at(f"http://localhost:{world.port}")
         assert "the test is over: the program stops" in world.log()
     finally:
         if terminal.program.poll() is None:
             terminal.program.kill()
 
 
-def test_the_program_needs_a_person(world):
-    mac = world.folder / "program"
-    shutil.copytree(EXAMPLE / "mac", mac)
-    (mac / "settings.toml").unlink(missing_ok=True)
+def test_the_program_says_what_it_needs_first(world, capsys):
+    """In the order of the page: a folder, the machine, a person."""
+    world.settings()
 
-    def run():
-        return subprocess.run([sys.executable, mac / "browser_line.py"],
-                              input="yes\nyes\n", capture_output=True,
-                              text=True, timeout=30)
-    done = run()
-    assert done.returncode == 2 and "copy settings.example.toml" in done.stderr
-    world.settings(mac / "settings.toml")
-    done = run()
-    assert done.returncode == 2 and "in a Terminal" in done.stderr
+    def run(verb: str = "serve") -> str:
+        done = subprocess.run(
+            [sys.executable, "-m", "test_bridge", verb], input="yes\nyes\n",
+            capture_output=True, text=True, timeout=30)
+        assert (done.returncode, done.stdout) == (2, "")
+        return done.stderr
+    assert "in a Terminal" in run() and "in a Terminal" in run("pair")
+    (world.home / "settings.toml").write_text("[vm]")
+    assert f"{world.home}/settings.toml: it needs the tables" in run()
+    (world.home / "settings.toml").unlink()
+    assert "Make one with: bridge new FOLDER" in run()
+    found = settings.load(world.settings())
+    (world.home / "machine.key").unlink()
+    assert bridge.serve(found) == 2
+    assert "Run: bridge pair" in capsys.readouterr().err
+    (world.connectors / "start").unlink()
+    (world.connectors / "connectors.toml").unlink()
+    assert bridge.serve(found) == 2
+    assert "there is no connectors.toml" in capsys.readouterr().err
+
+
+# The wall.
+
+
+def test_a_wall_without_a_hole(world):
+    """The machine tries a way to the Mac that is none, and shares nothing
+    of the bridge's."""
+    (world.folder / "macs").write_text("127.0.0.9")
+    (world.folder / "mounts").write_text(
+        f"proc /proc proc rw 0 0\nmount0 {world.connectors} virtiofs rw 0 0\n")
+    line = world.line()
+    wall.look(line.machine, world.home)
+    assert not list(world.home.glob(".look*"))
+
+
+def test_a_machine_that_reaches_the_macs_own_address(world):
+    """Said so, and nothing is served."""
+    (world.folder / "macs").write_text("127.0.0.1")
+    terminal = Terminal(world)
+    terminal.until("nothing is served.")
+    terminal.until("- The machine reaches what runs on this Mac for this Mac")
+    terminal.until("limactl edit helper --set '.networkOpts.hostLoopback = "
+                   "false'")
+    assert terminal.program.wait(20) == 1
+    assert "looking for requests" not in world.log()
+    assert not (world.vm / "requests").exists()
+
+
+@pytest.mark.parametrize("ports", ["127.0.0.1 127.0.0.9",
+                                   "127.0.0.9 127.0.0.1"])
+def test_a_machine_whose_ports_open_on_the_mac(world, ports):
+    """As Lima does by itself. It may do so for one kind of port alone."""
+    (world.folder / "ports").write_text(ports)
+    machine = world.line().machine
+    with pytest.raises(wall.Open) as found:
+        wall.look(machine, world.home)
+    said = str(found.value)
+    assert "- A port that the machine opens is open on this Mac's" in said
+    assert ("""    limactl edit helper --set '.portForwards = [{"guestIP": """
+            """"0.0.0.0", "guestIPMustBeZero": false, "proto": "any", """
+            """"ignore": true}] + .portForwards'\n""") in said
+    assert "reaches what runs" not in said and "shares a folder" not in said
+
+
+def test_all_holes_are_told_at_once(world):
+    """Or a person starts the machine anew for each."""
+    (world.folder / "ports").write_text("127.0.0.1 127.0.0.1")
+    (world.folder / "macs").write_text("127.0.0.1")
+    (world.folder / "mounts").write_text("x / virtiofs rw 0 0\n")
+    with pytest.raises(wall.Open) as found:
+        wall.look(world.line().machine, world.home)
+    said = str(found.value)
+    assert said.count("\n- ") == 3 and said.count("limactl edit") == 1
+    for how in ("hostLoopback = false | .portForwards = [",
+                "+ .portForwards | .mounts = []'"):
+        assert how in said
+
+
+def test_the_machine_says_its_word_for_a_while(monkeypatch):
+    """Lima needs some seconds to see a port. One that is taken is no end."""
+    monkeypatch.setattr(hand, "HERE", ("127.0.0.1", "127.0.0.1"))
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        ports = [taken.getsockname()[1], next(PORTS)]
+        hand.listen("word", ports)
+        for _ in range(3):
+            with socket.create_connection(("127.0.0.1", ports[1])) as line:
+                assert line.recv(9) == b"word"
+    assert hand.OPEN > 2 * 3  # Lima looks each 3 s
+
+
+def test_the_way_out_of_the_machine_is_tried_too(world, monkeypatch):
+    """Where Linux sends all else, and where ssh says the Mac calls from."""
+    (world.folder / "routes").write_text(
+        "Iface Destination Gateway Flags\n"
+        "eth0 00000000 0205A8C0 0003\neth0 0005A8C0 00000000 0001\n")
+    monkeypatch.setattr(hand, "ROUTES", str(world.folder / "routes"))
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.7 5000 10.0.0.8 22")
+    assert hand.macs() == {"192.168.5.2", "host.lima.internal", "10.0.0.7"}
+    (world.folder / "routes").write_text("x\neth0 00000000 0100A8C0 0003\n")
+    monkeypatch.setenv("SSH_CONNECTION", "127.0.0.1 5000 127.0.0.1 22")
+    assert hand.macs() == {"192.168.5.2", "host.lima.internal", "192.168.0.1"}
+    monkeypatch.setattr(hand, "ROUTES", str(world.folder / "none"))
+    assert hand.macs() == {*hand.LIMAS}
+
+
+def test_another_caller_is_not_taken_for_the_machine(world, monkeypatch):
+    """Only the word counts, and nobody can hold the look up for long."""
+    def busy(port: int, word: str, paths: list[str], _: object) -> None:
+        assert [Path(x).parent for x in paths] == sorted(
+            [world.home, Path(wall.__file__).parent])
+        assert all(word in x and os.path.exists(x) for x in paths)
+        marks.extend(paths)
+        for text in (b"", b"GET / HTTP/1.1\r\n\r\n", b"0" * 32, b"x" * 999):
+            with socket.create_connection(("127.0.0.1", port)) as line:
+                line.sendall(text)
+        silent.append(socket.create_connection(("127.0.0.1", port)))
+    silent: list[socket.socket] = []
+    marks: list[str] = []
+    machine = world.line().machine
+    monkeypatch.setattr(machine, "look", busy)
+    start = time.monotonic()
+    wall.look(machine, world.home)
+    assert time.monotonic() - start < 5
+    silent[0].close()
+    assert marks and not any(map(os.path.exists, marks))
+
+
+def test_a_look_among_too_many_callers(world, monkeypatch):
+    """It cannot tell then, and says so. Nor can they hold it up."""
+    def crowd(port: int, word: str, *_: object) -> None:
+        for _ in range(40):
+            lines.append(socket.create_connection(("127.0.0.1", port)))
+            lines[-1].close()
+        with socket.create_connection(("127.0.0.1", port)) as line:
+            line.sendall(word.encode())
+
+    def slow(port: int, *_: object) -> None:
+        lines.append(socket.create_connection(("127.0.0.1", port)))
+        threading.Thread(target=drip, args=(lines[-1],), daemon=True).start()
+
+    def drip(line: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            for _ in range(20):
+                line.sendall(b"0")
+                time.sleep(0.4)
+    lines: list[socket.socket] = []
+    machine = world.line().machine
+    monkeypatch.setattr(machine, "look", crowd)
+    with pytest.raises(Failed, match="is not to be seen"):
+        wall.look(machine, world.home)
+    monkeypatch.setattr(machine, "look", slow)
+    start = time.monotonic()
+    wall.look(machine, world.home)
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may look everywhere")
+def test_a_shared_folder_that_is_shut(world):
+    """Whoever becomes root in the machine can read it."""
+    shut = world.folder / "shut"
+    shut.mkdir(mode=0)
+    (world.folder / "mounts").write_text(f"x {shut} vboxsf rw 0 0\n")
+    with pytest.raises(wall.Open, match="which only root may look at"):
+        wall.look(world.line().machine, world.home)
+    # Each Linux has some of its own, and they share nothing with a Mac.
+    (world.folder / "mounts").write_text("".join(
+        f"{kind} {shut} {kind} rw 0 0\n" for kind in (
+            "debugfs", "tracefs", "bpf", "ramfs", "overlay", "fuse.portal")))
+    wall.look(world.line().machine, world.home)
+
+
+@pytest.mark.parametrize(("mount", "of", "way"), [
+    ("/", "", "lima"), ("mac", "", "lima"), ("a b", "mac", "ssh")])
+def test_a_shared_folder_that_holds_the_bridge(world, mount, of, way):
+    """At its own place, itself, or somewhere else under another name."""
+    if of:  # the machine sees the Mac's folder there
+        (world.folder / mount).symlink_to(world.folder / of)
+    where = os.path.join(world.folder, mount)
+    (world.folder / "mounts").write_text(
+        f"proc /proc proc rw 0 0\nx {where.replace(' ', chr(92) + '040')} "
+        "9p rw 0 0\n")
+    line = world.line()
+    line.machine.way = way
+    with pytest.raises(wall.Open) as found:
+        wall.look(line.machine, world.home)
+    said = str(found.value)
+    assert f"There they are at {where}" in said and "limactl" in said \
+        if way == "lima" else "limactl" not in said
+    assert not list(world.home.glob(".look*"))
+
+
+def test_a_shared_folder_that_holds_the_program(world):
+    """As the whole home folder does."""
+    source = Path(wall.__file__).parent
+    (world.folder / "mounts").write_text(
+        f"x {source.parent.parent} virtiofs ro 0 0\n")
+    with pytest.raises(wall.Open, match="holds the bridge's own files"):
+        wall.look(world.line().machine, world.home)
+
+
+@pytest.mark.parametrize("says", [
+    "null", "[]", '{"found": 7}', '{"found": null, "more": 1}'])
+def test_a_look_that_makes_no_sense(world, says):
+    script(world.bin / "ssh", f"echo 'test-bridge: {says}'")
+    with pytest.raises(Failed, match="makes no sense"):
+        wall.look(world.line().machine, world.home)

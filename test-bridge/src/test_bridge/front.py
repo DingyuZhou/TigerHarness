@@ -10,8 +10,8 @@ import contextlib
 import re
 from collections.abc import Iterator
 
-from line_requests import Failed
-from line_vm import run
+from .requests import Failed
+from .vm import run
 
 _LSAPPINFO, _OPEN = "/usr/bin/lsappinfo", "/usr/bin/open"
 

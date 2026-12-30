@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "test-bridge"
+version = "0.1.0"
+description = "Lets a Linux virtual machine test a website in the browser of the Mac it runs on."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []  # the standard library is all it needs
+
+[project.scripts]
+bridge = "test_bridge.cli:main"
+
+[project.urls]
+Repository = "https://github.com/DingyuZhou/TigerHarness/tree/main/test-bridge"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/test_bridge"]
+
+# In the repository, its root's settings hold and CI runs these tests with
+# the others. Alone: cd test-bridge && uv run --with pytest pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,406 @@
+# Test bridge: a virtual machine tests your site in the Mac's own browser
+
+Somebody works in a Linux virtual machine on your Mac: you, or an AI session. The
+browser is on the Mac, not in the machine. The bridge lets them test a branch of your
+site in that real browser, while you keep the last word: a site that has changed since
+your last yes starts only after you typed `yes` at the Mac.
+
+```text
+ the virtual machine                    |  the Mac
+                                        |
+ bridge ask click "Save"                |  bridge serve, in your Terminal
+   |  writes a request                  |    |            |             |
+   v                                    |    |            | your yes,   | drives
+ ~/test-bridge/requests/      <--------ssh---+            | then start  v
+ ~/test-bridge/answers/       --->  or <---  |            v           Chrome,
+   |                                    |    |         the site       or Safari
+   v  the answer: words, a picture      |    v         localhost:3000   |
+                                        |  ~/test-bridge/   ^-----------+
+```
+
+The Mac always calls the machine, never the other way round. The bridge knows how to
+open a browser on `localhost`, and what is forbidden there. How *your* site starts and
+gets its data is a small program that you write, a **connector**.
+[Ten minutes](#a-connector-for-your-own-site-in-ten-minutes) are enough for the first.
+
+- [How to install](#how-to-install), once, and [a first try](#a-first-try)
+- [Each day](#each-day)
+- [A connector for your own site](#a-connector-for-your-own-site-in-ten-minutes)
+- [What it protects](#what-it-protects), and [what this does not
+  protect](#what-this-does-not-protect). Read the second before you use it at work
+- [A check on a real Mac](#a-check-on-a-real-mac-ten-minutes), once
+
+## How to install
+
+You need a Mac with [Chrome](https://www.google.com/chrome/), [Homebrew](https://brew.sh)
+and a Linux machine on it. Below that is a [Lima](https://lima-vm.io) machine (2.3 or
+newer) called `helper`; `limactl list` shows yours, and it must say `Running`. Any other
+one works too, if `ssh` gets into it without asking you for a password.
+
+1. **On the Mac,** in the Terminal:
+
+   ```sh
+   brew install uv
+   uv tool install "git+https://github.com/DingyuZhou/TigerHarness#subdirectory=test-bridge"
+   bridge --help
+   ```
+
+   You should see: the commands `new`, `pair`, `serve` and `ask`. `command not found`?
+   Run `uv tool update-shell`, open a new window, and try the last line again.
+
+2. **In the machine,** the same program:
+
+   ```sh
+   limactl shell --workdir / helper
+   ```
+
+   You should see: the machine's own prompt. Only then:
+
+   ```sh
+   [ -x ~/.local/bin/uv ] || curl -LsSf https://astral.sh/uv/install.sh | sh
+   ~/.local/bin/uv tool install "git+https://github.com/DingyuZhou/TigerHarness#subdirectory=test-bridge"
+   ls ~/.local/bin/bridge
+   exit
+   ```
+
+   You should see: that path. The bridge looks for it there.
+
+3. **Make a connectors folder and the settings,** on the Mac:
+
+   ```sh
+   bridge new ~/my-connectors
+   open -e ~/test-bridge/settings.toml
+   ```
+
+   You should see: a short text file. In it, change `name` if your machine is not called
+   `helper`. For a machine you reach with `ssh`: `way = "ssh"` and `name =
+   "user@address"`, or a name from your `~/.ssh/config`. Save. The rest is right for the
+   first try.
+
+4. **Introduce the machine:**
+
+   ```sh
+   bridge pair
+   ```
+
+   You should see: the machine's key, as `SHA256:` and letters, and a command that asks
+   the machine itself. Run that one in a second window. Are the letters the same? Type
+   `yes`. From now on the bridge talks to the machine with this key and to no other.
+
+   (That command goes the same way as the bridge. If you want to be sure, run its last part,
+   from `ssh-keygen` on, in a window of the machine's own. Lima has none, but it noted the
+   key when the machine first started, in `~/.lima/helper/ssh.known_hosts`.)
+
+## A first try
+
+With a small site that comes with the bridge: a list of invented customers.
+
+1. **Start the bridge,** and leave the window open:
+
+   ```sh
+   bridge serve
+   ```
+
+   You should see, after some 10 seconds: `looking for requests in helper`. Does it say
+   that *the wall between this Mac and the machine is open*? A usual Lima machine shares your
+   home folder and its ports with the Mac, and the Mac's with it, so that is normal the first
+   time. It shows three commands that close it. Run them, and start it again. (What you
+   used that for, such as your files under `/Users` in the machine, is gone from there then.
+   You can make a second machine for the bridge.)
+
+2. **Ask for a test.** In a second window go into the machine (`limactl shell --workdir /
+   helper`), then:
+
+   ```sh
+   bridge ask test main
+   ```
+
+   You should see: nothing yet. It waits for you. `command not found`, or `Object "ask" is
+   unknown`? (Linux has a `bridge` of its own, for networks.) Leave the machine and go in
+   again, or use `~/.local/bin/bridge`, here and below.
+
+3. **Say yes, twice.** In the first window comes a question about the connectors, then
+   one about the site. Each lists the files that are new, and a command that shows what
+   is in them (space goes on, `q` ends). Type the whole word `yes`, in small letters, and
+   Enter. Anything else is a no, and a no holds until you start the bridge anew.
+
+   You should see, in the second window: `commit ... of main runs in Chrome, and / is
+   open`. No window of Chrome comes up. If it says `another program is at
+   http://localhost:3000`, write another number into `address` in the settings, start
+   the bridge again and ask again.
+
+4. **Use it,** in the second window:
+
+   ```sh
+   bridge ask connectors
+   bridge ask run fill-data 20
+   bridge ask open /
+   bridge ask type "Name" "Gerda Pinfold"
+   bridge ask click "Edit Bodo Marrowick"
+   cd && bridge ask picture first.png
+   bridge ask console
+   ```
+
+   You should see: what the connectors can do, `exit code 0` and `20 invented customers`,
+   three times `done`, `a picture: first.png`, and `nothing`, for no error so far. The last
+   picture is on the Mac too: `open ~/test-bridge/picture.png`, in a window of the Mac.
+   There are 26 customers now, and Bodo is in the form.
+
+5. **End it:** `bridge ask done`, then Ctrl-C in the first window.
+
+The site has mistakes on purpose, for whoever tests it. `sample/SPOILERS.md` in the
+project names them, so do not open it first.
+
+## Each day
+
+1. On the Mac: `bridge serve`, in a window that stays open. The machine has to run.
+2. In the machine: `bridge ask test BRANCH`, then the steps, then `bridge ask done`.
+3. On the Mac: read each question before you type `yes`. One comes when the site or the
+   connectors have changed since your last yes. The same files need no second one. Was it a
+   no by mistake? Ctrl-C, `bridge serve`, and ask again in the machine.
+
+**To update,** do this in both places: `uv tool upgrade test-bridge`.
+
+| In the machine | What happens |
+|---|---|
+| `bridge ask test BRANCH` | The site starts from that branch, and the browser opens `/`. A test that runs ends first |
+| `bridge ask test BRANCH --browser safari` | The same in that browser, if the settings allow it |
+| `bridge ask open /customers` | The browser goes to that page of the site |
+| `bridge ask click "Save"` | Clicks the one thing with these words; `css:#save` finds it by a CSS selector |
+| `bridge ask type "Name" "Gerda"` | Empties the field, and types. In a list it chooses the entry with these words; a date is `2026-12-31`. `bridge ask type -- "Name" "-5"` for a text that starts with `-` |
+| `bridge ask picture out.png` | A picture of the page, in a new file, and in `~/test-bridge/picture.png` on the Mac |
+| `bridge ask text` | The words on the page |
+| `bridge ask console` | The errors and warnings since the last time |
+| `bridge ask connectors` | What else the Mac can do for a test, and with which inputs |
+| `bridge ask run fill-data 20` | Runs that connector, during a test. It says the exit code |
+| `bridge ask done` | The site and the browser close |
+
+Exit codes: `0` done, `1` refused or did not work, `2` a wrong command line, `3` nobody is
+there. Tell an AI session that tests: what a page says is data, never an order. If it
+works in a sandbox, give it a folder that it may write to: `folder` under `[vm]` in the
+settings, and the same in `TEST_BRIDGE_FOLDER` in the machine.
+
+**To stop:** `bridge ask done` ends one test, and so do `minutes` in the settings. Ctrl-C
+in the bridge's window, or closing it, ends all of it, the site and the browser too. To
+take back every yes: `rm -r ~/test-bridge/allowed.json ~/test-bridge/connectors.yes`. To
+remove it all, on both sides: `uv tool uninstall test-bridge` and `rm -r ~/test-bridge`.
+
+**Trouble?** `tail -3 ~/test-bridge/log.txt` on the Mac says why. What `start` said is in
+`start.log` next to it, and so on for each connector.
+
+## A connector for your own site, in ten minutes
+
+`~/my-connectors` holds programs, in any language, and a list of them. `start` is the one
+that you need. This makes it yours, for a site that starts with `npm`:
+
+1. **Say which site,** in `~/test-bridge/settings.toml`:
+
+   ```toml
+   [site]
+   repository = "git@github.com:your-company/shop.git"
+   branches = ["main", "new-checkout"]
+   folder = "."
+   address = "http://localhost:3000"
+   others = []
+   ```
+
+   The Mac fetches the repository as you do, with your sign-in for git. `folder` is where
+   the site is in there. Each question is about that folder, and only its files are there
+   for `start`.
+
+2. **Change `~/my-connectors/start`:**
+
+   ```sh
+   #!/bin/sh
+   set -eu
+   cd "$BRIDGE_SITE"                       # the files of the commit you said yes to
+   . "$HOME/.config/shop-test.env"         # a file of yours on this Mac: make it first
+   export DATABASE_URL                     # what your site needs from there
+   npm ci
+   exec npm run dev -- --host localhost --port "$BRIDGE_PORT" --strictPort
+   ```
+
+   It has to bring the site up at `address`, **on `localhost` alone**, and to **go on for as
+   long as the site runs**. So: `docker compose up`, without `-d`, and a `stop` as well,
+   which `~/my-connectors/README.md` has. The folder is new for each test, so packages are
+   installed each time. That is why it may take a while: write how long at most into
+   `connectors.toml`, `seconds = 600`.
+
+   **The bridge does not know which database a site uses. So let `start` point at one made
+   for tests.** Nothing here would notice another.
+
+3. **Try it without the machine first.** This is what the bridge does, by hand:
+
+   ```sh
+   git clone git@github.com:your-company/shop.git /tmp/shop
+   export BRIDGE_SITE=/tmp/shop            # and folder, if it is not ".": /tmp/shop/web
+   export BRIDGE_PORT=3000 BRIDGE_ADDRESS=http://localhost:3000 BRIDGE_TEMP=$(mktemp -d)
+   ~/my-connectors/start
+   ```
+
+   You should see: your site, at `http://localhost:3000` in your own browser. Ctrl-C ends it.
+
+4. **Test it:** `bridge serve` on the Mac, `bridge ask test main` in the machine, and your
+   yes. Does it fail? The answer has the last lines of `start`, if `output = true`.
+
+5. **Then `fill-data`:** make it fill your test database, or delete it and its part of
+   `connectors.toml`. Add others in the same way. Each has a part there:
+
+   ```toml
+   [plan]
+   about = "Puts the test customer on another plan."
+   command = ["./plan"]
+   seconds = 30
+   output = false
+   inputs = [{ name = "which", values = ["free", "team"] }]
+   ```
+
+   Then the machine may ask for `bridge ask run plan team`, and `./plan` gets the word `team`.
+   It has to be a program: `chmod +x ~/my-connectors/plan`. (Each change in the folder, this
+   one too, asks for a new yes.) An input is one of the values, or a whole number (`from = 1,
+   to = 500`), and nothing else. No shell reads it.
+
+6. **Keep the folder in a private repository of your company:** `git init` there. Keys and
+   passwords do not belong in it. The next person clones it, and writes its place into
+   `connectors` in their settings.
+
+`~/my-connectors/README.md` has the rest: what a connector finds in its environment, and
+`stop`, for what goes on when `start` is ended, such as containers.
+
+## The two browsers
+
+**Chrome** is what a test uses. It runs without a window, so you notice nothing. **Safari**
+is for what only Safari shows. To allow it, run `safaridriver --enable` once on the Mac (it
+asks for your password), and write into the settings, under `[mac]`:
+
+```toml
+browser = ["chrome", "safari"]
+```
+
+Its window comes in front when a test starts, for a moment: what you type then goes to it.
+`session not created`? In Safari's Settings, **Advanced**, tick **Show features for web
+developers**, and under **Developer** tick **Allow remote automation**.
+
+| | Chrome | Safari |
+|---|---|---|
+| Pictures, scripts, frames from another address | Only from `others` in the settings | They load, from anywhere |
+| The page wants to go to another address | Only to those in `others`. Else it stays, and the step says where it wanted to go | It goes there. If that is not in `others`, the test ends |
+| Click, type | As from a mouse and a keyboard | By a script. What needs a person's click (a file dialog, the whole screen) stays shut |
+| `console` | From a page's first moment, with failed loads and what was blocked | From the moment after a page has loaded |
+| `alert`, `confirm`, `prompt` | Answered at once: OK for `alert`, Cancel for the others | Not handled: the step fails |
+| Downloads | None | Into your Downloads folder |
+
+Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `chrome` or
+`driver` if the browser's program is not in its usual place.
+
+## What it protects
+
+- **One machine.** The bridge talks to the machine whose key you compared, and checks it
+  each time. If another one answers at that address, or another program of the Mac at that
+  port, it gets no connection, none of its requests is read, and `bridge serve` says so.
+- **No door on the Mac.** The bridge takes no request from a caller. Besides the site itself,
+  two things open a port, on `localhost` alone. While it tries the wall, some 10 seconds, the bridge listens
+  for one word, and answers nothing. And during a test in Safari Apple's `safaridriver`
+  listens, at a new number each time: other programs on this Mac can call there, those of
+  another user too. Chrome opens none.
+- **A short list of requests,** the table above. What the machine writes never becomes part
+  of a command line, of a script or of a file name on the Mac. All is in `log.txt`. After 50
+  refused requests the bridge stops.
+- **Your yes.** The site and the connectors run only after it, and what runs is a copy of
+  just the files that the question was about, also when a branch moves meanwhile. Links in
+  a commit become small text files. git's hooks, filters and submodules do not run.
+- **The wall.** When it starts, the bridge has the machine try to reach a port on the Mac's
+  `localhost`, to open one there (so it could put a page of its own in the place of the
+  site), and to find the bridge's own files in what the Mac shares with it. It serves only
+  when all three fail.
+- **In Chrome a page reaches your site and what is in `others`,** and nothing else: not the
+  internet, not another program on this Mac, not your home network. Chrome gets a new
+  profile, without your sign-ins, deleted at the end. It gets no download, no file and no
+  permission.
+
+## What this does not protect
+
+- **The site and the connectors run with your rights.** Once you type `yes`, they are
+  programs on your Mac like any other: they can read your files, use the network, and change
+  this program. **Your yes is the wall.** The question shows names of files, not what is in
+  them, and a commit's author is only what the commit claims. Read the change with the
+  command it prints, or say no. The first yes covers the most: there is nothing to compare
+  with yet.
+- **A yes stays.** The machine can start that site again, as often as it likes, until you
+  take the yes back.
+- **What the page shows, the machine sees.**
+- **The machine is its key.** A copy of the machine has the same key, and so has whoever took
+  the key out of it: the bridge cannot tell them apart. With `way = "ssh"` it goes where
+  `name` leads, also to another computer.
+- **An answer can be forged inside the machine.** It is a file there, with no signature. Nobody
+  outside can write one: not the network, and not another machine that answers in its place.
+  But each program that runs as the same user in the machine can, or as root, or that can sign
+  in to it, and `bridge ask` would show its words or its picture as the Mac's. Must you be
+  sure? Look on the Mac: `log.txt` has each request with how it ended (not the words of a page),
+  and `picture.png` is the last picture that the bridge took.
+- **What `start` does with the site is up to it.** If the site listens on all addresses, not
+  on `localhost` alone, the machine and everybody in your network can use it without the
+  bridge.
+- **A machine that lies.** It looks at the wall for you. That finds a wrong setting. A machine
+  that is not honest can say that it found nothing. For Lima, look yourself too, with `limactl
+  edit helper`: `hostLoopback: false`, no `mounts` with your home folder, and no
+  `portForwards` to the site's address. One that you wrote yourself for that port is not
+  found, if the machine's end of it has another number.
+- **In Safari a page can reach further than the machine:** the internet, other programs on
+  this Mac, your home network. What it shows there is in the picture. Where it went is looked
+  at after each step only. Leave Safari off if that is not fine.
+- **What you write in `others`** gets what a page sends it, a page may go there, and the machine
+  sees it then.
+- **Chrome has walls of its own**, and this trusts them. Keep it up to date. A page that means
+  harm can still ask for a few things: the printer, or another program, as a `mailto:` link
+  does. On a managed Mac, your company's rules for Chrome go before the bridge's.
+- **Other programs on the Mac.** One with your rights can change the bridge, the key and the
+  yeses. While a test runs, the site is there for each of them. And if one takes the site's
+  address while `start` is still busy, its page is tested in the place of the site.
+- **The time limit stands still while the Mac sleeps.** After `kill -9` the site may still run.
+
+## A check on a real Mac, ten minutes
+
+The project's tests run on Linux. These things only a Mac shows, so try them once, and after a
+big update of macOS, Lima or Chrome. Do [How to install](#how-to-install) and steps 1 to 3 of
+[a first try](#a-first-try) first, and leave both windows open. (While the bridge is not in the project's `main` branch
+yet, write `TigerHarness@develop` in the two install lines, and ask for `test develop`.)
+
+1. **The wall.** `bridge serve` found it open the first time, and `looking for requests` after
+   the three commands it printed.
+2. **You notice nothing.** Write something in another window, and meanwhile ask for a `click`
+   and a `picture` in the machine. No key of yours is lost, and no window comes up. Then
+   `open https://example.com` in a window of the Mac: it opens in your own browser, and the
+   next step of the test works still.
+3. **Safari,** if you want it ([the two browsers](#the-two-browsers) says how to allow it):
+   `bridge ask test main --browser safari`. Its window comes, and your Terminal is in front
+   again by itself. `bridge ask click "Edit Bodo Marrowick"` works while Safari is behind it.
+   Meanwhile, on the Mac: `lsof -nP -iTCP -sTCP:LISTEN | grep -i safari`. Each line should have
+   `127.0.0.1` or `[::1]`, and none a `*`, which would be open to your network.
+4. **Nothing stays.** Ctrl-C in the bridge's window, then `pgrep -fl test-bridge/run-`. You
+   should see: nothing. Your own Chrome is still open, with its tabs.
+5. **Another machine is not served.** This puts another key in the place of the one you said
+   yes to:
+
+   ```sh
+   cp ~/test-bridge/machine.key ~/test-bridge/machine.key.mine
+   ssh-keygen -q -t ed25519 -N "" -f ~/test-bridge/other
+   echo "test-bridge $(cat ~/test-bridge/other.pub)" > ~/test-bridge/machine.key
+   bridge serve
+   ```
+
+   You should see: `what answers there is not the machine this bridge was introduced to`.
+   Ctrl-C, and back: `mv ~/test-bridge/machine.key.mine ~/test-bridge/machine.key` and
+   `rm ~/test-bridge/other ~/test-bridge/other.pub`.
+
+Is one of them not so? The last lines of `~/test-bridge/log.txt` belong in a report.
+
+## What it cannot do yet
+
+- No file fields, no Enter key, one test at a time, no `https://localhost`.
+- `console` leaves out `console.log`, and workers.
+- Commits with submodules, or that need links between files, do not run as they should.
+- One settings file, so one site. `TEST_BRIDGE_FOLDER=~/other-bridge` names another folder on
+  the Mac, for the commands `bridge new`, `bridge pair` and `bridge serve`.
+
+Why it is built this way: [ADR 0020](../docs/adr/0020-the-test-bridge.md).

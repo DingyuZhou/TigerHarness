@@ -1,0 +1,8 @@
+# What a tool leaves here by itself. (The bridge asks you again whenever a file
+# in this folder changes, so let nothing write here.)
+.DS_Store
+__pycache__/
+*.log
+# Secrets do not belong in here at all: keep them in your home folder, and have
+# a connector read them there.
+.env

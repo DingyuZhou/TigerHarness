@@ -82,7 +82,7 @@ class Browser:
 
     def script(self, text: str, arguments: list) -> object:
         """What the program's own scripts would give."""
-        kind = re.match(r"/\* browser-line: (\w+) \*/", text)[1]
+        kind = re.match(r"/\* test-bridge: (\w+) \*/", text)[1]
         if kind in plan():
             return plan()[kind]
         if kind == "room":

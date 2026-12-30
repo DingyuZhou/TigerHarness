@@ -3,7 +3,7 @@ of a few lines.
 
 ``chrome.py FOLDER --remote-debugging-pipe ...``. Like the stand-in for
 ``safaridriver``, whose pages it has, it asks the site for real. It answers
-only what line_chrome.py asks. ``FOLDER/plan.json`` makes it misbehave;
+only what chrome.py of the bridge asks. ``FOLDER/plan.json`` makes it misbehave;
 ``FOLDER/calls`` gets a line for every message.
 """
 from __future__ import annotations
@@ -93,7 +93,7 @@ class Chrome:
         """What a click on *thing* does."""
         if "disabled" in thing:
             return
-        self.event("Runtime.bindingCalled", name="browserLineHeard",
+        self.event("Runtime.bindingCalled", name="testBridgeHeard",
                    payload=self.word, executionContextId=7)
         self.event("Runtime.consoleAPICalled", type="error", args=[
             {"type": "string", "value": f"clicked {thing['words']}"}])
@@ -117,7 +117,7 @@ class Chrome:
         """What the program's own scripts would give: a name for a thing, or
         a value."""
         things = self.page.things
-        kind = re.search(r"/\* browser-line: (\w+) \*/", text)
+        kind = re.search(r"/\* test-bridge: (\w+) \*/", text)
         if kind is None:
             if "[0].length" in text:
                 return {"value": len(self.found)}

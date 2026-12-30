@@ -1,0 +1,21 @@
+# The bridge's settings, on the Mac. Only a person writes here: it says what
+# the virtual machine may ask for. After a change: Ctrl-C, and bridge serve.
+
+[vm]
+way = "lima"             # or "ssh"
+name = "helper"          # CHANGE if `limactl list` shows another; ssh: user@address
+
+[site]
+repository = "https://github.com/DingyuZhou/TigerHarness.git"
+branches = ["main", "develop"]          # each by its full name
+folder = "test-bridge/sample"           # where the site is in there; "." for all
+address = "http://localhost:3000"       # where `start` brings it up
+others = []                             # what a page may load from or go to
+                                        # besides: "https://fonts.example.com"
+
+[mac]
+connectors = CONNECTORS
+browser = ["chrome"]                    # Safari too: ["chrome", "safari"]
+window = "hidden"                       # or "shown", to watch Chrome
+size = [1440, 900]                      # the window: width and height
+minutes = 30                            # then a test ends by itself
