@@ -53,6 +53,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import stat
 import sys
@@ -1155,10 +1156,10 @@ REPORT_FIELDS: Fields = {
 
 
 #: What waits at a helper that does not take it (:func:`.knock.waiting`):
-#: when a check last saw it with something else in hand, and whether the
+#: when a check last saw it with something else in hand, and when the
 #: Operator was told that it is silent.
 WAITS_FIELDS: Fields = {
-    "busy": (_is_stamp, False), "told": (_is_bool, False),
+    "busy": (_is_stamp, False), "told": (_is_stamp, False),
     "tried": (_stamps, False)}
 
 
@@ -2495,14 +2496,20 @@ def when(now: float, at: float) -> str:
 
 
 def merged_for(pulls: list[Any], helper: Known, number: int,
-               rec: dict[str, Any]) -> dict[str, Any] | None:
+               rec: dict[str, Any], takes: int = 0) -> dict[str, Any] | None:
     """The one of *pulls* that answers *helper*'s order *rec* in issue
     *number* (:func:`for_order`) and was merged since the order was sent,
     or None. GitHub's own word (``merged_at``), never a comment's; one
-    merged before answered an earlier order in the same issue."""
+    merged before answered an earlier order in the same issue, and so did
+    one on the branch of another take than *takes* (0: not known)."""
+    def earlier(pull: dict[str, Any]) -> bool:
+        ref = str(pull["head"].get("ref"))  # for_order saw its shape
+        return (takes > 0 and ref != branch(number, takes) and re.fullmatch(
+            rf"helper/issue-{number}(-[0-9]+)?", ref) is not None)
+
     return next((p for p in pulls if isinstance(p, dict)
                  and type(p.get("number")) is int and p.get("merged_at")
-                 and for_order(p, helper, number)
+                 and for_order(p, helper, number) and not earlier(p)
                  and _seconds(p["merged_at"]) >= _seconds(rec["sent_at"])),
                 None)
 
@@ -2515,7 +2522,8 @@ def landed(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     as completed, under a comment with the merge commit; only one the
     lead's own account opened. The comment first, and only when *raw*, the
     issue's comments, does not hold it: a check that ended between the two
-    says it once. The log channel hears what became of it."""
+    says it once. One that GitHub refuses (the issue is locked, say) keeps
+    no issue open. The log channel hears what became of it."""
     from .choose import _say, taken_back
 
     commit = pull.get("merge_commit_sha")
@@ -2527,10 +2535,14 @@ def landed(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     elif issue["state"] == "open":
         path = f"/repos/{ck.cfg.repo}/issues/{number}"
         ck.go()
-        try:
-            if not any(_post(c).author == ck.lead_id
-                       and has_line(_post(c).text, line) for c in raw):
+        if not any(_post(c).author == ck.lead_id
+                   and has_line(_post(c).text, line) for c in raw):
+            try:
                 ck.gh.call("POST", f"{path}/comments", body={"body": line})
+            except (Refused, Gone) as exc:
+                log.info("helpers check: the word on issue #%d: %s", number,
+                         exc)
+        try:
             ck.gh.call("PATCH", path, body={"state": "closed",
                                             "state_reason": "completed"})
         except (Refused, Gone) as exc:
@@ -2664,7 +2676,7 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     # And one on another branch whose body names the order (_linked).
     pulls += [p for p in (ck.pulls or []) + closed_pulls(ck)
               if isinstance(p, dict) and for_order(p, helper, number)]
-    merged = merged_for(pulls, helper, number, rec)
+    merged = merged_for(pulls, helper, number, rec, takes)
     if merged is not None:
         return landed(ck, data, number, rec, issue, merged, raw)
     last = max([_seconds(c.get("created_at")) for c in raw
@@ -2689,6 +2701,7 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         if not any(p["number"] == rec["pull"] and p.get("state") == "closed"
                    for p in pulls):
             return None
+        key = "unmerged"
         text = stopped("its pull request was closed without being merged",
                        helper.name)
     else:
@@ -2704,14 +2717,15 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
             return None  # at its usage line: it goes on by itself
         last = max(last, heard(ck, helper))  # its work moves
         behind = len(orders(data, helper, entry)[1])
+        key = "silent"
         text = (f"Nothing new from the work of your helper {helper.name} "
                 f"since {when(ck.now, last)}" + (
                     f", and {jobs(behind)} behind it" if behind else "")
                 + ". Its session may be stuck: have a look at that computer.")
-    if (ck.now - last >= SILENT_S and "silent" not in rec["told"]
-            and ck.tell(rec, "silent", text)):
-        rec["told"].append("silent")
-        _did(ck, data, f"issue #{number}: told, silent")
+    if (ck.now - last >= SILENT_S and key not in rec["told"]
+            and ck.tell(rec, key, text)):
+        rec["told"].append(key)
+        _did(ck, data, f"issue #{number}: told, {key}")
 
 
 def jobs(n: int) -> str:

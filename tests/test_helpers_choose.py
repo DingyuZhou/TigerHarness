@@ -1414,6 +1414,21 @@ class TestPullRequest:
         data = state(root)
         assert (data["any"], data["sent"]) == ({}, {})
 
+    def test_one_landed_is_said_once(self, fake, path, root, task, tmp_path):
+        """Also when the check ended between the word and the closing."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "closed")]
+        fake.pull_extra[1] = {"merged_at": "2026-12-17T12:30:00Z"}
+        closing = f"PATCH /repos/owner/project/issues/{ISSUE}"
+        fake.fail_on = {closing: ["500"] * 9}
+        assert check(fake, path, root, 30, logged=Slack()) == []
+        fake.fail_on = {}
+        assert check(fake, path, root, 40, logged=Slack()) == [
+            f"issue #{ISSUE}: its pull request #1 landed"]
+        assert [b for b in lead_says(fake) if b.startswith("Done: ")] == [
+            "Done: pull request #1 is merged."]
+
     def test_one_landed_whose_issue_was_closed_by_hand(
             self, fake, path, root, task, tmp_path):
         """No word of a job that stopped (the board pauses it still)."""

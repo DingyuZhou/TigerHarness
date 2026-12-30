@@ -97,9 +97,15 @@ class TestTheHelper:
         [body] = fake.posted(ROLL)
         assert "\n~/TigerHarness/.git/hooks/pre-push is not it\n" in body
         assert "kim-doe" not in body
+        # Claude Code's folders name it with dashes.
+        said = ("open /home/kim-doe/.claude/projects/-home-kim-doe-Tiger/"
+                "memory, or non-home-kim-doe")
+        assert tell(fake, cfg, ["x", "y", said])[0] == 0
+        assert ("\nopen ~/.claude/projects/~-Tiger/memory, or "
+                "non-home-kim-doe\n") in fake.posted(ROLL)[1]
         monkeypatch.setattr(github, "real_home", lambda: Path("/"))
         assert tell(fake, cfg, ["/a/b", "y", "z"])[0] == 0
-        assert "/a/b\n" in fake.posted(ROLL)[1]
+        assert "/a/b\n" in fake.posted(ROLL)[2]
 
     def test_a_private_word_in_the_commit_keeps_only_that_out(
             self, fake, cfg):  # noqa: F811
@@ -323,6 +329,19 @@ class TestTheLead:
         assert len(lead.read_state(board.root)["reports"]) == 1
         assert board(30 * 24) == []
         assert lead.read_state(board.root)["reports"] == {}
+
+    def test_trouble_back_after_a_month_has_a_task_again(self, fake, board):
+        """The one of the month before is done, and still on the board."""
+        self.sends(fake)
+        board()
+        [first] = self.tasks(board.root)
+        (board.root / "done").mkdir(exist_ok=True)
+        first.rename(board.root / "done" / first.name)
+        board(30 * 24 + 1)
+        self.sends(fake, hours=31 * 24)
+        assert len(board(31 * 24)) == 1
+        [again] = self.tasks(board.root)
+        assert again.name != first.name
 
     def test_the_team_that_takes_reports_gives_it_to_whom_it_said(
             self, fake, board, team):  # noqa: F811

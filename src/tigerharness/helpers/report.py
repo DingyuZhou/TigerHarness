@@ -116,9 +116,13 @@ def post(ctx: Context, parts: list[str], secrets: tuple[str, ...],
     now = time.time() if now is None else now
     ctx.me  # signed in as this helper's own account, or refused (rule 4)
     # A message often names a path in the home folder, which shows whose
-    # computer this is.
+    # computer this is; Claude Code's own folders name it with a dash for
+    # each sign that is no letter or digit.
     home = str(github.real_home()).rstrip("/")
-    parts = [part.replace(home, "~") if home else part for part in parts]
+    if home:
+        dashed = re.compile("(?<![A-Za-z0-9])" + re.sub(
+            "[^A-Za-z0-9]", "-", home) + "(?![A-Za-z0-9])")
+        parts = [dashed.sub("~", part.replace(home, "~")) for part in parts]
     if not all(clean(part).strip() for part in parts):
         print("Say what was done, what was expected and what happened: one "
               "of them is empty. Nothing was posted.", file=ctx.out)
@@ -206,9 +210,9 @@ def _persona(ck: Check, text: str) -> str | None:
 def bring(ck: Check, data: dict[str, Any]) -> None:
     """For a check: make a task of each new report in the roll call, the
     oldest first. Only a listed helper's own account reports, in its own
-    name. The task's slug holds the report's id, and the board is looked at
-    before one is made: a check that ended between the two makes no
-    second."""
+    name. The task's slug holds the report's id and day, and the board is
+    looked at before one is made: a check that ended between the two makes
+    no second, and trouble that is back after a month has a task again."""
     number = data.get("roll", {}).get("issue")
     if number is None or not ck.cfg.helpers:
         return
@@ -256,7 +260,8 @@ def _task(ck: Check, number: int, found: Report, name: str,
     from ..journal.paths import JournalPaths
     from ..journal.scaffold import new_task
 
-    paths, slug = JournalPaths(root=ck.root), f"report-{found.id}"
+    paths = JournalPaths(root=ck.root)
+    slug = f"report-{found.id}-{sent[:10].replace('-', '')}"
     made = _made(paths, slug)
     if made is not None:
         return made

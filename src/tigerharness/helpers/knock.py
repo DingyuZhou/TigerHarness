@@ -169,8 +169,10 @@ def away(ck: Check, data: dict[str, Any], rec: dict[str, Any], h: Known,
             rec.pop("away", None)
             if (not mute and ("at" not in entry
                               or ck.now - _seconds(entry["at"]) >= ORDER_S)):
-                _knock(ck, data, h.name, entry)
+                # Before it goes out: a question GitHub did not take leaves
+                # its answer as unknown as one that stands.
                 ck.asked.add(h.name)
+                _knock(ck, data, h.name, entry)
             return 0
         ck.asked.add(h.name)
     except Unknown as exc:
@@ -201,11 +203,19 @@ def orders(data: dict[str, Any], h: Known, entry: dict[str, Any] | None,
         return (PRIORITIES.index(task["priority"]) if task
                 else DEFAULT_PRIORITY, int(order[0]))
 
-    on = (entry or {}).get("line", "")
+    seen = entry or {}
+
+    def says(order: tuple[str, dict[str, Any]]) -> bool:
+        # A line from before the order went out is about an earlier one in
+        # the same issue.
+        return (seen.get("line") == f"on #{order[0]}"
+                and ("at" not in seen or _seconds(seen["at"])
+                     >= _seconds(order[1]["sent_at"])))
+
     hand: list[tuple[str, dict[str, Any]]] = []
     line: list[tuple[str, dict[str, Any]]] = []
     for number, rec in sorted(unfinished(data, h), key=turn):
-        (hand if "taken" in rec or on == f"on #{number}"
+        (hand if "taken" in rec or says((number, rec))
          else line).append((number, rec))
     return hand, line
 
@@ -220,12 +230,15 @@ def waiting(ck: Check, data: dict[str, Any]) -> None:
     waits = data.setdefault("waits", {})
     for name in set(waits) - {h.name for h in ck.cfg.helpers}:
         del waits[name]
-    for h in ck.cfg.helpers:
-        try:
-            _waits(ck, data, h, waits)
-        except Unknown as exc:
-            log.info("helpers check: whether %s is there: %s", h.name, exc)
-    write_state(ck.root, data)
+    try:
+        for h in ck.cfg.helpers:
+            try:
+                _waits(ck, data, h, waits)
+            except Unknown as exc:
+                log.info("helpers check: whether %s is there: %s", h.name,
+                         exc)
+    finally:  # out of time too: what was told, and what was tried
+        write_state(ck.root, data)
 
 
 def _waits(ck: Check, data: dict[str, Any], h: Known,
@@ -251,18 +264,24 @@ def _waits(ck: Check, data: dict[str, Any], h: Known,
             ck.go()
             ck.roll = _look(ck, data)
     entry = (ck.roll or {}).get(h.name, {})
-    if (hand or not h.inside(ck.now) or orders(data, h, entry)[0]
-            or _deaf(entry) and "at" in entry
-            and ck.now - _seconds(entry["at"]) < DEAF_S):
+    works = (hand or orders(data, h, entry)[0] or _deaf(entry)
+             and "at" in entry and ck.now - _seconds(entry["at"]) < DEAF_S)
+    if works:  # heard of, whatever was told before
+        note.pop("told", None)
+    if works or not h.inside(ck.now):
         note["busy"] = _stamp(ck.now)
         return
+    if "told" in note and "at" in entry and (
+            _seconds(entry["at"]) > _seconds(note["told"])):
+        # Heard of since: a silence after that is a new one, with an hour
+        # of its own.
+        del note["told"]
+        note["busy"] = entry["at"]
+        return
     if entry.get("hears") or "at" in entry and _fresh(ck, entry):
-        here = there(ck, data, h, entry)
-        if here:
-            note.pop("told", None)
-        if here is not False:
+        if there(ck, data, h, entry) is not False:
             return
-    if note.get("told"):
+    if "told" in note:
         return
     seen = (f"since {when(ck.now, _seconds(entry['at']))}" if "at" in entry
             else "yet")
@@ -270,7 +289,7 @@ def _waits(ck: Check, data: dict[str, Any], h: Known,
             and entry["line"] != OFF_LINE else "Is it started there?")
     if ck.tell(note, "waiting", f"No sign of your helper {h.name} {seen}, and "
                f"{jobs(len(sent))} there. {asks}"):
-        note["told"] = True
+        note["told"] = _stamp(ck.now)
         _did(ck, data, f"helper {h.name}: told, silent while "
                        f"{jobs(len(sent))}")
 
@@ -417,7 +436,9 @@ def _queue(ck: Check, data: dict[str, Any], h: Known,
     """What helper *h* has in hand, and what stands in line behind it
     (:func:`orders`), as the last check saw it."""
     def say(number: str, rec: dict[str, Any], word: str, at: str) -> str:
-        ago = _ago(max(ck.now - _seconds(rec.get(at, rec["sent_at"])), 0))
+        if at not in rec:  # no check saw it taken yet: when is not known
+            word, at = "sent", "sent_at"
+        ago = _ago(max(ck.now - _seconds(rec[at]), 0))
         return f"issue #{number} (task {rec['task']}), {word} {ago}"
 
     hand, line = orders(data, h, entry)
