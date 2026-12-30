@@ -24,11 +24,14 @@ phone.
   or as [a team of its own](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md).
   On its first day, our Codex team found seven real bugs that Claude's own
   reviews had missed. (For both AIs you need both plans.)
-- **It tests your website in your Mac's own Chrome and Safari,** while you go on
-  working. The team lives in a virtual machine; [the test
-  bridge](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md)
-  opens your site in the Mac's real browser for it, and new code runs only after
-  you said yes. Playwright scripts work through it as if they ran on the Mac.
+- **Your AI lives apart from your real work.** It runs in [a virtual
+  machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer)
+  of its own, separate from your computer and from your dev, QA and production
+  environments, and gets only what you open for it. *For example:* it tests your
+  website in the real Chrome or Safari on your Mac, through [the test
+  bridge](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md).
+  The site, its settings and its database stay on the Mac, new code runs there
+  only after your yes, and you go on working meanwhile.
 - **A whole team for one monthly subscription.** It works on the Claude or
   ChatGPT plan you already have. Before each job that runs by itself, it checks
   that the job uses your plan and not a pay-per-use key. Made for personal
@@ -41,9 +44,6 @@ phone.
 - **It works while you sleep, and nothing gets lost.** Tasks wait in a list. After
   a crash or a closed window, the next session reads the log and goes on. Each
   teammate keeps a notebook of what it learned.
-- **A room of its own.** Let the team live in [a virtual
-  machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer),
-  apart from your computer. It cannot open your private files.
 - **It is yours.** Free, open source, plain files. Change the AI, and your team,
   its tasks and its notes stay: the new AI reads what the old one wrote.
 
