@@ -37,6 +37,10 @@ and a Linux machine on it. Below that is a [Lima](https://lima-vm.io) machine (2
 newer) called `helper`; `limactl list` shows yours, and it must say `Running`. Any other
 one works too, if `ssh` gets into it without asking you for a password.
 
+**Is the bridge not in the project's `main` branch yet?** (`uv` then says *has no subdirectory
+`test-bridge`*.) Write `TigerHarness@develop` in place of `TigerHarness` in both install lines
+below, and later ask for `test develop` in place of `test main`.
+
 1. **On the Mac,** in the Terminal:
 
    ```sh

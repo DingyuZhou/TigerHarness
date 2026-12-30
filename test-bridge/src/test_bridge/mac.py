@@ -32,6 +32,12 @@ def new(place: str) -> int:
         print(f"{path} is there already, and not empty: give a new name.",
               file=sys.stderr)
         return 2
+    if Path(os.path.realpath(own)).is_relative_to(os.path.realpath(path)):
+        # Its log and its yeses would be new connectors at each test.
+        print(f"{own} is the bridge's own folder. The connectors need another "
+              "one, not that and none around it, such as: "
+              "bridge new ~/my-connectors", file=sys.stderr)
+        return 2
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     given = files(__package__) / "new"
     for name, program in NEW.items():

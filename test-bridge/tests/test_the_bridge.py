@@ -970,6 +970,17 @@ def test_connectors_that_are_refused(old, new, why):
         of(GOOD.replace(old, new, 1))
 
 
+def test_a_number_of_64_bits_is_an_input():
+    low, high = -(1 << 63), (1 << 64) - 1
+    one = connectors.read({"connectors.toml": (False, GOOD.replace(
+        "from = 1, to = 2", f"from = {low}, to = {high}").encode())})["fill"]
+    for number in (low, 0, high):
+        assert one.words([str(number)]) == ["./fill", str(number)]
+    for number in (low - 1, high + 1, 10 ** 30):
+        with pytest.raises(requests.Refused, match="a whole number from"):
+            one.words([str(number)])
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
 def test_a_connector_that_cannot_be_read(world):
     """Is told, and the bridge goes on."""
@@ -2305,6 +2316,7 @@ def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
     ("vm-bridge", "vm bridge", "bridge is not allowed"),
     ('branches = ["main"]', 'branches = ["--all"]', "branches is not allowed"),
     ('branches = ["main"]', "branches = []", "branches is not allowed"),
+    ('branches = ["main"]', 'branches = ["caf\u00e9"]', "plain letters"),
     ('folder = "site"', 'folder = "../x"', "folder"),
     ('folder = "site"', 'folder = "a/../../x"', "must stay"),
     ("http://localhost", "https://example.com", "address is not allowed"),
@@ -2369,6 +2381,22 @@ def test_the_settings_that_bridge_new_writes(tmp_path, monkeypatch, capsys):
     assert mac.new(str(tmp_path / "empty")) == 0
     assert (tmp_path / "own" / "settings.toml").read_text() == "mine"
     assert f'connectors = "{tmp_path}/empty"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("place", ["own", ".", "link"])
+def test_the_connectors_get_a_folder_of_their_own(
+        tmp_path, monkeypatch, capsys, place):
+    """Not the bridge's, nor one around it: what it writes there would be new
+    connectors at the next test."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (tmp_path / "link").symlink_to(home)
+    monkeypatch.setenv("TEST_BRIDGE_FOLDER", str(home / "own"))
+    assert mac.new(str(home / place if place != "link" else
+                       tmp_path / "link" / "own")) == 2
+    assert "own is the bridge's own folder" in capsys.readouterr().err
+    assert not list(home.iterdir())
+    assert mac.new(str(home / "my-connectors")) == 0
 
 
 # The machine's side.

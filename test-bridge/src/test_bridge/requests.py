@@ -110,10 +110,12 @@ def _texts(given: list) -> bool:
         isinstance(x, str) and len(x) <= 200 and printable(x) for x in given)
 
 
+#: What `is_branch` takes, in words.
+BRANCH = ("plain letters (a-z, A-Z), digits and . _ / -, at most 100, a letter "
+          "or digit first")
 #: Each request with its fields: a check, and what to say when it fails.
 FIELDS = {
-    "test": {"branch": (_a_branch, "a branch name: letters, digits and . _ / -"
-                                   ", at most 100, a letter or digit first"),
+    "test": {"branch": (_a_branch, f"a branch name: {BRANCH}"),
              "browser": (_a_browser, "a browser's name, such as chrome")},
     "open": {"path": (_a_path, "a path that starts with one /, without spaces "
                                "or \\, at most 2000 characters")},
