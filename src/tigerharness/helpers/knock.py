@@ -21,12 +21,12 @@ import logging
 from typing import Any, Callable, TextIO
 
 from . import version
-from .choose import ROLL_BODY, read_roll
+from .choose import ROLL_BODY, read_roll, unfinished
 from .github import OFF_LINE, PING_HEAD, Unknown, numbered, numbered_mark
-from .helper import QUICK_S, REFUSED, _post
+from .helper import DEFAULT_PRIORITY, PRIORITIES, QUICK_S, REFUSED, _post
 from .lead import (
-    Check, Known, _locked, _seconds, _signed_in, _stamp, issue_link,
-    read_state, write_state,
+    NOT_TAKEN_S, Check, Known, _did, _locked, _seconds, _signed_in, _stamp,
+    issue_link, jobs, read_state, when, write_state,
 )
 from .usage import _ago
 
@@ -55,6 +55,9 @@ STUCK_MIN = 30
 #: Two looks further apart than this: the lead was away itself, or could
 #: not read the roll call, so the helper's silence starts over.
 GAP_S = 2700.0
+#: A helper that cannot answer while it works (:func:`_deaf`) is believed
+#: this long to work on what its line says.
+DEAF_S = 24 * 3600.0
 #: How long ``helpers status`` shows an order that was given back.
 BACK_S = 7 * 24 * 3600.0
 
@@ -167,7 +170,9 @@ def away(ck: Check, data: dict[str, Any], rec: dict[str, Any], h: Known,
             if (not mute and ("at" not in entry
                               or ck.now - _seconds(entry["at"]) >= ORDER_S)):
                 _knock(ck, data, h.name, entry)
+                ck.asked.add(h.name)
             return 0
+        ck.asked.add(h.name)
     except Unknown as exc:
         log.info("helpers check: whether %s is there: %s", h.name, exc)
         return 0
@@ -183,6 +188,91 @@ def away(ck: Check, data: dict[str, Any], rec: dict[str, Any], h: Known,
         max(_seconds(c.get("created_at")), _seconds(c.get("updated_at")))
         for c in raw if _post(c).author == h.account)])
     return int(max(ck.now - since, 0) // 60)
+
+
+def orders(data: dict[str, Any], h: Known, entry: dict[str, Any] | None,
+           ) -> tuple[list[tuple[str, dict[str, Any]]], ...]:
+    """What helper *h*, whose line in the roll call is *entry*, has in
+    hand, and what stands in line behind that, in the order it takes them
+    (``helper wait``: the most urgent, then the older issue): each order's
+    issue number and record."""
+    def turn(order: tuple[str, dict[str, Any]]) -> tuple[int, int]:
+        task = data.get("any", {}).get(order[1].get("any"))
+        return (PRIORITIES.index(task["priority"]) if task
+                else DEFAULT_PRIORITY, int(order[0]))
+
+    on = (entry or {}).get("line", "")
+    hand: list[tuple[str, dict[str, Any]]] = []
+    line: list[tuple[str, dict[str, Any]]] = []
+    for number, rec in sorted(unfinished(data, h), key=turn):
+        (hand if "taken" in rec or on == f"on #{number}"
+         else line).append((number, rec))
+    return hand, line
+
+
+def waiting(ck: Check, data: dict[str, Any]) -> None:
+    """For a check: tell the Operator, once and in one message, of a
+    helper that gives no sign of life while jobs named for it wait. The
+    hour (:data:`.lead.NOT_TAKEN_S`) counts from when it had nothing else
+    in hand, in its hours; then it is asked whether it is there, and only
+    its silence is told. A job for any helper is not counted: it goes to
+    the next by itself. An answer that is unknown is no silence."""
+    waits = data.setdefault("waits", {})
+    for name in set(waits) - {h.name for h in ck.cfg.helpers}:
+        del waits[name]
+    for h in ck.cfg.helpers:
+        try:
+            _waits(ck, data, h, waits)
+        except Unknown as exc:
+            log.info("helpers check: whether %s is there: %s", h.name, exc)
+    write_state(ck.root, data)
+
+
+def _waits(ck: Check, data: dict[str, Any], h: Known,
+           waits: dict[str, Any]) -> None:
+    """:func:`waiting`, for helper *h*."""
+    known = ck.roll if ck.roll is not None else data.get("roll", {}).get(
+        "seen", {})
+    hand, line = orders(data, h, known.get(h.name))
+    named = [rec for _number, rec in line if "any" not in rec]
+    if not named:
+        waits.pop(h.name, None)
+        return
+    sent = [_seconds(rec["sent_at"]) for rec in named
+            if "failing_since" not in rec]
+    if not sent:  # taken meanwhile, or not: what was told stands
+        return
+    note = waits.setdefault(h.name, {})
+    if not hand and h.inside(ck.now):
+        since = max(min(sent), _seconds(note.get("busy", _stamp(0))))
+        if ck.now - since < NOT_TAKEN_S:
+            return
+        if ck.roll is None:
+            ck.go()
+            ck.roll = _look(ck, data)
+    entry = (ck.roll or {}).get(h.name, {})
+    if (hand or not h.inside(ck.now) or orders(data, h, entry)[0]
+            or _deaf(entry) and "at" in entry
+            and ck.now - _seconds(entry["at"]) < DEAF_S):
+        note["busy"] = _stamp(ck.now)
+        return
+    if entry.get("hears") or "at" in entry and _fresh(ck, entry):
+        here = there(ck, data, h, entry)
+        if here:
+            note.pop("told", None)
+        if here is not False:
+            return
+    if note.get("told"):
+        return
+    seen = (f"since {when(ck.now, _seconds(entry['at']))}" if "at" in entry
+            else "yet")
+    asks = ("Is the computer awake?" if entry.get("hears")
+            and entry["line"] != OFF_LINE else "Is it started there?")
+    if ck.tell(note, "waiting", f"No sign of your helper {h.name} {seen}, and "
+               f"{jobs(len(sent))} there. {asks}"):
+        note["told"] = True
+        _did(ck, data, f"helper {h.name}: told, silent while "
+                       f"{jobs(len(sent))}")
 
 
 def heard(ck: Check, h: Known) -> float:
@@ -322,11 +412,28 @@ def _gave_back(ck: Check, data: dict[str, Any], h: Known) -> list[str]:
             and ck.now - _seconds(b["at"]) < BACK_S]
 
 
+def _queue(ck: Check, data: dict[str, Any], h: Known,
+           entry: dict[str, Any] | None) -> list[str]:
+    """What helper *h* has in hand, and what stands in line behind it
+    (:func:`orders`), as the last check saw it."""
+    def say(number: str, rec: dict[str, Any], word: str, at: str) -> str:
+        ago = _ago(max(ck.now - _seconds(rec.get(at, rec["sent_at"])), 0))
+        return f"issue #{number} (task {rec['task']}), {word} {ago}"
+
+    hand, line = orders(data, h, entry)
+    return [f"{what}: " + "; ".join(say(n, rec, word, at)
+                                    for n, rec in found) + "."
+            for what, found, word, at in (
+                ("In hand", hand, "taken", "taken"),
+                ("In line" + (" behind it" if hand else ""), line, "sent",
+                 "sent_at")) if found]
+
+
 def status(ck: Check, name: str | None, ask: bool, out: TextIO,
            clock: Callable[[], float]) -> int:
     """Show each helper, or helper *name*: when it was last seen, on what,
-    and whether it is there; with *ask*, ask it now, for a later ``status``
-    to show the answer."""
+    whether it is there, what it has in hand and what waits behind that;
+    with *ask*, ask it now, for a later ``status`` to show the answer."""
     helpers = [h for h in ck.cfg.helpers
                if name is None or h is ck.cfg.named(name)]
     if not helpers:
@@ -356,6 +463,8 @@ def status(ck: Check, name: str | None, ask: bool, out: TextIO,
         for h in helpers:
             entry = roll.get(h.name)
             print(_describe(ck, data, h, entry), file=out)
+            for line in _queue(ck, data, h, entry):
+                print(f"  {line}", file=out)
             if entry is not None:
                 found = version.runs(looked, ck.cfg.repo, entry)
                 print(f"  {version.describe(h.name, found)}", file=out)

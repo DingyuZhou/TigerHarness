@@ -49,9 +49,10 @@ A task is **held** while an order for it names a helper and is not finished, onc
 pull request for its order has been ready until that pull request is closed, while it
 is with the Operator, or while the lead works it. A pull request landed for it, or
 its issue closed by a trusted account, ends the task for any helper: the lead sends it
-no more. So does the task leaving its pause on the lead's board (resumed, finished or
+no more. When its pull request is merged, the check closes the issue too, with the
+commit (ADR 0015, the lead's side). So does the task leaving its pause on the lead's board (resumed, finished or
 gone): the lead withdraws its order, unless the order's pull request has been ready,
-and tells the Operator once that the task no longer goes to a helper. The lead's check runs without a
+and tells the team's log channel once that the task no longer goes to a helper. The lead's check runs without a
 model, under a lock (one check at a time). For each task for any helper that is not
 held, the most urgent first and the older first among equals:
 
@@ -104,6 +105,9 @@ held, the most urgent first and the older first among equals:
    named by hand (`helpers send --to`) is not pinged and not given to another helper:
    the Operator chose that helper, and ADR 0015's four-hour message covers it. When
    that helper is offline for long, its task goes back on the lead's board (below).
+   Orders the Operator named that wait at a helper are not withdrawn: after an hour
+   with nothing else in hand the helper is asked, and its silence is one message to
+   the Operator for all of them (ADR 0015, the lead's side).
 
 **Lost answers and unknown reads:**
 - A post whose answer was lost is noted as maybe made. At the next check, a read that
@@ -323,7 +327,8 @@ helper's lid was closed. So the lead asks, when it needs to know.
   nothing.
 - **While a helper works an order**, `helper watch` answers, and says how many
   minutes ago the work moved (`<!-- tigerharness:moved v1 helper=<name> n=<minutes>
-  -->`). So `helpers status` tells three things apart: **working** (it is on, and
+  -->`). So `helpers status`, which also lists what each helper has in hand and what
+  stands in line behind that, tells three things apart: **working** (it is on, and
   the work moved in the last 30 minutes), **stuck** (it is on, and nothing moved for
   longer) and no answer: **gone**. An answer that said "moving" and is too old to
   say so still is shown as not known, not as stuck: the work may have moved since.
@@ -504,9 +509,10 @@ These come in addition to ADR 0015's rules.
   each order's pull request has been ready, each helper's last withdrawal for going
   quiet, the roll call's last good read (and lines carried from an earlier roll call),
   the posts seen in each issue, the messages for the Operator not yet sent, the
-  tasks the lead works whose resume is not yet done, and the pull requests of
+  tasks the lead works whose resume is not yet done, the pull requests of
   withdrawn orders it closed or left to the Operator, and those it still tries to
-  close. Its reader checks each of these
+  close, when each order was first seen taken, and for each helper with orders that
+  wait, when it last had something else in hand and whether its silence was told. Its reader checks each of these
   fields as the check writes it, and refuses the record otherwise, before anything
   reaches GitHub or the board; it ignores keys it does not know (the account an older
   record kept for the lead is one: the lead is the account each check signs in as),

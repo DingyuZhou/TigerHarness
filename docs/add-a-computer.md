@@ -739,8 +739,8 @@ tigerharness helpers status Kim --ask
 
 It asks the helper and ends. Seven minutes later, the same command without
 `--ask` says `On.` or `No answer ...: its computer is asleep or off, or its helper
-session ended`. It always shows when the helper was last seen, on what; without
-the name, every helper.
+session ended`. It always shows when the helper was last seen, on what, what it
+has in hand and what stands in line behind that; without the name, every helper.
 `tigerharness helpers send --to Kim` asks by itself when the helper was last heard
 of over 30 minutes ago, waits up to seven minutes for the answer, and sends
 nothing when none comes (`--anyway` sends the order for when that computer is
@@ -749,6 +749,12 @@ cannot say so: `too old to answer` (update it). `status` also says what each
 helper runs and when [an update](#to-bring-it-up-to-date) is worth doing, and
 which orders it gave back in the last week, with a link to the reason; `send
 --to Kim` warns when Kim is older than `develop`, and sends all the same.
+
+**What the lead tells you.** Jobs you named for a helper wait their turn there. Only
+when it has had nothing else in hand for an hour, and does not answer when the lead
+asks whether it is there, you get one message: "No sign of your helper Kim since 3 PM,
+and 2 jobs are waiting there. Is the computer awake?" A job whose pull request is
+merged is done: the lead closes its issue by itself.
 
 **It goes offline in the middle of a job?** While a job is out, the lead asks by
 itself about every 20 minutes, and `helpers status` says which it is:
@@ -860,9 +866,9 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   its watcher answers the lead's "still there?" that it is paused, and until
   when, so the order stays with it; after a day of pause (the weekly line, say)
   it goes on to another helper. An order the Operator named for this helper
-  sets off the lead's messages as one that is away would: not taken after an
-  hour ("Is that computer on?"), or taken, then paused for more than four hours
-  (the helper "has been silent"). The roll call says why.
+  waits, in hand or not, and nobody is told as long as the helper answers: it
+  goes on by itself after the pause. `helpers status` and the roll call say why
+  it waits.
 
 ## When something goes wrong
 
