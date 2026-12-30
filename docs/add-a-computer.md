@@ -815,8 +815,8 @@ which orders it gave back in the last week, with a link to the reason; `send
 when it has had nothing else in hand for an hour, and does not answer when the lead
 asks whether it is there, you get one message: "No sign of your helper Kim since 3 PM,
 and 2 jobs are waiting there. Is the computer awake?" One that answers but takes
-nothing is told too: at once when it cannot read its plan's usage, else after four
-hours. A job whose pull request is
+nothing is told too: after that hour when it cannot read its plan's usage, else after
+four hours. A job whose pull request is
 merged is done: the lead closes its issue by itself.
 
 **It goes offline in the middle of a job?** While a job is out, the lead asks by

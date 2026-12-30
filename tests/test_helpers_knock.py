@@ -857,6 +857,16 @@ class TestWaiting:
             checks(fake, path, root, 710, start=710, slack=slack)
             assert "idle" not in state(root)["waits"]["Sai"]
 
+    def test_that_word_is_sent_again_when_it_did_not_go_out(
+            self, fake, path, root, tmp_path):
+        queue(fake, path, root, tmp_path, 1)
+        here(fake, minutes=65, line="paused: its plan usage cannot be read")
+        checks(fake, path, root, 70, start=70, slack=Slack(False))
+        assert "idle" not in state(root)["waits"]["Sai"]
+        slack = Slack()
+        checks(fake, path, root, 90, start=80, slack=slack)
+        assert len(slack.said) == 1
+
     def test_a_new_silence_is_told_again(self, fake, path, root, tmp_path):
         """Once for each: an answer between two ends the first."""
         queue(fake, path, root, tmp_path, 1)
