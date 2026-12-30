@@ -111,8 +111,8 @@ def _texts(given: list) -> bool:
 
 
 #: What `is_branch` takes, in words.
-BRANCH = ("plain letters (a-z, A-Z), digits and . _ / -, at most 100, a letter "
-          "or digit first")
+BRANCH = ("plain letters (a-z, A-Z), digits and . _ / -, at most 100, a "
+          "letter or digit first")
 #: Each request with its fields: a check, and what to say when it fails.
 FIELDS = {
     "test": {"branch": (_a_branch, f"a branch name: {BRANCH}"),

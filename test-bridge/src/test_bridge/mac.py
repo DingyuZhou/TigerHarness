@@ -35,7 +35,7 @@ def new(place: str) -> int:
     if Path(os.path.realpath(own)).is_relative_to(os.path.realpath(path)):
         # Its log and its yeses would be new connectors at each test.
         print(f"{own} is the bridge's own folder. The connectors need another "
-              "one, not that and none around it, such as: "
+              "one, and not one that contains it. For example: "
               "bridge new ~/my-connectors", file=sys.stderr)
         return 2
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
