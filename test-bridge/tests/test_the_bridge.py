@@ -9,10 +9,12 @@ Three tests here need a real Chrome or Chromium, and skip where there is none.
 """
 from __future__ import annotations
 
+import ast
 import base64
 import contextlib
 import http.client
 import http.server
+import itertools
 import json
 import os
 import pty
@@ -37,6 +39,11 @@ from test_bridge.requests import Failed, Refused
 PRODUCT = Path(__file__).resolve().parents[1]
 STAND_INS = Path(__file__).resolve().parent / "stand_ins"
 ESCAPE = "\x1b[2J\x1b]0;gone\x07"
+#: Ports that no system hands out by itself (Linux begins at 32768), a share
+#: for each worker of pytest-xdist: one that was only free a moment ago is
+#: another test's by the time that a site wants it.
+PORTS = itertools.count(20000 + 500 * (
+    int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) % 24))
 
 
 def git(folder: Path, *words: str) -> str:
@@ -107,9 +114,7 @@ class World:
             str(folder)]) + ' "$@"')
         for name in ("mounts", "routes", "macs"):
             (folder / name).write_text("")
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            self.port = free.getsockname()[1]
+        self.port = next(PORTS)
         self.mac: dict[str, object] = {}
         self.others: list[str] = []
         self.answers: list[str | None] = []
@@ -2046,14 +2051,34 @@ def test_the_example_in_a_real_chrome(world, real):
     assert ask(line, "done")[0] and not folder.exists()
 
 
-# The pages.
+# The product, and its pages.
+
+
+def imported(folder: Path) -> set[str]:
+    """What the code in *folder* imports, by the first word of its name."""
+    found = set()
+    for path in folder.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                found |= {x.name.partition(".")[0] for x in node.names}
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                found.add(node.module.partition(".")[0])
+    return found
+
+
+def test_it_needs_nothing_but_python():
+    """And TigerHarness, in the same repository, does not need it."""
+    assert "json" in imported(PRODUCT / "src")
+    assert imported(PRODUCT / "src") <= sys.stdlib_module_names
+    assert imported(PRODUCT / "sample") <= sys.stdlib_module_names
+    assert "test_bridge" not in imported(PRODUCT.parent / "src")
 
 
 def test_the_page_asks_as_bridge_does():
     """Every ``bridge`` line on the page is one that ``bridge`` takes, and the
     page has all of them."""
     page = (PRODUCT / "README.md").read_text(encoding="utf-8")
-    lines = re.findall(r"bridge ask ([^;`\n]+)", page)
+    lines = re.findall(r"bridge ask ([^;`|\n]+)", page)
     parser = ask_box.command_line()
     asked = {parser.parse_args(shlex.split(x)).do for x in lines}
     assert asked == set(requests.FIELDS)
@@ -2376,15 +2401,15 @@ def test_the_site_keeps_customers(world):
                     "localhost", world.port, timeout=10)) as line:
                 line.request(method, path, body, {"Content-Type": kind})
                 return line.getresponse().read().decode()
-        new = {"name": "<b>Gerda", "email": "g@example.com", "city": "Oake",
+        new = {"name": "<b>Zora", "email": "g@example.com", "city": "Oake",
                "since": "2025-01"}
         assert send("POST", "/customers", json.dumps(new)) == "Saved."
-        assert "&lt;b&gt;Gerda" in send("GET", "/customers")
+        assert "&lt;b&gt;Zora" in send("GET", "/customers")
         new["city"] = "Lanner"
         assert send("PUT", "/customers/10", json.dumps(new)) == "Saved."
         assert "<td>Lanner<td>January 2025" in send("GET", "/customers/rows")
         assert send("DELETE", "/customers/10") == "Saved."
-        assert "Gerda" not in send("GET", "/customers/rows")
+        assert "Zora" not in send("GET", "/customers/rows")
         assert "needs a month" in send(
             "POST", "/customers", json.dumps({**new, "since": "January"}))
         assert send("DELETE", "/customers/1", kind="text/plain") == "Send JSON."

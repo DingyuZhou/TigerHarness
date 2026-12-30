@@ -41,7 +41,7 @@ Python's standard library is all it needs.
 2. **It tests its own wall.** At the start, and after each lost connection, it
    opens a throwaway port on the Mac's localhost and has the VM try to reach
    it, and puts a file with a random name next to its settings and its program
-   and has the VM look for it. What counts is what the Mac sees: a word that
+   and has the VM look for it. For the port, what the Mac sees counts: a word that
    arrives. If one is found, the bridge stops and says how to close it.
 3. **A yes is for content.** A person types `yes` at the Mac for the site's
    files in a commit, and for the files of the connectors folder. What then

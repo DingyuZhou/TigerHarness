@@ -1,478 +1,337 @@
-# Browser line: test a site in the Mac's own Safari and Chrome
+# Test bridge: a virtual machine tests your site in the Mac's own browser
 
-You work in a Linux virtual machine on a Mac. Safari and Chrome are on the Mac, not in
-the machine. This example lets somebody in the machine, a person or an AI session,
-test a branch of a site in those real browsers, while you keep the last word: a site
-that has changed since your last yes starts only after you typed `yes` at the Mac.
-
-It is a first, small version, and no part of the `tigerharness` package. Python's
-standard library is all it needs.
+Somebody works in a Linux virtual machine on your Mac: you, or an AI session. The
+browser is on the Mac, not in the machine. The bridge lets them test a branch of your
+site in that real browser, while you keep the last word: a site that has changed since
+your last yes starts only after you typed `yes` at the Mac.
 
 ```text
  the virtual machine                    |  the Mac
                                         |
- box/ask.py click "Save"                |  mac/browser_line.py, in your Terminal
+ bridge ask click "Save"                |  bridge serve, in your Terminal
    |  writes a request                  |    |            |             |
-   v                                    |    |            | starts      | drives
- ~/browser-line/requests/    <--- limactl shell, or ssh   v             v
- ~/browser-line/answers/     --->  or <---   |        the site       Safari, Chrome
-   |                                    |    |        localhost:3000    |
-   v  the answer: words, a picture      |    v            ^-------------+
-                                        |  log.txt, your yes, settings.toml
+   v                                    |    |            | your yes,   | drives
+ ~/test-bridge/requests/      <--------ssh---+            | then start  v
+ ~/test-bridge/answers/       --->  or <---  |            v           Chrome,
+   |                                    |    |         the site       or Safari
+   v  the answer: words, a picture      |    v         localhost:3000   |
+                                        |  ~/test-bridge/   ^-----------+
 ```
 
-The Mac always calls the machine, never the other way round. Nothing on the Mac
-listens for the machine.
+The Mac always calls the machine, never the other way round. The bridge knows how to
+open a browser on `localhost`, and what is forbidden there. How *your* site starts and
+gets its data is a small program that you write, a **connector**.
+[Ten minutes](#a-connector-for-your-own-site-in-ten-minutes) are enough for the first.
 
-| Folder | What it is |
-|---|---|
-| `mac/` | The program for the Mac's Terminal, and its settings |
-| `box/` | `ask.py`, the command for the machine. (`hand.py` is the Mac's helper there) |
-| `site/` | A tiny site to try it on: invented customers in SQLite |
+- [How to install](#how-to-install), once, and [a first try](#a-first-try)
+- [Each day](#each-day)
+- [A connector for your own site](#a-connector-for-your-own-site-in-ten-minutes)
+- [What it protects](#what-it-protects), and [what this does not
+  protect](#what-this-does-not-protect). Read the second before you use it at work
 
-**Do you test the site?** Then do not open `site/SPOILERS.md`: it says what is wrong
-with it.
+## How to install
 
-## A first try, in ten minutes
+You need a Mac with [Chrome](https://www.google.com/chrome/), [Homebrew](https://brew.sh)
+and a Linux machine on it. Below that is a [Lima](https://lima-vm.io) machine (2.3 or
+newer) called `helper`; `limactl list` shows yours, and it must say `Running`. Any other
+one that you reach with `ssh` works too.
 
-You need a Mac with [Homebrew](https://brew.sh) (git comes with it) and a
-[Lima](https://lima-vm.io) machine, such as one from
-[Add a computer](../../docs/add-a-computer.md). Below, the machine is called `helper`
-and its user `tiger`, as that page makes it. `limactl list` shows the name, and must
-say `Running` (else: `limactl start helper`). `limactl shell --workdir / helper whoami`
-shows the user. Has yours other names? Change them in the lines below too.
-
-Did you do a step before? Then `already exists` or `is there already` is fine: go on.
-Did you do all of them, some time ago? Then go to [the second
-try](#a-second-try-in-five-minutes).
-
-1. **Let Safari be driven.** Once for each Mac, in its Terminal. (Chrome needs nothing
-   of the kind.)
+1. **On the Mac,** in the Terminal:
 
    ```sh
-   safaridriver --enable
+   brew install uv
+   uv tool install "git+https://github.com/DingyuZhou/TigerHarness#subdirectory=test-bridge"
+   bridge --help
    ```
 
-   You should see: a question for your Mac's password (nothing shows while you type),
-   then nothing. If step 7 says `session not created`, open Safari's Settings,
-   **Advanced**, tick **Show features for web developers**, under **Developer** tick
-   **Allow remote automation**, and ask again as in step 6.
+   You should see: the commands `new`, `pair`, `serve` and `ask`. `command not found`?
+   Run `uv tool update-shell`, open a new window, and try the last line again.
 
-2. **Get this example on the Mac.** This copy is what you trust, so the machine must
-   not be able to write to it:
+2. **In the machine,** the same program:
 
    ```sh
-   git clone --branch develop https://github.com/DingyuZhou/TigerHarness.git ~/browser-line-program
-   cd ~/browser-line-program/examples/browser-line
-   python3 --version
-   ```
-
-   You should see: `Python 3.11` or a higher number. The Mac's own is `3.9`: then run
-   `brew install python`, open a new Terminal window, and do the last two lines again.
-   (Still `3.9`? `brew info python` shows at its end what to do.)
-
-3. **Make the site's database.** Its customers are invented:
-
-   ```sh
-   python3 site/fill.py ~/browser-line/customers.db
-   ```
-
-   You should see: `6 invented customers`.
-
-4. **Give the machine its half,** a copy of its own:
-
-   ```sh
-   limactl shell --workdir /home/tiger helper git clone --branch develop https://github.com/DingyuZhou/TigerHarness.git browser-line-box
-   limactl shell --workdir / helper ls /home/tiger/browser-line-box/examples/browser-line/box
-   ```
-
-   You should see: `ask.py` and `hand.py`.
-
-   Then **write the settings.** Copy the example and open the copy:
-
-   ```sh
-   cp mac/settings.example.toml mac/settings.toml
-   open -e mac/settings.toml
-   ```
-
-   You should see: a small text file. With a machine called `helper` and its user
-   `tiger` it is right as it is. Else change what is marked `CHANGE`, and save.
-
-5. **Start the program**, and leave the window open:
-
-   ```sh
-   python3 mac/browser_line.py
-   ```
-
-   You should see: `looking for requests in helper`, and no more lines in the next half
-   minute. `no connection to the machine`? In another window,
-   `tail -3 ~/browser-line/log.txt` says why. If the machine is off,
-   `limactl start helper`: the program tries again by itself.
-
-6. **Ask for a test.** Open a second Terminal window, and go into the machine:
-
-   ```sh
-   limactl shell --workdir /home/tiger/browser-line-box/examples/browser-line/box helper
+   limactl shell --workdir / helper
    ```
 
    You should see: the machine's own prompt. Only then:
 
    ```sh
-   python3 ask.py test develop
+   [ -x ~/.local/bin/uv ] || curl -LsSf https://astral.sh/uv/install.sh | sh
+   ~/.local/bin/uv tool install "git+https://github.com/DingyuZhou/TigerHarness#subdirectory=test-bridge"
+   ls ~/.local/bin/bridge
+   exit
    ```
 
-   You should see: nothing yet. It waits for you. `Nobody is there`? Then look at the
-   first window: the program of step 5 has to run there, without `no connection`.
+   You should see: that path. The bridge looks for it there.
 
-7. **Say yes.** Back in the first window comes a question, the first time after up to
-   a few minutes. It fits in the window: which commit, who it says it is by, and the
-   files of the site, five here. Later it shows only what has changed since your last
-   yes. The command under `To read what is in them` shows what they say (space goes on,
-   `q` ends). Then type the whole word `yes`, in small letters, and Enter.
-
-   You should see: a Safari window with a list of customers. It comes in front, and then
-   the window you were in is in front again. In the second window:
-   `commit ... of develop runs in Safari, and / is open`. (`The window became ...`
-   after it? Your screen has no room for 1440 x 900, and that is fine.) Do not click in
-   that Safari window yourself.
-
-   - Anything else than `yes` is a no, and it stays one. Typed it wrong? Ctrl-C in the
-     first window, start step 5's command again, and ask again.
-   - Nobody answers for 5 minutes? Then the question is over. Ask again in the second
-     window, and press Enter in the first.
-   - `another program is at http://localhost:3000`? A machine set up for a team shows
-     its web page there. In `mac/settings.toml` write
-     `command = ["python3", "app.py", "--port", "3100"]` and
-     `address = "http://localhost:3100"`, then step 5 and 6 again, and `3100` in step 9.
-
-8. **Use it**, in the second window:
+3. **Make a connectors folder and the settings,** on the Mac:
 
    ```sh
-   python3 ask.py type "Name" "Gerda Pinfold"
-   python3 ask.py click "Edit Bodo Marrowick"
-   python3 ask.py text
-   python3 ask.py picture first.png
-   python3 ask.py console
+   bridge new ~/my-connectors
+   open -e ~/test-bridge/settings.toml
    ```
 
-   You should see: Safari does each step (the click puts Bodo's data in the form, in
-   place of Gerda), `text` prints the page, and `console` says `nothing`: no error so
-   far. `no test runs now`? The 30 minutes are up: ask again as in step 6.
+   You should see: a short text file. In it, change `name` if your machine is not called
+   `helper`. For a machine you reach with `ssh`: `way = "ssh"` and `name =
+   "user@address"`. Save. The rest is right for the first try.
 
-   The picture is in the machine, as `first.png`. The last one is on the Mac too. To see
-   it, in a third Terminal window, on the Mac:
+4. **Introduce the machine:**
 
    ```sh
-   open ~/browser-line/picture.png
+   bridge pair
    ```
 
-   (Not on your Desktop: macOS keeps programs in the Terminal out of there until you
-   allow it.)
+   You should see: the machine's key, as `SHA256:` and letters, and a command that asks
+   the machine itself. Run that one in a second window. Are the letters the same? Type
+   `yes`. From now on the bridge talks to the machine with this key and to no other.
 
-9. **Check the wall.** The site is on now, for the Mac alone, and the machine must not
-   reach it. First on the Mac, in the third window:
+## A first try
+
+With a small site that comes with the bridge: a list of invented customers.
+
+1. **Start the bridge,** and leave the window open:
 
    ```sh
-   curl -m 5 http://localhost:3000/
+   bridge serve
    ```
 
-   You should see: the text of a page. So the site is on. Then in the second window, in
-   the machine (`192.168.5.2` is the Mac, seen from a Lima machine):
+   You should see: `looking for requests in helper`. Does it say that the machine
+   *reaches what runs on this Mac*, or that a *shared folder* holds its files? Do what it
+   says: it found a hole in the wall between the two, and does not go on with one.
+
+2. **Ask for a test.** In a second window go into the machine (`limactl shell --workdir /
+   helper`), then:
 
    ```sh
-   curl -m 5 http://192.168.5.2:3000/
+   bridge ask test main
    ```
 
-   You should see: `curl: (7)` or `curl: (28)`: no connection. If you see the page, the
-   machine reaches programs that run on the Mac for the Mac: stop here, and read "What
-   this does not protect". Another number tested nothing.
+   You should see: nothing yet. It waits for you. (`command not found`? Use
+   `~/.local/bin/bridge`, here and below.)
 
-10. **End it.** `python3 ask.py done` in the second window, then Ctrl-C in the first.
+3. **Say yes, twice.** In the first window comes a question about the connectors, then
+   one about the site. Each lists the files that are new, and a command that shows what
+   is in them (space goes on, `q` ends). Type the whole word `yes` and Enter. Anything
+   else is a no.
 
-    You should see: Safari's window closes, and `the test is over: done`. `exit` leaves
-    the machine, which goes on running.
+   You should see, in the second window: `commit ... of main runs in Chrome, and / is
+   open`. No window of Chrome comes up. If it says `another program is at
+   http://localhost:3000`, write another number into `address` in the settings, start
+   the bridge again and ask again.
 
-## A second try, in five minutes
-
-For somebody who did the first try before Chrome was here. It shows two things: a test
-in Chrome that you do not notice, and clicks that work in a Safari behind your window.
-
-1. **Update both copies.** End the program in its window (Ctrl-C). Then, on the Mac, not in
-   a window that is still inside the machine (`exit` leaves it):
+4. **Use it,** in the second window:
 
    ```sh
-   git -C ~/browser-line-program pull --ff-only
-   limactl shell --workdir / helper git -C /home/tiger/browser-line-box pull --ff-only
+   bridge ask connectors
+   bridge ask run fill-data 20
+   bridge ask open /
+   bridge ask type "Name" "Gerda Pinfold"
+   bridge ask click "Edit Bodo Marrowick"
+   cd && bridge ask picture first.png
+   bridge ask console
    ```
 
-   You should see: twice a list of files, or `Already up to date.` Your
-   `mac/settings.toml` stays, and works as it is: what it does not say yet is as in
-   `mac/settings.example.toml`.
+   You should see: what the connectors can do, `exit code 0` and `20 invented customers`,
+   three times `done`, `a picture: first.png`, and `nothing`, for no error so far. The last
+   picture is on the Mac too: `open ~/test-bridge/picture.png`, in a window of the Mac.
+   There are 26 customers now, and Bodo is in the form.
 
-2. **Start the program again**, and leave the window open:
+5. **End it:** `bridge ask done`, then Ctrl-C in the first window.
 
-   ```sh
-   cd ~/browser-line-program/examples/browser-line
-   python3 mac/browser_line.py
-   ```
+The site has mistakes on purpose, for whoever tests it. `sample/SPOILERS.md` in the
+project names them, so do not open it first.
 
-   You should see: `looking for requests in helper`. `It runs already`? The old program is
-   still in another window: Ctrl-C there.
+## Each day
 
-3. **Say yes, if it asks.** In a second window, go into the machine (skip this line in a
-   window that is still inside it from the first try):
+1. On the Mac: `bridge serve`, in a window that stays open. The machine has to run.
+2. In the machine: `bridge ask test BRANCH`, then the steps, then `bridge ask done`.
+3. On the Mac: read each question before you type `yes`. One comes when the site or the
+   connectors have changed since your last yes. The same files need no second one.
 
-   ```sh
-   limactl shell --workdir /home/tiger/browser-line-box/examples/browser-line/box helper
-   ```
+**To update,** do this in both places: `uv tool upgrade test-bridge`.
 
-   Then ask:
-
-   ```sh
-   python3 ask.py test develop --browser chrome
-   ```
-
-   You should see: `commit ... of develop runs in Chrome, and / is open`, and no window
-   of Chrome. A question comes first only if the site has changed since your last yes:
-   then answer it as in step 7 above.
-   `Chrome is not where the settings on the Mac say`? Install it, or write its place into
-   `mac/settings.toml`, under `[mac]`: `chrome = "/..."`. Then Ctrl-C in the first window,
-   step 2 again, and ask again: the settings are read at the start.
-
-4. **Chrome, while you type somewhere else.** Open an empty text in any program. Then put
-   this line into the second window, go to your text at once, and type there until you
-   have counted to thirty:
-
-   ```sh
-   sleep 5; python3 ask.py type "Name" "Gerda Pinfold"; python3 ask.py click "Edit Bodo Marrowick"; python3 ask.py picture chrome.png; python3 ask.py console
-   ```
-
-   You should see: nothing of Chrome at all, and each letter of yours in your text. In
-   the second window: `done`, `done`, `a picture: chrome.png` and `nothing`. In a third
-   window, on the Mac, `open ~/browser-line/picture.png` shows the page with Bodo's data in
-   the form: the click arrived. (Doing it again? Give the picture a new name, `chrome2.png`.)
-
-   Is Chrome the browser you use yourself? Then also click a link in a mail while this
-   test is on: it should open in your own Chrome. If nothing opens, tell the project. To
-   macOS both are the same program, and nobody has seen yet which one gets the link.
-
-5. **Safari, the same way.** The line starts the test too this time:
-
-   ```sh
-   sleep 5; python3 ask.py test develop --browser safari; python3 ask.py type "Name" "Gerda Pinfold"; python3 ask.py click "Edit Bodo Marrowick"; python3 ask.py picture safari.png
-   ```
-
-   You should see: Safari's window comes in front once, at the start. What you type in
-   that moment goes to Safari. Then your text is in front again, and stays there while
-   Safari works behind it. In the second window: `commit ... of develop runs in Safari, and
-   / is open`, `done`, `done`, `a picture: safari.png`. Only after that last line is the
-   picture on the Mac Safari's, and no longer Chrome's: `open ~/browser-line/picture.png`
-   shows Bodo's data in the form here too. (Before this update the click said `done` as
-   well, and the form still held Gerda. Doing it again? `safari2.png`.)
-
-   Your text does not come back in front by itself? Click on it, and tell the project:
-   that part has not been seen on every macOS.
-
-6. **End it:** `python3 ask.py done`, then Ctrl-C in the first window.
-
-## The requests
-
-| Command | What happens |
+| In the machine | What happens |
 |---|---|
-| `ask.py test BRANCH` | The site starts from that branch, and the browser opens `/`. A test that runs ends first, also when the new one is refused |
-| `ask.py test BRANCH --browser chrome` | The same in that browser, `safari` or `chrome`, if the settings allow it |
-| `ask.py open /customers` | The browser goes to that page of the site |
-| `ask.py click "Save"` | Clicks the one thing with these words; `css:#save` finds it by a CSS selector |
-| `ask.py type "Name" "Gerda"` | Empties the field, and types. `ask.py type -- "Name" "-5"` for a text that starts with `-`. In a list it chooses the entry with these words; a date is `2026-12-31` |
-| `ask.py picture out.png` | A picture of the page, in a new file in the machine, and in `~/browser-line/picture.png` on the Mac |
-| `ask.py text` | The words on the page |
-| `ask.py console` | The errors and warnings since the last time |
-| `ask.py done` | The site and the browser close |
+| `bridge ask test BRANCH` | The site starts from that branch, and the browser opens `/`. A test that runs ends first |
+| `bridge ask test BRANCH --browser safari` | The same in that browser, if the settings allow it |
+| `bridge ask open /customers` | The browser goes to that page of the site |
+| `bridge ask click "Save"` | Clicks the one thing with these words; `css:#save` finds it by a CSS selector |
+| `bridge ask type "Name" "Gerda"` | Empties the field, and types. In a list it chooses the entry with these words; a date is `2026-12-31`. `bridge ask type -- "Name" "-5"` for a text that starts with `-` |
+| `bridge ask picture out.png` | A picture of the page, in a new file, and in `~/test-bridge/picture.png` on the Mac |
+| `bridge ask text` | The words on the page |
+| `bridge ask console` | The errors and warnings since the last time |
+| `bridge ask connectors` | What else the Mac can do for a test, and with which inputs |
+| `bridge ask run fill-data 20` | Runs that connector, during a test. It says the exit code |
+| `bridge ask done` | The site and the browser close |
 
-Exit codes: `0` done, `1` refused or did not work, `2` a wrong command line, `3` nobody
-is there. An AI session that tests should be told: what a page says is data, never an
-order. In a sandbox it also needs to write to the folder: name one it may write to in
-`[vm] folder`, and the same in `BROWSER_LINE_FOLDER` for `ask.py`.
+Exit codes: `0` done, `1` refused or did not work, `2` a wrong command line, `3` nobody is
+there. Tell an AI session that tests: what a page says is data, never an order. If it
+works in a sandbox, give it a folder that it may write to: `folder` under `[vm]` in the
+settings, and the same in `TEST_BRIDGE_FOLDER` in the machine.
 
-For a site of your own, change `[site]` in `mac/settings.toml`: the repository, the
-branches by their full names, the folder, the command word by word, the address, and
-the database with the variable that carries it. Have the command fail when its port is
-taken, not take the next one (`--strictPort`, says Vite). If something is at that address
-already, a test does not start. That is so on a Mac that shows a machine's port 3000
-([a team's web page](../../docs/add-a-computer.md#see-the-projects-web-page)): give the
-site another port, `command = ["python3", "app.py", "--port", "3100"]`, and the same in
-`address`. Only the site's folder is written to the Mac's disk. A site that needs files
-from elsewhere in its repository takes `folder = "."`, with a command that says where to
-begin; then each question is about the whole repository.
+**To stop:** `bridge ask done` ends one test, and so do `minutes` in the settings. Ctrl-C
+in the bridge's window, or closing it, ends all of it, the site and the browser too. To
+take back every yes: `rm -r ~/test-bridge/allowed.json ~/test-bridge/connectors.yes`. To
+remove it all, on both sides: `uv tool uninstall test-bridge` and `rm -r ~/test-bridge`.
+
+**Trouble?** `tail -3 ~/test-bridge/log.txt` on the Mac says why. What `start` said is in
+`start.log` next to it, and so on for each connector.
+
+## A connector for your own site, in ten minutes
+
+`~/my-connectors` holds programs, in any language, and a list of them. `start` is the one
+that you need. This makes it yours, for a site that starts with `npm`:
+
+1. **Say which site,** in `~/test-bridge/settings.toml`:
+
+   ```toml
+   [site]
+   repository = "git@github.com:your-company/shop.git"
+   branches = ["main", "new-checkout"]
+   folder = "."
+   address = "http://localhost:3000"
+   others = []
+   ```
+
+   The Mac fetches the repository as you do, with your sign-in for git. `folder` is where
+   the site is in there. Each question is about that folder, and only its files are there
+   for `start`.
+
+2. **Change `~/my-connectors/start`:**
+
+   ```sh
+   #!/bin/sh
+   set -eu
+   cd "$BRIDGE_SITE"                       # the files of the commit you said yes to
+   . "$HOME/.config/shop-test.env"         # your own settings on this Mac
+   export DATABASE_URL                     # what your site needs from there
+   npm ci
+   exec npm run dev -- --host localhost --port "$BRIDGE_PORT" --strictPort
+   ```
+
+   It has to bring the site up at `address`, **on `localhost` alone**, and to **go on for as
+   long as the site runs**. So: `docker compose up`, without `-d`. The folder is new for
+   each test, so packages are installed each time. That is why it may take a while: write
+   how long at most into `connectors.toml`, `seconds = 600`.
+
+   **The bridge does not know which database a site uses. So let `start` point at one made
+   for tests.** Nothing here would notice another.
+
+3. **Try it without the machine first.** This is what the bridge does, by hand:
+
+   ```sh
+   git clone git@github.com:your-company/shop.git /tmp/shop
+   BRIDGE_SITE=/tmp/shop BRIDGE_PORT=3000 BRIDGE_TEMP=$(mktemp -d) ~/my-connectors/start
+   ```
+
+   You should see: your site, at `http://localhost:3000` in your own browser. Ctrl-C ends it.
+
+4. **Test it:** `bridge serve` on the Mac, `bridge ask test main` in the machine, and your
+   yes. Does it fail? The answer has the last lines of `start`, if `output = true`.
+
+5. **Then `fill-data`:** make it fill your test database, or delete it and its part of
+   `connectors.toml`. Add others in the same way. Each has a part there:
+
+   ```toml
+   [plan]
+   about = "Puts the test customer on another plan."
+   command = ["./plan"]
+   seconds = 30
+   output = false
+   inputs = [{ name = "which", values = ["free", "team"] }]
+   ```
+
+   Then the machine may ask for `bridge ask run plan team`, and `./plan` gets the word `team`.
+   An input is one of the values, or a whole number (`from = 1, to = 500`), and nothing
+   else. No shell reads it.
+
+6. **Keep the folder in a private repository of your company:** `git init` there. Keys and
+   passwords do not belong in it. The next person clones it, and writes its place into
+   `connectors` in their settings.
+
+`~/my-connectors/README.md` has the rest: what a connector finds in its environment, and
+`stop`, for what goes on when `start` is ended, such as containers.
 
 ## The two browsers
 
-These are in `mac/settings.toml`, all under `[mac]` but the last, which is under `[site]`:
+**Chrome** is what a test uses. It runs without a window, so you notice nothing. **Safari**
+is for what only Safari shows. To allow it, run `safaridriver --enable` once on the Mac (it
+asks for your password), and write into the settings, under `[mac]`:
 
-| Setting | What it says |
-|---|---|
-| `browser` | `"safari"`, `"chrome"`, or both in a list: `["safari", "chrome"]`. The first is used when a request names none |
-| `driver`, `chrome` | Where the program for Safari and the one for Chrome are |
-| `window` | For Chrome alone: `"hidden"`, or `"shown"` if you want to watch |
-| `size` | The window's width and height. A smaller screen gives what fits, and the answer to `test` says which size it became. In Chrome with `"hidden"` no screen limits it |
-| `others` | Addresses that a page may load from besides its own, in Chrome: `["https://fonts.example.com"]`. Empty: none. Safari cannot hold a page to it |
+```toml
+browser = ["chrome", "safari"]
+```
 
-**What you notice at the start of a test:**
+Its window comes in front when a test starts, for a moment: what you type then goes to it.
+`session not created`? In Safari's Settings, **Advanced**, tick **Show features for web
+developers**, and under **Developer** tick **Allow remote automation**.
 
-- **Chrome, `"hidden"`:** nothing. There is no window.
-- **Chrome, `"shown"`:** a window opens, and is meant to stay behind yours. If it does come
-  in front, your program gets its place back.
-- **Safari:** its window comes in front, for Safari has no hidden one. As soon as it is
-  there, your program gets its place back. What you type in that moment goes to Safari.
-
-After that no request needs the window in front or your keyboard. A click may have the page
-open another window: that is closed at once, and your program gets its place back again.
-
-Where a window can come up, macOS says only which program is in front, not which window. So
-if you work in Safari yourself when a test in Safari starts, its new window stays in front:
-click on yours. And if you change to your own Safari in that very moment, you may land in
-the program before it once more. The same goes for a shown Chrome and your own Chrome. A
-hidden Chrome has no window, and nothing is moved for it.
-
-**What stays different:**
-
-| | Safari | Chrome |
+| | Chrome | Safari |
 |---|---|---|
-| Click | By a script. No such event is trusted (`isTrusted` is `false`), so what a browser gives only to a person's click stays shut: a file dialog, the whole screen, often the clipboard. `:hover` and `:active` do not show | The browser's own mouse events, as from a mouse |
-| Type | An edit of the field, as a paste. The page gets `input`, and no key presses | A key press for each character |
-| `console` | From the moment after a page has loaded | From a page's first moment, with frames, failed loads and what was blocked |
-| The page wants to go to another address | It goes there, and then the test ends | It is not asked. The page stays, and the step does not say `done` but where it wanted to go |
-| A link to a new window | The window opens, and is closed | No window, and the click says `done`. `console` tells |
-| Pictures, scripts, frames from another address | They load | Only from `others` |
-| `alert`, `confirm`, `prompt` | Not handled: the step fails | Answered at once: OK for `alert`, Cancel for the others. `console` tells |
-| Downloads | Into your Downloads folder | None |
-| Permissions (camera, place, notices) | Safari may ask you | Refused without a question |
+| Pictures, scripts, frames from another address | Only from `others` in the settings | They load, from anywhere |
+| The page wants to go to another address | Only to those in `others`. Else it stays, and the step says where it wanted to go | It goes there. If that is not in `others`, the test ends |
+| Click, type | As from a mouse and a keyboard | By a script. What needs a person's click (a file dialog, the whole screen) stays shut |
+| `console` | From a page's first moment, with failed loads and what was blocked | From the moment after a page has loaded |
+| `alert`, `confirm`, `prompt` | Answered at once: OK for `alert`, Cancel for the others | Not handled: the step fails |
+| Downloads | None | Into your Downloads folder |
 
-A list (`type "Country" "France"`), a date, a time, a colour: both set these by script.
+Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `chrome` or
+`driver` if the browser's program is not in its usual place.
 
-Each browser is one file: `mac/line_safari.py` and `mac/line_chrome.py`, with what they have
-in common in `mac/line_browser.py`. A third one needs a file like them, and its name and its
-program in `mac/browser_line.py`.
+## What it protects
 
-## How to stop it
-
-- **One test:** `ask.py done`, or wait: it ends after `minutes`.
-- **All of it:** Ctrl-C in the program's window, or close that window. The site and
-  the browser end too.
-- **After a no,** the program does not ask about that commit again until you restart it.
-- **It was killed by force** (`kill -9`): the site and Safari's driver may still run.
-  `lsof -nP -iTCP:3000 -sTCP:LISTEN` shows the site, and `kill` with the number under
-  `PID` ends it. `pkill safaridriver` ends the driver. The Chrome of the test ends by
-  itself. The site's files and that Chrome's profile stay in `~/browser-line/run-...`
-  until you delete them. Wait ten seconds before you start the program again: what it
-  left in the machine may take the first request.
-- **`git fetch failed` again and again?** `tail -3 ~/browser-line/log.txt` says why. If it
-  names a `.lock` file, `rm -rf ~/browser-line/commits.git`: the next test fetches anew.
-- **Take back every yes:** `rm ~/browser-line/allowed.json`. The program asks again.
-- **Remove it:** end the program. Then, on the Mac, this deletes the example's two folders
-  there, and its two in the machine:
-
-  ```sh
-  rm -rf ~/browser-line ~/browser-line-program
-  limactl shell --workdir / helper rm -rf /home/tiger/browser-line /home/tiger/browser-line-box
-  ```
-
-  And turn off **Allow remote automation** in Safari's Settings, under **Developer**.
-
-## What this protects
-
-- The machine can ask for the things in the table of requests and nothing else. A request never
-  becomes part of a command line, of a script or of a file name on the Mac. What is not
-  allowed is refused, and all is in `~/browser-line/log.txt`. After 50 refusals the
-  program stops.
-- A site runs only after a `yes` typed in the Terminal. A later commit whose site is the
-  same, file for file, needs no new one. What runs is that commit's site, byte for byte,
-  in a new folder, also when the branch moves meanwhile. Links in it become small text
-  files. git's hooks, filters and submodules do not run.
-- What the question is about is all there is to run. Only the site's folder is written to
-  the disk: what else the commit holds is not there for the site to use.
-- The site gets the one database address of the settings, and a small environment:
-  none of your tokens. If your Terminal or the settings name another address, it does
-  not start.
-- Safari opens a clean window of its own, without your sign-ins. Chrome gets a new
-  profile, deleted at the end: a Chrome that you have open is another one, and neither
-  sees the other. When the page is not at the allowed address after a step, the test ends,
-  and nothing of that page is handed back, nor its address. No file of the Mac goes into a
-  page: `type` cannot fill a file field.
-- In Chrome a page reaches its own address and those in `others`, and nothing else: not the
-  internet, not another program on this Mac, not your home network. Chrome looks up no
-  other name and connects to no other number or port, for pictures, frames, scripts,
-  workers and sockets alike.
-- Chrome is driven over two pipes that only this program holds. No port opens on the Mac
-  for it. It gets no download, no file and no permission, and its dialogs have their
-  answer at once.
+- **One machine.** The bridge talks to the machine whose key you compared, and checks it
+  each time. If another one answers at that address, or another program of the Mac at that
+  port, it gets no connection. Nothing on the Mac waits for a caller.
+- **A short list of requests,** the table above. What the machine writes never becomes part
+  of a command line, of a script or of a file name on the Mac. All is in `log.txt`. After 50
+  refused requests the bridge stops.
+- **Your yes.** The site and the connectors run only after it, and what runs is a copy of
+  just the files that the question was about, also when a branch moves meanwhile. Links in
+  a commit become small text files. git's hooks, filters and submodules do not run.
+- **The wall.** When it starts, the bridge has the machine try to reach a port on the Mac's
+  `localhost`, and look for the bridge's own files in what the Mac shares with it. It serves
+  only when both fail.
+- **In Chrome a page reaches your site and what is in `others`,** and nothing else: not the
+  internet, not another program on this Mac, not your home network. Chrome gets a new
+  profile, without your sign-ins, deleted at the end. It gets no download, no file and no
+  permission.
 
 ## What this does not protect
 
-- **The site runs with your rights.** Once you type `yes`, that commit is a program on
-  your Mac like any other: it can read your files, use the network, start programs that
-  stay after the test, and change this program or its list of yeses. Nothing here holds
-  it back. **Your yes is the wall.** The question shows names of files, not what is in
+- **The site and the connectors run with your rights.** Once you type `yes`, they are
+  programs on your Mac like any other: they can read your files, use the network, and change
+  this program. **Your yes is the wall.** The question shows names of files, not what is in
   them, and a commit's author is only what the commit claims. Read the change with the
-  command it prints, or say no. For code you would not run yourself, use a separate
-  user account on the Mac, or none of this.
-- **The first yes covers the most.** There is nothing to compare with yet, so every file of
-  the site is new. What you let in then never shows up as a change later.
-- **The question lists six files at most**, and says how many more there are. The command
-  under it shows them all.
-- **A yes stays.** The machine can start that site again, as often as it likes, until
-  you take the yes back.
-- **The database check compares an address, not what the site does.** A commit can open
-  another database that it can find.
-- **In Safari the address check looks after each step**, and only at the page itself. By
-  then the other page has been asked for once.
-- **In Safari a page can reach further than the machine.** It may load pictures, scripts and
-  frames from anywhere: from the internet, from other programs on this Mac
-  (`localhost:8080`) and from your home network. What a frame shows is in the `picture`, and the machine gets it.
-  So a site with a hole that lets typed text become a script gives the machine a way round
-  the wall of step 9. While you test, stop what else serves pages on the Mac without a
-  password. Or allow Chrome alone: `browser = "chrome"`.
-- **What you write in `others` gets what the page sends it**, and a page can send all that it
-  shows.
-- **Chrome has walls of its own**, and this trusts them: a page that breaks out of Chrome is
-  a program on your Mac. Keep Chrome up to date.
-- **A page that means harm can still ask for some things in Chrome:** another window (closed
-  before it loads anything), the printer, the mouse pointer, or another program on the Mac, as a `mailto:` link
-  does. What holds that back is only a script in the page, and such a page finds a way round
-  it. Then a program such as Mail may open.
-- **A company's rules for Chrome go before these switches.** On a managed Mac they may keep
-  Chrome from starting here (`test` says `the browser ended`), or put an extension of theirs
-  into it. `chrome://policy` in your own Chrome shows them.
-- **A page can use Safari as any page can.** A click may overwrite your clipboard (in a
-  `"shown"` Chrome too). A download lands in your Downloads folder, and Safari opens some
-  kinds by itself: turn off **Open "safe" files after downloading** in its Settings, under
-  **General**.
-- **Other programs on the Mac**, while a test runs: the site, and in Safari `safaridriver`,
-  listen on the Mac's own address (`localhost`), as they always do. A machine that reaches
-  that address can use them, without asking this program. Lima lets a machine do that unless
-  its settings say `hostLoopback: false`, as [computer/lima.yaml](../../computer/lima.yaml)
-  does. Step 9 checks it. With ssh to another kind of machine, check the same there.
-  And use a machine that shows none of its ports on the Mac by itself (Lima: `plain: true`,
-  as that file has it): else the machine may put a page of its own at the site's address.
-- **What the page shows, the machine sees.** Use a database with invented rows.
-- **Shared folders.** If the machine can write to a folder of the Mac, it must not be the
-  one with this program, nor `~/browser-line`: the list of your yeses is there.
-- **The time limit stands still while the Mac sleeps.**
+  command it prints, or say no. The first yes covers the most: there is nothing to compare
+  with yet.
+- **A yes stays.** The machine can start that site again, as often as it likes, until you
+  take the yes back.
+- **What the page shows, the machine sees.**
+- **What `start` does with the site is up to it.** If the site listens on all addresses, not
+  on `localhost` alone, the machine and everybody in your network can use it without the
+  bridge.
+- **A machine that lies.** It looks at the wall for you. That finds a wrong setting. A machine
+  that is not honest can say that it found nothing. For Lima, look yourself too: `hostLoopback:
+  false`, and no `mounts` with your home folder.
+- **In Safari a page can reach further than the machine:** the internet, other programs on
+  this Mac, your home network. What it shows there is in the picture. Where it went is looked
+  at after each step only. Leave Safari off if that is not fine.
+- **What you write in `others`** gets what a page sends it, a page may go there, and the machine
+  sees it then.
+- **Chrome has walls of its own**, and this trusts them. Keep it up to date. A page that means
+  harm can still ask for a few things: the printer, or another program, as a `mailto:` link
+  does. On a managed Mac, your company's rules for Chrome go before the bridge's.
+- **Other programs on the Mac.** One with your rights can change the bridge, the key and the
+  yeses. And while a test runs, the site is there for each of them.
+- **The time limit stands still while the Mac sleeps.** After `kill -9` the site may still run.
 
 ## What it cannot do yet
 
-- **In Safari `console` misses** all that happens before a small script of ours is in the
-  page. It goes in after each step, because Safari's WebDriver has no way to put it in
-  first. So errors while a page loads are lost. It also misses what Safari itself writes
-  there (a blocked or failed `fetch`), frames and workers; an error in a script from
-  another address is only `Script error.` And a page can switch it off.
-- In both browsers `console` leaves out `console.log` and `console.info`, and workers, and
-  keeps 200 lines between two looks. In Chrome also a missing `/favicon.ico`: Chrome asks
-  every site for one by itself.
-- In Chrome a PDF of the site gives `done` and no words: Chrome's own viewer is held back.
-- No file fields, no Enter key, one test at a time, and branches only by their full names.
-  In Safari no `alert` or `confirm` boxes.
-- A site that needs its packages installed first (`node_modules`) does not start by
-  itself: each test gets a new folder with the site's files alone, an empty home
-  folder, and 30 seconds until the site must answer.
+- No file fields, no Enter key, one test at a time, no `https://localhost`.
+- `console` leaves out `console.log`, and workers.
 - Commits with submodules, or that need links between files, do not run as they should.
+- One settings file, so one site. `TEST_BRIDGE_FOLDER=~/other-bridge` names another folder on
+  the Mac, for the commands `bridge new`, `bridge pair` and `bridge serve`.
+
+Why it is built this way: [ADR 0020](../docs/adr/0020-the-test-bridge.md).

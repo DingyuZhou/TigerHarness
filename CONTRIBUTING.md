@@ -166,8 +166,6 @@ tests/
     test_adapters.py         What each adapter answers, and the shims
     test_vendor_trial.py     The vendor test, on a stand-in tool (vendor_tool.py)
     test_example_vendor.py   The example of a new vendor, added as its page says
-    test_browser_line.py     The browser line example, with a stand-in for each browser
-                             (browser_line/), and two tests in a real Chrome if there is one
     test_core_names_no_vendor.py  The core names no vendor and imports no adapter
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py The registry of shipped versions (what refresh updates)
@@ -178,9 +176,15 @@ examples/
                              (regenerate after scaffold or skill changes; see "Examples" below)
     vendor/                  A pretend AI tool and its adapter, to copy
                              (docs/add-a-vendor.md; tests/test_example_vendor.py runs it)
-    browser-line/            Test a site in Safari or Chrome on the Mac a virtual machine runs on
-                             (its README.md; tests/test_browser_line.py runs it without a Mac)
     env.example              Standalone team configs/.env template (the notify bot token + user id)
+test-bridge/                 A product of its own (ADR 0020): a virtual machine tests a site in the
+                             browser of the Mac it runs on. Nothing here imports tigerharness, nor
+                             the other way round. No coverage gate of its own
+    pyproject.toml           Its package, `test-bridge`, and its command, `bridge`
+    src/test_bridge/         The program for both sides; new/ is what `bridge new` writes
+    sample/                  A small site to try it on
+    tests/                   Run with the others: a stand-in for each browser (stand_ins/), a real
+                             ssh server, and a real Chrome if there is one
 docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
@@ -200,7 +204,7 @@ docs/
     release-notes.md         What is new in the newest release (the GitHub Release's text)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
-    adr/                     Architecture Decision Records 0001-0019
+    adr/                     Architecture Decision Records 0001-0020
                              (annotated list in docs/INDEX.md)
 ```
 
