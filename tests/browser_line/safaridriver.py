@@ -23,25 +23,49 @@ ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n a picture").decode()
 
 
+def plan() -> dict:
+    """How to misbehave, as the test has it now."""
+    path = FOLDER / "plan.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 class Page(HTMLParser):
-    """The words, and the things to click and fill."""
+    """The words, the things to click and fill, and what else it loads."""
 
     def __init__(self, text: str) -> None:
         super().__init__()
         self.words: list[str] = []
         self.things: list[dict] = []
+        self.parts: list[str] = []
         self.feed(text)
 
     def handle_starttag(self, tag, attrs):
         """Note what can be used."""
         if tag in ("a", "button", "input"):
             self.things.append({**dict(attrs), "tag": tag, "words": ""})
+        if tag in ("img", "iframe"):
+            self.parts.append(dict(attrs)["src"])
 
     def handle_data(self, data):
         """Words belong to the page, and to the last thing."""
         self.words.append(data)
         if self.things and not self.things[-1]["words"]:
             self.things[-1]["words"] = data.strip()
+
+    def text(self) -> str:
+        """The words, as a person reads them."""
+        return " ".join("".join(self.words).split())
+
+
+def load(url: str) -> Page:
+    """The page at *url*, for real when it is this computer's."""
+    if not url.startswith("http://localhost:"):
+        return Page("")
+    try:
+        with urllib.request.urlopen(url, timeout=5) as answer:
+            return Page(answer.read().decode())
+    except urllib.error.HTTPError as error:
+        return Page(error.read().decode())
 
 
 class Browser:
@@ -50,28 +74,21 @@ class Browser:
     def __init__(self) -> None:
         self.url, self.page, self.heard = "about:blank", Page(""), []
         self.windows = ["one"]
-
-    @property
-    def plan(self) -> dict:
-        """How to misbehave, as the test has it now."""
-        path = FOLDER / "plan.json"
-        return json.loads(path.read_text()) if path.exists() else {}
+        self.rect = {"x": 0, "y": 0, "width": 800, "height": 600}
 
     def go(self, url: str) -> None:
-        """Load *url*, for real when it is this computer's."""
-        self.url, self.page = url, Page("")
-        if url.startswith("http://localhost:"):
-            try:
-                with urllib.request.urlopen(url, timeout=5) as answer:
-                    self.page = Page(answer.read().decode())
-            except urllib.error.HTTPError as error:
-                self.page = Page(error.read().decode())
+        """Load *url*."""
+        self.url, self.page = url, load(url)
 
     def script(self, text: str, arguments: list) -> object:
         """What the program's own scripts would give."""
         kind = re.match(r"/\* browser-line: (\w+) \*/", text)[1]
-        if kind in self.plan:
-            return self.plan[kind]
+        if kind in plan():
+            return plan()[kind]
+        if kind == "room":
+            return [0, 25, 1280, 775]
+        if kind == "set":
+            return None
         if kind == "find":
             return [{ELEMENT: str(n)} for n, x in enumerate(self.page.things)
                     if arguments[0] in (x.get("aria-label"), x["words"])]
@@ -81,8 +98,12 @@ class Browser:
                 return False
             thing["value"] = arguments[1]
             return True
+        if kind == "click":
+            return self.click(self.page.things[int(arguments[0][ELEMENT])])
+        if kind == "loaded":
+            return True
         if kind == "text":
-            return " ".join("".join(self.page.words).split())[:arguments[0]]
+            return self.page.text()[:arguments[0]]
         heard, self.heard = self.heard, []
         return heard
 
@@ -93,14 +114,17 @@ class Browser:
         if path == "/timeouts":
             return None
         if path == "/window/handles":
-            return self.plan.get("handles", self.windows)
+            return plan().get("handles", self.windows)
+        if path == "/window/rect":
+            self.rect |= body
+            return self.rect
         if path == "/window" and method == "DELETE":
             self.windows = ["one"]
             return self.windows
         if path == "/window":
             return "one"
         if path == "/url" and method == "GET":
-            return self.plan.get("url", self.url)
+            return plan().get("url", self.url)
         if path == "/url":
             self.go(body["url"])
             return None
@@ -110,15 +134,19 @@ class Browser:
         if path == "/execute/sync":
             return self.script(body["script"], body["args"])
         if path == "/screenshot":
-            return self.plan.get("screenshot", PNG)
-        number = re.fullmatch(r"/element/(\d+)/click", path)[1]
-        thing = self.page.things[int(number)]
+            return plan().get("screenshot", PNG)
+        raise AssertionError(path)
+
+    def click(self, thing: dict) -> str:
+        """What a click on *thing* does."""
+        if "disabled" in thing:
+            return "unheard"
         self.heard.append(f"error: clicked {thing['words']}")
         if thing.get("target") == "_blank":
             self.windows = ["one", "two"]
         elif thing["tag"] == "a":
             self.go(thing["href"])
-        return None
+        return "clicked"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -148,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             assert self.path.startswith("/session/s%201"), self.path
             path = self.path.removeprefix("/session/s%201")
-            if path in Handler.browser.plan.get("broken", []):
+            if path in plan().get("broken", []):
                 self._answer(500, {"error": "unknown error",
                                    "message": "it \x1b[2Jbroke"})
             else:

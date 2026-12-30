@@ -82,6 +82,10 @@ def _a_branch(text: str) -> bool:
     return is_branch(text)
 
 
+def _a_browser(text: str) -> bool:
+    return bool(re.fullmatch(r"[a-z]{1,20}", text))
+
+
 def _a_path(text: str) -> bool:
     return bool(_PATH.fullmatch(text)) and "\\" not in text \
         and not text.startswith("//")
@@ -98,7 +102,8 @@ def _a_text(text: str) -> bool:
 #: Each request with its fields: a check, and what to say when it fails.
 FIELDS = {
     "test": {"branch": (_a_branch, "a branch name: letters, digits and . _ / -"
-                                   ", at most 100, a letter or digit first")},
+                                   ", at most 100, a letter or digit first"),
+             "browser": (_a_browser, "a browser's name, such as chrome")},
     "open": {"path": (_a_path, "a path that starts with one /, without spaces "
                                "or \\, at most 2000 characters")},
     "click": {"target": (_a_target, "1 to 200 characters on one line")},
@@ -110,6 +115,8 @@ FIELDS = {
     "console": {},
     "done": {},
 }
+#: What a request may leave out: the settings say it then.
+_MAY_MISS = {("test", "browser")}
 
 
 def read(raw: str) -> dict[str, str]:
@@ -126,10 +133,13 @@ def read(raw: str) -> dict[str, str]:
     fields = FIELDS.get(request["do"])
     if fields is None:
         raise Refused(f"there is no request called {clean(request['do'], 40)}")
-    if set(request) != {"do", *fields}:
+    needed = {x for x in fields if (request["do"], x) not in _MAY_MISS}
+    if not {"do", *needed} <= set(request) <= {"do", *fields}:
         raise Refused(f"{request['do']} takes exactly these fields: "
                       f"{', '.join(fields) or 'none'}")
     for name, (fits, rule) in fields.items():
+        if name not in request:
+            continue
         if not isinstance(request[name], str) or not fits(request[name]):
             raise Refused(f"{name} must be {rule}")
     return request

@@ -15,6 +15,8 @@ branches = ["develop"]                    # each by its full name
 folder = "examples/browser-line/site"     # where in the repository it starts
 command = ["python3", "app.py"]           # word by word: no shell reads it
 address = "http://localhost:3000"         # the only one the browser may visit
+others = []                               # what else a page may load from, in
+                                          # Chrome: "https://fonts.example.com"
 database_variable = "SITE_DATABASE"
 database = "~/browser-line/customers.db"  # the only one the site may get
 
@@ -23,5 +25,10 @@ database = "~/browser-line/customers.db"  # the only one the site may get
 
 [mac]
 folder = "~/browser-line"                 # the log, the commits, the yeses
-driver = "/usr/bin/safaridriver"
+browser = ["safari", "chrome"]            # or one of them. The first is used
+                                          # when a request does not name one
+driver = "/usr/bin/safaridriver"          # what drives Safari
+chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+window = "hidden"                         # or "shown": Chrome's alone
+size = [1440, 900]                        # the window: width and height
 minutes = 30                              # then a test ends by itself

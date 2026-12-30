@@ -30,10 +30,12 @@ from pathlib import Path
 #: A test that needs another one ("command not found",
 #: ``FileNotFoundError``) adds it here, if those runners have it
 #: (https://github.com/actions/runner-images); one that needs ``claude`` or
-#: ``codex`` brings a stand-in.
+#: ``codex`` brings a stand-in. A real Chrome, and a screen for it, are for
+#: ``test_browser_line.py`` alone, which skips two tests where they are not.
 PROGRAMS = (
-    "awk", "basename", "bash", "cat", "chmod", "cmp", "cp", "cut", "date",
-    "diff", "dirname", "env", "false", "find", "git", "grep", "head", "id",
+    "Xvfb", "awk", "basename", "bash", "cat", "chmod", "chromium", "cmp", "cp",
+    "cut", "date", "diff", "dirname", "env", "false", "find", "git",
+    "google-chrome", "grep", "head", "id",
     "ln", "ls", "mkdir", "mktemp", "mv", "ps", "readlink", "realpath", "rm",
     "rmdir", "sed", "seq", "sh", "sleep", "sort", "stat", "systemd-analyze",
     "tail", "tee", "timeout", "touch", "tr", "true", "uname", "uniq", "uv",

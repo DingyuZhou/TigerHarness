@@ -1,60 +1,63 @@
 """Safari, through ``safaridriver`` (W3C WebDriver: JSON over local HTTP).
 
-What the machine asked for goes to Safari as data, an argument of the fixed
-scripts below, and never as a script. The page is hostile as well: what it
-says is checked for its kind and size, and handed on as text.
+What it cannot do that Chrome can is in the README: hold a request back,
+hear the console from the start, and click with a real mouse.
 """
 from __future__ import annotations
 
-import base64
 import http.client
 import json
 import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable
 from urllib.parse import quote
 
+from line_browser import AIM, FIND, HELD, MOST_ANSWER, Browser, Left, Wanted
 from line_requests import Failed, clean
 from line_vm import no_stop_yet, small_environment, stop
 
 #: The key WebDriver gives an element under.
 _ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
-_MOST_ANSWER = 40_000_000
-_MOST_TEXT = 100_000
-_MOST_HEARD = 200
 
-#: The things on the page that a person would call by these words.
-_FIND = """/* browser-line: find */
-const plain = (x) => String(x || "").replace(/\\s+/g, " ").trim().toLowerCase();
-const wanted = plain(arguments[0]);
-const names = (e) => [
-  e.getAttribute("aria-label"), e.innerText, e.placeholder, e.title,
-  ["button", "submit", "reset"].includes(e.type) ? e.value : "",
-  ...Array.from(e.labels || [], (label) => label.innerText)];
-return Array.from(document.querySelectorAll(
-  "a[href], button, input, select, textarea, summary, [role=button], " +
-  "[role=link], [role=tab], [role=menuitem], [role=checkbox], [onclick], " +
-  "[contenteditable=true]"))
-  .filter((e) => e.getClientRects().length && names(e).map(plain).includes(wanted))
-  .slice(0, 50);
+#: Clicks by script, for WebDriver's own click does nothing while another window
+#: of the Mac is in front (https://bugs.webkit.org/show_bug.cgi?id=275326), and
+#: says that it did. So the page can tell it from a person's: no such event is
+#: trusted, and what needs a person (a file dialog, full screen) stays shut.
+#: Gives "clicked" only once the thing itself got it.
+_CLICK = "/* browser-line: click */" + AIM + """
+let got = false;
+const hear = (e) => { if (e.target === one) got = true; };
+addEventListener("click", hear, true);
+const send = (Kind, name, buttons) => one.dispatchEvent(new Kind(name, {
+  bubbles: true, cancelable: true, composed: true, view: window, detail: 1,
+  button: 0, buttons, isPrimary: true, pointerType: "mouse", ...at}));
+try {
+  if (!one.disabled) {
+    send(PointerEvent, "pointerdown", 1);
+    if (send(MouseEvent, "mousedown", 1)) one.focus({preventScroll: true});
+    send(PointerEvent, "pointerup", 0);
+    send(MouseEvent, "mouseup", 0);
+  }
+  one.click();
+} finally { removeEventListener("click", hear, true); }
+return got ? "clicked" : "unheard";
 """
 
 #: Types as an edit of the page, not with WebDriver's own typing: that fills a
 #: file field with whatever file of the Mac the text names, and takes some
 #: characters for keys such as Command. A script can do neither.
-_TYPE = """/* browser-line: type */
+_TYPE = "/* browser-line: type */" + HELD + """
 const [field, text] = arguments;
+let heard = held(field) === text;
+const hear = () => { heard = true; };
+field.addEventListener("input", hear);
 field.focus();
 if (field.select) field.select(); else getSelection().selectAllChildren(field);
 if (text) document.execCommand("insertText", false, text);
 else document.execCommand("delete");
-return (field.select ? field.value : field.innerText) === text;
-"""
-
-_TEXT = """/* browser-line: text */
-return document.body ? document.body.innerText.slice(0, arguments[0]) : "";
+field.removeEventListener("input", hear);
+return heard && held(field) === text;
 """
 
 #: Puts itself into the page once, then gives what it has heard since the last
@@ -86,19 +89,13 @@ return window[key].splice(0);
 """
 
 
-class Left(Exception):
-    """The page is no longer at the allowed address. The message says where
-    it is: that is for the Mac alone, for an address can hold a secret."""
+class Safari(Browser):
+    """A window of Safari's own for automation, without the user's sign-ins."""
 
+    name, bundle = "Safari", "com.apple.Safari"
 
-class Safari:
-    """One clean window. Every step ends with a look at where the page is."""
-
-    def __init__(self, driver: str, address: str) -> None:
-        self.driver, self.address = driver, address
-        #: When the request being worked on has to be over.
-        self.until = 0.0
-        self.heard: list[str] = []
+    def __init__(self, wanted: Wanted) -> None:
+        super().__init__(wanted)
         self._process: subprocess.Popen | None = None
         self._session = self._window = ""
         self._port = 0
@@ -121,14 +118,14 @@ class Safari:
                              None if body is None else json.dumps(body),
                              {"Content-Type": "application/json; charset=utf-8"})
                 answer = line.getresponse()
-                data = answer.read(_MOST_ANSWER + 1)
+                data = answer.read(MOST_ANSWER + 1)
             finally:
                 end.cancel()
         except (OSError, http.client.HTTPException):
             raise Failed("the browser did not answer") from None
         finally:
             line.close()
-        if len(data) > _MOST_ANSWER:
+        if len(data) > MOST_ANSWER:
             raise Failed("the browser's answer is too long")
         try:
             value = json.loads(data)["value"]
@@ -155,7 +152,7 @@ class Safari:
         try:
             with no_stop_yet():
                 self._process = subprocess.Popen(
-                    [self.driver, "-p", str(self._port)],
+                    [self.wanted.program, "-p", str(self._port)],
                     env=small_environment("LANG"), cwd="/",
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, start_new_session=True)
@@ -180,6 +177,14 @@ class Safari:
         self._do("POST", "/timeouts",
                  {"pageLoad": 30_000, "script": 10_000, "implicit": 0})
         self._window = self._text_of(self._do("GET", "/window"))
+        left, top, width, height = self._room()
+        self._do("POST", "/window/rect", {"x": left, "y": top, "width": width,
+                                          "height": height})
+        got = self._do("GET", "/window/rect")
+        if not isinstance(got, dict) or not all(
+                type(got.get(x)) in (int, float) for x in ("width", "height")):
+            raise Failed("the browser's answer makes no sense")
+        self.size = int(got["width"]), int(got["height"])
 
     def stop(self) -> None:
         """Close the window and end the driver, whatever state they are in."""
@@ -218,89 +223,34 @@ class Safari:
 
     def _listen(self) -> None:
         heard = self._script(_CONSOLE)
-        if isinstance(heard, list):
-            self.heard += [clean(x, 600) for x in heard if isinstance(x, str)]
-            del self.heard[_MOST_HEARD:]
+        for line in heard if isinstance(heard, list) else []:
+            if isinstance(line, str):
+                self._hear(line)
 
-    def _step(self, action: Callable[..., object], *words: str) -> object:
-        """Do *action* on a page that is at the allowed address before it and
-        after it. What it gave is handed on only then."""
-        if action != self._open:
-            self.check()
-            self._listen()
-        try:
-            given = action(*words)
-        finally:
-            self.check()
-        self._listen()
-        return given
-
-    def _find(self, target: str) -> dict[str, str]:
-        """The one thing called *target* (or ``css:...``)."""
+    def _all(self, target: str) -> tuple[int, object]:
         if target.startswith("css:"):
             found = self._do("POST", "/elements", {
                 "using": "css selector", "value": target[4:]})
         else:
-            found = self._script(_FIND, target)
+            found = self._script(FIND, target)
         if not isinstance(found, list):
             raise Failed("the browser's answer makes no sense")
-        if len(found) != 1:
-            raise Failed(f"{len(found) or 'nothing'} on this page "
-                         f"{'are' if found else 'is'} called {clean(target)}"
-                         + (": say which with css:..." if found else ""))
+        if not found:
+            return 0, None
         one = found[0].get(_ELEMENT) if isinstance(found[0], dict) else None
-        return {_ELEMENT: self._text_of(one)}
+        return len(found), {_ELEMENT: self._text_of(one)}
 
-    def _open(self, path: str) -> None:
+    def _go(self, path: str) -> None:
         self._do("POST", "/url", {"url": self.address + path})
 
-    def _click(self, target: str) -> None:
-        one = quote(self._find(target)[_ELEMENT], safe="")
-        self._do("POST", f"/element/{one}/click", {})
+    def _hit(self, thing: object) -> object:
+        return self._script(_CLICK, thing)
 
-    def _type(self, target: str, text: str) -> None:
-        if self._script(_TYPE, self._find(target), text) is not True:
-            raise Failed("the field does not hold that text now: too long for "
-                         "it, or not a field to type in")
+    def _write(self, thing: object, text: str) -> bool:
+        return self._script(_TYPE, thing, text) is True
 
-    def _picture(self) -> str:
-        picture = self._text_of(self._do("GET", "/screenshot"))
-        try:
-            data = base64.b64decode(picture, validate=True)
-        except ValueError:
-            data = b""
-        if not data.startswith(b"\x89PNG\r\n"):
-            raise Failed("the browser gave no picture")
-        return picture
-
-    def _read(self) -> str:
-        return self._text_of(self._script(_TEXT, _MOST_TEXT))[:_MOST_TEXT]
-
-    def open(self, path: str) -> None:
-        """Go to *path* of the allowed address."""
-        self._step(self._open, path)
-
-    def click(self, target: str) -> None:
-        """Click the one thing called *target*."""
-        self._step(self._click, target)
-
-    def type(self, target: str, text: str) -> None:
-        """Empty the field called *target* and type *text* into it."""
-        self._step(self._type, target, text)
-
-    def picture(self) -> str:
-        """What the window shows: a PNG, in base64."""
-        return self._step(self._picture)
-
-    def text(self) -> str:
-        """The words on the page."""
-        return self._step(self._read)
-
-    def console(self) -> str:
-        """The errors and warnings since the last time, a line for each."""
-        self._step(lambda: None)
-        heard, self.heard = self.heard, []
-        return "\n".join(heard)
+    def _shot(self) -> object:
+        return self._do("GET", "/screenshot")
 
 
 def _hang_up(line: socket.socket) -> None:

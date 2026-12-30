@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Lets a virtual machine test a site in this Mac's own Safari.
+"""Lets a virtual machine test a site in this Mac's own Safari or Chrome.
 
 Run it in the Mac's Terminal: ``python3 browser_line.py``. It reads
 ``settings.toml`` next to it, asks the machine for requests, and starts a
 commit it has not run before only after you type yes. Ctrl-C ends it, the site
-and Safari. README.md has the steps, and what this does not protect.
+and the browser. README.md has the steps, and what this does not protect.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ if sys.version_info < (3, 11):
     sys.exit("This needs Python 3.11 or newer: brew install python, then run "
              "it again with that python3.")
 
+import base64
 import contextlib
 import fcntl
 import json
@@ -34,19 +35,25 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from line_browser import Browser, Left, Wanted
+from line_chrome import Chrome
+from line_front import keeps_its_place
 from line_git import Repository
 from line_requests import Failed, Refused, clean, fit, is_branch, read
-from line_safari import Left, Safari
+from line_safari import Safari
 from line_vm import STOPS, Machine, no_stop_yet, stop, stop_now
 
 #: How long the question for a yes waits, in seconds.
 QUESTION = 300
-#: How many files the question lists.
-LISTED = 40
+#: How many files the question lists. All of it has to fit in a window of 24
+#: rows: nobody reads what has scrolled away.
+LISTED = 6
 #: So many requests that are not allowed, and the program ends.
 MOST_REFUSED = 50
 #: The time for one step in the browser, in seconds.
 STEP = 60
+#: The browsers, by their names in the settings and in a request.
+BROWSERS: dict[str, type[Browser]] = {"safari": Safari, "chrome": Chrome}
 
 
 class Settings(NamedTuple):
@@ -60,11 +67,15 @@ class Settings(NamedTuple):
     site_folder: str
     command: list[str]
     address: str
+    others: list[str]
     database_variable: str
     database: str
     environment: dict[str, str]
     folder: Path
-    driver: str
+    browsers: list[str]
+    programs: dict[str, str]
+    window: str
+    size: tuple[int, int]
     minutes: int
 
 
@@ -82,16 +93,29 @@ _RULES = {
         "folder": r"[A-Za-z0-9._-][A-Za-z0-9._/-]*",
         "command": None,
         "address": r"http://(localhost|127\.0\.0\.1):[1-9][0-9]{1,4}",
+        "others": None,
         "database_variable": r"[A-Z][A-Z0-9_]*",
         "database": r"[^\0]+",
         "environment": None,
     },
     "mac": {
         "folder": r"[~/][^\0]*",
+        "browser": None,
         "driver": r"/[^\0]+",
+        "chrome": r"/[^\0]+",
+        "window": r"hidden|shown",
+        "size": None,
         "minutes": None,
     },
 }
+#: What a settings file from before Chrome does not have yet.
+_NEWER = {
+    "site": {"others": []},
+    "mac": {"browser": ["safari", "chrome"], "window": "hidden",
+            "size": [1440, 900], "chrome": "/Applications/Google Chrome.app"
+                                           "/Contents/MacOS/Google Chrome"},
+}
+_OTHER = re.compile(r"(https?://[a-z0-9][a-z0-9.-]*)(:[1-9][0-9]{0,4})?")
 
 
 def _home(text: str) -> str:
@@ -105,6 +129,8 @@ def load(path: Path) -> Settings:
     if set(found) != set(_RULES):
         raise ValueError(f"it needs the tables {', '.join(_RULES)}, no others")
     for table, rules in _RULES.items():
+        if isinstance(found[table], dict):
+            found[table] = {**_NEWER.get(table, {}), **found[table]}
         if not isinstance(found[table], dict) \
                 or set(found[table]) != set(rules):
             raise ValueError(f"[{table}] needs {', '.join(rules)}, no others")
@@ -125,14 +151,39 @@ def load(path: Path) -> Settings:
     if not isinstance(environment, dict) \
             or not all(isinstance(x, str) for x in environment.values()):
         raise ValueError("[site.environment] takes texts only")
+    if isinstance(mac["browser"], str):
+        mac["browser"] = [mac["browser"]]
+    for table, key, fits, why in (
+            (site, "others", lambda x: isinstance(x, str)
+             and _OTHER.fullmatch(x), "a list of addresses such as "
+             "https://fonts.example.com, without a path"),
+            (mac, "browser", lambda x: isinstance(x, str) and x in BROWSERS,
+             f"one of {', '.join(BROWSERS)}, or a list of them"),
+            (mac, "size", lambda x: type(x) is int and 200 <= x <= 8000,
+             "[width, height], each 200 to 8000")):
+        value = table[key]
+        if not isinstance(value, list) or not all(map(fits, value)) \
+                or key == "browser" and not value \
+                or key == "size" and len(value) != 2:
+            raise ValueError(f"{key} is not allowed: {value!r}. It has to be "
+                             f"{why}")
     if type(mac["minutes"]) is not int or not 1 <= mac["minutes"] <= 240:
         raise ValueError("[mac] minutes must be 1 to 240")
     return Settings(
         vm["way"], vm["name"], vm["box"], vm["folder"], site["repository"],
         site["branches"], os.path.normpath(site["folder"]), site["command"],
-        site["address"],
+        site["address"], [_as_asked(x) for x in site["others"]],
         site["database_variable"], _home(site["database"]), environment,
-        Path(_home(mac["folder"])), mac["driver"], mac["minutes"])
+        Path(_home(mac["folder"])), mac["browser"],
+        {"safari": mac["driver"], "chrome": mac["chrome"]}, mac["window"],
+        tuple(mac["size"]), mac["minutes"])
+
+
+def _as_asked(address: str) -> str:
+    """*address* as a browser writes it: without the usual port."""
+    host, port = _OTHER.fullmatch(address).groups()
+    usual = ":443" if host.startswith("https:") else ":80"
+    return host + (port if port and port != usual else "")
 
 
 def site_environment(settings: Settings, mine: dict[str, str]) -> dict[str, str]:
@@ -181,6 +232,10 @@ class Book:
         they are, and then others', never past the end of the row."""
         room = shutil.get_terminal_size().columns - len(own) - 1
         print(own + fit(theirs, max(room, 10)), flush=True)
+
+
+def _some(number: int, what: str) -> str:
+    return f"{number} {what}{'' if number == 1 else 's'}"
 
 
 def typed(question: str, seconds: float) -> str | None:
@@ -234,18 +289,24 @@ class Line:
         self.machine = Machine(settings.way, settings.name, settings.box,
                                settings.vm_folder)
         self.commits = Repository(settings.repository,
-                                  settings.folder / "commits.git")
+                                  settings.folder / "commits.git",
+                                  settings.site_folder)
         self.allowed = Allowed(settings.folder, settings)
         self.said_no: set[str] = set()
         self.asked = ""  # the commit of the last question
         self.away = False  # nobody answered it
         self.refused = 0
         self.site: subprocess.Popen | None = None
-        self.safari: Safari | None = None
+        self.browser: Browser | None = None
         self.run: Path | None = None
         self.over = 0.0
 
     # One test: the commit, the yes, the site, the browser.
+
+    def last(self) -> str | None:
+        """The last commit that got a yes and is still here."""
+        return next((c for c in reversed(self.allowed.commits())
+                     if self.commits.has(c)), None)
 
     def ask(self, commit: str, branch: str) -> bool:
         """Show *commit* to the person at the Mac, and whether they said yes.
@@ -262,41 +323,35 @@ class Line:
                     f"ANOTHER COMMIT, {commit[:12]}."))
             self._typed("Press Enter to see it:")
         self.asked = commit  # from here on it is the one they saw
-        last = next((c for c in reversed(self.allowed.commits())
-                     if git.has(c)), None)
-        about, changes = git.about(commit), git.changes(commit, last, folder)
+        last = self.last()
+        about, changes = git.about(commit), git.changes(commit, last)
         show()
         show(f"NEW: the machine asks to run commit {commit}")
         show(f"  of branch {branch} of {self.settings.repository}")
-        show("  What the commit says about itself, true or not:")
-        show("    written by: ", about["author"])
-        show("    put in by:  ", about["committer"])
-        show("    when:       ", about["date"])
-        show("    what:       ", about["subject"])
+        # What the commit says about itself, true or not.
+        show("  it says it is by: ", about["author"])
+        show("  it says it does:  ", about["subject"])
         if last:
             count, people = git.people(commit, last)
-            show(f"  commits since the last one you allowed ({last[:12]}): "
-                 f"{count}, by:")
-            for name in people[:10]:
+            show(f"  {_some(count, 'commit')} since your last yes ({last[:12]}), by:")
+            for name in people[:2]:
                 show("    ", name)
-            if len(people) > 10:
-                show(f"    AND {len(people) - 10} MORE PEOPLE")
-        many = f"{len(changes)} files {'changed' if last else 'in it'}"
-        show(f"  {many}, those in {folder} first:")
+            if len(people) > 2:
+                show(f"    AND {len(people) - 2} MORE PEOPLE")
+        show(f"  {_some(len(changes), 'file')} in {folder} "
+             + ("changed since then:" if last else "(your first yes: nothing "
+                "to compare with):"))
         for what, path in changes[:LISTED]:
             show(f"    {what:<8} ", path)
         hidden = len(changes) - LISTED
         if hidden > 0:
             show(f"    AND {hidden} MORE, NOT SHOWN HERE")
-        reading = f"git --git-dir={shlex.quote(str(git.folder))} diff --text"
+        where = "" if folder == "." else f" -- {shlex.quote(folder)}"
         show("  To read what is in them, in another Terminal window:")
-        show(f"    {reading} {last or git.nothing()} {commit}"
-             f"{'' if last else f' -- {folder}'} | cat -v | less")
-        show("If you say yes, this runs on this Mac with all your rights:")
-        show(f"    {shlex.join(self.settings.command)}   (in {folder})")
-        show(f"    from commit {commit}")
-        show(f"    with {many}"
-             + (f", {hidden} of them not shown" if hidden > 0 else ""))
+        show(f"    git --git-dir={shlex.quote(str(git.folder))} diff --text "
+             f"{last or git.nothing()} {commit}{where} | cat -v | less")
+        show("  Yes runs this, with all your rights on this Mac: "
+             f"{shlex.join(self.settings.command)}")
         return self._typed("Type yes to run it, anything else for no:") == "yes"
 
     def _typed(self, question: str) -> str:
@@ -309,21 +364,28 @@ class Line:
         self.away = False
         return answer
 
-    def begin(self, branch: str) -> str:
-        """Start *branch*'s commit and a browser on it."""
+    def begin(self, branch: str, browser: str) -> str:
+        """Start *branch*'s commit and *browser* on it."""
         settings = self.settings
         if branch not in settings.branches:
             raise Refused(f"branch {branch} is not in the settings")
+        if browser not in settings.browsers:
+            raise Refused(f"the browser {browser} is not in the settings")
         self.end("another test begins")
         environment = site_environment(settings, dict(os.environ))
         commit = self.commits.fetch(branch)
         if commit in self.said_no:
             raise Refused("the person at the Mac said no to this commit")
-        if not self.commits.holds(commit, settings.site_folder):
+        if not self.commits.files(commit):
             # Asked before the yes, by git's exact names: a Mac's disk takes
             # Site for site, and the command to read it would show nothing.
             raise Failed(f"the commit has no folder {settings.site_folder}")
-        if commit not in self.allowed.commits():
+        last = self.last()
+        if last and not self.commits.changes(commit, last):
+            if commit != last:
+                self.book.tell(f"no question: the site in commit {commit} is "
+                               f"the same as in {last}, which got your yes")
+        elif commit not in self.allowed.commits():
             if not self.ask(commit, branch):
                 self.said_no.add(commit)
                 raise Refused("the person at the Mac did not say yes")
@@ -356,42 +418,58 @@ class Line:
         if self.site.poll() is not None or time.monotonic() > end:
             raise Failed("the site did not start: site.log on the Mac says "
                          "more")
-        self.safari = Safari(settings.driver, settings.address)
-        self.safari.until = time.monotonic() + STEP
-        self.safari.start()
-        self.safari.open("/")
+        self.browser = BROWSERS[browser](Wanted(
+            settings.programs[browser], settings.address,
+            tuple(settings.others), settings.size, settings.window == "shown",
+            self.run / "browser"))
+        self.browser.wanted.folder.mkdir()
+        self.browser.until = time.monotonic() + STEP
+        with keeps_its_place(self.browser.bundle):
+            self.browser.start()
+            self.browser.open("/")
         if self.site.poll() is not None:  # so somebody else answered there
             raise Failed("the site ended at once: site.log on the Mac says "
                          "more")
-        return f"commit {commit[:12]} of {branch} runs, and / is open"
+        width, height = self.browser.size
+        return (f"commit {commit[:12]} of {branch} runs in "
+                f"{self.browser.name}, and / is open"
+                + ("" if (width, height) == settings.size else
+                   f". The window became {width} x {height}, not "
+                   f"{settings.size[0]} x {settings.size[1]}"))
 
     def end(self, why: str) -> None:
         """End the browser and the site, if any, and tidy up."""
         if self.run is None:
             return
         try:
-            if self.safari is not None:
-                self.safari.stop()
+            if self.browser is not None:
+                self.browser.stop()
         finally:
             if self.site is not None:
                 stop(self.site, 5)
-            shutil.rmtree(self.run, ignore_errors=True)
-            self.site = self.safari = self.run = None
+            for _ in range(50):  # what is just ending may still write there
+                shutil.rmtree(self.run, ignore_errors=True)
+                if not self.run.exists():
+                    break
+                time.sleep(0.1)
+            else:
+                self.book.tell(f"could not delete {self.run}: do it by hand")
+            self.site = self.browser = self.run = None
             self.book.tell(f"the test is over: {why}")
 
     def watch(self) -> None:
         """Between requests: end a test whose time is up, whose site is gone,
         or whose page went elsewhere by itself."""
-        if self.safari is None or self.site is None:
+        if self.browser is None or self.site is None:
             return
         if time.monotonic() > self.over:
             self.end(f"{self.settings.minutes} minutes are up")
         elif self.site.poll() is not None:
             self.end("the site ended")
         else:
-            self.safari.until = time.monotonic() + 15
+            self.browser.until = time.monotonic() + 15
             try:
-                self.safari.check()
+                self.browser.check()
             except Left as left:
                 self.end(f"the page went to {left}")
             except Failed as failed:
@@ -404,7 +482,8 @@ class Line:
         verb = request["do"]
         if verb == "test":
             try:
-                return self.begin(request["branch"]), ""
+                return self.begin(request["branch"], request.get(
+                    "browser", self.settings.browsers[0])), ""
             except BaseException:
                 self.end("it did not start")
                 raise
@@ -412,12 +491,18 @@ class Line:
             self.end("done")
             return "the site and the browser are closed", ""
         self.watch()
-        if self.safari is None:
+        if self.browser is None:
             raise Failed("no test runs now: ask for one with test BRANCH")
-        self.safari.until = min(time.monotonic() + STEP, self.over + 1)
+        self.browser.until = min(time.monotonic() + STEP, self.over + 1)
         fields = {k: v for k, v in request.items() if k != "do"}
-        given = getattr(self.safari, verb)(**fields)
+        given = getattr(self.browser, verb)(**fields)
         if verb == "picture":
+            # The person at the Mac wants to see it too, and it is here.
+            path = self.settings.folder / "picture.png"
+            fresh = path.with_suffix(".new")
+            fresh.write_bytes(base64.b64decode(given))
+            os.replace(fresh, path)
+            self.book.tell(f"to see it: open {path}")
             return "a picture", given
         return given or ("nothing" if verb == "console" else "done"), ""
 
