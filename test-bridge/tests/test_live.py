@@ -591,7 +591,7 @@ def test_the_client_loses_chrome_at_once(world):  # noqa: F811
             break
         time.sleep(0.02)
     assert world.calls("Target.setAutoAttach")[-1]["autoAttach"] is True
-    assert len(world.calls("Browser.setDownloadBehavior")) == 2
+    assert len(world.calls("Browser.setDownloadBehavior")) == 3
     assert its.busy is False
     over(made, "went away")
 
@@ -633,8 +633,24 @@ def test_a_new_context_gets_no_downloads_either(world):  # noqa: F811
     assert client.does("Target.createBrowserContext") == {
         "browserContextId": "new"}
     client.does("Play.echo")
-    assert world.calls("Browser.setDownloadBehavior")[-1] == {
-        "behavior": "deny", "eventsEnabled": True, "browserContextId": "new"}
+    no = {"behavior": "deny", "eventsEnabled": True}
+    there = {**no, "browserContextId": "new"}
+    assert world.calls("Browser.setDownloadBehavior")[1:] == [there]
+    # What the client says itself would go with it, so the bridge says it
+    # again: before that, and after.
+    its = world.bridges[-1].live
+    client.close()
+    its._keeper.join(20)
+    said = ("Browser.setDownloadBehavior", "Target.detachFromTarget")
+    for _ in range(100):
+        calls = [x for x in map(json.loads, (world.driver / "calls").read_text()
+                                .splitlines()) if x[0] in said]
+        if len(calls) >= 8:
+            break
+        time.sleep(0.02)
+    assert calls[3:] == [[said[0], no], [said[0], there],
+                         [said[1], {"sessionId": "browser1"}],
+                         [said[0], no], [said[0], there]]
 
 
 def test_what_comes_before_the_line_is_the_bridges():

@@ -391,6 +391,8 @@ class Chrome(Browser):
         #: client does here hangs on.
         self._guest: Guest | None = None
         self._lent = ""
+        #: The contexts that its client made, each with cookies of its own.
+        self._contexts: list[str] = []
 
     def _ask(self, method: str, words: dict | None = None,
              session: str | None = None) -> dict:
@@ -491,6 +493,7 @@ class Chrome(Browser):
     def no_downloads(self, context: str) -> None:
         """Refuse them in a *context* that the client just made, too, until it
         says otherwise. Ours is for the first one only."""
+        self._contexts.append(context)
         self._pipe.tell("Browser.setDownloadBehavior", {
             **_NO_DOWNLOADS, "browserContextId": context})
 
@@ -498,11 +501,16 @@ class Chrome(Browser):
         """The client has gone: all it had here ends now, whatever this
         program is busy with. `take_back` does the rest. Any thread may call
         this, so it waits for no answer."""
+        # Whoever spoke last about downloads in a context takes his word along
+        # when he goes, and ours does not come back by itself. So ours is the
+        # last one before, and there is one after, for what came between.
+        downloads = [("Browser.setDownloadBehavior", x) for x in (
+            _NO_DOWNLOADS, *({**_NO_DOWNLOADS, "browserContextId": one}
+                             for one in list(self._contexts)))]
         for method, words in (
+                *downloads,
                 ("Target.detachFromTarget", {"sessionId": self._lent}),
-                # What a client said about them goes with it, and ours does
-                # not come back by itself.
-                ("Browser.setDownloadBehavior", _NO_DOWNLOADS),
+                *downloads,
                 # Its windows close, as any but ours. If it closed ours, the
                 # last one has to stay: some Chromes end with it.
                 *([] if self._gone else [
@@ -517,6 +525,7 @@ class Chrome(Browser):
             self._ask("Target.setAutoAttach", _WINDOWS, "")
             self._pipe.guest, self._pipe.most = None, MOST_ANSWER
             self._page = self._session = self._lent = ""
+            self._contexts = []
             self._gone, self._crashed, self._strayed = False, False, ""
             self._begin()  # which closes all other pages
             self.heard.clear()

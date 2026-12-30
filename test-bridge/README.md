@@ -320,7 +320,9 @@ browserURL: ... })`. All of `bridge ask` works meanwhile, in the bridge's own ta
 
 - **One client, once.** A second one is told that there is one already. When the client goes, the
   test ends, the machine sleeps or the connection drops, all of it closes, with every tab the
-  client opened. `bridge ask live` opens the next. The bridge's own tab starts anew then, at `/`.
+  client opened. (Did the client close the bridge's own tab? Then its others follow at the next
+  look, some 5 seconds later, or after a connector that runs.) `bridge ask live` opens the next
+  line. The bridge's own tab starts anew then, at `/`.
 - **The walls around the addresses stay.** Only the site and `others` are there, for the client's
   tabs too. What a page asks (`alert`) and downloads is the client's to handle. Until it says
   otherwise, there are no downloads.
