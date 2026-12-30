@@ -1,0 +1,32 @@
+# What the bridge may run for a test, each a program of yours. README.md, next
+# to this file, says how to make them your own site's.
+
+[start]
+about = "Brings the site up, from the commit that got the yes."
+command = ["./start"]       # word by word: no shell reads it
+seconds = 60                # by then the site has to answer, 900 at most
+output = true               # the machine may see its last lines
+
+[fill-data]
+about = "Adds invented customers to the test's database."
+command = ["./fill-data"]
+seconds = 20
+output = true
+inputs = [{ name = "how-many", from = 1, to = 500 }]
+
+# An input can be a choice, too:
+#   inputs = [{ name = "plan", values = ["free", "team"] }]
+
+# For what goes on when `start` is ended, such as containers:
+#   [stop]
+#   about = "Takes the containers down."
+#   command = ["./stop"]    # README.md has one for docker compose
+#   seconds = 60
+
+# Sees each message of `bridge ask chrome-remote-control` and may refuse it. It
+# is off. Without it every message passes. Read ./filter before you switch it on:
+# it is a sample, not a complete wall.
+#   [filter]
+#   about = "Refuses pages from the disk, files in forms, and downloads."
+#   command = ["./filter"]
+#   seconds = 5             # for one answer, 20 at most

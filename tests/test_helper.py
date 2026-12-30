@@ -3410,6 +3410,29 @@ class TestSetup:
         assert code == 0 and "keep 2 private word(s)" in out
         assert load_config(path).private_words == ("Acme", "B")
 
+    @pytest.mark.parametrize("own,yes,asks", [
+        ("y", "y", True), ("n", "y", False), ("y", "n", False)])
+    def test_it_ends_with_the_choice_of_model_and_effort(
+            self, fake, tmp_path, own, yes, asks):
+        """The last thing it says, with how, and a start for each plan; on
+        a login a person uses too, the choice would change theirs."""
+        path = tmp_path / "helper.json"
+        code, out = run(fake, path, *self.args(), ask=lambda q: (
+            own if q == LOGIN_QUESTION else yes))
+        assert (code == 0) is (yes == "y")
+        choice = out.partition("\nOne choice is yours: ")[2]
+        assert bool(choice) is asks
+        if asks:
+            assert "/model opus, then /effort high" in choice
+            assert "/model sonnet, then /effort medium" in choice
+            assert "for every later session" in choice
+            assert "To change them, type them again" in choice
+        # Set up again after an update, it asks no second time.
+        if yes == "y":
+            code, out = run(fake, path, "setup", "--again",
+                            ask=lambda q: "y")
+            assert code == 0 and "One choice is yours" not in out
+
     def test_nothing_is_written_without_a_yes(self, fake, tmp_path):
         path = tmp_path / "helper.json"
         code, out = run(fake, path, *self.args(), ask=lambda q: "")

@@ -177,6 +177,15 @@ examples/
     vendor/                  A pretend AI tool and its adapter, to copy
                              (docs/add-a-vendor.md; tests/test_example_vendor.py runs it)
     env.example              Standalone team configs/.env template (the notify bot token + user id)
+test-bridge/                 A product of its own (ADR 0020): a virtual machine tests a site in the
+                             browser of the Mac it runs on. Nothing here imports tigerharness, nor
+                             the other way round. No coverage gate of its own
+    pyproject.toml           Its package, `test-bridge`, and its command, `bridge`
+    src/test_bridge/         The program for both sides; new/ is what `bridge new` writes
+    sample/                  A small site to try it on
+    tests/                   Run with the others: a stand-in for each browser (stand_ins/), a real
+                             ssh server, and a real Chrome, Playwright and Puppeteer (clients/) if
+                             they are there
 docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
@@ -196,7 +205,7 @@ docs/
     release-notes.md         What is new in the newest release (the GitHub Release's text)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
-    adr/                     Architecture Decision Records 0001-0019
+    adr/                     Architecture Decision Records 0001-0020
                              (annotated list in docs/INDEX.md)
 ```
 

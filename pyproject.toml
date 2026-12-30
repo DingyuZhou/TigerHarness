@@ -59,7 +59,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "test-bridge/tests"]  # a product of its own beside this one
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 

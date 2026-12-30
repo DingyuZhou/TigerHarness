@@ -80,6 +80,8 @@ Read-only by contract: the sweep runs with ``read_only=True`` and nothing
 is created, moved or touched. The drive slots are only looked at
 (:func:`tigerharness.drive_slots.peek`). A new reading of the plan usage is
 kept, outside the journal (:func:`tigerharness.usage_guard.read`).
+One thing in the journal may change: a usage pause that no longer holds is
+ended in its file (:func:`tigerharness.usage_guard.why_paused`).
 """
 from __future__ import annotations
 

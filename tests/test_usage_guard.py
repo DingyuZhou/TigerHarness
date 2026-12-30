@@ -20,11 +20,11 @@ from tests.conftest import usage_answer
 from tests.journal.test_cli import _note, _seed
 from tests.test_drive_feed import Slack
 from tigerharness import billing, drive_feed, drive_slots, drive_timer as dt
-from tigerharness import usage_guard as ug
+from tigerharness import stop_check, usage_guard as ug
 from tigerharness.journal import cli, due
 from tigerharness.journal.models import State, read_status
 from tigerharness.journal.paths import JournalPaths
-from tigerharness.vendors.claude import limits
+from tigerharness.vendors.claude import limits, worker_wait
 
 NOW = 1_800_000_000.0
 #: The line, where no test sets another.
@@ -583,6 +583,81 @@ class TestThePause:
         assert ug.asked_to_stop(paths, NOW + 599) == ""  # the clock set back
         _report(team, NOW + 1200)
         assert _pause(paths)["until"] == NOW + 600
+
+    def test_the_gate_ends_a_pause_that_no_longer_holds(
+        self, team, paths, plan, slack, caplog,
+    ) -> None:
+        """2026-12-30: the lines went from 25 to 75% four minutes after a
+        check had paused work. Until the next one the worker's wait named
+        the task as due, and the stop check stopped it at its first step,
+        four times over."""
+        now = time.time()  # the stop check reads the clock itself
+        _seed(paths, "20261230-165759-banner-0bca0a3b")
+        ug.write_team_lines(paths, {"5-hour": 25, "weekly": 25})
+        plan(31, resets_at=now + 7200)
+        _report(team, now)
+        assert worker_wait.due_task(paths, now) is None
+        assert stop_check.usage_pause(paths.root) == stop_check.PLAN
+        ug.write_team_lines(paths, {"5-hour": 75, "weekly": 75})
+        caplog.clear()
+        assert worker_wait.due_task(paths, now) \
+            == "20261230-165759-banner-0bca0a3b"
+        assert stop_check.usage_pause(paths.root) == ""
+        assert ug.asked_to_stop(paths, now) == ""
+        # One stopped just before still gets its try back.
+        assert ug.paused_lately(paths, now)
+        assert [r.getMessage() for r in caplog.records
+                if r.name == ug.log.name] == [
+            "usage guard: Shohoku's pause is over before the next check: the "
+            "Claude plan is at 31% of its 5-hour limit and 20% of its weekly "
+            "limit"]
+        _report(team, now + 1)  # the team, told of the pause, hears its end
+        assert slack.texts[1:] == [
+            "Shohoku's work goes on: the Claude plan is at 31% of its 5-hour "
+            "limit and 20% of its weekly limit."]
+        assert _over(paths)
+
+    def test_the_gate_leaves_a_pause_that_holds(self, team, paths, plan) -> None:
+        _seed(paths, "t1")
+        plan(91)
+        _report(team, NOW)
+        before = _pause(paths)
+        assert ug.why_paused(paths, NOW + 60)
+        assert _pause(paths) == before
+
+    def test_the_gate_ends_one_when_no_reading_counts(
+        self, team, paths, plan, caplog,
+    ) -> None:
+        """Work goes on then, so nothing may stop it either."""
+        _seed(paths, "t1")
+        plan(91)
+        _report(team, NOW)
+        plan.fail()
+        assert ug.why_paused(paths, NOW + ug.TRUST_S) == ""
+        assert ug.asked_to_stop(paths, NOW + ug.TRUST_S) == ""
+        assert caplog.messages[-1] == (
+            "usage guard: Shohoku's pause is over before the next check: no "
+            "reading of the Claude plan counts now")
+
+    def test_a_pause_file_the_gate_cannot_write(
+        self, team, paths, plan, monkeypatch, caplog,
+    ) -> None:
+        """Work starts all the same, and the log says what it will meet."""
+        _seed(paths, "t1")
+        plan(91)
+        _report(team, NOW)
+        ug.write_line(95)
+
+        def refuse(*args):
+            raise OSError("read-only")
+
+        monkeypatch.setattr(ug, "_save_pause", refuse)
+        assert ug.why_paused(paths, NOW + 60) == ""
+        assert ug.asked_to_stop(paths, NOW + 60)
+        assert caplog.messages[-1] == (
+            "usage guard: work may start, but the pause file cannot be "
+            "written, so what starts is told to stop until the next check: "
+            "read-only")
 
     def test_one_limit_tells_no_reset(self, team, paths, plan) -> None:
         _seed(paths, "t1")

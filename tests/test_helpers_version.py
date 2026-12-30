@@ -130,7 +130,18 @@ class TestStatus:
     def test_an_old_clone_asks_for_one(self, fake, path, root, commits):
         del commits[NEW][1][".claude/skills/x.md"]  # gone counts too
         says(fake, root, program=OLD, clone=OLD)
-        assert ("worth doing: its orders start from those older files. Once"
+        assert ("worth doing: its sessions follow the older rules and "
+                "skills there. Once"
+                in self.status(fake, path))
+
+    @pytest.mark.parametrize("executable_in", [NEW, OLD])
+    def test_a_kept_file_made_executable_or_not_asks_for_one(
+            self, fake, path, root, commits, executable_in):
+        """The same content, another mode: an order's start differs."""
+        fake.executable = {executable_in: {".claude/skills/x.md"}}
+        says(fake, root, program=OLD, clone=OLD)
+        assert ("worth doing: its sessions follow the older rules and "
+                "skills there. Once"
                 in self.status(fake, path))
 
     def test_a_commit_the_project_does_not_have_is_not_shown(
@@ -185,8 +196,8 @@ class TestSend:
         assert out.startswith(
             "Note: Sai is older than develop: it runs the program of "
             "2026-12-10 (aaaaaaaa) and the project's files of 2026-12-10 "
-            "(aaaaaaaa), and its orders start from those older files. An "
-            "order that needs newer code will come back.")
+            "(aaaaaaaa), and its sessions follow the older rules and "
+            "skills there. An order that needs newer code may come back.")
 
     @pytest.mark.parametrize("runs", [{}, {"program": OLD, "clone": OLD}])
     def test_no_word_when_it_is_not_or_does_not_say(
@@ -201,6 +212,85 @@ class TestSend:
         says(fake, root, program=OLD)
         code, out = send(fake, path, task, tmp_path)
         assert code == 0 and "Note" not in out
+
+
+class TestARenewalThatFailed:
+    """What the lead makes of the commit a helper's own renewal failed
+    on (:mod:`tigerharness.helpers.renew`)."""
+
+    SAID = ("Sai tried to renew itself to the version of 2026-12-17 "
+            "(bbbbbbbb), which failed there: it runs the one from before, "
+            "and does not try that commit again. Why: `tigerharness helper "
+            "renew`, in its clone on that computer.")
+
+    def told(self, root) -> list[str]:
+        return [tell["text"] for tell in lead.read_state(root).get(
+            "tell", []) if "renew" in tell["text"]]
+
+    def test_status_says_so(self, fake, path, root, commits):
+        says(fake, root, program=OLD, failed=NEW)
+        assert f"  {self.SAID}" in lead_run(
+            fake, path, "status", "Sai")[1].splitlines()
+        says(fake, root, program=OLD)
+        assert "renew" not in lead_run(fake, path, "status", "Sai")[1]
+
+    def test_one_that_did_not_come_back_is_said(self, fake, path, root,
+                                                commits):
+        says(fake, root, program=NEW, failed=NEW)
+        assert ("which failed there: it could not go back to the one from "
+                "before. Why") in lead_run(fake, path, "status", "Sai")[1]
+
+    def test_the_operator_is_told_once(self, fake, path, root, commits):
+        """Whenever the lead reads the roll call: for a task any helper
+        may do, or for ``status``."""
+        says(fake, root, program=OLD, failed=NEW)
+        for _ in range(2):
+            lead_run(fake, path, "status", "Sai")
+            assert self.told(root) == [self.SAID]
+        assert all(tell.get("log") for tell in lead.read_state(root)["tell"])
+
+    def test_only_one_that_is_stuck_asks_for_a_person(self, fake, path, root,
+                                                      commits):
+        """It runs the version that failed: nothing mends that by itself."""
+        says(fake, root, program=NEW, failed=NEW)
+        for _ in range(2):
+            lead_run(fake, path, "status", "Sai")
+            said = lead.read_state(root)["tell"]
+            assert [t["text"] for t in said if not t.get("log")] == [
+                "Your helper Sai could not finish an update of itself, nor go "
+                "back to the version before. End the helper on that computer "
+                "and run `tigerharness helper update --all` in its clone "
+                "there."]
+            assert len(said) == 2
+
+    def test_a_commit_the_project_does_not_have_is_not_shown(
+            self, fake, path, root, commits):
+        says(fake, root, program=OLD, failed=OTHER)
+        said = lead_run(fake, path, "status", "Sai")[1]
+        assert "cccc" not in said and (
+            "the version of a commit that could not be looked up, which "
+            "failed there") in said
+
+
+class TestARenewalThatWorked:
+    SAID = ("Sai renewed itself to the version of 2026-12-17 (bbbbbbbb): "
+            "nothing to do. When it did so, and from which: `tigerharness "
+            "helper renew`, in its clone on that computer.")
+
+    def test_the_operator_is_told_once(self, fake, path, root, commits):
+        says(fake, root, program=NEW, renewed=NEW)
+        for _ in range(2):
+            said = lead_run(fake, path, "status", "Sai")[1]
+            assert f"  {self.SAID}" in said.splitlines()
+            assert [t["text"] for t in lead.read_state(root).get("tell", [])
+                    if "renewed" in t["text"] and t.get("log")] == [
+                        self.SAID]
+
+    def test_not_once_a_person_installed_another(self, fake, path, root,
+                                                 commits):
+        says(fake, root, program=OLD, renewed=NEW)
+        assert "renewed" not in lead_run(fake, path, "status", "Sai")[1]
+        assert not lead.read_state(root).get("tell")
 
 
 class TestGivenBack:
@@ -384,8 +474,11 @@ class TestUpdateAll:
         for name in ("uv", "tigerharness", "tmux", "helper-up"):
             tool = folder / name
             tool.write_text(
-                f'#!/bin/sh\necho "{name} $*|$PWD|$GH_CONFIG_DIR" >> '
-                f'{folder}/log\n[ ! -e "{folder}/fail-{name}-$2" ]\n')
+                # Not echo: Ubuntu's sh makes a line end of \\n in a name.
+                "#!/bin/sh\nprintf '%s\\n' "
+                f'"{name} $*|$PWD|$GH_CONFIG_DIR" >> '
+                f'{folder}/log\n[ ! -e "{folder}/fail-{name}-$2" ] && '
+                f'[ ! -e "{folder}/fail-{name}-$2-$3" ]\n')
             tool.chmod(0o755)
         (folder / "fail-tmux--t").touch()  # no session of that name
         monkeypatch.setattr(helper, "program_path",
@@ -427,8 +520,7 @@ class TestUpdateAll:
         assert out == "" and ran.returncode == 0, ran.stderr
         assert self.log(programs) == [f"{line}|/the/helpers" for line in (
             f"tmux has-session -t ={clone.name}|{clone}",
-            "uv tool install --no-config --reinstall tigerharness[all] @ "
-            "git+https://github.com/DingyuZhou/TigerHarness@develop|/",
+            f"tigerharness helper update --program|{clone}",
             f"tigerharness helper update|{clone}",
             f"tigerharness helper setup --again|{clone}",
             f"helper-up {clone}|{clone}")]
@@ -444,7 +536,8 @@ class TestUpdateAll:
             "helper loop|")
 
     @pytest.mark.parametrize("fails,step,calls", [
-        ("uv-install", 1, 2), ("tigerharness-update", 2, 3),
+        ("tigerharness-update---program", 1, 2),
+        ("tigerharness-update-", 2, 3),
         ("tigerharness-setup", 3, 4), ("helper-up-", 4, 5)])
     def test_the_first_that_fails_ends_it_and_says_what_to_do(
             self, bot, trust, clone, programs, monkeypatch, fails, step,
@@ -453,9 +546,30 @@ class TestUpdateAll:
         _code, _out, ran = self.go(bot, trust, programs, monkeypatch)
         assert ran.returncode == 1 and len(self.log(programs)) == calls
         assert f"STOPPED at step {step} of 4." in ran.stderr
-        assert step == 4 or (f"Then run it again:\n  cd '{clone}' && "
+        assert step == 4 or (f"Then run it again:\n  cd {clone} && "
                              f"tigerharness helper update --all") in ran.stderr
         assert step != 1 or helper.INSTALL in ran.stderr
+
+    @pytest.mark.parametrize("fails", [
+        "tigerharness-update---program", "tigerharness-update-",
+        "tigerharness-setup"])
+    @pytest.mark.parametrize("name", [
+        "Kim's Tiger Harness", 'a "b" $HOME `id` \\n %s'])
+    def test_the_line_to_run_again_works_in_any_folder(
+            self, bot, trust, clone, programs, monkeypatch, tmp_path, fails,
+            name):
+        odd = tmp_path / name
+        clone.rename(odd)
+        monkeypatch.setattr(notebook, "clone_root", lambda run=None: odd)
+        (programs / f"fail-{fails}").touch()
+        _code, _out, ran = self.go(bot, trust, programs, monkeypatch)
+        again = ran.stderr.split("Then run it again:\n")[1].splitlines()[0]
+        (programs / "log").unlink()
+        (programs / f"fail-{fails}").unlink()
+        subprocess.run(["/bin/sh", "-c", again], check=True, cwd="/", env={
+            "PATH": f"{programs}:{os.environ['PATH']}"})
+        assert self.log(programs) == [
+            f"tigerharness helper update --all|{odd}|"]
 
     def test_a_helper_still_open_in_tmux_stops_it(
             self, bot, trust, clone, programs, monkeypatch):
