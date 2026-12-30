@@ -1,0 +1,106 @@
+# ADR 0020 — The test bridge
+
+- Status: proposed
+- Date: 2026-12-30
+- Deciders: Operator (the direction: a small product of its own, and
+  connectors that each company writes), a helper (the design)
+- Replaces: the example `examples/browser-line/`
+- The guide: [test-bridge/README.md](../../test-bridge/README.md)
+
+## In short
+
+A Mac program lets one Linux virtual machine (VM) test a company's website in
+the Mac's own browser. The bridge knows how to open a browser on localhost and
+what is forbidden there. What concerns a company's product (its login, its
+data, how its stack starts) is a **connector**: a program that the company
+writes and keeps.
+
+It is a product of its own, in `test-bridge/`, with its own `pyproject.toml`.
+It imports nothing from `tigerharness`, and `tigerharness` nothing from it.
+Python's standard library is all it needs.
+
+## The pieces
+
+| Piece | What it does |
+|---|---|
+| `bridge serve`, on the Mac | Asks the VM for requests over ssh, one at a time, and answers. Nothing on the Mac waits for a caller |
+| `bridge pair`, on the Mac | Shows the VM's ssh host key, asks, and stores it next to the settings |
+| `bridge new FOLDER`, on the Mac | A connectors folder that works at once with the sample site |
+| `bridge ask ...`, in the VM | Leaves a request in a folder and waits for the answer |
+| `~/test-bridge/`, on the Mac | The settings, the VM's key, the yeses, the log |
+| `connectors.toml` | Names each connector: a sentence, the command, a time limit, its inputs |
+
+## What we chose
+
+1. **Only the VM it was introduced to.** Each connection is ssh with our own
+   file of one key, `StrictHostKeyChecking=yes`, and no shared connection. Lima
+   does not replace this. Before 2.3 it checks no host key. From 2.3 it keeps
+   the key that answers at the machine's first start, but a machine without
+   that file is not checked at all, and no person has seen the key. So we call
+   ssh with Lima's own config for the way there, and our file for who it is.
+2. **It tests its own wall.** At the start, and after each lost connection, it
+   opens a throwaway port on the Mac's localhost and has the VM try to reach
+   it, and puts a file with a random name next to its settings and its program
+   and has the VM look for it. What counts is what the Mac sees: a word that
+   arrives. If one is found, the bridge stops and says how to close it.
+3. **A yes is for content.** A person types `yes` at the Mac for the site's
+   files in a commit, and for the files of the connectors folder. What then
+   runs is a copy of exactly those. The same content needs no second yes.
+4. **One kind of connector: a program**, in any language. `start` runs for as
+   long as the site does. One rule covers a server, `npm run dev` and `docker
+   compose up`, and ending its process group ends the site. An optional `stop`
+   is for what outlives that.
+5. **Inputs are chosen, not written.** Each is one of the values listed, or a
+   whole number in a range. It becomes one word of the command. No shell reads
+   it. The VM gets the exit code, and output only where the entry allows it.
+6. **Connectors run only during a test**, with the site's folder, its address
+   and a folder for the test in their environment. So there is one state to
+   understand, and one yes in front of it.
+7. **Chrome is the default**, over two pipes, with a wall around its addresses.
+   Safari is there for what only Safari shows. It cannot be held to an address
+   while a page loads, so a person switches it on.
+8. **`others` is one list:** what a page may load from is also where it may go.
+   A sign-in page at a second address needs both.
+
+## What we chose not to do
+
+- **Databases, logins, passwords.** The example compared one database address.
+  That said little: a commit can open what it likes. The bridge does not know
+  which database a site uses, so `start` points at one made for tests.
+- **A language for recipes** (steps, conditions, variables in
+  `connectors.toml`). A program does that already, and can be tested.
+- **Connectors from a shared place**, or a list of ready ones. Each would be
+  code with a person's rights on their Mac, from somebody they do not know.
+- **Free text to a connector.** The day a company needs it, the connector can
+  offer a list of named cases.
+- **Several tests at a time, Windows, Firefox, MCP.** Nobody has asked yet.
+- **A program in the background.** A person must be there for the yes, so it
+  lives in a Terminal window and ends with it.
+- **Our own ssh code, or a server on the Mac.** The Mac has ssh. A server
+  would be a door.
+- **Finding out the Lima machine's shared folders from Lima.** The file with a
+  random name works for every kind of VM, and tells what is so, not what the
+  configuration says.
+
+## What it cannot protect against
+
+- **The code you said yes to.** The site and the connectors run with your
+  rights: they can read your files, use the network and change the bridge. The
+  yes is the wall, and the question shows names, not meaning.
+- **A program on the Mac with your rights.** It can change the stored key, the
+  yeses and the bridge itself. The bridge holds back other machines and
+  programs that would like to be served, not one that already is you.
+- **A VM that lies about the wall.** The check has the VM try, and a hostile VM
+  can say that it found nothing. It finds a wrong setting, not an enemy.
+- **The first look at the key.** `bridge pair` trusts the person to compare it.
+- **A site that listens on every address of the Mac.** Lima's
+  `hostLoopback: false` closes only localhost. `start` has to say `localhost`.
+- **A hole in the browser**, and what a page does in Safari, which loads what
+  it likes.
+- **What the page shows.** The VM sees it. So do the addresses in `others`.
+
+## What only a Mac can show
+
+The tests run on Linux: a stand-in for each browser, a real ssh server, and a
+real Chrome where there is one. Safari, Lima itself, the front window and
+Chrome for macOS have to be seen once on a Mac. The pull request lists them.
