@@ -43,7 +43,8 @@ say `Running` (else: `limactl start helper`). `limactl shell --workdir / helper 
 shows the user. Has yours other names? Change them in the lines below too.
 
 Did you do a step before? Then `already exists` or `is there already` is fine: go on.
-Did you do all of them, some time ago? Then go to [the second try](#a-second-try-in-five-minutes).
+Did you do all of them, some time ago? Then go to [the second
+try](#a-second-try-in-five-minutes).
 
 1. **Let Safari be driven.** Once for each Mac, in its Terminal. (Chrome needs nothing
    of the kind.)
@@ -129,8 +130,8 @@ Did you do all of them, some time ago? Then go to [the second try](#a-second-try
    yes. The command under `To read what is in them` shows what they say (space goes on,
    `q` ends). Then type the whole word `yes`, in small letters, and Enter.
 
-   You should see: a Safari window with a list of customers. It comes in front, and after
-   a moment the window you were in is in front again. In the second window:
+   You should see: a Safari window with a list of customers. It comes in front, and then
+   the window you were in is in front again. In the second window:
    `commit ... of develop runs in Safari, and / is open`. (`The window became ...`
    after it? Your screen has no room for 1440 x 900, and that is fine.) Do not click in
    that Safari window yourself.
@@ -245,6 +246,10 @@ in Chrome that you do not notice, and clicks that work in a Safari behind your w
    `open ~/browser-line/picture.png` shows the page with Bodo's data in the form: the
    click arrived.
 
+   Is Chrome the browser you use yourself? Then also click a link in a mail while this
+   test is on: it should open in your own Chrome. If nothing opens, tell the project. To
+   macOS both are the same program, and nobody has seen yet which one gets the link.
+
 5. **Safari, the same way.** The line starts the test too this time:
 
    ```sh
@@ -309,12 +314,17 @@ These are in `mac/settings.toml`, all under `[mac]` but the last, which is under
 - **Chrome, `"hidden"`:** nothing. There is no window.
 - **Chrome, `"shown"`:** a window opens, and is meant to stay behind yours. If it does come
   in front, your program gets its place back.
-- **Safari:** its window comes in front, for Safari has no hidden one. After the first page
-  has loaded, a few seconds at most, your program gets its place back. What you type in
-  that moment goes to Safari.
+- **Safari:** its window comes in front, for Safari has no hidden one. As soon as it is
+  there, your program gets its place back. What you type in that moment goes to Safari.
 
 After that no request needs the window in front or your keyboard. A click may have the page
 open another window: that is closed at once, and your program gets its place back again.
+
+Where a window can come up, macOS says only which program is in front, not which window. So
+if you work in Safari yourself when a test in Safari starts, its new window stays in front:
+click on yours. And if you change to your own Safari in that very moment, you may land in
+the program before it once more. The same goes for a shown Chrome and your own Chrome. A
+hidden Chrome has no window, and nothing is moved for it.
 
 **What stays different:**
 
@@ -323,9 +333,10 @@ open another window: that is closed at once, and your program gets its place bac
 | Click | By a script. No such event is trusted (`isTrusted` is `false`), so what a browser gives only to a person's click stays shut: a file dialog, the whole screen, often the clipboard. `:hover` and `:active` do not show | The browser's own mouse events, as from a mouse |
 | Type | An edit of the field, as a paste. The page gets `input`, and no key presses | A key press for each character |
 | `console` | From the moment after a page has loaded | From a page's first moment, with frames, failed loads and what was blocked |
-| The page wants to go to another address | It goes there, and then the test ends | It is not asked. The page stays, and the step says so |
+| The page wants to go to another address | It goes there, and then the test ends | It is not asked. The page stays, and the step does not say `done` but where it wanted to go |
+| A link to a new window | The window opens, and is closed | No window, and the click says `done`. `console` tells |
 | Pictures, scripts, frames from another address | They load | Only from `others` |
-| `alert`, `confirm`, `prompt` | They stop the page, and the next step says so | Answered at once: OK for `alert`, Cancel for the others. `console` tells |
+| `alert`, `confirm`, `prompt` | Not handled: the step fails | Answered at once: OK for `alert`, Cancel for the others. `console` tells |
 | Downloads | Into your Downloads folder | None |
 | Permissions (camera, place, notices) | Safari may ask you | Refused without a question |
 
@@ -369,7 +380,7 @@ program in `mac/browser_line.py`.
   same, file for file, needs no new one. What runs is that commit's site, byte for byte,
   in a new folder, also when the branch moves meanwhile. Links in it become small text
   files. git's hooks, filters and submodules do not run.
-- What the question lists is all there is to run. Only the site's folder is written to
+- What the question is about is all there is to run. Only the site's folder is written to
   the disk: what else the commit holds is not there for the site to use.
 - The site gets the one database address of the settings, and a small environment:
   none of your tokens. If your Terminal or the settings name another address, it does
@@ -384,7 +395,8 @@ program in `mac/browser_line.py`.
   other name and connects to no other number or port, for pictures, frames, scripts,
   workers and sockets alike.
 - Chrome is driven over two pipes that only this program holds. No port opens on the Mac
-  for it. It gets no download, no file, no permission, and no box that waits for you.
+  for it. It gets no download, no file and no permission, and its dialogs have their
+  answer at once.
 
 ## What this does not protect
 
@@ -406,17 +418,19 @@ program in `mac/browser_line.py`.
 - **In Safari the address check looks after each step**, and only at the page itself. By
   then the other page has been asked for once.
 - **In Safari a page can reach further than the machine.** It may load pictures, scripts and
-  frames from anywhere: from the internet, from other programs on this Mac (`localhost:8080`) and
-  from your home network. What a frame shows is in the `picture`, and the machine gets it.
+  frames from anywhere: from the internet, from other programs on this Mac
+  (`localhost:8080`) and from your home network. What a frame shows is in the `picture`, and the machine gets it.
   So a site with a hole that lets typed text become a script gives the machine a way round
   the wall of step 9. While you test, stop what else serves pages on the Mac without a
   password. Or allow Chrome alone: `browser = "chrome"`.
 - **What you write in `others` gets what the page sends it**, and a page can send all that it
   shows.
 - **Chrome has walls of its own**, and this trusts them: a page that breaks out of Chrome is
-  a program on your Mac. Keep Chrome up to date. What keeps a page from asking for another
-  window or the printer is only a script in the page, and a page that means harm finds a
-  way round it. A window that opens so is closed before it loads anything.
+  a program on your Mac. Keep Chrome up to date.
+- **A page that means harm can still ask for some things in Chrome:** another window (closed
+  before it loads anything), the printer, or another program on the Mac, as a `mailto:` link
+  does. What holds that back is only a script in the page, and such a page finds a way round
+  it. Then a program such as Mail may open.
 - **A page can use Safari as any page can.** A click may overwrite your clipboard. A
   download lands in your Downloads folder, and Safari opens some kinds by itself: turn off
   **Open "safe" files after downloading** in its Settings, under **General**.
@@ -439,11 +453,12 @@ program in `mac/browser_line.py`.
   first. So errors while a page loads are lost. It also misses what Safari itself writes
   there (a blocked or failed `fetch`), frames and workers; an error in a script from
   another address is only `Script error.` And a page can switch it off.
-- In both browsers `console` leaves out `console.log` and `console.info`, and workers. In
-  Chrome also a missing `/favicon.ico`: Chrome asks every site for one by itself.
+- In both browsers `console` leaves out `console.log` and `console.info`, and workers, and
+  keeps 200 lines between two looks. In Chrome also a missing `/favicon.ico`: Chrome asks
+  every site for one by itself.
 - No file fields, no Enter key, one test at a time, and branches only by their full names.
   In Safari no `alert` or `confirm` boxes.
 - A site that needs its packages installed first (`node_modules`) does not start by
-  itself: each test gets a new folder with the commit's files alone, an empty home
+  itself: each test gets a new folder with the site's files alone, an empty home
   folder, and 30 seconds until the site must answer.
 - Commits with submodules, or that need links between files, do not run as they should.

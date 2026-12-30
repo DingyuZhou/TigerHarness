@@ -177,7 +177,10 @@ class Safari(Browser):
         self._do("POST", "/timeouts",
                  {"pageLoad": 30_000, "script": 10_000, "implicit": 0})
         self._window = self._text_of(self._do("GET", "/window"))
-        left, top, width, height = self._room()
+        try:
+            left, top, width, height = self._room()
+        except Failed:  # its first page is Safari's own: it may say nothing
+            left, top, width, height = 0, 0, *self.size
         self._do("POST", "/window/rect", {"x": left, "y": top, "width": width,
                                           "height": height})
         got = self._do("GET", "/window/rect")

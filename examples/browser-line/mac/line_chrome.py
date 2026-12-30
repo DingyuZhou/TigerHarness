@@ -127,7 +127,6 @@ return Array.from(document.querySelectorAll(arguments[0])).slice(0, 50);
 
 #: Gives the place to click, and tells once the thing itself got the click.
 _READY_TO_CLICK = "/* browser-line: click */" + AIM + """
-if (one instanceof HTMLSelectElement) return "choices";
 const word = arguments[1];
 const hear = (e) => {
   if (!e.isTrusted || !e.composedPath().includes(one)) return;
@@ -541,6 +540,7 @@ class Chrome(Browser):
     # The steps.
 
     def _step(self, action: Callable[..., object], *words: str) -> object:
+        self._strayed = ""
         with _sense():
             return super()._step(action, *words)
 
@@ -596,6 +596,12 @@ class Chrome(Browser):
         one = self._call("return arguments[0][0];", (found,), False)
         return number, _Thing(_get(one, "objectId"))
 
+    def _rest(self) -> None:
+        super()._rest()
+        if self._crashed:
+            raise Failed("the page crashed: open it again")
+        self._stay()
+
     def _stay(self) -> None:
         """`Failed` when the step wanted to lead the page away."""
         if self._strayed:
@@ -604,7 +610,7 @@ class Chrome(Browser):
                          "asked, and the page stays as it was", self._strayed)
 
     def _go(self, path: str) -> None:
-        self._strayed, self._crashed = "", False
+        self._crashed = False
         gone = self._ask("Page.navigate", {"url": self.address + path})
         self._stay()
         if gone.get("isDownload"):
@@ -612,13 +618,9 @@ class Chrome(Browser):
                          "Nothing was saved")
         if gone.get("errorText"):
             raise Failed(clean(f"the page did not open: {gone['errorText']}"))
-        if not self._settle(30):
+        if not self._settle(30) and not self._crashed:
             raise Failed("the page did not finish loading in 30 s")
-
-    def _click(self, target: str) -> None:
-        self._strayed = ""
-        super()._click(target)
-        self._stay()
+        self._rest()  # a script of the page may lead on, or away
 
     def _hit(self, thing: object) -> object:
         self._word = str(next(self._words))
@@ -677,9 +679,13 @@ def _sense():
 
 
 def _origin(url: str) -> str:
-    """The part of *url* that says whom it asks: the rest may be secret."""
-    return "/".join(url.split("/", 3)[:3]) if "//" in url[:12] \
-        else url.partition(":")[0] + ":"
+    """The part of *url* that says whom it asks: the rest may be secret, and
+    so may a name and a password before it."""
+    kind, _, rest = url.partition(":")
+    if not rest.startswith("//"):
+        return f"{kind}:"
+    _, given, host = rest[2:].split("/", 1)[0].rpartition("@")
+    return f"{kind}://{'...@' if given else ''}{host}"
 
 
 def _shown(value: object) -> str:

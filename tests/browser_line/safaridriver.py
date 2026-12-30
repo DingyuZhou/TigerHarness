@@ -36,7 +36,7 @@ class Page(HTMLParser):
         super().__init__()
         self.words: list[str] = []
         self.things: list[dict] = []
-        self.parts: list[str] = []
+        self.parts: list[tuple[str, str]] = []
         self.feed(text)
 
     def handle_starttag(self, tag, attrs):
@@ -44,7 +44,7 @@ class Page(HTMLParser):
         if tag in ("a", "button", "input"):
             self.things.append({**dict(attrs), "tag": tag, "words": ""})
         if tag in ("img", "iframe"):
-            self.parts.append(dict(attrs)["src"])
+            self.parts.append((tag, dict(attrs)["src"]))
 
     def handle_data(self, data):
         """Words belong to the page, and to the last thing."""

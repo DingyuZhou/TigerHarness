@@ -20,6 +20,7 @@ class Chrome:
     """The browser, with one page."""
 
     def __init__(self) -> None:
+        print("not for the pipe", flush=True)
         self.rest = b""
         self.url, self.page = "about:blank", Page("")
         self.bounds = {"left": 0, "top": 0, "width": 800, "height": 600}
@@ -80,10 +81,12 @@ class Chrome:
         if not self.request(url):
             return False
         self.url, self.page, self.at = url, load(url), None
-        for thing in self.page.parts:
+        for tag, thing in self.page.parts:
+            kind = ("Document", "frame") if tag == "iframe" else (
+                "Image", "page")
             with open(FOLDER / "asked", "a", encoding="utf-8") as asked:
-                asked.write(json.dumps([thing, self.request(
-                    thing, "Image", "page")]) + "\n")
+                asked.write(json.dumps([thing, self.request(thing, *kind)])
+                            + "\n")
         return True
 
     def click(self, thing: dict) -> None:

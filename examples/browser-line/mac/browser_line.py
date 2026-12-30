@@ -37,7 +37,6 @@ from typing import NamedTuple
 
 from line_browser import Browser, Left, Wanted
 from line_chrome import Chrome
-from line_front import keeps_its_place
 from line_git import Repository
 from line_requests import Failed, Refused, clean, fit, is_branch, read
 from line_safari import Safari
@@ -118,6 +117,10 @@ _NEWER = {
 _OTHER = re.compile(r"(https?://[a-z0-9][a-z0-9.-]*)(:[1-9][0-9]{0,4})?")
 
 
+def _is_port(digits: str) -> bool:
+    return int(digits) < 1 << 16
+
+
 def _home(text: str) -> str:
     return os.path.expanduser(text) if text.startswith("~/") else text
 
@@ -140,6 +143,9 @@ def load(path: Path) -> Settings:
                              and re.fullmatch(rule, value)):
                 raise ValueError(f"[{table}] {key} is not allowed: {value!r}")
     vm, site, mac = found["vm"], found["site"], found["mac"]
+    if not _is_port(site["address"].rpartition(":")[2]):
+        raise ValueError("[site] address has no such port: "
+                         f"{site['address']!r}")
     for key, fits in (("branches", is_branch), ("command", bool)):
         value = site[key]
         if not isinstance(value, list) or not value \
@@ -155,7 +161,8 @@ def load(path: Path) -> Settings:
         mac["browser"] = [mac["browser"]]
     for table, key, fits, why in (
             (site, "others", lambda x: isinstance(x, str)
-             and _OTHER.fullmatch(x), "a list of addresses such as "
+             and (o := _OTHER.fullmatch(x))
+             and _is_port((o[2] or ":443")[1:]), "a list of addresses such as "
              "https://fonts.example.com, without a path"),
             (mac, "browser", lambda x: isinstance(x, str) and x in BROWSERS,
              f"one of {', '.join(BROWSERS)}, or a list of them"),
@@ -424,8 +431,10 @@ class Line:
             self.run / "browser"))
         self.browser.wanted.folder.mkdir()
         self.browser.until = time.monotonic() + STEP
-        with keeps_its_place(self.browser.bundle):
-            self.browser.start()
+        # Once as soon as its window is there, and again if it comes late.
+        with self.browser.behind():
+            with self.browser.behind():
+                self.browser.start()
             self.browser.open("/")
         if self.site.poll() is not None:  # so somebody else answered there
             raise Failed("the site ended at once: site.log on the Mac says "

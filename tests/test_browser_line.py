@@ -4,8 +4,8 @@ the Safari or the Chrome of the Mac it runs on.
 No Mac here. ``browser_line/safaridriver.py`` speaks safaridriver's HTTP and
 ``browser_line/chrome.py`` Chrome's DevTools protocol, a script called
 ``limactl`` runs its words on this computer, and the site comes from a
-throwaway git repository. The program between them is the real one. One test
-needs a real Chrome or Chromium, and skips where there is none.
+throwaway git repository. The program between them is the real one. Three tests
+need a real Chrome or Chromium, and skip where there is none.
 """
 from __future__ import annotations
 
@@ -840,9 +840,13 @@ def test_the_window_gets_the_size_of_the_settings(world, browser):
 @pytest.mark.parametrize("room", [None, [0, 0, 1], [0, 0, "1", 2],
                                   [0, 0, 1e300, 2]])
 def test_a_screen_that_makes_no_sense(world, room):
+    """Safari's first page is one of its own, and may not say. Then the window
+    gets the settings' size, as far as macOS lets it."""
     world.plan(room=room)
-    world.answers = ["yes"]
-    ok, said = ask(world.line(), "test", branch="main")
+    world.mac = {"window": "shown"}
+    line = started(world)
+    assert line.browser.size == (1440, 900)
+    ok, said = ask(line, "test", branch="main", browser="chrome")
     assert not ok and "makes no sense" in said
 
 
@@ -923,6 +927,23 @@ def test_how_chrome_is_started(world, in_chrome):
     assert f"--user-data-dir={in_chrome.run}/browser" in asked
     assert (f"--host-resolver-rules=MAP localhost:{world.port} localhost, "
             "MAP * ^NOTFOUND") in asked
+    for switch in ("--deny-permission-prompts", "--use-mock-keychain",
+                   "--no-proxy-server",
+                   "--webrtc-ip-handling-policy=disable_non_proxied_udp"):
+        assert switch in asked
+    without = next(x for x in asked if x.startswith("--disable-blink-"))
+    assert {"WebBluetooth", "GetDisplayMedia", "WebUSB"} <= set(
+        without.partition("=")[2].split(","))
+    assert world.calls("WebAuthn.enable") == [{"enableUI": False}]
+    assert world.calls("Emulation.setFocusEmulationEnabled") == [
+        {"enabled": True}]
+    assert world.calls("Page.setInterceptFileChooserDialog") == [
+        {"enabled": True, "mode": "cancel"}]
+    assert [(x["filter"], x["waitForDebuggerOnStart"])
+            for x in world.calls("Target.setAutoAttach")] == [
+        ([{"type": "iframe"}], True), ([{"type": "page"}], True)]
+    assert world.calls("Browser.setDownloadBehavior") == [
+        {"behavior": "deny", "eventsEnabled": True}]
     assert not [x for x in asked if x.startswith("--remote-debugging-port")
                 or x == "--no-sandbox"]
     assert not [x for x in asked if not x.startswith("--")]
@@ -982,20 +1003,23 @@ def test_what_is_not_in_the_settings_is_not_asked_for(world):
              "https://fonts.example.com.evil/c", "http://fonts.example.com/d",
              "https://user@fonts.example.com/e", "ftp://fonts.example.com/f",
              f"http://localhost:{world.port}@evil/g", "data:image/png,h")
+    frame = "https://fonts.example.com/i"
     app.write_text(app.read_text().replace("<table>", "".join(
-        f'<img src="{x}">' for x in where) + "<table>"))
+        f'<img src="{x}">' for x in where) + f'<iframe src="{frame}">'
+        "</iframe><iframe src='https://evil.example/i'></iframe><table>"))
     world.commit("pictures")
     line = started(world, browser="chrome")
     asked = [json.loads(x) for x in
              (world.driver / "asked").read_text().splitlines()]
-    assert [x for x, went in asked if went] == [where[0], where[1], where[-1]]
+    assert [x for x, went in asked if went] == [where[0], where[1], where[-1],
+                                                frame]
     heard = ask(line, "console")[1].splitlines()
     assert heard == [f"blocked: {x} is not in the settings on the Mac (others)"
                      for x in ("https://fonts.example.com.evil",
                                "http://fonts.example.com",
-                               "https://user@fonts.example.com",
+                               "https://...@fonts.example.com",
                                "ftp://fonts.example.com",
-                               f"http://localhost:{world.port}@evil")]
+                               "http://...@evil", "https://evil.example")]
     rules = next(x for x in json.loads((world.driver / "switches").read_text())
                  if "resolver" in x)
     assert rules.endswith(
@@ -1024,6 +1048,45 @@ def test_a_page_that_wants_to_leave_stays(world):
 def event(method: str, session: str = "s", **words: object) -> dict:
     """Something that Chrome tells by itself."""
     return {"method": method, "params": words, "sessionId": session}
+
+
+@pytest.mark.parametrize(("do", "fields"), [
+    ("open", {"path": "/"}), ("click", {"target": "Export list"}),
+    ("type", {"target": "css:#save", "text": "x"})])
+def test_a_page_that_leads_away_after_the_step(world, in_chrome, do, fields):
+    """By a script of its own, as to a page to sign in: that is not done."""
+    world.plan(events={"Runtime.callFunctionOn": [event(
+        "Fetch.requestPaused", "", requestId="r9", frameId="page",
+        resourceType="Document",
+        request={"url": "http://ann:secret@login.example/?a=secret"})]})
+    ok, said = ask(in_chrome, do, **fields)
+    assert not ok and "wanted to go to http://...@login.example, wh" in said
+    assert "secret" not in said
+    assert {"requestId": "r9", "errorReason": "Aborted"} in world.calls(
+        "Fetch.failRequest")
+    world.plan()
+    assert ask(in_chrome, do, **fields)[0]
+
+
+def test_a_click_that_crashes_the_page(world, in_chrome, monkeypatch):
+    """That is not done either, though the thing got its click."""
+    def crash(_: float) -> bool:
+        in_chrome.browser._crash({}, "s")
+        return False
+    monkeypatch.setattr(in_chrome.browser, "_settle", crash)
+    ok, said = ask(in_chrome, "click", target="Export list")
+    assert not ok and "the page crashed: open it again" in said
+
+
+def test_many_messages_over_a_long_time_are_fine(
+        world, in_chrome, monkeypatch):
+    monkeypatch.setattr(line_chrome, "_MOST_MESSAGES", 60)
+    monkeypatch.setattr(line_chrome, "_WHILE", 0.2)
+    line = event("Runtime.consoleAPICalled", type="log", args=[])
+    world.plan(events={"Page.captureScreenshot": [line] * 30})
+    for _ in range(4):
+        assert ask(in_chrome, "picture")[0]
+        time.sleep(0.25)
 
 
 def test_nothing_waits_for_a_person(world, in_chrome):
@@ -1061,6 +1124,10 @@ def test_another_window_of_chrome_is_closed_before_it_loads(world, in_chrome):
     before = len(world.calls("Page.addScriptToEvaluateOnNewDocument"))
     assert ask(in_chrome, "picture")[0]
     assert world.calls("Target.closeTarget") == [{"targetId": "two"}]
+    world.plan(events={"Page.captureScreenshot": [
+        event("Target.attachedToTarget", "", sessionId="s5", targetInfo={
+            "type": "page", "targetId": "three"})]})
+    assert ask(in_chrome, "picture")[0]  # one more, told once all the same
     assert ask(in_chrome, "console")[1] == "blocked: another window"
     assert len(world.calls("Page.addScriptToEvaluateOnNewDocument")
                ) == before + 1
@@ -1103,7 +1170,8 @@ def test_a_console_that_never_stops_is_cut(world, in_chrome):
     world.plan(events={"Page.captureScreenshot": [line] * 1000})
     assert ask(in_chrome, "picture")[0]
     heard = ask(in_chrome, "console")[1].splitlines()
-    assert len(heard) == line_browser._MOST_HEARD
+    assert len(heard) == line_browser._MOST_HEARD + 1
+    assert heard[-1] == "(there was more, and it was not kept)"
     assert max(map(len, heard)) < 700
     assert ask(in_chrome, "console") == (True, "nothing")
 
@@ -1285,19 +1353,22 @@ def test_the_program_in_front_gets_its_place_back(tmp_path, monkeypatch):
     ("safari", "hidden", ["com.apple.Safari"]),  # the word is Chrome's alone
     ("chrome", "hidden", []), ("chrome", "shown", ["com.google.Chrome"])])
 def test_a_click_that_opens_a_window(world, monkeypatch, name, window, kept):
-    """The person's program is in front again after it."""
+    """The person's program is in front again after it, and after the start."""
     world.mac["window"] = window
-    line, seen = started(world, browser=name), []
+    seen = []
 
     @contextlib.contextmanager
     def keeps(bundle: str):
         yield
         seen.append(bundle)
     monkeypatch.setattr(line_browser, "keeps_its_place", keeps)
+    line = started(world, browser=name)
     try:
-        assert ask(line, "text")[0] and not seen
+        # As soon as the window is there, and when the first page is.
+        assert seen == kept * 2
+        assert ask(line, "text")[0] and seen == kept * 2
         assert ask(line, "click", target="Export list")[0]
-        assert seen == kept
+        assert seen == kept * 3
     finally:
         line.end("the test's own end")
 
@@ -1381,9 +1452,19 @@ early.x = 1;
 <div contenteditable="true" aria-label="Notes">old</div>
 <button id="go" onclick="this.textContent = 'trusted ' + event.isTrusted">Go</button>
 <button disabled>Off</button>
+<button id="slip" onmousedown="this.style = 'position: fixed; left: -99px'; this.click()">Slip</button>
+<label>Short <input maxlength="3"></label>
+<label>Fixed <select disabled><option>One<option>Two</select></label>
+<label>Read <input type="date" readonly></label>
 <button onclick="this.textContent = 'said ' + confirm('Sure?')">Ask</button>
 <button onclick="this.textContent = 'opened ' + window.open('/two')">Open</button>
 <button onclick="print()">Print</button>
+<button onclick="document.querySelector('[type=month]').showPicker()">Pick</button>
+<form action="/two" target="_blank"><button>Send</button></form>
+<div style="position: relative"><button>Under</button>
+<p style="position: absolute; inset: 0; margin: 0">over</p></div>
+<label>Menu <select onchange="location.href = 'ELSE/menu'"><option>Here
+<option>Away from here</select></label>
 <button onclick="document.body.requestFullscreen().catch(() => 0)">Full</button>
 <button onclick="Notification.requestPermission().then((x) =>
   { this.textContent = 'may I ' + x; })">Permit</button>
@@ -1440,6 +1521,10 @@ def traps():
         "/": (200, {}, filled(TRAPS)), "/two": (200, {}, "<h1>Page two</h1>"),
         "/redirect": (302, {"Location": f"{away}/redirected"}, ""),
         "/out": (302, {"Location": f"{away}/out"}, ""),
+        "/leaves": (200, {}, filled(
+            "<h1>Stay</h1><script>location.href = 'ELSE/x'</script>")),
+        "/refresh": (200, {}, filled('<h1>Stay</h1><meta http-equiv="refresh"'
+                                     ' content="0; url=ELSE/x">')),
         "/file": (200, {"Content-Disposition": "attachment; filename=a.txt"},
                   "x"),
         "/frame": (200, {}, filled('<img src="ELSE/of-the-frame"><script>'
@@ -1490,13 +1575,19 @@ def test_a_real_chrome(real, traps, tmp_path):
         does("type", "Since", "2021-03")
         does("type", "Country", "Germany")
         fails("no such choice", "type", "Country", "Spain")
+        fails("too long for it", "type", "Short", "abcd")
+        fails("does not hold", "type", "Fixed", "Two")
+        fails("does not hold", "type", "Read", "2021-03-04")
         does("type", "Notes", "new words")
         assert chrome._script(
             "return Array.from(document.querySelectorAll('input, select'),"
-            " (x) => x.value);") == ["Ann O'Neil \u4e16", "2021-03", "g", ""]
+            " (x) => x.value);") == ["Ann O'Neil \u4e16", "2021-03", "g", "",
+                                    "abc", "One", "", "Here"]
         assert chrome._script("return document.title;") == "keys 11"
         fails("it is a list", "click", "Country")
         fails("got no click", "click", "Off")
+        fails("got no click", "click", "Slip")
+        fails("something else lies over it", "click", "Under")
         for name in ("Go", "Ask", "Open", "Print", "Full", "Permit", "File",
                      "Blank", "Load", "Write"):
             does("click", name)
@@ -1510,6 +1601,17 @@ def test_a_real_chrome(real, traps, tmp_path):
                      "a download, not saved: a.txt",
                      "another program, for mailto:"):
             assert line in heard, heard
+        for name, line in (("Pick", "a picker"), ("Send", "another window"),
+                           ("Blank", "another window")):
+            does("click", name)
+            assert does("console") == f"warn: blocked: the page asked for {line}"
+        fails("wanted to go to http://localhost", "type", "Menu",
+              "Away from here")
+        for path in ("/leaves", "/refresh"):
+            fails("wanted to go to http://localhost", "open", path)
+            assert does("text") == "Stay"
+        does("open", "/")
+        does("click", "Go")
         fails("wanted to go to http://localhost", "click", "Away")
         fails("wanted to go to http://localhost", "open", "/out")
         assert "trusted true" in does("text"), "the page stays as it was"
@@ -1527,6 +1629,43 @@ def test_a_real_chrome(real, traps, tmp_path):
         does("stop")
     assert not pid or gone(pid)
     shutil.rmtree(folder)
+
+
+class SafarisWay(line_chrome.Chrome):
+    """A browser that is here, with Safari's scripts to click and to type."""
+
+    _hit, _write = line_safari.Safari._hit, line_safari.Safari._write
+
+
+def test_safaris_scripts_in_a_real_browser(real, traps, tmp_path):
+    """Not Safari, but no stand-in either."""
+    program, shown = real
+    folder = tmp_path / "profile"
+    folder.mkdir()
+    browser = SafarisWay(wanted(program, folder, address=traps[0],
+                                shown=shown))
+    browser.until = time.monotonic() + 60
+    try:
+        browser.start()
+        browser.open("/")
+        browser.click("Go")
+        browser.type("Name", "Ann O'Neil \u4e16")
+        browser.type("Name", "Ann")
+        browser.type("Notes", "new words")
+        text = browser.text()
+        assert "trusted false" in text and "new words" in text
+        assert browser._script("return [document.title, document"
+                               ".getElementById('name').value];") == [
+            "Traps", "Ann"], "no key was pressed"
+        for name, words in (("Short", "abcd"), ("File", "/etc/passwd")):
+            with pytest.raises(Failed, match="does not hold"):
+                browser.type(name, words)
+        for name, why in (("Off", "got no click"), ("Under", "lies over it"),
+                          ("Country", "it is a list")):
+            with pytest.raises(Failed, match=why):
+                browser.click(name)
+    finally:
+        browser.stop()
 
 
 def test_the_example_in_a_real_chrome(world, real):
@@ -1552,8 +1691,7 @@ def test_the_page_of_the_readme_asks_as_ask_does():
     """Every ``ask.py`` line on the page is one that ``ask.py`` takes, and
     the page has them all."""
     page = (EXAMPLE / "README.md").read_text(encoding="utf-8")
-    lines = re.findall(r"^\s*python3 ask\.py (.+)$|`ask\.py ([^`]+)`", page,
-                       re.M)
+    lines = re.findall(r"python3 ask\.py ([^;`\n]+)|`ask\.py ([^`]+)`", page)
     parser = ask_box.command_line()
     asked = {parser.parse_args(shlex.split(a or b)).do for a, b in lines}
     assert asked == set(line_requests.FIELDS)
@@ -1727,6 +1865,9 @@ def test_a_lost_connection_is_told_once_and_tried_again(world, monkeypatch):
     ("others = []", 'others = ["https://a.example, MAP * b"]', "others is"),
     ("others = []", 'others = ["https://*.example"]', "others is not"),
     ("others = []", 'others = ["ws://a.example"]', "others is not"),
+    ("others = []", 'others = ["https://a.example:70000"]', "others is not"),
+    ('address = "http://localhost:', 'address = "http://localhost:70000" # "',
+     "no such port"),
     ("[site.environment]", "[site.environment]\nA = 1", "texts only"),
 ])
 def test_settings_that_are_refused(world, old, new, why):
@@ -1905,7 +2046,8 @@ def test_the_whole_chain(world, tmp_path, end, name):
         terminal.type("yes\n")  # too early: for no question
         asked = subprocess.Popen(
             [sys.executable, EXAMPLE / "box" / "ask.py", "--folder", world.vm,
-             "test", "main", "--browser", name.lower()],
+             "test", "main", *(["--browser", "chrome"] if name == "Chrome"
+                               else [])],  # else the settings' first one
             stdout=subprocess.PIPE, text=True)
         terminal.until("anything else for no:")
         time.sleep(0.3)

@@ -24,7 +24,7 @@ from line_requests import Failed, clean
 MOST_ANSWER = 40_000_000
 _MOST_TEXT = 100_000
 _MOST_HEARD = 200
-#: How long after a click a new page has begun to load, in seconds.
+#: How long after a step a new page has begun to load, in seconds.
 SETTLE = 0.3
 
 #: The things on the page that a person would call by these words.
@@ -50,6 +50,7 @@ return Array.from(document.querySelectorAll(
 #: The start of each browser's own script for a click.
 AIM = """
 const [one] = arguments;
+if (one instanceof HTMLSelectElement) return "choices";
 one.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
 const box = one.getClientRects()[0];
 if (!box) return "covered";
@@ -193,6 +194,8 @@ class Browser:
     def _hear(self, line: str) -> None:
         if len(self.heard) < _MOST_HEARD:
             self.heard.append(clean(line, 600))
+        elif len(self.heard) == _MOST_HEARD:
+            self.heard.append("(there was more, and it was not kept)")
 
     def _room(self) -> tuple[int, int, int, int]:
         """Where on the screen the window goes: left, top, and as much of the
@@ -215,6 +218,13 @@ class Browser:
                 pass  # between two pages
             time.sleep(0.05)
         return False
+
+    def _rest(self) -> None:
+        """Let what a step set off begin, and load. A link's page comes a
+        moment after the click: without this the next request would still see
+        the old one."""
+        time.sleep(SETTLE)
+        self._settle(10)
 
     def _step(self, action: Callable[..., object], *words: str) -> object:
         """Do *action* on a page that is at the allowed address before it and
@@ -243,10 +253,7 @@ class Browser:
         if said != "clicked":
             raise Failed(_NO_CLICK.get(said if isinstance(said, str) else "",
                                        "the browser's answer makes no sense"))
-        # A link's page comes a moment after the click. Without this wait the
-        # next request would still see the old one.
-        time.sleep(SETTLE)
-        self._settle(10)
+        self._rest()
 
     def _type(self, target: str, text: str) -> None:
         field = self._find(target)
@@ -256,6 +263,7 @@ class Browser:
         if done is not True:
             raise Failed("the field does not hold that text now: too long for "
                          "it, not a field to type in, or no such choice")
+        self._rest()  # some lists lead to another page
 
     def _picture(self) -> str:
         picture = self._shot()
@@ -273,6 +281,12 @@ class Browser:
             raise Failed("the browser's answer makes no sense")
         return text[:_MOST_TEXT]
 
+    def behind(self) -> contextlib.AbstractContextManager:
+        """The program in front of the person now is so again after this, if a
+        window of this browser came before it."""
+        return keeps_its_place(self.bundle) if self.in_sight \
+            else contextlib.nullcontext()
+
     # The requests.
 
     def open(self, path: str) -> None:
@@ -282,8 +296,7 @@ class Browser:
     def click(self, target: str) -> None:
         """Click the one thing called *target*. A page may open a window with
         it, in front of all others, before `check` closes that."""
-        with keeps_its_place(self.bundle) if self.in_sight \
-                else contextlib.nullcontext():
+        with self.behind():
             self._step(self._click, target)
 
     def type(self, target: str, text: str) -> None:
