@@ -80,7 +80,7 @@ class World:
             tool.write_text(PROGRAM.format(here=self.here, token=TOKEN,
                                            other=NEXT))
             tool.chmod(0o755)
-        self.runs = OLD
+        self.now_runs(OLD)
         self.clone = notebook.clone_root()
         (self.clone / ".git").mkdir()
         self.trust = tmp_path / "config" / "helper.json"
@@ -115,8 +115,7 @@ class World:
     def runs(self) -> str:
         return (self.here / "runs").read_text().strip()
 
-    @runs.setter
-    def runs(self, commit: str) -> None:
+    def now_runs(self, commit: str) -> None:
         (self.here / "runs").write_text(commit + "\n")
 
     def process(self, pid: int | str, parent: int, spaces: int = 1,
@@ -193,6 +192,11 @@ class World:
             return due
         made._look = once
         return made
+
+    def kill(self, number: int) -> None:
+        """End the session, and leave it to its parent to notice."""
+        os.kill(self.child.pid, number)
+        os.waitid(os.P_PID, self.child.pid, os.WEXITED | os.WNOWAIT)
 
     def up(self) -> None:
         """Wait until the session runs, and would note that it ends."""
@@ -284,14 +288,14 @@ class TestARenewal:
     def test_one_cut_short_begins_again_from_where_it_did(self, world):
         """The power went once the new program was there, and nothing
         else: develop's newest runs, and is not the newest set up."""
-        world.runs = NEW
+        world.now_runs(NEW)
         renew.write_state(under_way=[OLD, NEW], installed=[OLD, NEW])
         world.keep()
         assert steps(world, NEW)[0] in world.log and WAIT in world.log
         assert world.said[-1] == f"renewed from {OLD} to {NEW}"
 
     def test_a_program_a_person_installed_since_counts(self, world):
-        world.runs = NEXT
+        world.now_runs(NEXT)
         world.fake.develop = NEXT
         renew.write_state(under_way=[OLD, NEW])
         assert world.keep() == 7
@@ -569,7 +573,7 @@ class TestItCannot:
         if lacks == "login":
             write_config(world.trust, replace(cfg, login=""))
         if lacks == "commit":
-            world.runs = ""
+            world.now_runs("")
         if lacks == "linux":
             on_a_mac(monkeypatch)
         if lacks == "uv":
@@ -691,7 +695,7 @@ class TestOneThatFails:
         assert renew.read_state()["under_way"] == []
         renew.write_state(looked=0, under_way=[OLD, NEW])
         (world.here / f"fail-uv-{OLD}").unlink()
-        world.runs = NEW
+        world.now_runs(NEW)
         world.keep()
         assert world.runs == OLD and world.said[-1] == f"back on {OLD}"
         assert renew.read_state()["failed"] == [NEW]
@@ -817,19 +821,19 @@ class TestTheParent:
         def popen(argv, env):
             child = world.popen(argv, env)
             world.up()
-            os.kill(child.pid, signal.SIGKILL)
+            world.kill(signal.SIGKILL)
             return child
         assert world.keep(popen=popen) == 128 + signal.SIGKILL
 
     def test_a_session_its_person_ended_during_a_look_stays_ended(
             self, world, monkeypatch):
-        real = renew.newer
+        """Also in the last moment, once all else was looked at."""
+        real = renew.sandboxed
 
         def slowly(*args):
-            os.kill(world.child.pid, signal.SIGTERM)
-            os.waitid(os.P_PID, world.child.pid, os.WEXITED | os.WNOWAIT)
+            world.kill(signal.SIGTERM)
             return real(*args)
-        monkeypatch.setattr(renew, "newer", slowly)
+        monkeypatch.setattr(renew, "sandboxed", slowly)
         assert world.keep() == 0
         assert world.became == [] and world.runs == OLD
 
