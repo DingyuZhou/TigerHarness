@@ -2040,9 +2040,8 @@ def test_a_page_that_chrome_has_not_painted_yet(world, real):
     person clicks what they do not see. A window that is new, on a busy
     computer, is such a page for a moment; one without colour is it for sure."""
     world.mac = {"chrome": real[0], "window": "shown" if real[1] else "hidden"}
-    app = world.origin / "site" / "app.py"
-    app.write_text(app.read_text().replace(
-        "<body>", '<body style="opacity: 0">'))
+    with (world.origin / "site" / "page.css").open("a") as style:
+        style.write("html { opacity: 0 }")
     world.commit("no colour")
     line = started(world, browser="chrome")
     said = []
