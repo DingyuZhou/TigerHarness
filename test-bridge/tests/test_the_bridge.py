@@ -913,8 +913,10 @@ def test_a_command_that_is_no_program(world):
     world.answers = ["yes"]
     ok, said = ask(world.line(), "test", branch="main")
     assert (ok, said) == (
-        False, "it did not work: its command does not start")
-    assert "(./start: Permission denied)" in world.log()
+        False, "it did not work: its command does not start: the log on the "
+               "Mac says why")
+    assert ("(./start: Permission denied. Make it a program: chmod +x ./start "
+            "in the connectors folder)") in world.log()
 
 
 GOOD = """
@@ -936,7 +938,7 @@ inputs = [{name = "a", from = 1, to = 2}]
     ("[fill]", "[Fill]", r"\[Fill\]: a name has"),
     ("[fill]", '["../x"]', "a name has"),
     ("[start]", "x = 1\n[start]", r"\[x\]: it has to be a table"),
-    ("inputs = []", "shell = true", "it needs about"),
+    ("inputs = []", "shell = true", "no others: not shell"),
     ("inputs = []", 'inputs = [{name = "a", from = 1, to = 2}]',
      "takes no inputs"),
     ('about = "x"\ncommand = ["./start"]', 'command = ["./start"]',
@@ -2530,10 +2532,13 @@ class Terminal:
 def test_the_whole_chain(world, tmp_path, end, name):
     size = "" if name == "Chrome" else (
         ". The window became 1280 x 775, not 1440 x 900")
+    left = world.home / "run-killed" / "browser"  # by one that was killed
+    left.mkdir(parents=True)
     terminal = Terminal(world)
     try:
         terminal.until("looking for requests")
         os.close(terminal.theirs)  # the program has it open by now
+        assert not left.parent.exists()
         terminal.type("yes\n")  # too early: for no question
         asked = subprocess.Popen(
             [*ASK, "--folder", world.vm, "test", "main",

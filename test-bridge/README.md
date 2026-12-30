@@ -214,7 +214,7 @@ that you need. This makes it yours, for a site that starts with `npm`:
    #!/bin/sh
    set -eu
    cd "$BRIDGE_SITE"                       # the files of the commit you said yes to
-   . "$HOME/.config/shop-test.env"         # your own settings on this Mac
+   . "$HOME/.config/shop-test.env"         # a file of yours on this Mac: make it first
    export DATABASE_URL                     # what your site needs from there
    npm ci
    exec npm run dev -- --host localhost --port "$BRIDGE_PORT" --strictPort
@@ -256,8 +256,9 @@ that you need. This makes it yours, for a site that starts with `npm`:
    ```
 
    Then the machine may ask for `bridge ask run plan team`, and `./plan` gets the word `team`.
-   It has to be a program: `chmod +x ~/my-connectors/plan`. An input is one of the values, or
-   a whole number (`from = 1, to = 500`), and nothing else. No shell reads it.
+   It has to be a program: `chmod +x ~/my-connectors/plan`. (Each change in the folder, this
+   one too, asks for a new yes.) An input is one of the values, or a whole number (`from = 1,
+   to = 500`), and nothing else. No shell reads it.
 
 6. **Keep the folder in a private repository of your company:** `git init` there. Keys and
    passwords do not belong in it. The next person clones it, and writes its place into
@@ -349,7 +350,7 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
 
 The project's tests run on Linux. These things only a Mac shows, so try them once, and after a
 big update of macOS, Lima or Chrome. Do [How to install](#how-to-install) and steps 1 to 3 of
-[a first try](#a-first-try) first. (While the bridge is not in the project's `main` branch
+[a first try](#a-first-try) first, and leave both windows open. (While the bridge is not in the project's `main` branch
 yet, write `TigerHarness@develop` in the two install lines, and ask for `test develop`.)
 
 1. **The wall.** `bridge serve` found it open the first time, and `looking for requests` after

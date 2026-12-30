@@ -113,9 +113,12 @@ def _connector(name: str, given: object) -> Connector:
     if not isinstance(given, dict):
         raise ValueError("it has to be a table")
     given = {"output": False, "inputs": [], **given}
-    if set(given) != {"about", "command", "seconds", "output", "inputs"}:
+    keys = {"about", "command", "seconds", "output", "inputs"}
+    if set(given) != keys:
+        odd = ", ".join(sorted(set(given) - keys))
         raise ValueError("it needs about, command and seconds, and may have "
-                         "output and inputs, no others")
+                         "output and inputs, no others"
+                         + (f": not {odd}" if odd else ""))
     command, seconds, inputs = (given["command"], given["seconds"],
                                 given["inputs"])
     if not _is_line(given["about"], 200):
@@ -227,8 +230,12 @@ def begin(words: list[str], folder: Path, environment: dict[str, str],
                 words, cwd=folder, env=environment, stdin=subprocess.DEVNULL,
                 stdout=said, stderr=said, start_new_session=True)
         except OSError as error:
-            raise Failed("its command does not start",
-                         f"{words[0]}: {error.strerror}") from None
+            raise Failed(
+                "its command does not start: the log on the Mac says why",
+                f"{words[0]}: {error.strerror}"
+                + (f". Make it a program: chmod +x {words[0]} in the "
+                   "connectors folder" if isinstance(error, PermissionError)
+                   else "")) from None
 
 
 def run(words: list[str], folder: Path, environment: dict[str, str],

@@ -517,8 +517,9 @@ def serve(settings: Settings) -> int:
     try:
         connectors.read(connectors.look(settings.connectors))
     except ValueError as error:
-        print(f"{settings.connectors}: {error}.\nMake a new folder with: "
-              "bridge new FOLDER", file=sys.stderr)
+        print(f"{settings.connectors}: {error}.", file=sys.stderr)
+        if not (settings.connectors / connectors.NAMES).exists():
+            print("Make a new folder with: bridge new FOLDER", file=sys.stderr)
         return 2
     if not (settings.folder / "machine.key").is_file():
         print("This bridge was not introduced to a machine yet. Run: bridge "
@@ -535,6 +536,8 @@ def serve(settings: Settings) -> int:
             signal.signal(number, stop_now)
         # Asleep (Ctrl-Z), it could not end a test whose time is up.
         signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+        for left in settings.folder.glob("run-*"):  # by a crash, or kill -9
+            shutil.rmtree(left, ignore_errors=True)
         bridge = Bridge(settings)
         try:
             bridge.serve()
