@@ -144,7 +144,8 @@ is about goes into that order's pull request instead.
   of its own computer, and for the same persona. The words stand there quoted, as data:
   a helper's session wrote them after reading text from outside.
 - Each part is cut to 1500 characters. The same trouble is told once in 30 days,
-  whatever the numbers in it, and at most 3 reports of one helper a day become tasks:
+  whatever the numbers in it, but for an HTTP error's or an exit code: another code
+  is other trouble (2026-12-30). At most 3 reports of one helper a day become tasks:
   the helper stops there, and the lead counts for itself.
 - It is public, so never a security hole: that goes to the Operator.
 - Not chosen: an issue for each report (the lead would have to close each one, and
@@ -164,7 +165,7 @@ is about goes into that order's pull request instead.
     word that the pull request was merged, never on a comment's.
   - **A person hears only of silence**, and of a helper that answers but takes
     nothing (it cannot read its plan's usage, or four hours went by). The hour for an order not taken counts from
-    when its helper has nothing else in hand, inside its hours. Then the lead asks the
+    when a check first sees its helper with nothing else in hand, inside its hours. Then the lead asks the
     helper whether it is there (the knock, ADR 0016); an answer, or one that cannot be
     known, is no trouble. When it stays silent, one message speaks for every job that
     waits there. Four hours with nothing new from a job in hand is one message too,

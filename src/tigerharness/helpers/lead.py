@@ -1156,8 +1156,9 @@ REPORT_FIELDS: Fields = {
 
 
 #: What waits at a helper that does not take it (:func:`.knock.waiting`):
-#: when a check last saw it with something else in hand, when the Operator
-#: was told that it is silent, and when that it answers but takes nothing.
+#: when a check last saw it with something else in hand, or first saw that
+#: finished, when the Operator was told that it is silent, and when that it
+#: answers but takes nothing.
 WAITS_FIELDS: Fields = {
     "busy": (_is_stamp, False), "told": (_is_stamp, False),
     "idle": (_is_stamp, False), "tried": (_stamps, False)}
@@ -1943,10 +1944,13 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     helper, why, when a list it reads for it is longer than the lead
     reads; an order for any helper whose issue is past the read limit
     goes to the Operator. An issue that answered "not found" all that
-    time, while the project could be read, ends its order."""
-    from .choose import _say, end, waiting_s
+    time, while the project could be read, ends its order. An order that
+    this look found finished kept its helper busy until now, for all the
+    lead knows: it may not have looked for hours (:func:`.knock.waiting`)."""
+    from .choose import _say, end, is_unfinished, waiting_s
 
     rec = data["sent"][str(number)]
+    was_unfinished = is_unfinished(rec)
     task = data.get("any", {}).get(rec.get("any"))
     try:
         _follow(ck, data, number)
@@ -2016,6 +2020,10 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         # with the others.
         if str(number) in data["sent"]:
             rec["looked"] = _stamp(ck.now)
+        if was_unfinished and not (str(number) in data["sent"]
+                                   and is_unfinished(rec)):
+            data.setdefault("waits", {}).setdefault(
+                rec["helper"], {})["busy"] = _stamp(ck.now)
         write_state(ck.root, data)
 
 

@@ -794,10 +794,44 @@ class TestWaiting:
         here(fake, minutes=305)
         checks(fake, path, root, 350, start=310, slack=slack, logged=Slack())
         assert slack.said == [] and list(state(root)["sent"]) == ["52"]
-        assert state(root)["waits"]["Sai"]["busy"] == stamp(300)
+        assert state(root)["waits"]["Sai"]["busy"] == stamp(310)
         # From there on it is asked, and its silence is told.
         checks(fake, path, root, 400, start=360, slack=slack)
         assert slack.said == [no_sign(clock(305), 1)]
+
+    @pytest.mark.parametrize("seen_taken", [True, False])
+    @pytest.mark.parametrize("ready", [True, False])
+    @pytest.mark.parametrize("ended", [239, 359])
+    def test_a_job_done_while_the_lead_was_away(
+            self, fake, path, root, tmp_path, ended, ready, seen_taken):
+        """Its last look is hours old: how long the helper has had nothing
+        in hand counts from the look that finds the job done, merged or
+        ready."""
+        queue(fake, path, root, tmp_path, 2)
+        if seen_taken:
+            take(fake)
+            moved(fake, 0, 1)
+        slack = Slack()
+        check(fake, path, root, 0, slack=slack)
+        if not seen_taken:
+            take(fake)
+        if ready:
+            fake.pulls.append(Pull(f"{SAI[1]}:helper/issue-{ISSUE}", False,
+                                   "open"))
+        else:
+            done(fake, ended)
+
+        def waits(minutes):
+            here(fake, minutes=minutes - 1, answer=asked(fake) or 0)
+        back = ended + 1
+        checks(fake, path, root, back + 230, start=back, slack=slack,
+               logged=Slack(), then=waits)
+        assert slack.said == []
+        # It takes nothing for four hours from there: that is told.
+        checks(fake, path, root, back + 250, start=back + 240, slack=slack,
+               then=waits)
+        [said] = slack.said
+        assert "has taken no job for 4 hours, and 1 job is waiting" in said
 
     def test_a_knock_first_and_one_message_for_all_that_waits(
             self, fake, path, root, tmp_path):

@@ -5,6 +5,7 @@ itself, from a helper, as a task on the lead's board. Against
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -178,6 +179,40 @@ class TestTheHelper:
         # A month on, it is worth saying again.
         assert tell(fake, cfg, again, now=NOON + 31 * DAY)[0] == 0
         assert len(fake.posted(ROLL)) == 2
+
+    @pytest.mark.parametrize("said,then", [
+        ("GitHub returned HTTP {}.", (404, 500)),
+        ("GitHub returned HTTP {}.", (401, 429)),
+        ("HTTP/1.1 {}", (404, 500)),
+        ("GitHub answered {}", (401, 403)),
+        ("a {} from GitHub", (502, 503)),
+        ("it exited with code {}", (1, 6)),
+        ("exit status: {}", (1, 2)),
+        ("it exits with a {}", (3, 6))])
+    def test_another_code_is_other_trouble(self, fake, cfg,  # noqa: F811
+                                           said, then):
+        for code in (*then, *then):  # each once
+            assert tell(fake, cfg, ["x", "y", said.format(code)])[0] == 0
+        assert len(fake.posted(ROLL)) == 2
+
+    @pytest.mark.parametrize("said,then", [
+        ("the order in issue {} was refused", (404, 500)),
+        ("error at issue #{}", (404, 500)),
+        ("error {}: refused", ("12:30", "14:07")),
+        ("exited {}", ("2026-12-17", "2026-12-18")),
+        ("it hung for {} seconds", (31, 47)),
+        ("knock.py, line {}", (404, 512))])
+    def test_any_other_number_is_the_same_trouble(
+            self, fake, cfg, said, then):  # noqa: F811
+        for number in then:
+            assert tell(fake, cfg, ["x", "y", said.format(number)])[0] == 0
+        assert len(fake.posted(ROLL)) == 1
+
+    def test_one_without_a_code_keeps_the_id_it_had(self):
+        """Else the lead's next check would make a second task of each
+        report it has one of."""
+        assert report._id("Step 4: It\nFAILED at 12:30.") == (
+            hashlib.sha256(b"step it failed at").hexdigest()[:12])
 
     def test_a_few_a_day(self, fake, cfg):  # noqa: F811
         for n in range(1, report.A_DAY + 1):
