@@ -288,12 +288,14 @@ def in_chrome(world):
 
 def test_two_runs_at_once_share_no_port():
     """Nor does one get a port that some other program has."""
+    look = free_ports()
+    one, another = next(look), next(look)
+    look.close()  # its block is free again
     ours, theirs = free_ports(), free_ports()
-    first = next(ours)
-    with socket.create_server(("127.0.0.1", first + 1)), \
-            socket.create_server(("127.0.0.9", first + 2)):
-        got = {first, *(next(ours) for _ in range(99))}
-        assert len(got) == 100 and not got & {first + 1, first + 2}
+    with socket.create_server(("127.0.0.1", one)), \
+            socket.create_server(("127.0.0.9", another)):
+        got = {next(ours) for _ in range(100)}
+        assert len(got) == 100 and not got & {one, another}
         assert not got & {next(theirs) for _ in range(100)}
 
 
