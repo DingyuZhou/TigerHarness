@@ -1,7 +1,7 @@
 """What the program asks of a browser, whichever it is.
 
 Each browser is a file of its own, with one class made from `Browser`. A third
-one needs its file, and its name and program in browser_line.py (``BROWSERS``
+one needs its file, and its name and program in settings.py (``BROWSERS``
 and the settings).
 
 What the machine asked for goes to a page as data, an argument of the fixed
@@ -17,8 +17,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from line_front import keeps_its_place
-from line_requests import Failed, clean
+from .front import keeps_its_place
+from .requests import Failed, clean
 
 #: The most a browser may answer at once, in bytes.
 MOST_ANSWER = 40_000_000
@@ -28,7 +28,7 @@ _MOST_HEARD = 200
 SETTLE = 0.3
 
 #: The things on the page that a person would call by these words.
-FIND = """/* browser-line: find */
+FIND = """/* test-bridge: find */
 const plain = (x) => String(x || "").replace(/\\s+/g, " ").trim().toLowerCase();
 const wanted = plain(arguments[0]);
 const names = (e) => [
@@ -78,7 +78,7 @@ _NO_CLICK = {
 
 #: Fills what has no text to type: a list to choose from, and the fields for a
 #: date, a time, a colour or a number on a line. Gives null for other things.
-_SET = """/* browser-line: set */
+_SET = """/* test-bridge: set */
 const [field, text] = arguments;
 const plain = (x) => x.replace(/\\s+/g, " ").trim();
 // By itself, or with the group or the part of a form that it is in.
@@ -102,30 +102,31 @@ for (const kind of ["input", "change"])
 return field.value === value;
 """
 
-_TEXT = """/* browser-line: text */
+_TEXT = """/* test-bridge: text */
 return document.body ? document.body.innerText.slice(0, arguments[0]) : "";
 """
 
-_LOADED = """/* browser-line: loaded */
+_LOADED = """/* test-bridge: loaded */
 return document.readyState === "complete";
 """
 
 #: The room for a window: where it starts, and how much there is.
-_ROOM = """/* browser-line: room */
+_ROOM = """/* test-bridge: room */
 return [screen.availLeft || 0, screen.availTop || 0,
         screen.availWidth, screen.availHeight];
 """
 
 
 class Left(Exception):
-    """The page is no longer at the allowed address. The message says where
+    """The page is no longer at an allowed address. The message says where
     it is: that is for the Mac alone, for an address can hold a secret."""
 
 
 class Wanted(NamedTuple):
     """What the settings say about a browser."""
     program: str
-    #: The one address of its page, and those that the page may ask as well.
+    #: The address of the site, and the others that a page may load from and
+    #: go to.
     address: str
     others: tuple[str, ...]
     size: tuple[int, int]
@@ -161,7 +162,7 @@ class Browser:
         raise NotImplementedError
 
     def check(self) -> None:
-        """Close every other window, and raise `Left` unless ours is at the
+        """Close every other window, and raise `Left` unless ours is at an
         allowed address."""
         raise NotImplementedError
 
@@ -194,6 +195,11 @@ class Browser:
         """Hear what the page's console got, where nothing tells it."""
 
     # What they have in common.
+
+    def _allowed(self, url: str) -> bool:
+        """Whether the settings let a page load from *url* and go there."""
+        return url.startswith(tuple(
+            f"{x}/" for x in (self.address, *self.wanted.others)))
 
     def _hear(self, line: str) -> None:
         if len(self.heard) < _MOST_HEARD:
@@ -231,7 +237,7 @@ class Browser:
         self._settle(10)
 
     def _step(self, action: Callable[..., object], *words: str) -> object:
-        """Do *action* on a page that is at the allowed address before it and
+        """Do *action* on a page that is at an allowed address before it and
         after it. What it gave is handed on only then."""
         if action != self._go:
             self.check()
@@ -294,7 +300,7 @@ class Browser:
     # The requests.
 
     def open(self, path: str) -> None:
-        """Go to *path* of the allowed address."""
+        """Go to *path* of the site."""
         self._step(self._go, path)
 
     def click(self, target: str) -> None:

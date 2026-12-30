@@ -13,9 +13,9 @@ import threading
 import time
 from urllib.parse import quote
 
-from line_browser import AIM, FIND, HELD, MOST_ANSWER, Browser, Left, Wanted
-from line_requests import Failed, clean
-from line_vm import no_stop_yet, small_environment, stop
+from .browser import AIM, FIND, HELD, MOST_ANSWER, Browser, Left, Wanted
+from .requests import Failed, clean
+from .vm import no_stop_yet, small_environment, stop
 
 #: The key WebDriver gives an element under.
 _ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
@@ -25,7 +25,7 @@ _ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 #: says that it did. So the page can tell it from a person's: no such event is
 #: trusted, and what needs a person (a file dialog, full screen) stays shut.
 #: Gives "clicked" only once the thing itself got it.
-_CLICK = "/* browser-line: click */" + AIM + """
+_CLICK = "/* test-bridge: click */" + AIM + """
 let got = false;
 const hear = (e) => { if (e.target === one) got = true; };
 addEventListener("click", hear, true);
@@ -48,7 +48,7 @@ return got ? "clicked" : "unheard";
 #: Types as an edit of the page, not with WebDriver's own typing: that fills a
 #: file field with whatever file of the Mac the text names, and takes some
 #: characters for keys such as Command. A script can do neither.
-_TYPE = "/* browser-line: type */" + HELD + """
+_TYPE = "/* test-bridge: type */" + HELD + """
 const [field, text] = arguments;
 let heard = held(field) === text;
 const hear = () => { heard = true; };
@@ -63,8 +63,8 @@ return heard && held(field) === text;
 
 #: Puts itself into the page once, then gives what it has heard since the last
 #: time. What it misses is in the README.
-_CONSOLE = """/* browser-line: console */
-const key = "__browserLineHeard";
+_CONSOLE = """/* test-bridge: console */
+const key = "__testBridgeHeard";
 if (!window[key]) {
   const heard = [];
   Object.defineProperty(window, key, {value: heard});
@@ -211,7 +211,7 @@ class Safari(Browser):
         return value
 
     def check(self) -> None:
-        """Close every other window, and raise `Left` unless ours is at the
+        """Close every other window, and raise `Left` unless ours is at an
         allowed address."""
         windows = self._do("GET", "/window/handles")
         if not isinstance(windows, list) or self._window not in windows:
@@ -222,7 +222,7 @@ class Safari(Browser):
                 self._do("DELETE", "/window")
                 self._do("POST", "/window", {"handle": self._window})
         url = self._text_of(self._do("GET", "/url"))
-        if not url.startswith(f"{self.address}/"):
+        if not self._allowed(url):
             raise Left(clean(url))
 
     def _listen(self) -> None:

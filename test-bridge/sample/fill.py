@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Make a fresh database of invented customers: ``python3 fill.py PATH``, or
-at the path in ``SITE_DATABASE``. One that is there already stays as it is."""
+"""Invented customers for the database at PATH: ``python3 fill.py PATH`` makes
+it, with six, and ``python3 fill.py PATH 20`` puts twenty more into it."""
 from __future__ import annotations
 
 import contextlib
 import os
+import random
 import sqlite3
 import sys
 
@@ -18,27 +19,41 @@ CUSTOMERS = [
 ]
 
 
+FIRST = "Gerda Hugo Ilka Jaro Kaja Lorin Mira Nils Oda Piet".split()
+LAST = "Pinfold Quarrow Rushmere Selwick Tarnby Umberfield Vexley".split()
+
+
+def more(number: int) -> list[tuple[str, str, str, str]]:
+    """*number* customers, by chance."""
+    made = []
+    for _ in range(number):
+        first, last = random.choice(FIRST), random.choice(LAST)
+        made.append((f"{first} {last}", f"{first}.{last}@example.com".lower(),
+                     random.choice(CUSTOMERS)[2],
+                     f"{random.randint(2019, 2025)}-{random.randint(1, 12):02}"))
+    return made
+
+
 def main() -> int:
-    """Make it."""
-    path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("SITE_DATABASE")
-    if not path:
-        print("usage: fill.py PATH", file=sys.stderr)
+    """Make it, or fill it."""
+    if len(sys.argv) not in (2, 3):
+        print("usage: fill.py PATH [HOW_MANY]", file=sys.stderr)
         return 2
-    os.makedirs(os.path.dirname(os.path.abspath(path)), mode=0o700,
-                exist_ok=True)
-    try:
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    except FileExistsError:
-        print(f"{path} is there already: delete it first, or give another "
-              "path.", file=sys.stderr)
+    path, there = sys.argv[1], os.path.exists(sys.argv[1])
+    if there == (len(sys.argv) == 2):
+        print(f"{path} is there already." if there else
+              f"There is no {path}: make it first, without a number.",
+              file=sys.stderr)
         return 1
+    new = more(int(sys.argv[2])) if there else CUSTOMERS
     with contextlib.closing(sqlite3.connect(path)) as db, db:
-        db.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, "
-                   "name TEXT NOT NULL, email TEXT NOT NULL, "
-                   "city TEXT NOT NULL, since TEXT NOT NULL)")
+        if not there:
+            db.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, "
+                       "name TEXT NOT NULL, email TEXT NOT NULL, "
+                       "city TEXT NOT NULL, since TEXT NOT NULL)")
         db.executemany("INSERT INTO customers (name, email, city, since) "
-                       "VALUES (?, ?, ?, ?)", CUSTOMERS)
-    print(f"{path}: {len(CUSTOMERS)} invented customers")
+                       "VALUES (?, ?, ?, ?)", new)
+    print(f"{len(new)} invented customers")
     return 0
 
 

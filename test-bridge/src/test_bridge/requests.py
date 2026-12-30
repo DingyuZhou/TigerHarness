@@ -1,7 +1,7 @@
 """What the virtual machine may ask for, and nothing else.
 
 Every byte that comes from the machine is hostile. A request is a small JSON
-object: its ``do``, and for each ``do`` fixed fields, each a text with limits.
+object: its ``do``, and for each ``do`` fixed fields, each with limits.
 """
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ LONGEST = 8192
 
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 _PATH = re.compile(r"/[!-~]{0,1999}")
+#: The name of a connector, in connectors.toml and in a request.
+CONNECTOR = r"[a-z0-9][a-z0-9-]{0,39}"
 #: Letters, says Unicode, that show as nothing or as a space.
 _BLANK = "\u115f\u1160\u2800\u3164\uffa0"
 
@@ -99,6 +101,15 @@ def _a_text(text: str) -> bool:
     return len(text) <= 500 and printable(text)
 
 
+def _a_connector(text: str) -> bool:
+    return bool(re.fullmatch(CONNECTOR, text))
+
+
+def _texts(given: list) -> bool:
+    return len(given) <= 10 and all(
+        isinstance(x, str) and len(x) <= 200 and printable(x) for x in given)
+
+
 #: Each request with its fields: a check, and what to say when it fails.
 FIELDS = {
     "test": {"branch": (_a_branch, "a branch name: letters, digits and . _ / -"
@@ -110,6 +121,10 @@ FIELDS = {
     "type": {"target": (_a_target, "1 to 200 characters on one line"),
              "text": (_a_text, "at most 500 characters on one line, no keys "
                                "such as Enter")},
+    "connectors": {},
+    "run": {"name": (_a_connector, "a connector's name, such as fill-data"),
+            "inputs": (_texts, "at most 10 texts, each at most 200 "
+                               "characters on one line")},
     "picture": {},
     "text": {},
     "console": {},
@@ -119,9 +134,9 @@ FIELDS = {
 _MAY_MISS = {("test", "browser")}
 
 
-def read(raw: str) -> dict[str, str]:
+def read(raw: str) -> dict:
     """The request in *raw*, or `Refused` when it is not exactly one of those
-    above."""
+    above. Each field is a text; only ``inputs`` is a list of them."""
     if len(raw.encode("utf-8", "surrogatepass")) > LONGEST:
         raise Refused("the request is too long")
     try:
@@ -140,6 +155,7 @@ def read(raw: str) -> dict[str, str]:
     for name, (fits, rule) in fields.items():
         if name not in request:
             continue
-        if not isinstance(request[name], str) or not fits(request[name]):
+        kind = list if name == "inputs" else str
+        if not isinstance(request[name], kind) or not fits(request[name]):
             raise Refused(f"{name} must be {rule}")
     return request

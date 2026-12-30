@@ -1,0 +1,4 @@
+#!/bin/sh
+# Adds $1 invented customers to the database that `start` made.
+set -eu
+exec python3 "$BRIDGE_SITE/fill.py" "$BRIDGE_TEMP/customers.db" "$1"

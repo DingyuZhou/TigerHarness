@@ -1,9 +1,12 @@
-"""The connection: always from the Mac into the virtual machine.
+"""The connection: always from the Mac into the virtual machine, by ssh.
 
-Nothing here listens. The Mac runs ``box/hand.py`` in the machine, through
-``limactl shell`` or ``ssh``, and reads what it prints. Both ends of the
-command line come from the settings alone; what the machine asked for, and what
-it is answered, never stands on one.
+Nothing here listens. The Mac runs ``bridge hand`` in the machine and reads
+what it prints. The command line is made of the settings alone; what the
+machine asked for, and what it is answered, never stands on one.
+
+Each connection is a new one, to the machine with the key in ``machine.key``
+and to no other. Lima's own command would not do: it goes through a connection
+that is open already, and checks a key that no person has seen, or none.
 """
 from __future__ import annotations
 
@@ -12,21 +15,39 @@ import json
 import os
 import re
 import selectors
-import shlex
 import signal
 import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
-from line_requests import LONGEST, Failed, clean
+from .requests import LONGEST, Failed, clean
 
 #: What ``hand.py`` puts before its one line: a login shell may print others.
-MARK = b"browser-line: "
+MARK = b"test-bridge: "
 #: How long ``hand.py`` waits for a request before it says there is none.
 LOOK = 5
+#: The name the machine has in ``machine.key``, whatever its address is now.
+ALIAS = "test-bridge"
 
 _ID = re.compile(r"[0-9a-f]{16}")
+
+#: For every connection, whatever Lima's or the user's own settings for ssh
+#: say. An option on the command line goes before theirs.
+_ALWAYS = (
+    # Who it is: the one key of our own file, and nobody else's word for it.
+    f"HostKeyAlias={ALIAS}", "GlobalKnownHostsFile=/dev/null",
+    "KnownHostsCommand=none", "VerifyHostKeyDNS=no", "UpdateHostKeys=no",
+    "NoHostAuthenticationForLocalhost=no", "CheckHostIP=no",
+    "HashKnownHosts=no",
+    # Never through a connection that something else opened.
+    "ControlMaster=no", "ControlPath=none",
+    # No port, keys, sign-in, screen or question of the Mac goes along.
+    "BatchMode=yes", "ClearAllForwardings=yes", "ForwardAgent=no",
+    "ForwardX11=no", "Tunnel=no", "PermitLocalCommand=no",
+    "GSSAPIDelegateCredentials=no", "RemoteCommand=none", "RequestTTY=no",
+    "ConnectTimeout=10", "LogLevel=ERROR")
 
 
 #: What ends this program: Ctrl-C, Ctrl-\\, a closed window, ``kill``.
@@ -60,7 +81,7 @@ def no_stop_yet() -> Iterator[None]:
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-        if came:
+        if any(before[number] != signal.SIG_IGN for number in came):
             stop_now()
 
 
@@ -122,38 +143,87 @@ def run(words: list[str], *, seconds: float, most: int, data: bytes = b"",
         process.stderr.close()
 
 
+class Stranger(Failed):
+    """Another machine answers than the one the bridge was introduced to."""
+
+
 class Machine:
-    """The virtual machine, as the settings name it."""
+    """The virtual machine, as the settings name it, and its key in the
+    file *key*."""
 
-    def __init__(self, way: str, name: str, box: str, folder: str) -> None:
-        self.way, self.name, self.box, self.folder = way, name, box, folder
+    def __init__(self, way: str, name: str, bridge: str, folder: str,
+                 key: Path) -> None:
+        self.way, self.name, self.bridge = way, name, bridge
+        self.folder, self.key = folder, key
 
-    def words(self, verb: str) -> list[str]:
-        """The command that has ``hand.py`` do *verb* in the machine."""
-        there = ["python3", f"{self.box}/hand.py", verb, self.folder]
-        if self.way == "limactl":
-            return ["limactl", "shell", "--workdir", "/", self.name, *there]
-        # Whatever ~/.ssh/config says: no port, keys, sign-in or screen of
-        # the Mac goes along. (ssh hands one line to the shell over there.)
-        return ["ssh", "-T", "-o", "BatchMode=yes",
-                "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
-                "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no",
-                "-o", "GSSAPIDelegateCredentials=no", "-o", "Tunnel=no",
-                "--", self.name, shlex.join(there)]
+    def words(self, verb: str, *, key: Path | None = None) -> list[str]:
+        """The command that has ``bridge hand`` do *verb* in the machine. With
+        *key*, a new file, it takes whatever key answers and notes it there."""
+        options = [*_ALWAYS, f'UserKnownHostsFile="{key or self.key}"',
+                   f"StrictHostKeyChecking={'accept-new' if key else 'yes'}"]
+        there = self.name
+        way = ["ssh"]
+        if self.way == "lima":
+            there = f"lima-{self.name}"
+            way += ["-F", str(lima_config(self.name))]
+        for option in options:
+            way += ["-o", option]
+        # ssh hands one line to the shell over there. The settings allow no
+        # character in it that a shell obeys, but for a ~/ at the start.
+        return [*way, "--", there,
+                f"{self.bridge} hand {verb} {self.folder}"]
+
+    def _run(self, verb: str, data: bytes = b"",
+             key: Path | None = None) -> tuple[int, bytes, str]:
+        code, out, err = run(self.words(verb, key=key), seconds=LOOK + 25,
+                             most=65536, data=data,
+                             env=small_environment("SSH_AUTH_SOCK"))
+        return code, out, err.decode("utf-8", "replace").strip()
 
     def _hand(self, verb: str, data: bytes = b"") -> object:
-        code, out, err = run(self.words(verb), seconds=LOOK + 25, most=65536,
-                             data=data, env=small_environment(
-                                 "SSH_AUTH_SOCK", "LIMA_HOME"))
+        if not self.key.is_file():
+            raise Stranger("this bridge was not introduced to a machine yet. "
+                           "Run: bridge pair")
+        code, out, err = self._run(verb, data)
         lines = [x for x in out.splitlines() if x.startswith(MARK)]
+        if code == 255 and "Host key verification failed" in err:
+            raise Stranger("what answers there is not the machine this bridge "
+                           "was introduced to: its key is another one. If you "
+                           "made the machine anew, run: bridge pair")
         if code or not lines:
-            why = err.decode("utf-8", "replace").strip().splitlines()
-            raise Failed(f"hand.py did not answer (exit {code}): "
-                         f"{clean(why[-1]) if why else 'no reason given'}")
+            raise Failed(f"the machine's bridge did not answer (exit {code}): "
+                         + (clean(err.splitlines()[-1]) if err else
+                            "no reason given"))
         try:
             return json.loads(lines[-1][len(MARK):])
         except (ValueError, RecursionError):
-            raise Failed("hand.py's answer is not JSON") from None
+            raise Failed("the machine's answer is not JSON") from None
+
+    def key_of(self, folder: Path) -> str:
+        """The key of whatever answers now: ``ssh-ed25519 AAAA...``. Noted in
+        *folder* on the way, an empty one."""
+        fresh = folder / "seen"
+        err = self._run("hello", key=fresh)[2]
+        try:
+            _, kind, key = fresh.read_text("ascii").split()[:3]
+        except (OSError, ValueError):
+            raise Failed("no machine answered: " + clean(
+                err.splitlines()[-1] if err else "no reason given")) from None
+        return f"{kind} {key}"
+
+    def hello(self) -> None:
+        """`Failed` unless the machine's own bridge answers."""
+        self._hand("hello")
+
+    def look(self, port: int, word: str, paths: list[str]) -> str | None:
+        """Have the machine say *word* to *port* of this Mac, and look for
+        *paths* of this Mac in what it shares: where it found one, or None."""
+        found = self._hand("look", json.dumps(
+            {"port": port, "word": word, "paths": paths}).encode("ascii"))
+        if not isinstance(found, dict) or set(found) != {"found"} \
+                or not isinstance(found["found"], str | None):
+            raise Failed("the machine's answer makes no sense")
+        return found["found"]
 
     def take(self) -> tuple[str, str] | None:
         """The oldest request, its id and its text, or None."""
@@ -164,7 +234,7 @@ class Machine:
                 or not all(isinstance(x, str) for x in found.values()) \
                 or not _ID.fullmatch(found["id"]) \
                 or len(found["request"]) > LONGEST:
-            raise Failed("hand.py's answer is not a request")
+            raise Failed("the machine's answer is not a request")
         return found["id"], found["request"]
 
     def answer(self, number: str, ok: bool, said: str,
@@ -173,3 +243,14 @@ class Machine:
         self._hand("answer", json.dumps(
             {"id": number, "ok": ok, "said": said, "picture": picture},
         ).encode("ascii"))
+
+
+def lima_config(name: str) -> Path:
+    """What Lima wrote for ssh about its machine *name*: the port, the user
+    and the key to sign in with."""
+    home = os.environ.get("LIMA_HOME") or os.path.expanduser("~/.lima")
+    path = Path(home) / name / "ssh.config"
+    if not path.is_file():
+        raise Failed(f"Lima has no machine called {name} here: there is no "
+                     f"{path}")
+    return path

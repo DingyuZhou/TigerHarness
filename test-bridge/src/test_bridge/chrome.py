@@ -25,9 +25,9 @@ from collections.abc import Callable
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from line_browser import AIM, FIND, HELD, MOST_ANSWER, Browser, Left, Wanted
-from line_requests import Failed, clean
-from line_vm import no_stop_yet, small_environment, stop
+from .browser import AIM, FIND, HELD, MOST_ANSWER, Browser, Left, Wanted
+from .requests import Failed, clean
+from .vm import no_stop_yet, small_environment, stop
 
 #: A page that has Chrome say more than this is stopped: so many messages in so
 #: many seconds.
@@ -36,7 +36,7 @@ _MOST_MESSAGES, _WHILE = 20_000, 10
 #: What the page gets no part of: a script of ours runs next to the page's in a
 #: world of its own, where the page cannot change what words mean. From there,
 #: and only from there, `_HEARD` tells this program something.
-_WORLD, _HEARD = "browser-line", "browserLineHeard"
+_WORLD, _HEARD = "test-bridge", "testBridgeHeard"
 
 #: Parts of Chrome that would show a person a question, or have macOS ask one
 #: (for Bluetooth, for the screen): the page does not find them.
@@ -128,17 +128,17 @@ _SETUP = (
         "filter": [{"type": "iframe"}]}),
 )
 
-_CSS = """/* browser-line: css */
+_CSS = """/* test-bridge: css */
 return Array.from(document.querySelectorAll(arguments[0])).slice(0, 50);
 """
 
 #: Gives the place to click, and tells once the thing itself got the click.
-_READY_TO_CLICK = "/* browser-line: click */" + AIM + """
+_READY_TO_CLICK = "/* test-bridge: click */" + AIM + """
 const word = arguments[1];
 const hear = (e) => {
   if (!e.isTrusted || !e.composedPath().includes(one)) return;
   removeEventListener("click", hear, true);
-  browserLineHeard(word);
+  testBridgeHeard(word);
 };
 addEventListener("click", hear, true);
 return [at.clientX, at.clientY];
@@ -146,7 +146,7 @@ return [at.clientX, at.clientY];
 
 #: Goes into a field and marks all it holds. Gives how much that is, or -1 for
 #: what is no field to type in, such as one for a file.
-_READY_TO_TYPE = """/* browser-line: focus */
+_READY_TO_TYPE = """/* test-bridge: focus */
 const [field] = arguments;
 const plain = field instanceof HTMLTextAreaElement
   || field instanceof HTMLInputElement
@@ -159,11 +159,11 @@ return (plain ? field.value : field.innerText).length;
 """
 
 #: Whether Chrome shows a page of its own in the place of one that failed.
-_ERROR = """/* browser-line: error */
+_ERROR = """/* test-bridge: error */
 return location.protocol === "chrome-error:";
 """
 
-_HOLDS = "/* browser-line: holds */" + HELD + """
+_HOLDS = "/* test-bridge: holds */" + HELD + """
 return held(arguments[0]) === arguments[1];
 """
 
@@ -338,7 +338,7 @@ class Chrome(Browser):
         #: messages about it.
         self._page = self._session = ""
         #: Whether its window is gone, whether it crashed, and where it wanted
-        #: to go instead of the allowed address.
+        #: to go instead of an allowed address.
         self._gone, self._crashed, self._strayed = False, False, ""
         self._words = itertools.count(1)
         self._word, self._clicked = "", threading.Event()
@@ -438,23 +438,20 @@ class Chrome(Browser):
         if does:
             does(self, words, session)
 
-    def _allowed(self, url: str) -> bool:
-        return url.startswith(("data:", "blob:", *(
-            f"{x}/" for x in (self.address, *self.wanted.others))))
-
     def _request(self, words: dict, _: str) -> None:
         url = _get(words, "request", "url")
         number = _get(words, "requestId")
         whole_page = _get(words, "resourceType") == "Document" \
             and _get(words, "frameId") == self._page
-        if whole_page and not url.startswith(f"{self.address}/"):
+        if self._allowed(url) or \
+                not whole_page and url.startswith(("data:", "blob:")):
+            self._pipe.tell("Fetch.continueRequest", {"requestId": number})
+        elif whole_page:
             self._strayed = url
             self._note(f"blocked: the page wanted to go to {_origin(url)}")
             # "Aborted" leaves the page as it was.
             self._pipe.tell("Fetch.failRequest", {
                 "requestId": number, "errorReason": "Aborted"})
-        elif self._allowed(url):
-            self._pipe.tell("Fetch.continueRequest", {"requestId": number})
         else:
             self._note(f"blocked: {_origin(url)} is not in the settings on "
                        "the Mac (others)")
@@ -557,7 +554,7 @@ class Chrome(Browser):
             return super()._step(action, *words)
 
     def check(self) -> None:
-        """Raise `Left` unless the page is at the allowed address. Others were
+        """Raise `Left` unless the page is at an allowed address. Others were
         closed as they came."""
         if self._gone:
             raise Left("a window that is gone")
@@ -566,7 +563,7 @@ class Chrome(Browser):
             seen = self._ask("Page.getNavigationHistory")
             url = _get(seen, "entries", _get(seen, "currentIndex", kind=int),
                        "url")
-        if not url.startswith(f"{self.address}/"):
+        if not self._allowed(url):
             raise Left(clean(url))
 
     def _call(self, script: str, arguments: tuple[object, ...],
@@ -621,8 +618,9 @@ class Chrome(Browser):
         """`Failed` when the step wanted to lead the page away."""
         if self._strayed:
             raise Failed(f"the page wanted to go to {_origin(self._strayed)}, "
-                         "which is not the address of this test. It was not "
-                         "asked, and the page stays as it was", self._strayed)
+                         "which is not in the settings on the Mac (others). It "
+                         "was not asked, and the page stays as it was",
+                         self._strayed)
 
     def _go(self, path: str) -> None:
         self._crashed = False

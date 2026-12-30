@@ -1,20 +1,23 @@
-#!/usr/bin/env python3
-"""The Mac's hand in this machine: its program runs this, through limactl or
-ssh. ``take`` prints the oldest request, ``answer`` writes an answer down.
+"""The Mac's hand in this machine: ``bridge hand``, which its program runs over
+ssh. ``take`` prints the oldest request, ``answer`` writes an answer down, and
+``look`` tries the wall between the two.
 
-Nobody else needs it. ``ask.py`` is the command for the machine.
+Nobody else needs it. ``bridge ask`` is the command for the machine.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import socket
 import stat
 import sys
+import threading
 import time
 
-#: As in the Mac's ``line_vm.py``: what stands before the one line that counts.
-MARK = "browser-line: "
+#: As in ``vm.py``: what stands before the one line that counts.
+MARK = "test-bridge: "
 #: How long ``take`` waits for a request, in seconds.
 LOOK = 5
 LONGEST = 8192
@@ -98,9 +101,71 @@ def answer(folder: str, given: dict) -> None:
         os.close(place)
 
 
-if __name__ == "__main__":
-    if sys.argv[1] == "take":
-        print(f"\n{MARK}{json.dumps(take(sys.argv[2]))}")
-    else:
-        answer(sys.argv[2], json.load(sys.stdin))
-        print(f"\n{MARK}null")
+#: Where Linux says what is mounted, and where it sends what is not near.
+MOUNTS, ROUTES = "/proc/self/mounts", "/proc/net/route"
+#: What Lima calls the Mac.
+LIMAS = ("192.168.5.2", "host.lima.internal")
+
+
+def macs() -> set[str]:
+    """The addresses that may be the Mac's: Lima's, this machine's way out,
+    and where ssh says that the Mac calls from."""
+    found = {*LIMAS, *(
+        x for x in os.environ.get("SSH_CONNECTION", "").split()[:1]
+        if x != "::1" and not x.startswith("127."))}  # those are its own
+    with contextlib.suppress(OSError), open(ROUTES, encoding="ascii") as file:
+        for line in file.readlines()[1:]:
+            _, to, way = line.split()[:3]
+            if to == "00000000" and way != to:
+                found.add(socket.inet_ntoa(bytes.fromhex(way)[::-1]))
+    return found
+
+
+def say(word: str, port: int) -> None:
+    """Send *word* to *port* at each of `macs`, all at once. Whether it came
+    is for the Mac to see."""
+    def one(address: str) -> None:
+        with contextlib.suppress(OSError), \
+                socket.create_connection((address, port), timeout=3) as line:
+            line.sendall(word.encode("ascii"))
+    tries = [threading.Thread(target=one, args=(x,), daemon=True)
+             for x in macs()]
+    for each in tries:
+        each.start()
+    end = time.monotonic() + 6
+    for each in tries:
+        each.join(max(0, end - time.monotonic()))
+
+
+def shared(paths: list[str]) -> str | None:
+    """Where one of *paths*, files of the Mac, shows in this machine. A folder
+    that the Mac shares is mounted here, and holds the end of the path."""
+    with open(MOUNTS, encoding="utf-8", errors="surrogateescape") as file:
+        mounts = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)),
+                         line.split()[1]) for line in file]
+    for path in paths:
+        parts = path.strip("/").split("/")
+        for mount in mounts:
+            for n in range(len(parts)):
+                there = os.path.join(mount, *parts[n:])
+                if os.path.lexists(there):
+                    return there
+    return None
+
+
+def main(words: list[str]) -> int:
+    """``bridge hand VERB FOLDER``."""
+    verb, folder = words
+    said = None
+    if verb == "take":
+        said = take(folder)
+    elif verb == "answer":
+        answer(folder, json.load(sys.stdin))
+    elif verb == "look":
+        given = json.load(sys.stdin)
+        say(given["word"], given["port"])
+        said = {"found": shared(given["paths"])}
+    elif verb != "hello":
+        return 2
+    print(f"\n{MARK}{json.dumps(said)}")
+    return 0

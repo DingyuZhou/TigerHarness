@@ -1,0 +1,8 @@
+#!/bin/sh
+# Brings the sample site up, and goes on for as long as the site runs. Its
+# database is one for tests: a new one each time, gone when the test is over.
+set -eu
+export SITE_DATABASE="$BRIDGE_TEMP/customers.db"
+cd "$BRIDGE_SITE"
+python3 fill.py "$SITE_DATABASE"
+exec python3 app.py --port "$BRIDGE_PORT"

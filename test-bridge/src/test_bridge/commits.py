@@ -16,8 +16,8 @@ import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
-from line_requests import Failed, Refused, clean
-from line_vm import run, small_environment
+from .requests import Failed, Refused, clean
+from .vm import run, small_environment
 
 #: The most a commit may hold.
 MOST_FILES = 50_000
