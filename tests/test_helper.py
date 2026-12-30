@@ -5397,9 +5397,10 @@ class TestSandbox:
             "worktree": {"baseRef": "fresh", "sparsePaths": ["src"]}}))
         exclude = clone / ".git" / "info" / "exclude"
         exclude.write_text("# git's own\n/.claude/worktrees/")
-        for _ in range(2):  # a second run changes nothing more
+        for said in (f"Written: {settings}", "Nothing differs"):
+            # A second run changes nothing more, and says so.
             code, out = run(fake, path, *SETUP, clone=lambda: clone)
-            assert code == 0 and f"Written: {settings}" in out
+            assert code == 0 and said in out
             data = json.loads(settings.read_text())
             assert data["model"] == "opus"
             # A sub-agent's worktree starts from the clone's HEAD; the

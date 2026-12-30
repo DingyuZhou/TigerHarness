@@ -133,8 +133,11 @@ cd ~/TigerHarness && tigerharness helper update --all
 ```
 
 It installs the newest program, checks git's files in the clone and brings the
-clone to the project's `develop`, does the setup again (it asks its
-questions: `y` to the first and the last, if what it shows is right), and starts the helper. At
+clone to the project's `develop`, does the setup again, and starts the helper.
+What you answered before stands: setup asks only what is new, or when it would
+write a file otherwise than it is now, and shows the difference (`y` if that is
+right). With nothing changed it says so in one line. `tigerharness helper setup
+--again --ask-again` puts every question again. At
 the first step that fails it stops and says what to do; to run it again is
 always safe. While the helper waits for work, or an order is in progress, it
 refuses, and nothing is changed. On a computer set up by hand it cannot see every
@@ -576,7 +579,8 @@ tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust Ding
 
 It shows the account this computer acts as, the accounts whose orders count, and
 the branch its pull requests go to (`--base`; without it, the project's default
-branch on GitHub, which is `main` here), then asks up to three questions. To the first,
+branch on GitHub, which is `main` here), then asks up to three questions (run again
+later, only those that are new or whose subject changed). To the first,
 type `y` only if this computer login is the helper's alone: no person's own
 work, GitHub sign-in, passwords or company files are on it. Without that `y`,
 the helper will not wait for work. The second, for a helper of TigerHarness itself
@@ -687,8 +691,7 @@ Mac, say)? An administrator can run the same line with `sudo` in front.
 
 That login works as before; only other logins can no longer look in its home
 folder (its `Public` folder too). Then, back in the terminal of step 1, run
-step 3's command again, and answer its questions as before. Do this until it
-prints no such line.
+step 3's command again. Do this until it prints no such line.
 
 **Check:** step 3's command prints no line that says `another login's home
 folder`.

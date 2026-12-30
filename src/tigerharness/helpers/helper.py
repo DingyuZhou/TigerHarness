@@ -52,7 +52,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import fcntl
+import io
 import json
 import logging
 import os
@@ -3028,6 +3030,17 @@ def program_problem(clone: Path, run: Callable[..., subprocess
             f"tigerharness")
 
 
+def _hook_text(config: Path | None = None) -> str:
+    """The pre-push hook :func:`hook` writes."""
+    command = [program(), "helper"]
+    if config is not None:
+        # Git runs the hook from each worktree's top: a full path.
+        command += ["--config", shlex.quote(str(config.resolve()))]
+    # Git gives the hook the remote's name and the address it pushes to.
+    command += ["scan", "--pre-push", '"$@"']
+    return HOOK_HEAD + "exec " + " ".join(command) + "\n"
+
+
 def hook(config: Path | None, out: TextIO,
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
          ) -> int:
@@ -3047,17 +3060,9 @@ def hook(config: Path | None, out: TextIO,
         print(f"Git runs {target}, which runs the scan already. Nothing was "
               f"written.", file=out)
         return 0
-    hooks = target.parent
-    command = [program(), "helper"]
-    if config is not None:
-        # Git runs the hook from each worktree's top: a full path.
-        command += ["--config", shlex.quote(str(config.resolve()))]
-    # Git gives the hook the remote's name and the address it pushes to.
-    command += ["scan", "--pre-push", '"$@"']
-    hooks.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(".pre-push.tigerharness")
-    tmp.write_text(HOOK_HEAD + "exec " + " ".join(command) + "\n",
-                   encoding="utf-8")
+    tmp.write_text(_hook_text(config), encoding="utf-8")
     tmp.chmod(0o755)
     os.replace(tmp, target)
     print(f"Written: {target}", file=out)
@@ -3167,6 +3172,32 @@ def as_before(before: Config, out: TextIO) -> Callable[[str], str] | None:
     return answer
 
 
+def _config_changes(before: Config, cfg: Config) -> list[str]:
+    """What the trust file would say otherwise than *before*, a line for
+    each: of the private words only how many, as the person may copy these
+    lines somewhere."""
+    old, new = before.as_json(), cfg.as_json()
+    lines = [f"{key}: {json.dumps(old[key])} -> {json.dumps(new[key])}"
+             for key in new if key != "private_words"
+             and old[key] != new[key]]
+    if old["private_words"] != new["private_words"]:
+        lines.append(f"private_words: {len(old['private_words'])} -> "
+                     f"{len(new['private_words'])} of them")
+    return lines
+
+
+def _settings_changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """The lines of the clone's settings that go (``-``) and come
+    (``+``). The commas between them are left out: else a line whose
+    neighbour changed would show too, whatever it holds."""
+    def lines(data: dict[str, Any]) -> list[str]:
+        return [line.rstrip(",")
+                for line in json.dumps(data, indent=2).splitlines()]
+    return [line for line in difflib.unified_diff(
+        lines(old), lines(new), n=0, lineterm="")
+        if not line.startswith(("---", "+++", "@@"))]
+
+
 def _clone_problem(repo: str, root: Path, clone: Path,
                    run: Callable[..., subprocess.CompletedProcess],
                    forget_old: bool = False) -> str:
@@ -3223,7 +3254,8 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
           run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
           forget_old: bool = False, move_anyway: bool = False,
           clone: Path | None = None, env: dict[str, str] | None = None,
-          mac: bool = False, lines: dict[str, int] | None = None) -> int:
+          mac: bool = False, lines: dict[str, int] | None = None,
+          ask_again: bool = False) -> int:
     """Look up *logins*, show them, and write the trust file, and into the
     clone's local settings the tool's sandbox (its adapter's) and the
     helper's notebook as its memory, once the person at this computer
@@ -3232,6 +3264,11 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     where the helper's GitHub CLI folder is and which system this is.
     *lines* are the usage lines given (by limit name); the others stay as
     the trust file had them, else the defaults.
+
+    What the person answered already stands, for the same project, name
+    and account: the first two questions are not put again, and the last
+    one only when something would be written otherwise than it is now,
+    with the difference. *ask_again* puts them all.
 
     Without a *path* (no ``--config``), the trust file goes into the
     project's folder (:func:`.project.folder`), and the clone it runs in
@@ -3411,36 +3448,80 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                                         if w.strip())]))
     limits = usage_lines(lines or {},
                          dict(before.usage_lines) if before else None)
+    # Shown only when there is a question.
+    told = io.StringIO()
     print(f"This computer acts on GitHub as {my_login} (account {me}). "
-          f"Helper {helper} will take work orders in {repo} from:", file=out)
+          f"Helper {helper} will take work orders in {repo} from:", file=told)
     for number, name in ids.items():
-        print(f"  {name} (account {number})", file=out)
+        print(f"  {name} (account {number})", file=told)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
-          file=out)
+          file=told)
     print(f"It takes no new work order at or past "
           f"{dict(limits)['5-hour']}% of its 5-hour limit or "
           f"{dict(limits)['weekly']}% of its weekly limit (its own {PLAN} "
-          f"plan).", file=out)
-    print(f"Its pull requests go to {base}.", file=out)
+          f"plan).", file=told)
+    print(f"Its pull requests go to {base}.", file=told)
     print(f"Its notebook: {folder}, which {settings} names as {TITLE}'s "
-          f"memory for this clone.", file=out)
+          f"memory for this clone.", file=told)
     if moves:
         print(f"Its files move from {root} into {path.parent} (ADR 0018), "
               f"and {root / 'working'} becomes a plain file, so that an "
-              f"older tigerharness cannot use them.", file=out)
+              f"older tigerharness cannot use them.", file=told)
     if aside:
         print(f"{old}'s files move aside, from {root} into "
               f"{root / mv.FORGOTTEN}, where the scan still reads its "
-              f"private words.", file=out)
+              f"private words.", file=told)
     if in_clone:
         print(f"This clone's git config will name {repo}, and the program "
               f"{program_path()}; its exclude file keeps "
               f"{', '.join(project.EXCLUDED)} out of git, and its "
-              f"pre-push hook scans every push.", file=out)
+              f"pre-push hook scans every push.", file=told)
     walls = HELPER.sandbox(
         clone, path, home, gh_dir, mac, programs, tool_dir, folder,
         project.closed_places(top, path.parent), project.word_places(top),
         installs=installs)
+    # What the person said for this project, name and account still stands.
+    known = (before is not None and before.repo.lower() == repo.lower()
+             and not replacing and not ask_again)
+    own = "y" if known and before.login == "own" else ""
+    allowed = before.renew if before and not replacing else ""
+
+    def wanted() -> Config:
+        cfg = Config(repo, helper, frozenset(ids), kept, me,
+                     notebook=str(folder), base=base, fork=fork,
+                     login="own" if own.strip().lower() == "y" else "",
+                     usage_lines=limits, renew=allowed)
+        return (replace(cfg, every_minutes=before.every_minutes,
+                        hours=before.hours) if before else cfg)
+
+    def changes() -> list[str]:
+        """What would be written otherwise than it is now."""
+        had = HELPER.read(settings)
+        found = [(path, _config_changes(before, wanted())),
+                 (settings, _settings_changes(had, {
+                     **HELPER.merged(had, walls), nb.SETTING: str(folder)}))]
+        if in_clone:
+            found.append(("this clone's git config", [
+                f"{key}: {was or 'none'} -> {line}" for key, line in (
+                    (project.PROJECT_KEY, repo),
+                    (project.PROGRAM_KEY, program_path()))
+                if (was := project.local(clone, key, run)) != line]))
+            target, _why, write = _hook_target(run)
+            found.append((target, ["the hook that scans each push is not "
+                                   "there as setup writes it"] * (
+                write and not (target.exists() and _executable(target)
+                               and _text(target) == _hook_text()))))
+        return [f"  {where}:" + "".join(f"\n    {line}" for line in lines)
+                for where, lines in found if lines]
+    # Asked once, where it can be: `helper renew` changes it. The program
+    # is this project's own, or its branch says nothing of it.
+    may_renew = (in_clone and (not allowed or ask_again)
+                 and repo.lower() == project.PROJECT_REPO.lower()
+                 and not renew.no_linux())
+    confirm = not known or moves or aside
+    asks = confirm or not own or may_renew or bool(changes())
+    if asks:
+        out.write(told.getvalue())
     for other in reach.open_homes(home, reach.homes(mac),
                                   tuple(programs)):
         print(f"Note: {other} is another login's home folder, open to this "
@@ -3449,33 +3530,40 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               file=out)
     for note in HELPER.warnings(tool_dir):
         print(f"Note: {note}", file=out)
-    allowed = before.renew if before and not replacing else ""
+    if known and own and asks:
+        print("What you said of this login still stands (--ask-again asks "
+              "it all again).", file=out)
+    answer = "y"
     try:
-        own = ask(OWN_LOGIN)
-        # Asked once, where it can be: `helper renew` changes it. The
-        # program is this project's own, or its branch says nothing of it.
-        if (not renew.no_linux() and own.strip().lower() == "y" and not allowed and in_clone
-                and repo.lower() == project.PROJECT_REPO.lower()):
+        if not own:
+            own = ask(OWN_LOGIN)
+        if may_renew and own.strip().lower() == "y":
             print(f"It can keep itself current: {renew.MEANS}"
                   f". With n, somebody runs `tigerharness helper update "
                   f"--all` here. `tigerharness helper renew` changes it "
                   f"later.", file=out)
             allowed = "yes" if ask(renew.QUESTION).strip().lower() == "y" \
                 else "no"
-        answer = ask(f"{WRITE_THIS} {path}, and {TITLE}'s sandbox and "
-                     f"memory to {settings}? [y/N] ")
+        differs = changes() if known else []
+        if differs:
+            print("Written otherwise than it is now (- goes, + comes):",
+                  *differs, sep="\n", file=out)
+        if confirm or differs:
+            answer = ask(f"{WRITE_THIS} {path}, and {TITLE}'s sandbox and "
+                         f"memory to {settings}? [y/N] ")
     except EOFError:
-        own = answer = ""  # no terminal to ask in
+        answer = ""  # no terminal to ask in
     if answer.strip().lower() != "y":
         print("Nothing was written.", file=out)
         return REFUSED
-    cfg = Config(repo, helper, frozenset(ids), kept, me,
-                 notebook=str(folder), base=base, fork=fork,
-                 login="own" if own.strip().lower() == "y" else "",
-                 usage_lines=limits, renew=allowed)
-    if before:  # its schedule stays
-        cfg = replace(cfg, every_minutes=before.every_minutes,
-                      hours=before.hours)
+    same = not confirm and not differs
+    if same:
+        print(f"As you confirmed it before: helper {helper} in {repo}, "
+              f"GitHub account {my_login}, orders from "
+              f"{', '.join(ids.values())}, {path} and {settings}. Nothing "
+              f"differs, so nothing is asked (--ask-again asks it all "
+              f"again).", file=out)
+    cfg = wanted()
     with contextlib.ExitStack() as stack:
         if moves or aside:
             free = stack.enter_context(mv.held(root))
@@ -3516,7 +3604,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                 return REFUSED
         return _write_setup(cfg, path, before, other, folder, new, kept_book,
                             named, tool_dir, clone, settings, walls, repo,
-                            in_clone, moves, out, run)
+                            in_clone, moves, out, run, same)
 
 
 def _their_account(cfg: Config, gh: GitHub, me: int, login: str
@@ -3592,9 +3680,12 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
                  named: Any, tool_dir: Path, clone: Path, settings: Path,
                  walls: dict[str, Any], repo: str, in_clone: bool,
                  moves: bool, out: TextIO,
-                 run: Callable[..., subprocess.CompletedProcess]) -> int:
-    """What setup writes, once confirmed (and the old place moved)."""
+                 run: Callable[..., subprocess.CompletedProcess],
+                 same: bool = False) -> int:
+    """What setup writes, once confirmed (and the old place moved). When
+    it is all the *same* as it was, that is written too, without a word."""
     from . import notebook as nb
+    told = io.StringIO() if same else out
     # First what a session may have put a link or a pipe at: refused
     # there, setup leaves the notebook and the settings as they were.
     added = (project.exclude(clone, run) if in_clone else project.add_lines(
@@ -3617,11 +3708,11 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
           f"session started in this clone from now on" + (
               f" (it named {was}: the notes there stay there; move what you "
               f"want by hand)" if was not in (None, str(folder))
-              else "") + ".", file=out)
+              else "") + ".", file=told)
     code = 0
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_config(path, cfg)
-    print(f"Written: {path}", file=out)
+    print(f"Written: {path}", file=told)
     if before is None or other or before.trusted_ids != cfg.trusted_ids:
         # A new helper, or new accounts: its roll-call line is written
         # again today, into the roll call they keep.
@@ -3630,8 +3721,8 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
         project.write_lines(clone, repo, program_path(), run)
         print(f"Written: this clone's git config" + (
             f", and {', '.join(added)} in its exclude file" if added
-            else ""), file=out)
-        hook(None, out, run)
+            else ""), file=told)
+        hook(None, told, run)
         # The effect, not the exit code: every worktree's hook, as `wait`
         # and `check` read it.
         try:
@@ -3783,9 +3874,13 @@ def _parser() -> argparse.ArgumentParser:
                    help="set this clone up as its trust file says already, "
                         "in place of --repo, --name and --trust: after an "
                         "update")
-    p.add_argument("--unattended", action="store_true",
-                   help="with --again, for a renewal (`helper renew`): "
-                        "answer as the trust file says the person did")
+    who = p.add_mutually_exclusive_group()
+    who.add_argument("--unattended", action="store_true",
+                     help="with --again, for a renewal (`helper renew`): "
+                          "answer as the trust file says the person did")
+    who.add_argument("--ask-again", action="store_true",
+                     help="put every question again, also one answered "
+                          "before with nothing changed since")
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
     _line_flags(p)
@@ -4123,7 +4218,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          forget_old=args.forget_old,
                          move_anyway=args.move_anyway,
                          clone=clone() if clone else None, env=env, mac=mac,
-                         lines=lines)
+                         lines=lines, ask_again=args.ask_again)
             if code == 0 and not args.unattended:
                 renew.by_hand()
             if before and code == 0 and _set_up(given).login != "own":

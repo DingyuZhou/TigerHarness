@@ -672,9 +672,13 @@ class TestSetupAgain:
 
     def test_a_login_not_the_helpers_alone_ends_the_update_there(
             self, bot, trust, clone, monkeypatch):
-        code, out = self.setup(bot, trust, monkeypatch, "--again",
-                               ask=lambda q: "n" if "alone" in q else "y")
-        assert code == helper.REFUSED and "would take no work order" in out
+        """Said again, or never said: that is asked each time."""
+        for extra in (("--ask-again",), ()):
+            code, out = self.setup(bot, trust, monkeypatch, "--again", *extra,
+                                   ask=lambda q: "n" if "alone" in q else "y")
+            assert code == helper.REFUSED
+            assert "would take no work order" in out
+            assert load_config(trust).login == ""
 
     def test_without_it_the_names_are_needed(self, bot, trust, clone,
                                              monkeypatch):
