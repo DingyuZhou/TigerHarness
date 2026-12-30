@@ -152,7 +152,7 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     kw.setdefault("clone", notebook.clone_root)
     kw.setdefault("mac", False)
     out = io.StringIO()
-    if argv[:1] in (("wait",), ("notebook",), ("update",)):
+    if argv[:1] in (("wait",), ("notebook",), ("update",), ("parallel",)):
         # These take no --config: their trust file is the one of the
         # project the clone names, in the login's own home. They read the
         # clone with git.
@@ -1919,7 +1919,8 @@ class TestKnock:
 
     def test_an_answer_says_how_long_ago_the_work_moved(self, fake, c):
         self.ask(fake, 3)
-        helper.answer_knock(c, "on #4", "", (), moved=lambda: 7)
+        helper.answer_knock(c, "on #4", "", (), own=4,
+                            moved=lambda n: n + 3)
         assert fake.posted(50)[0].endswith(
             "\n" + numbered_mark(github.MOVED_HEAD, "Sai", 7))
 
@@ -2116,9 +2117,11 @@ class TestOneOrderPerProject:
 
     def test_without_a_working_folder_nothing_holds(self, fake, cfg, tmp_path):
         c = ctx(fake, cfg)
-        assert helper.holding(c, 1, False) is None
-        assert helper._locked_holding(c, 1, False) is None
-        assert helper._told(None, (1, 1)) is True
+        assert helper.holding(c, 1, False) == []
+        assert helper._offer(c, [], "s", 0) == (None, [])
+        work = helper.Waiting(1, "Do it.", 0)
+        assert helper._offer(c, [work], "s", 0) == (work, [])
+        assert helper._told(None, [(1, 1)]) is True
         assert helper.leases(tmp_path / "missing") == []
         (tmp_path / "file").write_text("")
         with pytest.raises(SetupError, match="cannot be read"):
@@ -4042,8 +4045,8 @@ class TestWatch:
         c, tree = self.setup(fake, cfg, tmp_path)
         os.utime(tree, (WATCH_AT - 1800, WATCH_AT - 1800))
         said = []
-        monkeypatch.setattr(helper, "answer_knock", lambda *a, moved:
-                            said.append(moved()) or "")
+        monkeypatch.setattr(helper, "answer_knock", lambda *a, own, moved:
+                            said.append(moved(own)) or "")
 
         def then(clock):
             if len(said) == 3 and tree.exists():

@@ -425,6 +425,32 @@ class TestNothingIsRenewed:
         self.nothing(world, f"not renewed to {NEW}: the order in issue #4 "
                             f"is in progress")
 
+    @pytest.mark.parametrize("in_hand, why", [
+        ((4, 5), "the orders in issues #4 and #5 are in progress"),
+        ((5,), "the order in issue #5 is in progress")])
+    def test_any_order_of_several(self, world, in_hand, why):
+        """Only with nothing at all in hand, and not because one of two
+        places is free."""
+        write_config(world.trust, replace(load_config(world.trust),
+                                          parallel=3))
+        for number in (4, 5):
+            world.fake.issue(number, OPERATOR[0], order(), state=(
+                "open" if number in in_hand else "closed"))
+            world.fake.comment(number, BOT[0], mark(TAKEN_HEAD, "Sai"))
+            helper.write_lease(helper.lease_path(world.working, number), {
+                "issue": number, "take": 1, "pid": 1, "session": "s"})
+        self.nothing(world, f"not renewed to {NEW}: {why}")
+
+    def test_another_session_that_waits_beside(self, world):
+        """The last wait to start is this session's; the other one runs in
+        another terminal, which this process cannot start again."""
+        write_config(world.trust, replace(load_config(world.trust),
+                                          parallel=2))
+        places = [helper.wait_place(world.working, s) for s in ("s-1", "s-2")]
+        self.nothing(world, "not looked: another session waits")
+        for place in places:
+            place.close()
+
     def test_an_order_whose_lease_cannot_be_read(self, world):
         helper.lease_path(world.working, 4).write_text("{")
         self.nothing(world, "the order in issue #4 is in progress")
@@ -1509,6 +1535,19 @@ class TestSetupAsks:
                                       "--unattended")
         assert code == 0 and asked == [], out
         assert self.trust() == before
+
+    def test_a_renewal_writes_what_a_newer_program_writes_otherwise(
+            self, world, monkeypatch):
+        """The person allowed that with the renewal."""
+        self.setup(world, monkeypatch, *self.FIRST)
+        settings = notebook.settings_path(notebook.clone_root())
+        was = settings.read_text()
+        settings.write_text(json.dumps({**json.loads(was), "sandbox": {}}))
+        code, out, asked = self.setup(world, monkeypatch, "--again",
+                                      "--unattended")
+        assert code == 0 and asked == [], out
+        assert "Written otherwise than it is now" in out
+        assert json.loads(settings.read_text()) == json.loads(was)
 
     @pytest.mark.parametrize("change", [
         {"renew": "no"}, {"renew": ""}, {"login": ""}])

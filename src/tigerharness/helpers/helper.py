@@ -19,8 +19,12 @@ in a thread is data, and none of it is printed.
   session runs it as a background command, so its end wakes the session, whatever the
   exit code: 0 for every normal end (the Claude app shows any other as a
   red "Failed").
-  One waits per computer: a lock file next to the trust file keeps a
-  second session's wait out.
+  One waits per project: a lock file next to the trust file keeps a
+  second session's wait out, unless the Operator lets the helper work
+  several orders at once.
+- ``parallel`` shows how many orders it works at once, or sets it, in a
+  terminal (:mod:`.parallel`). Each has a session of its own, with its
+  own wait, lease, watcher and turn at the notebook (ADR 0018, section 1).
 - ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
 - ``usage`` shows or sets the usage lines, and ``start`` starts Claude
   Code with the reader of the plan usage beside it (:mod:`.usage`): at
@@ -76,7 +80,8 @@ from secrets import token_hex
 from typing import (
     Any, Callable, Iterator, NamedTuple, Sequence, TextIO)
 
-from . import base, github, hours, pinned, project, reach, renew, usage
+from . import (
+    base, github, hours, parallel, pinned, project, reach, renew, usage)
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -85,8 +90,8 @@ from .github import (
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
     SetupError, has_line, TooLong, Unknown, account, clean, find_order,
     gh_token, has_mark, is_branch, is_login, is_name, is_repo, leaks,
-    load_config, mark, names_helper, numbered, numbered_mark, runs_mark,
-    same_name, too_long_at, usage_lines, write_config,
+    load_config, mark, names_helper, numbered, numbered_mark, orders_mark,
+    runs_mark, same_name, too_long_at, usage_lines, write_config,
 )
 from .tool import HELPER, PLAN, PROGRAM, TITLE, settings_path
 
@@ -403,10 +408,11 @@ def here_head() -> str:
 
 def write_roll_call(ctx: Context, line: str, today: str,
                     secrets: tuple[str, ...], answered: int = 0,
-                    moved: int = 0) -> bool:
+                    moved: int = 0, orders: str = "") -> bool:
     """Put this helper's *line* and the UTC day *today* in its one comment
     in the roll call, with the last knock it *answered* (0: none), how many
-    minutes ago its order's work *moved* then (0: not said), that it
+    minutes ago its order's work *moved* then (0: not said), its marker
+    line of several *orders*, that it
     answers knocks (:data:`.github.HEARS_HEAD`), and what it runs
     (:attr:`Context.runs`); False when there is no roll call. The comment is
     found first: when that read fails (Unknown), nothing is written, so a
@@ -420,6 +426,8 @@ def write_roll_call(ctx: Context, line: str, today: str,
         body += "\n" + numbered_mark(ANSWER_HEAD, ctx.cfg.helper, answered)
     if moved:
         body += "\n" + numbered_mark(MOVED_HEAD, ctx.cfg.helper, moved)
+    if orders:
+        body += "\n" + orders
     runs = runs_mark(ctx.cfg.helper, ctx.runs)
     # A short private word can stand in a commit id by chance: the line
     # that says the helper is there must not wait for that.
@@ -452,42 +460,146 @@ def write_roll_call(ctx: Context, line: str, today: str,
     return True
 
 
+#: How long after ``take`` or ``check`` an order counts as worked on with no
+#: watcher running yet: the process beside the session starts it within a
+#: minute (:func:`keep_watchers`).
+STARTS_S = 180
+
+
+def _worked_on(working: Path, number: int) -> bool:
+    """Does a session work on the order in issue *number*, as its watcher
+    tells: it ends with its session, and is asked to end when the
+    sub-agent returns. Not one paused at the usage lines."""
+    if (_lease_paused(working, number)
+            or watch_file(working, number, "stop").exists()):
+        return False
+    try:
+        held = _lock(watch_file(working, number, "lock"))
+        if held is None:
+            return True
+        held.close()
+        at = read_note(lease_path(working, number)).get("at")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return False
+    return type(at) is int and 0 <= time.time() - at < STARTS_S
+
+
+def _in_hand(ctx: Context, line: str, own: int, spare: int
+             ) -> tuple[str, int, list[int]]:
+    """For a helper that may work several orders at once: its roll-call
+    line, how many it can work now, and those in its hand. Each session
+    sees its own order only, so all of it is read from the leases and the
+    locks in ``working/``, whichever session writes.
+
+    The line is *line* only when no order is worked on (*own* is one the
+    writer works on): an older lead reads no more than one order. It can
+    work those in its hand, and one more for each session that waits for
+    work (*spare*: the writer is about to), has no order of its own and
+    none to continue whose session is gone, up to the Operator's number;
+    none more at the usage lines."""
+    assert ctx.working is not None
+    working, hand, gone, theirs = ctx.working, [], 0, set()
+    for number, path in leases(working):
+        take = _lease_take(path)
+        state = "alive" if take is None else lease_state(path, take)
+        if state == "finished":
+            continue
+        hand.append(number)
+        if state == "dead":
+            gone += 1
+        else:
+            theirs.add(_held_by(path).get("session"))
+    waiting = waits_running(working)
+    at_work = [n for n in hand if n == own or _worked_on(working, n)]
+    if at_work:
+        line = f"on #{at_work[0]}"
+    elif line == OFF_LINE and waiting:
+        line = "waiting"
+    most = ctx.cfg.parallel
+    free = 0 if usage.hold(ctx.cfg, time.time()) else (
+        spare + sum(s not in theirs for s in waiting) - gone)
+    return line, min(most, len(hand) + max(free, 0)), hand
+
+
+def _still(ctx: Context, number: int, now: float) -> int:
+    """How many minutes ago the work on the order in issue *number* moved;
+    0 when nothing shows."""
+    if ctx.working is None or ctx.records is None:
+        return 0
+    moved, _found = moved_at(ctx.working, number, ctx.records, now)
+    return (min(max(int((now - moved) // 60), 1), NUMBER_MAX)
+            if moved else 0)
+
+
 def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
               today: Callable[[], str] = utc_day, *,
-              once_a_day: bool = False, knock: int = 0,
-              moved: int = 0) -> bool:
+              once_a_day: bool = False, knock: int = 0, own: int = 0,
+              spare: int = 0,
+              moved: Callable[[int], int] | None = None) -> bool:
     """Write this helper's roll-call line, and never let that stop the
     command: a failure is logged, and the next write tries again. With
     *once_a_day*, only when the line or the day changed since the last
     write that worked, or the lead's newest *knock* (:func:`knocked`; 0:
-    none seen) is not answered yet. *moved* as for
-    :func:`write_roll_call`. False when the write failed."""
+    none seen) is not answered yet. *moved* tells how many minutes ago an
+    order's work moved, here of *own*, the one the writer works on. A
+    helper that may work several says it of all in its hand
+    (:func:`_in_hand`), under a lock: several sessions write one comment.
+    False when the write failed."""
     if ctx.working is None:
         return True
+    try:
+        ctx.working.mkdir(parents=True, exist_ok=True)
+        with lock_file(ctx.working / "roll-call.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return _roll_call(ctx, line, secrets, today, once_a_day, knock,
+                              own, spare, moved)
+    except (Unknown, SetupError, OSError) as exc:
+        log.info("helper: the roll call was not written: %s", exc)
+        return False
+
+
+def _roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
+               today: Callable[[], str], once_a_day: bool, knock: int,
+               own: int, spare: int,
+               moved: Callable[[int], int] | None) -> bool:
+    """:func:`roll_call`, under its lock."""
+    assert ctx.working is not None
     memory = ctx.working / "roll-call.json"  # where a session may write
+    several = ctx.cfg.parallel > 1
+    takes, hand, orders = 0, [], ""
+    if several:
+        line, takes, hand = _in_hand(ctx, line, own, spare)
+        orders = orders_mark(ctx.cfg.helper, takes, ctx.cfg.parallel,
+                             dict.fromkeys(hand, 0))
     # The marker's version and what it runs too: a helper updated today
     # says so at once.
     record = {"line": line, "day": today(), "here": here_head(),
-              "answered": knock or _answered(memory), "runs": ctx.runs}
+              "answered": knock or _answered(memory), "runs": ctx.runs,
+              **({"orders": orders} if several else {})}
     try:
         before = read_note(memory)
     except (OSError, ValueError, RecursionError):
         before = None
     if once_a_day and before == record:
         return True
-    try:
-        if before is not None:
-            # Killed after the post and before its note (a goodbye), the
-            # note must not say that an earlier line stands.
-            write_lease(memory, {"answered": _answered(memory)})
-        # With no roll call yet, it is looked for again at the next write:
-        # the lead opens one at its first check.
-        if write_roll_call(ctx, line, record["day"], secrets,
-                           record["answered"], moved):
-            write_lease(memory, record)
-    except (Unknown, SetupError, OSError) as exc:
-        log.info("helper: the roll call was not written: %s", exc)
-        return False
+    if several:
+        # At each write: one that left them out would hide from the lead
+        # that an order's work goes on.
+        now = time.time()
+        still = {n: moved(n) if moved else _still(ctx, n, now) for n in hand}
+        orders = orders_mark(ctx.cfg.helper, takes, ctx.cfg.parallel, still)
+        minutes = next((still[n] for n in hand if line == f"on #{n}"), 0)
+    else:
+        minutes = moved(own) if moved else 0
+    if before is not None:
+        # Killed after the post and before its note (a goodbye), the
+        # note must not say that an earlier line stands.
+        write_lease(memory, {"answered": _answered(memory)})
+    # With no roll call yet, it is looked for again at the next write:
+    # the lead opens one at its first check.
+    if write_roll_call(ctx, line, record["day"], secrets,
+                       record["answered"], minutes, orders):
+        write_lease(memory, record)
     return True
 
 
@@ -502,12 +614,13 @@ def _answered(memory: Path) -> int:
 
 
 def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
-                 today: Callable[[], str] = utc_day,
-                 moved: Callable[[], int] = lambda: 0) -> str:
+                 today: Callable[[], str] = utc_day, own: int = 0,
+                 moved: Callable[[int], int] | None = None) -> str:
     """Has an open issue changed since *tag* (:data:`NEWEST`), and does the
     roll call now hold a knock not answered yet? Then answer it, with
-    *line* and how many minutes ago the work *moved*. The tag for the next call; "" when something failed, so that
-    the next looks again."""
+    *line* and how many minutes ago the work *moved* (*own* and *moved* as
+    for :func:`roll_call`). The tag for the next call; "" when something
+    failed, so that the next looks again."""
     if ctx.working is None:
         return ""
     try:
@@ -520,8 +633,9 @@ def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
         return ""
     if knock and knock != _answered(ctx.working / "roll-call.json"):
         log.info("helper: answering the lead's knock %d", knock)
-        if not roll_call(ctx, line, secrets, today, knock=knock,
-                         moved=moved()):
+        # Not twice, when another session's watcher or wait just did.
+        if not roll_call(ctx, line, secrets, today, once_a_day=True,
+                         knock=knock, own=own, moved=moved):
             return ""
     return new
 
@@ -745,6 +859,9 @@ class Context:
     #: The checkout ``take`` runs in, noted in the lease: the order's
     #: worktree is one of its clone's (the helper-loop skill).
     checkout: str = ""
+    #: Claude Code's folder, with its records of the sessions, which say
+    #: when an order's work moved; None looks at none.
+    records: Path | None = None
     _runs: dict[str, str] | None = None
 
     @property
@@ -844,14 +961,49 @@ def _kind(mode: int) -> str:
     return "not a plain file"
 
 
-def _lock(path: Path) -> Any:
+def _lock(path: Path, shared: bool = False) -> Any:
+    """*path* locked, or None while another holds it: *shared* with others
+    that take it so, else alone."""
     fh = lock_file(path)
     try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fh, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+                    | fcntl.LOCK_NB)
     except OSError:
         fh.close()
         return None
     return fh
+
+
+def wait_place(working: Path, session: str) -> Any:
+    """A lock of its own for the wait of *session* beside others, which can
+    then see it (:func:`waits_running`): the first of ``wait-<n>.lock``
+    that is free, with the session in it. None when there is none: nobody
+    sees that wait, and it works all the same."""
+    working.mkdir(parents=True, exist_ok=True)
+    for n in range(1, github.PARALLEL_MAX + 1):
+        held = _lock(working / f"wait-{n}.lock")
+        if held is not None:
+            held.truncate(0)
+            print(json.dumps({"session": session}), file=held, flush=True)
+            return held
+    return None
+
+
+def waits_running(working: Path) -> list[str]:
+    """The sessions of the waits that hold a :func:`wait_place` now, ""
+    for one that cannot be told. A lock's holder may be killed at any time:
+    its lock goes with it."""
+    found = []
+    for path in sorted(working.glob("wait-*.lock")):
+        try:
+            held = _lock(path)
+        except OSError:
+            continue  # no lock: something a session put there
+        if held is None:
+            found.append(str(_held_by(path).get("session", "")))
+        else:
+            held.close()
+    return found
 
 
 def setup_lock(path: Path) -> Any:
@@ -1127,27 +1279,29 @@ def ended(ctx: Context, number: int, take: int) -> bool:
 
 
 def holding(ctx: Context, number: int, continuing: bool, mark: bool = True
-            ) -> tuple[int, int] | None:
-    """The order in progress on this computer that keeps the project from
-    taking the order in issue *number* (ADR 0018, section 1): its issue
-    and take, the lowest issue first; None when there is none. A project
-    works one order at a time. The lease of *number* is left out, and,
-    when *continuing* an order whose session ended, so is every lease
-    whose process is gone. A lease whose order ended on GitHub, or whose
-    issue is too long to read, is marked
-    finished, so GitHub is read once for each (only with *mark*; the
-    caller then holds the take lock); one that cannot be read holds (take
-    0)."""
+            ) -> list[tuple[int, int]]:
+    """The orders in progress on this computer beside the one in issue
+    *number* (ADR 0018, section 1): each one's issue and take, by issue.
+    The lease of *number* is left out, and,
+    when *continuing* an order, so is every lease that waits to be
+    continued too, its process gone or its session paused at the usage
+    lines: else two such orders would each wait for the other. A lease
+    whose order ended on GitHub, or whose issue is too long to read, is
+    marked finished, so GitHub is read once for each (only with *mark*;
+    the caller then holds the take lock), and no other lease is touched;
+    one that cannot be read holds (take 0)."""
+    found: list[tuple[int, int]] = []
     if ctx.working is None:
-        return None
+        return found
     for other, path in leases(ctx.working):
         if other == number:
             continue
         take = _lease_take(path)
         if take is None:
-            return other, 0
+            found.append((other, 0))
+            continue
         state = lease_state(path, take)
-        if state == "finished" or (continuing and state == "dead"):
+        if state == "finished" or (continuing and _to_come_back(path, take)):
             continue
         try:
             done = ended(ctx, other, take)
@@ -1156,33 +1310,68 @@ def holding(ctx: Context, number: int, continuing: bool, mark: bool = True
         except TooLong:
             # Its order can be neither checked nor returned (rule 6).
             done = True
-        if done:
-            if mark:
-                write_lease(path, {**_held_by(path), "issue": other,
-                                   "take": take, "finished": True})
-            continue
-        return other, take
-    return None
+        if not done:
+            found.append((other, take))
+        elif mark:
+            write_lease(path, {**_held_by(path), "issue": other,
+                               "take": take, "finished": True})
+    return found
 
 
-def busy_message(number: int, held: tuple[int, int]) -> str:
-    other, take = held
+def _to_come_back(path: Path, take: int) -> bool:
+    """Does the order of the lease at *path* wait for a session to
+    continue it?"""
+    return lease_state(path, take) == "dead" or _paused(path, take)
+
+
+def in_the_way(ctx: Context, held: list[tuple[int, int]], session: str
+               ) -> list[tuple[int, int]]:
+    """Which of the orders in progress, *held* (:func:`holding`), keep
+    *session* from one more: all of them, once they are as many as the
+    Operator lets this helper work at once, else the session's own, as
+    each session works one."""
+    if ctx.working is None or len(held) >= ctx.cfg.parallel:
+        return held
+    return [(n, take) for n, take in held if session and _held_by(
+        lease_path(ctx.working, n)).get("session") == session][:1]
+
+
+def issues(numbers: Sequence[int]) -> str:
+    """The issues *numbers*, for a sentence."""
+    said = [f"#{n}" for n in numbers]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1
+                        else said)
+
+
+def busy_message(number: int, held: list[tuple[int, int]],
+                 most: int = 1) -> str:
+    if len(held) > 1:
+        return (f"{len(held)} orders are in progress on this computer, in "
+                f"issues {issues([n for n, _take in held])}, and this helper "
+                f"works {most} at a time, so issue #{number}'s waits. "
+                f"One ends when its pull request is ready or closed, when "
+                f"it is returned (`tigerharness helper return <issue> --why "
+                f"\"...\"`), withdrawn, or its issue closes.")
+    other, take = held[0]
     which = f" (take {take})" if take > 1 else (
         " (its lease cannot be read)" if take == 0 else "")
-    return (f"Issue #{other}'s order{which} is in progress on this "
-            f"computer, and a project works one order at a time, so issue "
+    # With a number above one, a single order in the way is the session's.
+    where, who = (("on this computer", "this helper") if most == 1 else
+                  ("in this session", "a session"))
+    return (f"Issue #{other}'s order{which} is in progress {where}, and "
+            f"{who} works one order at a time, so issue "
             f"#{number}'s waits. It ends when its pull request is ready or "
             f"closed, when it is returned (`tigerharness helper return "
             f"{other} --why \"...\"`), withdrawn, or its issue closes.")
 
 
-def _told(working: Path | None, held: tuple[int, int]) -> bool:
-    """Has a wait said already that this order holds the project back?
-    Else note that it does now."""
+def _told(working: Path | None, held: list[tuple[int, int]]) -> bool:
+    """Has a wait said already that these orders hold the project back?
+    Else note that they do now."""
     if working is None:
         return True
     note = working / HELD
-    record = {"issue": held[0], "take": held[1]}
+    record = {"held": [list(order) for order in held]}
     try:
         if read_note(note) == record:
             return True
@@ -1196,13 +1385,61 @@ def _told(working: Path | None, held: tuple[int, int]) -> bool:
     return False
 
 
-def _locked_holding(ctx: Context, number: int, continuing: bool
-                    ) -> tuple[int, int] | None:
+#: The note, in ``working/``, of the orders offered to a session that may
+#: not have taken them yet, and how long one is not offered to another. A
+#: session takes an order within a minute or two of its wait's end.
+OFFERED = "offered.json"
+OFFER_S = 600
+
+
+def _offered(working: Path, now: float) -> dict[str, dict[str, Any]]:
+    """The orders offered in the last :data:`OFFER_S`, by issue number:
+    to which ``session``, and when (``at``)."""
+    try:
+        note = read_note(working / OFFERED)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(note, dict):
+        return {}
+    return {number: said for number, said in note.items()
+            if isinstance(said, dict) and type(said.get("at")) is int
+            and 0 <= now - said["at"] < OFFER_S}
+
+
+def _offer(ctx: Context, orders: list[Waiting], session: str, now: float
+           ) -> tuple[Waiting | None, list[tuple[int, int]]]:
+    """Which of *orders* the wait of *session* offers it, and what keeps
+    ``take`` from it (:func:`in_the_way`): the first, or, where several
+    sessions wait, the first not offered to another one a moment ago.
+    Under the take lock, so that two waits never offer one order."""
     if ctx.working is None:
-        return None
+        return (orders[0] if orders else None), []
+    if ctx.cfg.parallel == 1 and not orders:
+        return None, []
     with lock_file(ctx.working.parent / TAKE_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return holding(ctx, number, continuing)
+        if ctx.cfg.parallel == 1:
+            return orders[0], holding(ctx, orders[0].number,
+                                      orders[0].resume)
+        # Read with no order to offer too: what ended is marked so, and the
+        # roll call counts it no more.
+        held = holding(ctx, 0, continuing=False)
+        note = _offered(ctx.working, now)
+        first = next((w for w in orders if note.get(str(w.number), {}).get(
+            "session", session) == session), None)
+        if first is None:
+            return None, []
+        held = in_the_way(ctx, [
+            (n, take) for n, take in held if n != first.number
+            and not (first.resume and _to_come_back(
+                lease_path(ctx.working, n), take))], session)
+        if held:
+            return first, held
+        if session:
+            write_lease(ctx.working / OFFERED, {
+                **note, str(first.number): {"session": session,
+                                            "at": int(now)}})
+        return first, []
 
 
 def _held_by(path: Path) -> dict[str, Any]:
@@ -1261,20 +1498,25 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
     own session (*mine*) paused is offered back to it once it may work
     again. The watchers whose lease names its *session* are asked to end
     first: this session's sub-agent no longer runs
-    (:func:`stop_own_watchers`). When its session is gone, or it is told
+    (:func:`stop_own_watchers`). Where the Operator lets the helper work
+    several orders at once, the waits of several sessions run side by side,
+    each for its own session, and none offers what another just did
+    (:func:`_offer`). When its session is gone, or it is told
     to end (SIGTERM, which Claude Code sends as it closes, about 1.5
     seconds before it kills), it says "off" in the roll call, if there is
     time."""
-    start = clock()
-    held = _lock(lock_path)
+    start, several = clock(), ctx.cfg.parallel > 1
+    held, place = _lock(lock_path, several), None
     while held is None:
         if clock() - start >= LOCK_WAIT_S:
             log.info("helper wait: %s is held by another wait", lock_path)
             print(already_waiting(ctx.cfg), file=ctx.out)
             return 0
         sleep(LOCK_RETRY_S)
-        held = _lock(lock_path)
+        held = _lock(lock_path, several)
     try:
+        if ctx.working is not None and several:
+            place = wait_place(ctx.working, session)
         if ctx.working is not None:  # for `start`, which may end this one
             write_lease(ctx.working / renew.WAITING,
                         {"pid": mine[0], "session": mine[1]})
@@ -1325,16 +1567,16 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     new = ctx.gh.tag(f"/repos/{ctx.cfg.repo}/issues", NEWEST,
                                      tag)
                     if new and new == tag and clock() < whole_at:
+                        if several:  # another session's order began or ended
+                            roll_call(ctx, "waiting", (ctx.gh.token,), today,
+                                      once_a_day=True)
                         return min(QUICK_S, whole_at - clock())
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
                         lambda n, t: _locked_continue(ctx, n, t,
                                                       mine) == "yes", rolls)
-                    # One order at a time for the project: the first is
-                    # offered only when take would not refuse it.
-                    first = orders[0] if orders else None
-                    holds = first and _locked_holding(ctx, first.number,
-                                                      first.resume)
+                    # Offered only when take would not refuse it.
+                    first, holds = _offer(ctx, orders, session, epoch())
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -1352,11 +1594,12 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                             named.add(number)
                             print(too_long_message(number), file=ctx.out)
                     if first and holds:
-                        log.info("helper wait: issue #%d holds the project "
-                                 "back", holds[0])
+                        log.info("helper wait: %s hold(s) the project back",
+                                 issues([n for n, _take in holds]))
                         if not _told(ctx.working, holds):
-                            print(f"tigerharness helper wait: "
-                                  f"{busy_message(first.number, holds)} This "
+                            why_not = busy_message(first.number, holds,
+                                                   ctx.cfg.parallel)
+                            print(f"tigerharness helper wait: {why_not} This "
                                   f"is said once: run `tigerharness helper "
                                   f"wait` again to go on waiting.",
                                   file=ctx.out)
@@ -1402,9 +1645,13 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             if code is not None:
                 return code
         log.info("helper wait: its session is gone")
+        if place is not None:  # it waits no more: not counted
+            place.close()
         roll_call(ctx, OFF_LINE, (ctx.gh.token,), today)
         return code or 0
     finally:
+        if place is not None:
+            place.close()
         held.close()
 
 
@@ -1424,9 +1671,9 @@ def take(ctx: Context, number: int, lock_path: Path,
     mark took (:func:`_take_open`); or, for an order this helper took whose
     session is gone (or that this same session, *pid* and *session*, asks
     for again), continue it. Either way the lease then notes that this
-    session works on it. While another order of the project is in
-    progress on this computer, :data:`BUSY` and nothing is taken
-    (:func:`holding`). A taken mark whose answer was lost has no lease,
+    session works on it. While as many others are in progress on this
+    computer as the Operator lets it work at once, :data:`BUSY` and nothing
+    is taken (:func:`in_the_way`). A taken mark whose answer was lost has no lease,
     and the next take continues it. The roll call is written after the
     lock is let go. At the usage lines nothing is taken or continued:
     exit :data:`PAUSED`, and an order this same session holds (one
@@ -1445,9 +1692,9 @@ def take(ctx: Context, number: int, lock_path: Path,
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
             code = REFUSED
-        elif busy := holding(ctx, number, continuing=False):
-            print(busy_message(number, busy) + " Nothing was taken: wait "
-                  "again.", file=ctx.out)
+        elif busy := in_the_way(ctx, holding(ctx, number, False), session):
+            print(busy_message(number, busy, ctx.cfg.parallel) + " Nothing "
+                  "was taken: wait again.", file=ctx.out)
             code = BUSY
         else:
             # Before the mark: an order that cannot start here is not
@@ -1468,7 +1715,7 @@ def take(ctx: Context, number: int, lock_path: Path,
                 code = 0
         ctx.out.flush()
     if code == 0:
-        roll_call(ctx, f"on #{number}", secrets)
+        roll_call(ctx, f"on #{number}", secrets, own=number)
         start_watch(ctx, number)
     return code
 
@@ -1667,10 +1914,10 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         print(f"Issue #{number} holds an order this helper took, and "
               f"{why[state]}. Nothing to continue.", file=ctx.out)
         return REFUSED
-    held = holding(ctx, number, continuing=True)
+    held = in_the_way(ctx, holding(ctx, number, True), session)
     if held:
-        print(busy_message(number, held) + " Nothing was continued: wait "
-              "again.", file=ctx.out)
+        print(busy_message(number, held, ctx.cfg.parallel) + " Nothing was "
+              "continued: wait again.", file=ctx.out)
         return BUSY
     name = branch(number, st.takes)
     start = where(ctx, name)  # nothing is noted for one that cannot go on
@@ -1759,7 +2006,7 @@ def give_back(ctx: Context, number: int, why: str,
         lease_path(ctx.working, number).unlink(missing_ok=True)
     print(f"Returned: issue #{number}.", file=ctx.out)
     ctx.out.flush()
-    roll_call(ctx, "waiting", secrets)
+    roll_call(ctx, "waiting", secrets, spare=1)
     return 0
 
 
@@ -1886,8 +2133,8 @@ def stop_own_watchers(working: Path | None, session: str) -> None:
             stop_watch(working, data["issue"])
 
 
-#: The most watchers :func:`keep_watchers` starts at one look: a project
-#: works one order at a time, and a session writes the leases.
+#: The most watchers :func:`keep_watchers` starts at one look, a minute
+#: before the next: a session writes the leases.
 KEEP_MAX = 3
 
 
@@ -2167,16 +2414,14 @@ def watch(ctx: Context, number: int, tool_dir: Path,
         return REFUSED
     ctx.working.mkdir(parents=True, exist_ok=True)
     held = _lock(watch_file(ctx.working, number, "lock"))
+    if held is None:  # or somebody just looks whether one runs
+        sleep(START_RETRY_S)
+        held = _lock(watch_file(ctx.working, number, "lock"))
     if held is None:
         log.info("helper watch: another watcher has issue #%d", number)
         return 0
     stop = watch_file(ctx.working, number, "stop")
-
-    def minutes_still() -> int:
-        """How many minutes ago the work moved; 0 when nothing shows."""
-        moved, _found = moved_at(ctx.working, number, tool_dir, clock())
-        return (min(max(int((clock() - moved) // 60), 1), NUMBER_MAX)
-                if moved else 0)
+    ctx.records = tool_dir
 
     handler = None
     if log_to is not None:
@@ -2223,7 +2468,8 @@ def watch(ctx: Context, number: int, tool_dir: Path,
             # order paused at the usage lines the session's wait says so.
             if not (stop.exists() or _lease_paused(ctx.working, number)):
                 tag = answer_knock(ctx, f"on #{number}", tag, secrets,
-                                   moved=minutes_still)
+                                   own=number, moved=lambda n: _still(
+                                       ctx, n, clock()))
             looked = clock()
             # A wall clock set back meanwhile ends the round, not more.
             while 0 <= clock() - looked < WATCH_S and not stop.exists():
@@ -3099,11 +3345,16 @@ def update_all(ctx: Context, folder: Path, clone: Path,
             return REFUSED
         held = holding(ctx, 0, False, mark=False)
     if held:
-        number, take = held
-        print(f"The helper has an order in progress, in issue #{number}"
-              + (" (its note here cannot be read)" if not take else "")
+        number, take = held[0]
+        unread = [n for n, t in held if not t]
+        print((f"The helper has an order in progress, in issue #{number}"
+               if len(held) == 1 else f"The helper has {len(held)} orders "
+               f"in progress, in issues {issues([n for n, _t in held])}")
+              + (f" (the note here of {issues(unread)} cannot be read)"
+                 if unread else "")
               + f". Start the helper again and let it finish, or give the "
-                f"order back with `tigerharness helper return {number} --why "
+                f"order back with `tigerharness helper return "
+                f"{number if len(held) == 1 else '<issue>'} --why "
                 f"\"...\"`; then run this again. Nothing was done.",
               file=ctx.out)
         return REFUSED
@@ -3492,7 +3743,8 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                      login="own" if own.strip().lower() == "y" else "",
                      usage_lines=limits, renew=allowed)
         return (replace(cfg, every_minutes=before.every_minutes,
-                        hours=before.hours) if before else cfg)
+                        hours=before.hours, parallel=before.parallel)
+                if before else cfg)
 
     def changes() -> list[str]:
         """What would be written otherwise than it is now."""
@@ -3659,18 +3911,18 @@ def _replacing(before: Config, gh: GitHub, out: TextIO,
                     f"no more. Once you have checked that no session works "
                     f"it, delete {path} and run setup again.")
         ctx = Context(before, gh, out, *who, working=working)
-        held = holding(ctx, 0, continuing=False, mark=mark)
-        if held and not held[1]:
-            return (f"{before.helper}'s lease of issue #{held[0]} cannot be "
-                    f"read. Once you have checked that no session works it, "
-                    f"delete {working / f'issue-{held[0]}.json'} and run "
-                    f"setup again.")
-        if held:
-            return (f"{before.helper}'s order in issue #{held[0]} is in "
+        for number, take in holding(ctx, 0, continuing=False, mark=mark):
+            if not take:
+                return (f"{before.helper}'s lease of issue #{number} cannot "
+                        f"be read. Once you have checked that no session "
+                        f"works it, delete "
+                        f"{working / f'issue-{number}.json'} and run setup "
+                        f"again.")
+            return (f"{before.helper}'s order in issue #{number} is in "
                     f"progress on this computer, and --replace is refused "
                     f"until it ends: when its pull request is ready or "
                     f"closed, when it is returned (`tigerharness helper "
-                    f"return {held[0]} --why \"...\"`), withdrawn, or its "
+                    f"return {number} --why \"...\"`), withdrawn, or its "
                     f"issue closes. Then run setup again.")
     return ""
 
@@ -3925,6 +4177,12 @@ def _parser() -> argparse.ArgumentParser:
                    choices=("", "on", "off", "commit"),
                    help="commit: print the commit this program was built "
                         "from, and nothing else")
+    p = sub.add_parser("parallel", help="show how many orders this helper "
+                                        "works at once, or set it: the "
+                                        "person at this computer, in a "
+                                        "terminal")
+    p.add_argument("number", nargs="?", type=int, default=None,
+                   help=f"from 1 to {github.PARALLEL_MAX}")
     sub.add_parser("fresh", help="an order's first step, in its worktree, "
                                  "when `take` names it: bring every file to "
                                  "the project's newest commit, but those the "
@@ -4136,7 +4394,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         # A wrong argument is a refusal, as every other command's.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    if (args.cmd in ("wait", "notebook", "update", "renew")
+    if (args.cmd in ("wait", "notebook", "update", "renew", "parallel")
             and args.config is not None):
         # Its trust file says whether this login is the helper's alone,
         # names the notebook `notebook after` puts back, and the project
@@ -4162,6 +4420,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         print("tigerharness helper: only the person at this computer says "
               "whether this helper keeps itself current, in a terminal. "
               "Nothing was written.", file=out)
+        return REFUSED
+    if (args.cmd == "parallel" and args.number is not None
+            and not (terminal or _stdin_is_a_terminal)()):
+        print("tigerharness helper: only the person at this computer says "
+              "how many orders it works at once, in a terminal. Nothing was "
+              "written.", file=out)
         return REFUSED
     # From the top: the sandbox's settings name the trust file so.
     given = Path(os.path.abspath(args.config)) if args.config else None
@@ -4304,6 +4568,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 return renew.allow(path, cfg, args.what == "on", out)
             print("\n".join(renew.show(cfg)), file=out)
             return 0
+        if args.cmd == "parallel":
+            cfg = load_config(path)
+            if args.number is not None:
+                return parallel.allow(path, cfg, args.number, out)
+            print("\n".join(parallel.show(cfg)), file=out)
+            return 0
         if args.cmd == "fresh":
             cfg = load_config(path)
             made = base.fresh(Path.cwd(), nb.clone_root(), cfg.repo,
@@ -4390,7 +4660,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       spawn=lambda n: spawn([program_path(), "helper",
                                              "--config", config, "watch",
                                              str(n)]),
-                      checkout=_here())
+                      checkout=_here(), records=HELPER.folder(env))
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
             if ctx.cfg.login != "own":
@@ -4407,9 +4677,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       "again.", file=out)
                 return WAKE
             if stays:  # `notebook before` would refuse any order taken
-                print(f"tigerharness helper: no order is taken while a copy "
-                      f"of the notebook stays: {stays}. Nothing else was "
-                      f"done.", file=out)
+                print(f"tigerharness helper: no order is taken: {stays}. "
+                      f"Nothing else was done.", file=out)
                 return REFUSED
             problem = nb.root_problem(ctx.cfg.notebook)
             if problem:  # `notebook before` would refuse too

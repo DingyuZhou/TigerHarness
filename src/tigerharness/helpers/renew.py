@@ -632,13 +632,18 @@ class Keeper:
         with lock:
             # The trust file again, too: the Operator may have ended it.
             busy = self._busy(github.load_config(self.trust), session.pid)
-            held = None if busy else helper.holding(helper.Context(
+            # Any order at all, whatever number may be worked at once, and
+            # whichever session's.
+            held = [] if busy else helper.holding(helper.Context(
                 cfg, gh, io.StringIO(),
                 working=self.trust.with_name("working")), 0, False,
                 mark=False)
             others = sandboxed(self.proc, session.pid)
             if held:
-                busy = f"the order in issue #{held[0]} is in progress"
+                named = helper.issues([n for n, _take in held])
+                busy = (f"the order in issue {named} is in progress"
+                        if len(held) == 1 else
+                        f"the orders in issues {named} are in progress")
             elif others:
                 busy = (f"a sandboxed process that is not this session's "
                         f"runs (process {others[0]})")
@@ -691,7 +696,7 @@ class Keeper:
             pid, name = by.get("pid"), str(by.get("session"))
         except (OSError, ValueError, RecursionError, AttributeError):
             pid, name = None, ""
-        if pid != session:
+        if pid != session or len(helper.waits_running(working)) > 1:
             return "another session waits for work"
         now = self.clock()
         record = HELPER.record(HELPER.folder(self.env), helper.session_id(
