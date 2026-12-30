@@ -356,7 +356,16 @@ bridge ask chrome-remote-control
 
 The first time, the person at the Mac reads what that means and types `yes`. You should see
 then: `http://127.0.0.1:9222`, or another number if something in the machine has that one.
-Connect to it:
+
+Playwright for Python needs one Ubuntu package that a plain machine does not have. Once, in the
+machine:
+
+```sh
+sudo apt-get update && sudo apt-get install -y libatomic1
+```
+
+Without it, Playwright stops before it reaches the bridge, with
+`error while loading shared libraries: libatomic.so.1`. Then connect to the address:
 
 ```python
 chrome = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222")
@@ -551,6 +560,12 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
    On the Mac you read what it means, and type `yes`. Then:
 
    - On the Mac: `lsof -nP -iTCP:9222 -sTCP:LISTEN`. You should see: nothing.
+   - In the machine, once, the Ubuntu package that Playwright needs. Without it you see
+     `error while loading shared libraries: libatomic.so.1`.
+
+     ```sh
+     sudo apt-get update && sudo apt-get install -y libatomic1
+     ```
    - In the machine, a small Playwright script:
 
      ```sh
