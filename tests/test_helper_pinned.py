@@ -99,7 +99,8 @@ def test_the_small_environment(tmp_path, monkeypatch):
 class TestTheProgramAlone:
     """``helper update --program``, the first step of ``update --all``."""
 
-    def go(self, monkeypatch, tip=COMMIT, code=0):
+    def go(self, monkeypatch, tip=COMMIT, code=0,
+           uv=b"uv 0.13.10 (x)\n"):
         monkeypatch.setattr(project, "program_commit", lambda: OLD)
 
         def asked(run, clone, url, branch, fetch):
@@ -110,8 +111,11 @@ class TestTheProgramAlone:
             return tip
         monkeypatch.setattr(base, "remote_tip", asked)
         ran, out = [], io.StringIO()
+        monkeypatch.setattr(pinned.shutil, "which", lambda *a, **k: "uv")
 
-        def run(argv, env, cwd):
+        def run(argv, env, cwd, **kw):
+            if argv == ["uv", "--version"]:
+                return subprocess.CompletedProcess(argv, 0, uv)
             ran.append((argv, env))
             return subprocess.CompletedProcess(argv, code)
         return helper.install_newest({"PATH": "/x", "UV_INDEX": "y"}, out,
@@ -126,6 +130,7 @@ class TestTheProgramAlone:
 
     @pytest.mark.parametrize("kw, says", [
         ({"code": 3}, "git ended with exit code 3"),
+        ({"uv": b"uv 0.12.99\n"}, "update uv (`uv self update`"),
         ({"tip": ""}, "develop was not found"),
         ({"tip": None}, "could not be asked")])
     def test_what_fails_is_said(self, monkeypatch, kw, says):
@@ -141,6 +146,22 @@ class TestTheProgramAlone:
                                out=io.StringIO(),
                                terminal=lambda: terminal) == code
         assert did == [{"A": "1"}]
+
+
+@pytest.mark.parametrize("said, why", [
+    (b"uv 0.13.0\n", ""), (b"uv 0.13.10 (aarch64)\n", ""),
+    (b"uv 1.0.0\n", ""), (b"what?\n", ""),
+    (b"uv 0.9.30\n", "`uv` here is 0.9.30, and an update needs 0.13.0"),
+    (None, "`uv --version` did not run (TimeoutExpired)")])
+def test_an_old_uv_is_said(monkeypatch, said, why):
+    monkeypatch.setattr(pinned.shutil, "which", lambda *a, **k: "uv")
+
+    def run(argv, **kw):
+        if said is None:
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        return subprocess.CompletedProcess(argv, 0, said)
+    found = pinned.uv_problem({"PATH": "/x"}, run)
+    assert found.startswith(why) and bool(found) == bool(why)
 
 
 def test_the_newest_is_asked_for_and_not_fetched():

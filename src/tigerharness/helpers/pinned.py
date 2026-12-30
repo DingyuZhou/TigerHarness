@@ -14,13 +14,19 @@ alone to take from (:func:`install`).
 """
 from __future__ import annotations
 
+import logging
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Callable
 
 from . import github, project, usage
+
+log = logging.getLogger(__name__)
 
 #: Where a commit names the libraries and the build tool, from its top.
 PINS = "src/tigerharness/helpers/pins.txt"
@@ -31,6 +37,12 @@ KEEP = ("USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR",
         "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "DBUS_SESSION_BUS_ADDRESS",
         "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
         "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+#: The first ``uv`` that checks a build tool's hash when asked to
+#: (``uv pip install --require-build-hashes``).
+UV_MIN = (0, 13, 0)
+#: The step that replaces the program: before it, nothing is changed.
+INSTALL = "the install"
 
 #: Runs one command, in a folder, with more variables: what it is, for a
 #: message, first. It raises when the command fails.
@@ -49,6 +61,30 @@ def small_env(env: dict[str, str]) -> dict[str, str]:
             "PATH": os.pathsep.join([*paths, str(home / ".local" / "bin")]),
             # git asks nobody: a sign-in it wants is a failure.
             "GIT_TERMINAL_PROMPT": "0"}
+
+
+def uv_problem(env: dict[str, str],
+               run: Callable[..., subprocess.CompletedProcess]
+               = subprocess.run) -> str:
+    """Why the ``uv`` that a step with the environment *env* finds cannot
+    install the program; "" when it can, or does not say its version: the
+    step itself then tells."""
+    if shutil.which("uv", path=env["PATH"]) is None:
+        return "`uv`, which installs a program, is not found"
+    try:
+        said = run(["uv", "--version"], env=env, cwd="/", timeout=60,
+                   capture_output=True).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"`uv --version` did not run ({type(exc).__name__})"
+    found = re.match(r"uv (\d{1,6})\.(\d{1,6})\.(\d{1,6})", said)
+    if found is None:
+        log.info("helper: `uv --version` names no version it can read")
+        return ""
+    if tuple(map(int, found.groups())) >= UV_MIN:
+        return ""
+    return (f"`uv` here is {'.'.join(found.groups())}, and an update needs "
+            f"{'.'.join(map(str, UV_MIN))} or newer: update uv (`uv self "
+            f"update`, or as you installed it)")
 
 
 def install(commit: str, step: Step) -> None:
@@ -80,7 +116,7 @@ def install(commit: str, step: Step) -> None:
                     "uv", "pip", "install", "--no-config", "--no-deps",
                     *checked, "--build-constraints", str(pins),
                     "--require-build-hashes", f"tigerharness @ {url}"]),
-                ("the install", [
+                (INSTALL, [
                     "uv", "tool", "install", "--no-config", "--offline",
                     "--force", *python, "--constraints", str(pins),
                     "--build-constraints", str(pins),

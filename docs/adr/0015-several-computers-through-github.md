@@ -439,7 +439,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        file a helper runs (the rule of ADR 0016's "What it runs"); and be green:
        at least one check run, every one of them, each check suite (but one of
        another app than Actions with no run in it), and its statuses if it has
-       any, a success. Skipped or neutral is not. That very commit is
+       any, a success. Skipped or neutral is not. And `main`'s own last must
+       hold what a helper runs as that commit does: a merge taken back on
+       `main` leaves the bad commit in its history. That very commit is
        installed, by its id, since the branch may move after the look.
      - *With what.* The versions of the libraries and of the build tool, with
        the hashes of their files, stand in the commit itself
@@ -472,7 +474,12 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        switch, to that commit; setup, which answers its questions as the trust
        file says the person did and writes nothing when it meets one it does not
        know. Then the new program's `wait` must look once and refuse nothing.
-     - *When a step fails,* the same steps bring back the commit from before. The
+     - *When a step fails* before the program is replaced (the network is away,
+       the disk is full), nothing was changed: the commit is tried again six
+       hours later, or, when something of the session was left, at the next look.
+       A step that ends because the terminal was closed says nothing of the
+       commit either: the next look goes on from there.
+       When a later one fails, the same steps bring back the commit from before. The
        failed one is never tried again, and the helper's roll-call line names it
        (`failed=`), as it names one that worked (`renewed=`): the lead says each
        to the Operator, once. A way back that failed too, or was cut

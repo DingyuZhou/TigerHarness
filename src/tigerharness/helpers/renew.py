@@ -20,7 +20,7 @@ What a session could steer is not read:
   green (:func:`not_green`);
 - this computer has known the commit for six hours by its own clock, since
   a commit's date is whatever its author wrote: time to take a bad one
-  back;
+  back, on that branch too (:func:`newer`);
 - the libraries and the build tool are those the commit names, by their
   hashes, and a step gets a few named variables, no more (:mod:`.pinned`);
 - what runs now is the installer's own note of the program's commit, not
@@ -47,7 +47,6 @@ import io
 import json
 import logging
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -272,9 +271,10 @@ def sandboxed(proc: Path = Path("/proc"), below: int = 0) -> list[int]:
     return sorted(pid for pid in found if not is_below(pid))
 
 
-def cannot(cfg: Config, clone: Path, path: str) -> str:
+def cannot(cfg: Config, clone: Path, env: dict[str, str],
+           run: Callable[..., subprocess.CompletedProcess]) -> str:
     """Why this helper cannot renew itself, whatever GitHub holds; "" when
-    it can. *path* is where ``uv`` is looked for."""
+    it can. *env* is what its steps get."""
     from . import helper
     why = (another_project(cfg) or no_linux()
            or helper.install_problem(clone))
@@ -284,9 +284,7 @@ def cannot(cfg: Config, clone: Path, path: str) -> str:
         return "setup was not told that this login is the helper's alone"
     if not project.program_commit():
         return "the program does not say which commit it was built from"
-    if shutil.which("uv", path=path) is None:
-        return "`uv`, which installs a program, is not found"
-    return ""
+    return pinned.uv_problem(env, run)
 
 
 def _listed(gh: GitHub, path: str, key: str) -> list[dict[str, Any]]:
@@ -351,7 +349,9 @@ def newer(gh: GitHub, cfg: Config, before: str, failed: Sequence[str]
     """The commit to renew to from *before*, or "" and why not: the newest
     of the orders' own branch that :data:`.project.MAIN` holds too. Not
     MAIN's own newest: that is the merge, which the other branch may never
-    get, and a clone on it could take no order (:func:`.base.choose`)."""
+    get, and a clone on it could take no order (:func:`.base.choose`).
+    MAIN's newest must hold what a helper runs as that commit does, though:
+    a merge taken back on MAIN leaves the bad commit in its history."""
     from . import version
     held = version.Project(gh, cfg.base).tip()
     main = version.Project(gh, project.MAIN).tip()
@@ -368,8 +368,10 @@ def newer(gh: GitHub, cfg: Config, before: str, failed: Sequence[str]
         return "", f"{before} is the newest"
     if tip in failed:
         return "", f"{tip} failed here before, and is not tried again"
-    part = looked.part(before, lambda path: path in version.PROGRAM
-                       or HELPER.keeps(path))
+
+    def counts(path: str) -> bool:
+        return path in version.PROGRAM or HELPER.keeps(path)
+    part = looked.part(before, counts)
     if part.old is None:
         return "", f"what changed since {before} cannot be told"
     if not part.old:
@@ -379,6 +381,10 @@ def newer(gh: GitHub, cfg: Config, before: str, failed: Sequence[str]
                      {"per_page": 1, "page": 2})
     if not isinstance(answer, dict) or answer.get("status") != "ahead":
         return "", f"{tip} is not built on {before}"
+    if looked.part(main, counts).old is not False:
+        return "", (f"{project.MAIN} is on {main}, whose files that a helper "
+                    f"runs are not those of {tip}, or cannot be told: that "
+                    f"one may have been taken back there")
     why = not_green(gh, cfg.repo, tip)
     return ("", f"{tip}: {why}") if why else (tip, "")
 
@@ -403,8 +409,9 @@ def _screen() -> Callable[[], None]:
         return lambda: None
 
     def back() -> None:
-        termios.tcsetattr(0, termios.TCSADRAIN, kept)
-        os.write(1, PLAIN_SCREEN.encode())
+        with contextlib.suppress(termios.error, OSError):  # it is gone
+            termios.tcsetattr(0, termios.TCSADRAIN, kept)
+            os.write(1, PLAIN_SCREEN.encode())
     return back
 
 
@@ -439,6 +446,9 @@ class Keeper:
     #: it is another.
     child: int = field(default=0, init=False)
     told: int = field(default=0, init=False)
+    #: Has this renewal come to the step that replaces the program? What
+    #: fails before it changed nothing here.
+    begun: bool = field(default=False, init=False)
     said: str = field(default="", init=False)
 
     def __post_init__(self) -> None:
@@ -471,7 +481,8 @@ class Keeper:
             self.renew(*due)
             if self.told:
                 return 128 + self.told
-        self.out.flush()
+        with contextlib.suppress(OSError):
+            self.out.flush()
         try:
             self.execv(self.program, [self.program, "helper", "start",
                                       *again], self.env)
@@ -573,7 +584,7 @@ class Keeper:
             self._say(f"not looked: {busy}")
             return None
         write_state(looked=self.clock())
-        why = cannot(cfg, self.clone, self.own_env["PATH"])
+        why = cannot(cfg, self.clone, self.own_env, self.run)
         if why:
             self._say(f"not renewed: {why}")
             return None
@@ -635,7 +646,8 @@ class Keeper:
 
     def _young(self, state: dict[str, Any], commit: str) -> str:
         """Why *commit* is too new to install, "" when it is not: noted at
-        the first look that would have renewed to it."""
+        the first look that would have renewed to it, and again when it
+        could not be fetched or built (:meth:`renew`)."""
         now, seen = self.clock(), state.get("seen", {})
         since = seen.get("at", now) if seen.get("commit") == commit else now
         if since >= now:  # first seen now, or the clock was put back
@@ -644,7 +656,8 @@ class Keeper:
         if now - since >= AGE_S:
             return ""
         when = datetime.fromtimestamp(since + AGE_S, timezone.utc)
-        return f"{commit} is new: not before {when:%Y-%m-%dT%H:%M:%SZ}"
+        return (f"{commit} is new here, or was not to be had: not before "
+                f"{when:%Y-%m-%dT%H:%M:%SZ}")
 
     def _busy(self, cfg: Config, session: int) -> str:
         """Why the helper does more than wait, as this computer's own
@@ -685,10 +698,15 @@ class Keeper:
     def renew(self, before: str, after: str) -> None:
         """Bring the program and the clone from *before* to *after*, and
         try them; when that fails, or did (the way back was cut short),
-        back to *before*. Whatever happens is in the log, and nothing it
-        meets is raised: a session is started again either way."""
+        back to *before*. What fails before the program is replaced (the
+        network is away, the disk is full) says nothing of the commit: it
+        is tried again, six hours later. Nor does what fails once this
+        process was told to end, which its steps are told too: the next
+        look goes on from there. Whatever happens is in the log, and
+        nothing it meets is raised: a session is started again either
+        way."""
         from . import moving  # noqa: F401  before the program's files change
-        again = False
+        again = self.begun = False
         try:
             failed = read_state().get("failed", [])
             again = after in failed
@@ -701,12 +719,15 @@ class Keeper:
                                 renewed=after)
                     self._tell(f"renewed from {before} to {after}")
                     return
-                except Busy as exc:
-                    write_state(installed=[before], under_way=[])
-                    self._tell(f"not renewed: {exc}")
-                    return
                 except Exception as exc:
                     log.info("helper start: a renewal failed", exc_info=True)
+                    if not self.begun:
+                        self._not_begun(before, after, exc)
+                        return
+                    if self.told:
+                        self._tell(f"told to end on the way from {before} to "
+                                   f"{after}: it goes on at its next look")
+                        return
                     write_state(failed=[*failed, after], failing=after)
                     self._tell(f"{after} failed, and is not tried again: "
                                f"{exc}")
@@ -724,10 +745,24 @@ class Keeper:
                 with contextlib.suppress(OSError, SetupError):
                     write_state(under_way=[])
 
+    def _not_begun(self, before: str, after: str, why: Exception) -> None:
+        """The program is as it was. One that an earlier renewal, cut
+        short, had replaced already stays noted as under way."""
+        if project.program_commit() == before:
+            write_state(installed=[before], under_way=[])
+        later = not (self.told or isinstance(why, Busy))
+        if later:
+            write_state(seen={"commit": after, "at": self.clock()})
+        self._tell(f"not renewed: {why}" + (
+            f". Nothing was changed; {after} is tried again in "
+            f"{AGE_S / 3600:.0f} hours" if later else ""))
+
     def _tell(self, text: str) -> None:
+        """Log *text*, and show it, unless the terminal is gone."""
         with contextlib.suppress(OSError):
             note(text, self.clock())
-        print(f"== This helper: {text}", file=self.out, flush=True)
+        with contextlib.suppress(OSError):
+            print(f"== This helper: {text}", file=self.out, flush=True)
 
     @contextlib.contextmanager
     def _alone(self) -> Iterator[None]:
@@ -760,7 +795,7 @@ class Keeper:
                 base.refuse_links(self.clone / ".git")
             except SetupError as exc:
                 raise Busy(str(exc)) from None
-            pinned.install(commit, self._step)
+            pinned.install(commit, self._install_step)
             says = self._step("the new program", [
                 self.program, "helper", "renew", "commit"]).split()
             if says != [commit]:
@@ -768,6 +803,11 @@ class Keeper:
             base.update(self.clone, cfg.repo, cfg.base, self.run, commit)
             self._step("its setup", [self.program, "helper", "setup",
                                      "--again", "--unattended"])
+
+    def _install_step(self, what: str, argv: list[str], cwd: Path,
+                      more: dict[str, str]) -> str:
+        self.begun = self.begun or what == pinned.INSTALL
+        return self._step(what, argv, cwd, more)
 
     def _try(self) -> None:
         """The new program's ``wait`` must look for work, and refuse
@@ -810,7 +850,7 @@ def start(args: list[str], out: TextIO, *, trust: Path | None,
         return plain()
     try:
         keeper = Keeper(args, trust, clone(), program, env, out, **stand_ins)
-        why = (cannot(cfg, keeper.clone, keeper.own_env["PATH"])
+        why = (cannot(cfg, keeper.clone, keeper.own_env, keeper.run)
                or ("" if terminal() else "it was not started in a terminal"))
     except (SetupError, OSError) as exc:
         why = str(exc)

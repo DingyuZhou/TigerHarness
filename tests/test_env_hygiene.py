@@ -330,6 +330,8 @@ NOT_A_SETTING = {
     "it names": ("GH_CONFIG_DIR",),
     "git's own: a renewal sets it, so that git asks nobody": (
         "GIT_TERMINAL_PROMPT",),
+    "the system's or its programs' own: a helper's update passes it on": (
+        "DBUS_SESSION_BUS_ADDRESS", "LC_ALL", "NO_PROXY", "SSL_CERT_DIR"),
     "git's own: the push scan sets it or leaves it out for the git it "
     "runs": ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE"),
     "git's own (it says which repository to use): helpers/project.py "

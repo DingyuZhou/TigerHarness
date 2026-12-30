@@ -2582,7 +2582,9 @@ def _changes(base: str, head: str,
     :func:`_diff_texts` reads it). A merge counts where it differs from
     every parent, as git reads it then; what it takes from a parent as it
     is does not."""
-    log = _git(run, "log", "--root", "--raw", "-c", "--ignore-submodules=none",
+    # Both names of a rename: the one it leaves changes too.
+    log = _git(run, "log", "--root", "--raw", "-c", "--no-renames",
+               "--ignore-submodules=none",
                "--format=%x00%h", head, "--ignore-missing",
                *([f"^{base}"] if base else []), "--stdin",
                stdin=_excluded(held))
@@ -3120,6 +3122,9 @@ def install_newest(env: dict[str, str], out: TextIO,
         if code:
             raise SetupError(f"{what} ended with exit code {code}")
     try:
+        why = pinned.uv_problem(env, run)
+        if why:
+            raise SetupError(why)
         tip = base.remote_tip(run, Path("/"), f"{project.PROJECT_URL}.git",
                               "develop", fetch=False)
         if not tip:

@@ -39,6 +39,7 @@ OLD, NEW, NEXT = "a" * 40, "b" * 40, "c" * 40
 CODE = "src/tigerharness/helpers/helper.py"
 #: The real one: conftest.py lets every install through.
 REAL_OTHER_SOURCE = project.other_source
+REAL_AGE_S = renew.AGE_S
 
 #: What stands in for the installed program, ``uv`` and ``gh``. The program
 #: is of the commit the file ``runs`` names; its ``start`` is the session,
@@ -51,7 +52,8 @@ fails() {{ [ -e "fail-$1-$runs" ]; }}
 case "$(basename "$0") $*" in
   "gh "*) echo {token}; exit 0 ;;
   "git "*) exit 0 ;;
-  "uv pip "*) exit 0 ;;
+  "uv --version") cat uv-version; exit 0 ;;
+  "uv pip "*) [ -e fail-pip ] && {{ echo "no network"; exit 2; }}; exit 0 ;;
   "uv "*) for new; do :; done; new=${{new##*@}}
     [ -e "fail-uv-$new" ] && {{ echo "uv says no"; exit 2; }}
     echo "$new" > runs; exit 0 ;;
@@ -83,6 +85,7 @@ class World:
                                            other=NEXT))
             tool.chmod(0o755)
         self.now_runs(OLD)
+        (self.here / "uv-version").write_text("uv 0.13.0 (x)\n")
         self.clone = notebook.clone_root()
         (self.clone / ".git").mkdir()
         self.trust = tmp_path / "config" / "helper.json"
@@ -218,7 +221,8 @@ class World:
         return [line if not line.startswith("uv tool") else
                 f"install {line.split('@')[-1]}"
                 for line in (self.here / "log").read_text().splitlines()
-                if not line.startswith(("gh ", "git ", "uv pip "))]
+                if not line.startswith(("gh ", "git ", "uv pip ",
+                                        "uv --version"))]
 
     @property
     def said(self) -> list[str]:
@@ -568,12 +572,33 @@ class TestWhichCommit:
         """``main`` is on its merge, which ``develop`` does not have: a
         clone on that one could take no order. What agents landed since is
         not taken either."""
-        merge = "d" * 40
-        world.fake.develop, world.fake.main = NEXT, merge
-        world.fake.met[f"{NEXT}...{merge}"] = NEW
+        self.merged(world, {CODE: "2", "README.md": "main's own"})
         world.keep()
         assert world.runs == NEW
         assert renew.read_state()["installed"] == [NEW]
+
+    def merged(self, world, files: dict[str, str]) -> None:
+        """``main`` took NEW from ``develop``, and holds *files* now."""
+        merge = "d" * 40
+        world.fake.develop, world.fake.main = NEXT, merge
+        world.fake.met[f"{NEXT}...{merge}"] = NEW
+        world.fake.commits[merge] = ("2026-12-19", files)
+
+    @pytest.mark.parametrize("files", [
+        {CODE: "1", "README.md": "1"},
+        {CODE: "2", "README.md": "1", ".claude/skills/x.md": "1"}])
+    def test_one_taken_back_on_main(self, world, files):
+        """A revert there leaves the commit in the branch's history, so
+        the two still meet at it."""
+        self.merged(world, files)
+        assert world.keep() == 7 and world.runs == OLD
+        assert "may have been taken back there" in world.said[-1]
+
+    def test_mains_own_files_cannot_be_told(self, world):
+        self.merged(world, {})
+        del world.fake.commits["d" * 40]
+        assert world.keep() == 7 and world.runs == OLD
+        assert "or cannot be told" in world.said[-1]
 
     def test_nothing_new_was_merged(self, world):
         merge = "d" * 40
@@ -589,6 +614,7 @@ class TestWhichCommit:
             world.said[-1])
 
     def test_it_is_known_for_six_hours_first(self, world, monkeypatch):
+        assert REAL_AGE_S == 6 * 3600
         monkeypatch.setattr(renew, "AGE_S", 6 * 3600.0)
         at = [1_000_000.0]
         young = world.keeper(clock=lambda: at[0])._young
@@ -597,7 +623,7 @@ class TestWhichCommit:
             return not young(renew.read_state(), commit)
         assert not look(NEW)
         assert young(renew.read_state(), NEW).endswith(
-            "is new: not before 1970-01-12T19:46:40Z")
+            "not to be had: not before 1970-01-12T19:46:40Z")
         at[0] += renew.AGE_S - 1
         assert not look(NEW)
         at[0] += 1
@@ -612,7 +638,7 @@ class TestWhichCommit:
     def test_a_new_one_leaves_the_session_alone(self, world, monkeypatch):
         monkeypatch.setattr(renew, "AGE_S", 6 * 3600.0)
         assert world.keep() == 7 and world.runs == OLD
-        assert f"not renewed: {NEW} is new: not before" in world.said[-1]
+        assert f"not renewed: {NEW} is new here, or" in world.said[-1]
         renew.write_state(looked=0, seen={
             "commit": NEW, "at": time.time() - renew.AGE_S - 1})
         (world.here / "end").unlink()
@@ -626,6 +652,9 @@ class TestWhichCommit:
             world.here / "claude")
         assert set(keeper.own_env) <= {*pinned.KEEP, "HOME", "PATH",
                                        "GIT_TERMINAL_PROMPT"}
+        assert "MINE" not in keeper._step("x", ["env"])
+        assert "\nMORE=1\n" in "\n" + keeper._step("x", ["env"],
+                                                    more={"MORE": "1"})
 
 
 class TestItCannot:
@@ -636,6 +665,7 @@ class TestItCannot:
         ("login", "this login is the helper's alone"),
         ("commit", "does not say which commit it was built from"),
         ("uv", "`uv`, which installs a program, is not found"),
+        ("a new uv", "`uv` here is 0.12.9, and an update needs 0.13.0"),
         ("linux", "only Linux tells whether"),
         ("install", "installed in this clone")])
     def test_what_it_lacks(self, world, monkeypatch, lacks, why):
@@ -650,7 +680,9 @@ class TestItCannot:
         if lacks == "linux":
             on_a_mac(monkeypatch)
         if lacks == "uv":
-            monkeypatch.setattr(renew.shutil, "which", lambda *a, **k: None)
+            monkeypatch.setattr(pinned.shutil, "which", lambda *a, **k: None)
+        if lacks == "a new uv":
+            (world.here / "uv-version").write_text("uv 0.12.9\n")
         if lacks == "install":
             monkeypatch.setattr(helper, "install_problem",
                                 lambda clone: "installed in this clone")
@@ -744,6 +776,98 @@ class TestOneThatFails:
         world.keep()
         assert world.runs == NEXT and renew.last("failing") == ""
         assert renew.read_state()["failed"] == [NEW]
+
+    def test_what_fails_before_the_install_is_not_the_commits_fault(
+            self, world, monkeypatch):
+        """The network was away, say: nothing was changed, so nothing is
+        taken back, and the commit is tried again, six hours later."""
+        (world.here / "fail-pip").touch()
+        world.keep()
+        assert world.runs == OLD and len(world.became) == 1
+        assert not [x for x in world.log if x.startswith("install")]
+        state = renew.read_state()
+        assert not state.get("failed") and not state.get("failing")
+        assert (state["installed"], state["under_way"]) == ([OLD], [])
+        assert "no network" in world.said[-1]
+        assert f"{NEW} is tried again in " in world.said[-1]
+        (world.here / "fail-pip").unlink()
+        monkeypatch.setattr(renew, "AGE_S", 6 * 3600.0)
+        renew.write_state(looked=0)
+        assert world.keep() == 7 and world.runs == OLD
+        (world.here / "end").unlink()
+        renew.write_state(looked=0, seen={
+            "commit": NEW, "at": state["seen"]["at"] - renew.AGE_S})
+        world.keep()
+        assert world.runs == NEW
+
+    @pytest.mark.parametrize("network", [True, False])
+    def test_one_cut_short_that_cannot_go_on_stays_under_way(
+            self, world, monkeypatch, network):
+        """The new program runs already: forgotten, it would be one of a
+        commit id that nobody noted, which every command refuses."""
+        world.now_runs(NEW)
+        renew.write_state(under_way=[OLD, NEW], installed=[OLD, NEW])
+        if network:
+            (world.here / "fail-pip").touch()
+            world.keep()
+        else:
+            monkeypatch.setattr(helper, "LOCK_WAIT_S", 0.1)
+            keeper = world.keeper()
+            real = keeper._end
+
+            def end(session):
+                real(session)
+                world.process(60, 1, spaces=2)
+            keeper._end = end
+            keeper.keep()
+        assert "not renewed: " in world.said[-1] and world.runs == NEW
+        state = renew.read_state()
+        assert state["installed"] == [OLD, NEW] == state["under_way"]
+        assert not state.get("failed")
+
+    @pytest.mark.parametrize("where", ["checking the libraries", "its setup"])
+    def test_told_to_end_is_not_the_commits_fault(self, world, where):
+        """The terminal's window was closed: its steps get the signal
+        too, and nobody reads what is said."""
+        class Gone(io.StringIO):
+            def write(self, text):
+                raise OSError(5, "Input/output error")
+        keeper = world.keeper()
+        keeper.out = Gone()
+        real = keeper._step
+
+        def step(what, argv, cwd=None, more=None):
+            if what == where:
+                os.kill(os.getpid(), signal.SIGHUP)
+                raise renew.Failed(f"{what} ended with exit code -1: ")
+            return real(what, argv, cwd, more)
+        keeper._step = step
+        assert keeper.keep() == 128 + signal.SIGHUP and world.became == []
+        state = renew.read_state()
+        assert not state.get("failed") and state["seen"]["at"] < time.time()
+        if where == "its setup":
+            assert world.runs == NEW and state["under_way"] == [OLD, NEW]
+            assert "goes on at its next look" in world.said[-1]
+        else:
+            assert world.runs == OLD and state["under_way"] == []
+        # The next start goes on, at once.
+        renew.write_state(looked=0)
+        world.keep()
+        assert world.runs == NEW and renew.read_state()["under_way"] == []
+
+    def test_the_way_back_needs_no_terminal(self, world):
+        class Gone(io.StringIO):
+            def write(self, text):
+                raise OSError(5, "Input/output error")
+
+            def flush(self):
+                raise OSError(5, "Input/output error")
+        world.fails(f"wait-{NEW}")
+        keeper = world.keeper()
+        keeper.out = Gone()
+        keeper.keep()
+        assert world.runs == OLD and world.said[-1] == f"back on {OLD}"
+        assert len(world.became) == 1
 
     def test_a_surprise_goes_back_too(self, world, monkeypatch):
         def surprise(clone, repo, branch, run, commit):
@@ -974,8 +1098,12 @@ class TestTheParent:
         assert put == [(0, renew.termios.TCSADRAIN, ["as was"])]
         assert wrote == [(1, renew.PLAIN_SCREEN.encode())]
 
-        def none(fd):
+        def none(*args):
             raise renew.termios.error(25, "Inappropriate ioctl for device")
+        back = renew._screen()
+        monkeypatch.setattr(renew.termios, "tcsetattr", none)
+        back()  # the terminal's window was closed meanwhile
+        assert len(wrote) == 1
         monkeypatch.setattr(renew.termios, "tcgetattr", none)
         renew._screen()()
         assert len(put) == 1

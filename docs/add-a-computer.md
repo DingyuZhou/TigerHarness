@@ -184,6 +184,11 @@ the old one.
 - **When the new program fails** (it does not install, does not start, or its wait
   refuses), the one from before comes back and starts, that commit is not tried
   again, and `tigerharness helpers status` on the lead's computer says so.
+- **When it cannot be fetched or built** (the network is away, `uv` is older than
+  0.13), nothing is changed, the log says why, and it is tried again: after six
+  hours, or once `uv` is newer.
+- **A commit taken back on `main`** is not installed: `main`'s own newest must still
+  hold what a helper runs as that commit does.
 - **You hear of each one:** the lead tells its Operator when a helper renewed itself,
   and `tigerharness helper renew` shows the last ones here.
 - **It only goes forward.** After a `tigerharness helper update --all`, which takes
@@ -439,7 +444,7 @@ You need, in the helper's login:
   "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile`, then open a new
   terminal. (On an Intel Mac, Homebrew uses `/usr/local/bin`, where every
   login's terminal looks already.) On Linux, the system's package.
-- [uv](https://docs.astral.sh/uv/) and
+- [uv](https://docs.astral.sh/uv/) 0.13 or newer, and
   [Claude Code](https://docs.claude.com/en/docs/claude-code/quickstart),
   installed while signed in to the helper's login, as their pages say: each
   goes into that login's own `~/.local/bin`, so a copy another login
@@ -453,7 +458,7 @@ You need, in the helper's login:
 
 **Check:** in a new terminal of the helper's login, `git --version`, `gh
 --version`, `uv --version` and `claude --version` each print a version (git's
-2.31 or later).
+2.31 or later, uv's 0.13 or later: `uv self update` brings it up to date).
 
 In the commands below, replace `Kim` with the helper's name (letters, digits, `-`
 and `_`, but not `any` or `lead`) and `kim-helper` with its GitHub account. Do

@@ -694,6 +694,25 @@ class TestAnOrderChangesNoKeptFile:
         assert (f"commit {bad[:7]}, {path}: an order changes no file" in out
                 ) == refused
 
+    @pytest.mark.parametrize("old, new, named", [
+        ("docs/x.md", ".claude/skills/x.md", ".claude/skills/x.md"),
+        ("sub/AGENTS.md", "docs/old.md", "sub/AGENTS.md")])
+    def test_one_moved_there_or_away_is_refused(
+            self, proj, monkeypatch, fake, cfg_path, old, new, named):
+        """git shows a rename by one of its two names, unless told not to
+        look for any."""
+        proj.land({old: "a line of its own\n" * 20})
+        git(proj.clone, "pull", "-q", "--ff-only", str(proj.upstream),
+            "develop")
+        (proj.clone / new).parent.mkdir(parents=True, exist_ok=True)
+        git(proj.clone, "mv", old, new)
+        git(proj.clone, "commit", "-q", "-m", "moved")
+        tip = git(proj.clone, "rev-parse", "HEAD")
+        code, out = self.push(proj, monkeypatch, fake, cfg_path, tip,
+                              "helper/issue-4")
+        assert code == helper.REFUSED
+        assert f"commit {tip[:7]}, {named}: an order changes no file" in out
+
     def test_what_the_project_changed_is_not_the_orders(
             self, proj, monkeypatch, fake, cfg_path):
         """The newest develop, which the fork does not hold yet, goes with
