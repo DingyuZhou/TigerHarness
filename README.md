@@ -24,10 +24,10 @@ phone.
   or as [a team of its own](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md).
   On its first day, our Codex team found seven real bugs that Claude's own
   reviews had missed. (For both AIs you need both plans.)
-- **Your AI lives apart from your real work.** It runs in [a virtual
+- **Your AI lives apart from your real work.** Give it [a virtual
   machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer)
-  of its own, separate from your computer and from your dev, QA and production
-  environments, and gets only what you open for it. *For example:* it tests your
+  of its own: separate from your computer and from your dev, QA and production
+  environments, it gets only what you open for it. *For example:* it tests your
   website in the real Chrome or Safari on your Mac, through [the test
   bridge](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md).
   The site, its settings and its database stay on the Mac, new code runs there
