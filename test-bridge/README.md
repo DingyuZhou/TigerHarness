@@ -326,7 +326,9 @@ developers**, and under **Developer** tick **Allow remote automation**.
 
 **`actions`**, under `[mac]`, is what the machine may ask for in a test: `open`, `click`, `type`,
 `text`, `console`, `picture` and `run`, all of them if the line is not there, and
-`chrome-remote-control` if you add it. What is not in the list is off, and the machine is told so.
+`chrome-remote-control` if you add it. What is not in the list is off, and the machine is told so:
+if you write the line, name all that you want. With `chrome-remote-control` in it, to leave out the
+others limits little: its client can click and type too.
 
 Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `chrome` or
 `driver` if the browser's program is not in its usual place.
@@ -376,8 +378,9 @@ browserURL: ... })`. All of `bridge ask` works meanwhile, in the bridge's own ta
 - **A picture of a tab behind another tab** may never come, while Chrome has no window. That is
   Chrome's own way. Bring it to the front first: `page.bring_to_front()`. The bridge's own
   pictures need nothing.
-- To switch it off again, take the word out of `actions`. To take back only the yes for it:
-  `rm ~/test-bridge/live.yes`. The next request asks again.
+- To switch it off again, take the word out of `actions`, and start the bridge again (Ctrl-C,
+  `bridge serve`): that closes an open line too. To take back only the yes for it:
+  `rm ~/test-bridge/live.yes`. The next request asks again, but an open line stays open.
 - One message may have 100 MB, which is Chrome's own limit. A client that reads slowly loses
   nothing: up to 512 MB wait on the machine's disk, then the line closes.
 - `browser.close()` in Puppeteer ends Chrome, and so the test. Use `browser.disconnect()`. In

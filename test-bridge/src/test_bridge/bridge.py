@@ -526,8 +526,10 @@ class Bridge:
         if verb == "actions":
             return self._actions(), ""
         if verb not in self.settings.actions:
-            raise Refused(f"{verb} is switched off: the person at the Mac can "
-                          "switch it on, with actions in settings.toml")
+            raise Refused(f"{verb} is switched off. The person at the Mac can "
+                          "add it to the list actions in settings.toml "
+                          "(README.md has the whole line), and start the "
+                          "bridge again")
         if self.browser is None:
             raise Failed("no test runs now: ask for one with test BRANCH")
         if verb == "run":
@@ -549,12 +551,13 @@ class Bridge:
 
     def _actions(self) -> str:
         """What the machine may ask for in a test, and what is off."""
+        named = self.connectors or self._connectors()[1]
         told = [*(x for x in ACTIONS if x != "run"),
-                f"{REMOTE}\n    Opens a port in the machine, with which "
-                "Playwright and its like steer this Mac's Chrome.",
-                *(f"run {x.told()}" for x in (
-                    self.connectors or self._connectors()[1]).values()
-                  if x.name not in connectors.OWN)]
+                f"{REMOTE}\n    In a test in Chrome, opens a port in the "
+                "machine, with which Playwright and its like steer it.",
+                *([f"run {x.told()}" for x in named.values()
+                   if x.name not in connectors.OWN]
+                  or ["run\n    There is no connector to run."])]
         return "\n".join(
             f"{'on ' if x.split()[0] in self.settings.actions else 'off'} {x}"
             for x in told)

@@ -660,8 +660,8 @@ def test_what_bridge_new_makes_works_at_once(world):
     assert ask(line, "actions") == (True, "".join(
         f"on  {x}\n" for x in ACTIONS[:-1]) + (
         "on  chrome-remote-control\n"
-        "    Opens a port in the machine, with which Playwright and its like "
-        "steer this Mac's Chrome.\n"
+        "    In a test in Chrome, opens a port in the machine, with which "
+        "Playwright and its like steer it.\n"
         "on  run fill-data how-many\n"
         "    Adds invented customers to the test's database.\n"
         "    how-many: a whole number from 1 to 500"))
@@ -876,7 +876,8 @@ def test_connectors_need_a_test_that_runs(world):
     assert "\non  run fill-data how-many\n" in ask(line, "actions")[1]
     names = world.connectors / "connectors.toml"
     names.write_text(names.read_text().partition("[fill-data]")[0])
-    assert "run" not in ask(line, "actions")[1]
+    assert ask(line, "actions")[1].endswith(
+        "\non  run\n    There is no connector to run.")
     names.write_text("[")
     ok, said = ask(line, "actions")
     assert not ok and str(world.folder) not in said
