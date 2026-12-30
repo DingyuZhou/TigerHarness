@@ -431,7 +431,11 @@ program in `mac/browser_line.py`.
   before it loads anything), the printer, or another program on the Mac, as a `mailto:` link
   does. What holds that back is only a script in the page, and such a page finds a way round
   it. Then a program such as Mail may open.
-- **A page can use Safari as any page can.** A click may overwrite your clipboard. A
+- **A company's rules for Chrome go before these switches.** On a managed Mac they may keep
+  Chrome from starting here (`test` says `the browser ended`), or put an extension of theirs
+  into it. `chrome://policy` in your own Chrome shows them.
+- **A page can use Safari as any page can.** A click may overwrite your clipboard (in a
+  `"shown"` Chrome too). A
   download lands in your Downloads folder, and Safari opens some kinds by itself: turn off
   **Open "safe" files after downloading** in its Settings, under **General**.
 - **Other programs on the Mac**, while a test runs: the site, and in Safari `safaridriver`,

@@ -393,7 +393,9 @@ class TestUpdateAll:
         for name in ("uv", "tigerharness", "tmux", "helper-up"):
             tool = folder / name
             tool.write_text(
-                f'#!/bin/sh\necho "{name} $*|$PWD|$GH_CONFIG_DIR" >> '
+                # Not echo: Ubuntu's sh makes a line end of \\n in a name.
+                "#!/bin/sh\nprintf '%s\\n' "
+                f'"{name} $*|$PWD|$GH_CONFIG_DIR" >> '
                 f'{folder}/log\n[ ! -e "{folder}/fail-{name}-$2" ]\n')
             tool.chmod(0o755)
         (folder / "fail-tmux--t").touch()  # no session of that name

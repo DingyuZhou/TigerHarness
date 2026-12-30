@@ -1380,11 +1380,13 @@ def real_chrome(folder: Path) -> Path | None:
     """The Chrome or Chromium of this computer, if it has one. The program
     never switches Chrome's own walls off. Here a script does it, for a test
     computer often has none of what they are built of. It also takes the
-    suite's cap on memory away: Chrome asks for much more than it uses."""
+    suite's cap on memory away: Chrome asks for much more than it uses. And
+    a pixel is a pixel, whatever size this computer's letters have."""
     found = shutil.which("google-chrome") or shutil.which("chromium")
     return found and script(
         folder / "real-chrome", 'ulimit -S -d "$(ulimit -H -d)"\n'
-        f'exec {shlex.quote(found)} --no-sandbox "$@"')
+        f'exec {shlex.quote(found)} --no-sandbox '
+        '--force-device-scale-factor=1 "$@"')
 
 
 @pytest.fixture(params=["hidden", "shown"])
@@ -1487,6 +1489,18 @@ const talk = new RTCPeerConnection({iceServers: [
   {urls: "stun:127.0.0.1:PORT"}, {urls: "stun:localhost:PORT"}]});
 talk.createDataChannel("x");
 talk.createOffer().then((x) => talk.setLocalDescription(x));
+// Another peer that says it is there: only --webrtc-ip-handling-policy keeps
+// the words to it back, for no name is looked up and no proxy asked.
+(async () => {
+  const one = new RTCPeerConnection(), two = new RTCPeerConnection();
+  one.createDataChannel("x");
+  await one.setLocalDescription(await one.createOffer());
+  await two.setRemoteDescription(one.localDescription);
+  await two.setLocalDescription(await two.createAnswer());
+  await one.setRemoteDescription(two.localDescription);
+  await one.addIceCandidate({sdpMid: "0", sdpMLineIndex: 0, candidate:
+    "candidate:1 1 udp 2113937151 127.0.0.1 PORT typ host"});
+})();
 </script>"""
 
 
