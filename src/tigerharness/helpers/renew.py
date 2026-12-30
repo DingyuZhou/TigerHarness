@@ -24,8 +24,13 @@ What a session could steer is not read:
   the renewal's own when :data:`STATE` names it, in a folder that the
   sandbox and the deny rules keep a session from writing.
 
+Nothing of the session may run once git and the installer do, outside the
+sandbox, in a clone whose ``.git`` it writes: a process left behind could
+change there what was checked (:func:`sandboxed`). Only Linux tells, so
+only there a helper renews itself.
+
 A session can keep a renewal away (a wait that never runs, a lease never
-finished), which leaves the helper as it is today. :data:`LOG`, beside the
+finished, a process left running), which leaves the helper as it is today. :data:`LOG`, beside the
 state, says when, from which commit to which, and why not.
 """
 from __future__ import annotations
@@ -38,6 +43,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -211,11 +217,52 @@ def another_project(cfg: Config) -> str:
             f"itself current")
 
 
+def no_linux() -> str:
+    """Why a helper on this system cannot renew itself; "" on Linux."""
+    return "" if sys.platform == "linux" else (
+        "only Linux tells whether a sandboxed process of the session is left")
+
+
+def sandboxed(proc: Path = Path("/proc"), below: int = 0) -> list[int]:
+    """The processes of this login that run in a sandbox: in a process
+    space of their own inside this one's, as bubblewrap gives each command
+    of a session, and as a process cannot leave or hide (``NSpid`` in its
+    ``status``, which everybody may read). Those *below* a process are left
+    out. One that ends meanwhile is none; another failure raises."""
+    def status(name: str) -> dict[str, str]:
+        text = (proc / name / "status").read_text(encoding="utf-8",
+                                                  errors="replace")
+        return {key: value.strip() for key, _sep, value in (
+            line.partition(":") for line in text.splitlines())}
+    depth = len(status("self")["NSpid"].split())
+    parents, found = {}, []
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            of = status(name)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        parents[int(name)] = int(of["PPid"])
+        if (int(of["Uid"].split()[0]) == os.getuid()
+                and len(of["NSpid"].split()) > depth):
+            found.append(int(name))
+
+    def is_below(pid: int) -> bool:
+        seen: set[int] = set()
+        while pid not in (0, below) and pid not in seen:
+            seen.add(pid)
+            pid = parents.get(pid, 0)
+        return pid == below != 0
+    return sorted(pid for pid in found if not is_below(pid))
+
+
 def cannot(cfg: Config, clone: Path, path: str) -> str:
     """Why this helper cannot renew itself, whatever GitHub holds; "" when
     it can. *path* is where ``uv`` is looked for."""
     from . import helper
-    why = another_project(cfg) or helper.install_problem(clone)
+    why = (another_project(cfg) or no_linux()
+           or helper.install_problem(clone))
     if why:
         return why
     if cfg.login != "own":
@@ -318,7 +365,8 @@ class Failed(Exception):
 
 
 class Busy(Failed):
-    """Something of the helper still runs: nothing was changed."""
+    """Something of the helper still runs, or its session left in ``.git``
+    what git may not meet outside the sandbox: nothing was changed."""
 
 
 def _screen() -> Callable[[], None]:
@@ -360,6 +408,7 @@ class Keeper:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.time
     pause: Callable[[], None] = _stop_here
+    proc: Path = Path("/proc")
     #: The session's process while it runs, the signal that told this one
     #: to end, and the last reason the log gave: the next is logged when
     #: it is another.
@@ -514,8 +563,8 @@ class Keeper:
         failed = state.get("failed", [])
         if before in cut:
             before = cut[0]
-        gh = GitHub(github.gh_token(partial(self.run, env=self.own_env)),
-                    self.api)
+        gh = GitHub(github.gh_token(partial(
+            self.run, env=self.own_env, cwd="/")), self.api)
         try:
             # On its way back from one that failed: there is no other.
             after, why = ((cut[1], "") if before in cut and cut[1] in failed
@@ -525,19 +574,30 @@ class Keeper:
         if not after:
             self._say(f"not renewed: {why}")
             return None
+        try:
+            base.refuse_links(self.clone / ".git")
+        except SetupError as exc:
+            self._say(f"not renewed to {after}: {exc}")
+            return None
         # `take` waits for this lock: an order offered from now on is not
         # taken, and the next session is offered it again.
-        with helper.lock_file(self.trust.with_name(helper.TAKE_LOCK)
-                              ) as lock:
-            helper.fcntl.flock(lock, helper.fcntl.LOCK_EX)
+        lock = helper.setup_lock(self.trust.with_name(helper.TAKE_LOCK))
+        if lock is None:
+            self._say(f"not renewed to {after}: an order is being taken")
+            return None
+        with lock:
             # The trust file again, too: the Operator may have ended it.
             busy = self._busy(github.load_config(self.trust), session.pid)
             held = None if busy else helper.holding(helper.Context(
                 cfg, gh, io.StringIO(),
                 working=self.trust.with_name("working")), 0, False,
                 mark=False)
+            others = sandboxed(self.proc, session.pid)
             if held:
                 busy = f"the order in issue #{held[0]} is in progress"
+            elif others:
+                busy = (f"a sandboxed process that is not this session's "
+                        f"runs (process {others[0]})")
             if busy:
                 self._say(f"not renewed to {after}: {busy}")
                 return None
@@ -632,17 +692,21 @@ class Keeper:
 
     @contextlib.contextmanager
     def _alone(self) -> Iterator[None]:
-        """While no wait and no take of the project runs: the one of the
-        session that ended ends within a minute or so."""
+        """While no wait and no take of the project runs, and nothing else
+        in a sandbox: the wait of the session that ended ends within a
+        minute or so."""
         from . import helper, moving
         until = self.clock() + helper.LOCK_WAIT_S
         while True:
             with moving.held(self.trust.parent) as free:
-                if free:
+                left = sandboxed(self.proc)
+                if free and not left:
                     yield
                     return
             if self.clock() >= until:
-                raise Busy("another wait or take of this helper runs")
+                raise Busy(f"a sandboxed process is left (process {left[0]})"
+                           if left else
+                           "another wait or take of this helper runs")
             self.sleep(helper.LOCK_RETRY_S)
 
     def _bring(self, commit: str) -> None:
@@ -652,6 +716,11 @@ class Keeper:
         setup, by the program just installed."""
         cfg = github.load_config(self.trust)
         with self._alone():
+            # Before the program is a new one: it is not the commit's fault.
+            try:
+                base.refuse_links(self.clone / ".git")
+            except SetupError as exc:
+                raise Busy(str(exc)) from None
             self._step("the install", [
                 "uv", "tool", "install", "--no-config", "--reinstall",
                 f"tigerharness[all] @ git+{project.PROJECT_URL}@{commit}"],
@@ -738,7 +807,7 @@ def show(cfg: Config) -> list[str]:
 
 def allow(path: Path, cfg: Config, on: bool, out: TextIO) -> int:
     """``helper renew on`` and ``off``: write the choice."""
-    why = another_project(cfg) if on else ""
+    why = (another_project(cfg) or no_linux()) if on else ""
     if why:
         print(f"{why[0].upper()}{why[1:]}. Nothing was written.", file=out)
         return 1

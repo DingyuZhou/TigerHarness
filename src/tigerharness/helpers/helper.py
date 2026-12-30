@@ -3414,9 +3414,9 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     allowed = before.renew if before and not replacing else ""
     try:
         own = ask(OWN_LOGIN)
-        # Asked once: `helper renew` changes it. The program is this
-        # project's own, or its branch says nothing of it.
-        if (own.strip().lower() == "y" and not allowed and in_clone
+        # Asked once, where it can be: `helper renew` changes it. The
+        # program is this project's own, or its branch says nothing of it.
+        if (not renew.no_linux() and own.strip().lower() == "y" and not allowed and in_clone
                 and repo.lower() == project.PROJECT_REPO.lower()):
             print(f"It can keep itself current: {renew.MEANS.format(base=base)}"
                   f". With n, somebody runs `tigerharness helper update "

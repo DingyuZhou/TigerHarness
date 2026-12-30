@@ -445,6 +445,15 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        Not at a usage line, nor with a copy of the notebook held. It then holds
        the lock `take` needs, looks again, asks whether an order is in progress,
        and keeps the lock until the session has ended.
+     - *Nothing of the session may be left.* What follows runs git outside the
+       sandbox, in a clone whose `.git` a session writes, so a process left
+       behind could change there what was just checked. The renewal goes on only
+       once no process of this login runs in a sandbox, as Linux shows by its
+       process spaces (`NSpid`), and with no session ended while one runs that
+       is not this session's. A Mac does not show that, so a helper there is not
+       asked, and is updated by a person. No git runs either while `.git` holds a
+       `commondir` file or a link: the first would give git other settings and
+       hooks.
      - *How.* The steps of `helper update --all`, with their checks: the install,
        which must say it is that commit's; git's files in the clone, then the
        switch, to that commit; setup, which answers its questions as the trust

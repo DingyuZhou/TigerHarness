@@ -272,8 +272,14 @@ def links_problem(git_dir: Path) -> str:
 
 
 def refuse_links(git_dir: Path) -> None:
-    """:class:`.github.SetupError`, in words for the Operator, when
-    :func:`links_problem` finds one in *git_dir*."""
+    """:class:`.github.SetupError`, in words for the Operator, when git
+    may not run in the clone of *git_dir* outside the sandbox: a
+    ``commondir`` file there, which names the folder git takes its settings
+    and hooks from, or what :func:`links_problem` finds. git itself runs
+    for neither look."""
+    from .helper import planted_commondir
+    if os.path.lexists(git_dir / "commondir"):
+        raise SetupError(planted_commondir(git_dir / "commondir"))
     problem = links_problem(git_dir)
     if problem:
         raise SetupError(_moved_away(problem))
@@ -305,14 +311,15 @@ def update(clone: Path, repo: str, base: str, run: Run = subprocess.run,
     under the very ids of the project's commits and files. git trusts an
     object file to hold what its id says, and a switch writes what it
     reads: a ``.claude/settings.json`` of the session's would be written
-    outside the sandbox, and the next session would run its hooks. So the
-    commit is the one the project's own address names, no replace ref,
-    graft or commit-graph is read (:func:`.helper._git`), none of its git
-    commands runs while a link is in ``.git`` (:func:`links_problem`; the
-    command looks first, before every helper command's git, when run in
-    the clone's top), and ``git fsck`` checks every object against its id
-    before the switch: a clone that fails either is moved away, not
-    mended."""
+    outside the sandbox, and the next session would run its hooks. A
+    ``commondir`` file would even name another folder for git's settings
+    and hooks. So no git command runs here while that file or a link is in
+    ``.git`` (:func:`refuse_links`; the command looks first, before every
+    helper command's git, when run in the clone's top), the commit is the
+    one the project's own address names, no replace ref, graft or
+    commit-graph is read (:func:`.helper._git`), and ``git fsck`` checks
+    every object against its id before the switch: a clone that fails any
+    of it is moved away, not mended."""
     from .helper import upstream_url
     refuse_links(clone / ".git")
     tip = remote_tip(run, clone, upstream_url(repo), base)

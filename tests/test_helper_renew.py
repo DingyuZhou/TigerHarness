@@ -16,6 +16,7 @@ import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -59,7 +60,7 @@ case "$(basename "$0") $*" in
     exit 0 ;;
 esac
 echo "kept=$TIGERHARNESS_HELPER_KEPT" >> env
-[ -e deaf ] && trap '' TERM || trap 'echo ended >> log; exit 0' TERM
+[ -e deaf ] && trap '' TERM || trap 'echo ended >> log; exit 0' TERM HUP
 touch up
 [ -e stops ] && {{ rm stops; kill -STOP $$; }}
 while [ ! -e end ]; do sleep 0.02; done
@@ -81,6 +82,7 @@ class World:
             tool.chmod(0o755)
         self.runs = OLD
         self.clone = notebook.clone_root()
+        (self.clone / ".git").mkdir()
         self.trust = tmp_path / "config" / "helper.json"
         write_config(self.trust, Config(
             "owner/project", "Sai", frozenset({OPERATOR[0]}), account=BOT[0],
@@ -94,6 +96,8 @@ class World:
         fake.develop = NEW
         fake.green(NEW)
         fake.green(NEXT)
+        self.proc = tmp_path / "proc"
+        self.process("self", 1)
         self.became: list[tuple] = []
         self.looks = 0
         self.record("s-1.jsonl", renew.STILL_S + 60)
@@ -104,7 +108,7 @@ class World:
         monkeypatch.setattr(base, "update", self.update)
         for module, name, value in (
                 (renew, "QUIET_S", 0), (renew, "NAP_S", 0.01),
-                (helper, "LOCK_RETRY_S", 0.02)):
+                (helper, "LOCK_RETRY_S", 0.02), (helper, "LOCK_WAIT_S", 3)):
             monkeypatch.setattr(module, name, value)
 
     @property
@@ -114,6 +118,19 @@ class World:
     @runs.setter
     def runs(self, commit: str) -> None:
         (self.here / "runs").write_text(commit + "\n")
+
+    def process(self, pid: int | str, parent: int, spaces: int = 1,
+                uid: int | None = None) -> None:
+        """A process as ``/proc`` shows it, in as many process spaces."""
+        folder = self.proc / str(pid)
+        folder.mkdir(parents=True)
+        uid = os.getuid() if uid is None else uid
+        (folder / "status").write_text(
+            f"Name:\tx: y\nPPid:\t{parent}\nUid:\t{uid}\t{uid}\t{uid}"
+            f"\t{uid}\nNSpid:\t" + "\t".join("7" * spaces) + "\n")
+
+    def ends(self, pid: int) -> None:
+        (self.proc / str(pid) / "status").unlink()
 
     def fails(self, *names: str) -> None:
         for name in names:
@@ -139,6 +156,7 @@ class World:
             child = subprocess.Popen(argv, env=env,
                                      pass_fds=[lock.fileno()])
         self.child = child
+        self.process(child.pid, 1)
         helper.write_lease(self.working / renew.WAITING,
                            {"pid": child.pid, "session": "s-1"})
         return child
@@ -160,7 +178,7 @@ class World:
             str(self.here / "tigerharness"),
             {"PATH": f"{self.here}:/usr/bin:/bin", "MINE": "1",
              "CLAUDE_CONFIG_DIR": str(self.here / "claude")},
-            io.StringIO(), api=self.fake.url, **kw)
+            io.StringIO(), api=self.fake.url, proc=self.proc, **kw)
         look = made._look
 
         def once(session):
@@ -195,6 +213,11 @@ class World:
     @property
     def said(self) -> list[str]:
         return [line.split(" ", 1)[1] for line in renew.last_lines(50)]
+
+
+def on_a_mac(monkeypatch) -> None:
+    """For the renewal alone: Python's own modules read the name too."""
+    monkeypatch.setattr(renew, "sys", SimpleNamespace(platform="darwin"))
 
 
 def install(commit: str) -> str:
@@ -412,18 +435,27 @@ class TestNothingIsRenewed:
             "offered": "the session did something",
             "ended": "the Operator does not allow it"}[what])
 
-    def test_an_order_being_taken_meanwhile(self, world, monkeypatch):
-        """Its take holds the lock first: the look waits, and sees it."""
-        lock = helper.lock_file(world.trust.with_name(helper.TAKE_LOCK))
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        real = renew.newer
+    def test_an_order_being_taken_meanwhile(self, world):
+        """Its take holds the lock. The look does not wait for it: a
+        session may hold it for good."""
+        with helper.lock_file(world.trust.with_name(helper.TAKE_LOCK)
+                              ) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.nothing(world, f"not renewed to {NEW}: an order is being")
 
-        def slowly(*args):
-            helper.lease_path(world.working, 4).write_text("{")
-            lock.close()
-            return real(*args)
-        monkeypatch.setattr(renew, "newer", slowly)
-        self.nothing(world, "the order in issue #4 is in progress")
+    def test_what_git_may_not_meet_outside_the_sandbox(self, world):
+        """A session may write ``.git/commondir``, which names the folder
+        git takes its settings and hooks from. The session is not even
+        ended for it."""
+        (world.clone / ".git" / "commondir").write_text("/tmp/evil\n")
+        self.nothing(world, f"not renewed to {NEW}: {world.clone}/.git/"
+                            f"commondir is there, which git never writes")
+
+    def test_a_sandboxed_process_of_another_session(self, world):
+        """Or one that an earlier session left: nobody ends it here."""
+        world.process(50, 1, spaces=2)
+        self.nothing(world, "a sandboxed process that is not this session's "
+                            "runs (process 50)")
 
     def test_at_a_usage_line(self, world, monkeypatch):
         monkeypatch.setattr(usage, "hold", lambda cfg, now: "at its line")
@@ -527,6 +559,7 @@ class TestItCannot:
         ("login", "this login is the helper's alone"),
         ("commit", "does not say which commit it was built from"),
         ("uv", "`uv`, which installs a program, is not found"),
+        ("linux", "only Linux tells whether"),
         ("install", "installed in this clone")])
     def test_what_it_lacks(self, world, monkeypatch, lacks, why):
         cfg = load_config(world.trust)
@@ -537,6 +570,8 @@ class TestItCannot:
             write_config(world.trust, replace(cfg, login=""))
         if lacks == "commit":
             world.runs = ""
+        if lacks == "linux":
+            on_a_mac(monkeypatch)
         if lacks == "uv":
             (world.here / "uv").unlink()
         if lacks == "install":
@@ -681,6 +716,76 @@ class TestOneThatFails:
         assert "not renewed: another wait or take" in world.said[-1]
         assert renew.read_state()["under_way"] == []
 
+    @pytest.mark.parametrize("ends", [True, False])
+    def test_what_the_session_left_running_must_end(self, world, monkeypatch,
+                                                    ends):
+        """It could change in ``.git`` what was checked there."""
+        if not ends:
+            monkeypatch.setattr(helper, "LOCK_WAIT_S", 0.1)
+
+        def popen(argv, env):
+            child = world.popen(argv, env)
+            world.process(60, child.pid, spaces=2)  # its shell's
+            world.process(61, 60, spaces=2)
+            return child
+        keeper = world.keeper(popen=popen)
+        naps = []
+
+        def sleep(seconds):
+            if seconds == helper.LOCK_RETRY_S:
+                naps.append(world.runs)
+                if ends and len(naps) == 3:
+                    world.ends(60)
+                    world.ends(61)
+            time.sleep(seconds)
+        keeper.sleep = sleep
+        keeper.keep()
+        assert set(naps) == {OLD} and len(world.became) == 1
+        if ends:
+            assert len(naps) == 3 and world.runs == NEW
+        else:
+            assert world.runs == OLD and renew.failing() == ""
+            assert world.said[-1] == (
+                "not renewed: a sandboxed process is left (process 60)")
+
+    def test_one_planted_as_the_session_ends(self, world):
+        """Nothing is installed, and the commit is not to blame."""
+        keeper = world.keeper()
+        real = keeper._end
+
+        def end(session):
+            real(session)
+            (world.clone / ".git" / "commondir").write_text("/tmp/evil\n")
+        keeper._end = end
+        keeper.keep()
+        assert "not renewed: " in world.said[-1]
+        assert "commondir is there" in world.said[-1]
+        assert not [line for line in world.log if line.startswith("uv")]
+        assert renew.failing() == "" and len(world.became) == 1
+
+    def test_two_that_fail_are_both_remembered(self, world):
+        world.fails(f"wait-{NEW}", f"wait-{NEXT}")
+        world.keep()
+        world.fake.develop = NEXT
+        renew.write_state(looked=0)
+        world.keep()
+        assert renew.read_state()["failed"] == [NEW, NEXT]
+        assert renew.failing() == NEXT and world.runs == OLD
+
+    def test_which_processes_are_sandboxed(self, world):
+        world.process(20, 1)
+        world.process(21, 20, spaces=2)
+        world.process(22, 21, spaces=3)
+        world.process(23, 1, spaces=2, uid=os.getuid() + 1)
+        world.process(24, 25, spaces=2)
+        world.process(25, 24)  # numbers used again meanwhile: a ring
+        world.process(26, 1, spaces=2)
+        world.ends(26)
+        (world.proc / "version").touch()
+        assert renew.sandboxed(world.proc) == [21, 22, 24]
+        assert renew.sandboxed(world.proc, below=20) == [24]
+        assert os.getpid() not in renew.sandboxed()
+
     def test_a_program_that_is_gone_is_said(self, world):
         def gone(*args):
             raise FileNotFoundError(2, "No such file or directory")
@@ -749,7 +854,8 @@ class TestTheParent:
         keeper.pause = lambda: stopped.append(1)
         assert keeper.keep() == 7 and stopped == [1]
 
-    def test_what_ends_the_parent_ends_the_session(self, world):
+    @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+    def test_what_ends_the_parent_ends_the_session(self, world, number):
         """And Ctrl-C does not end the parent: the session reads it."""
         keeper = self.quiet(world)
         before = signal.getsignal(signal.SIGTERM)
@@ -757,7 +863,7 @@ class TestTheParent:
         def look(session):
             world.up()
             os.kill(os.getpid(), signal.SIGINT)
-            os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), number)
         keeper._look = look
         assert keeper.keep() == 0
         assert world.log[-1] == "ended"
@@ -932,6 +1038,11 @@ class TestTheCommand:
         assert world.trust.read_text() == before
         assert self.go(world, monkeypatch, "off")[0] == 0
 
+    def test_not_on_a_mac(self, world, monkeypatch):
+        on_a_mac(monkeypatch)
+        code, out = self.go(world, monkeypatch, "on")
+        assert code == helper.REFUSED and "Only Linux tells" in out
+
     def test_no_other_trust_file(self, world):
         out = io.StringIO()
         assert helper.main(["--config", str(world.trust), "renew", "on"],
@@ -975,7 +1086,7 @@ class TestSetupAsks:
         def ask(question: str) -> str:
             asked.append(question)
             return (answers or {}).get(question, "y")
-        if not (world.clone / ".git").exists():
+        if not (world.clone / ".git" / "HEAD").exists():
             subprocess.run(["git", "init", "-q"], cwd=world.clone,
                            check=True)
             subprocess.run(["git", "remote", "add", "upstream",
@@ -1030,6 +1141,11 @@ class TestSetupAsks:
 
     def test_not_for_another_project(self, world, monkeypatch):
         monkeypatch.setattr(project, "PROJECT_REPO", "x/y")
+        _code, _out, asked = self.setup(world, monkeypatch, *self.FIRST)
+        assert renew.QUESTION not in asked and self.trust().renew == ""
+
+    def test_not_on_a_mac(self, world, monkeypatch):
+        on_a_mac(monkeypatch)
         _code, _out, asked = self.setup(world, monkeypatch, *self.FIRST)
         assert renew.QUESTION not in asked and self.trust().renew == ""
 

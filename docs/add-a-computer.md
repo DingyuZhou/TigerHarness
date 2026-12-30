@@ -153,7 +153,8 @@ project's newest files by itself, but those.
 
 ### It can keep itself current
 
-A helper of TigerHarness itself can do the above alone. Setup asks once whether it
+A helper of TigerHarness itself can do the above alone, on Linux (the machine above
+is one; on a Mac by hand it cannot, and is not asked). Setup asks once whether it
 may; a helper set up before 2026-12-30 is asked at its next setup, and nothing
 changes until then. **What a yes means:** the project's `develop` may change the program that
 guards this helper, and the clone's rules and skills, with nobody looking here.
@@ -557,11 +558,11 @@ tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust Ding
 
 It shows the account this computer acts as, the accounts whose orders count, and
 the branch its pull requests go to (`--base`; without it, the project's default
-branch on GitHub, which is `main` here), then asks three questions. To the first,
+branch on GitHub, which is `main` here), then asks up to three questions. To the first,
 type `y` only if this computer login is the helper's alone: no person's own
 work, GitHub sign-in, passwords or company files are on it. Without that `y`,
-the helper will not wait for work. The second, for a helper of TigerHarness itself,
-is whether it may [keep itself current](#it-can-keep-itself-current). To the last,
+the helper will not wait for work. The second, for a helper of TigerHarness itself
+on Linux, is whether it may [keep itself current](#it-can-keep-itself-current). To the last,
 type `y` if the rest is right: it writes the trust file, and Claude Code's sandbox into this folder's
 `.claude/settings.local.json`. It asks only in a terminal, so a Claude Code
 session cannot answer for you. It also finds the helper's fork of the project,

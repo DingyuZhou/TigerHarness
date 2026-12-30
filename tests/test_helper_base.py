@@ -11,6 +11,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -878,6 +879,26 @@ class TestUpdate:
                    "refs/remotes/origin/develop") == proj.first
         assert git(proj.clone, "rev-parse",
                    "refs/remotes/upstream/develop") == newest
+
+    def test_a_planted_commondir_runs_nothing(self, proj, tmp_path):
+        """A session may write that file: git then takes its settings and
+        its hooks from the folder it names. ``clone_root`` refuses it for
+        every command; a renewal asks for the clone hours before."""
+        newest = self.landed(proj)
+        evil = tmp_path / "evil"
+        shutil.copytree(proj.clone / ".git", evil)
+        ran = tmp_path / "ran"
+        for name in ("post-checkout", "reference-transaction"):
+            hook = evil / "hooks" / name
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text(f"#!/bin/sh\ntouch {ran}\n")
+            hook.chmod(0o755)
+        (proj.clone / ".git" / "commondir").write_text(f"{evil}\n")
+        for named in ("", newest):
+            with pytest.raises(SetupError, match="commondir is there, which "
+                                                 "git never writes"):
+                base.update(proj.clone, PROJECT, "develop", commit=named)
+        assert not ran.exists() and self.on_disk(proj) == "{}\n"
 
     def test_a_renewal_names_a_commit_of_the_base(self, proj):
         """The one whose checks were looked at, not one that landed since;
