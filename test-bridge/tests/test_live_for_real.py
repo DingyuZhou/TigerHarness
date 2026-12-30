@@ -32,6 +32,7 @@ from test_the_bridge import (PORTS, PRODUCT, Elsewhere, World, ask,  # noqa: F40
                              real, real_chrome, started, world)
 
 from test_bridge import bridge
+from test_bridge.requests import REMOTE
 
 CLIENTS = Path(__file__).resolve().parent / "clients"
 
@@ -127,7 +128,7 @@ def test_a_tool_sees_the_same_through_the_bridge(
     with direct(by_ssh, tmp_path / "direct") as address:
         works(address)
     world.answers = ["yes"]
-    ok, address = ask(by_ssh, "live")
+    ok, address = ask(by_ssh, REMOTE)
     assert ok, address
     works(address)
     over(by_ssh, "the client closed it")
@@ -154,7 +155,7 @@ def test_the_script_on_the_page(world, by_ssh, tmp_path):  # noqa: F811
         encoding="utf-8").partition("cat > live.py <<'EOF'\n")[2].partition(
         "     EOF\n")[0])
     world.answers = ["yes"]
-    ok, address = ask(by_ssh, "live")
+    ok, address = ask(by_ssh, REMOTE)
     assert ok and text.count("http://127.0.0.1:9222") == 1
     done = subprocess.run(
         [sys.executable, "-c", text.replace("http://127.0.0.1:9222", address)],
@@ -170,7 +171,7 @@ def test_a_stranger_gets_no_live_line(world, by_ssh, server):  # noqa: F811
     server.answers_as("stranger")
     before = (server.folder / "log").read_text().count("Accepted")
     world.answers = ["yes"]
-    ok, said = ask(by_ssh, "live")
+    ok, said = ask(by_ssh, REMOTE)
     assert not ok and "is not the machine this bridge was introduced" in said
     assert by_ssh.live is None
     assert (server.folder / "log").read_text().count("Accepted") == before
@@ -180,7 +181,7 @@ def test_a_stranger_gets_no_live_line(world, by_ssh, server):  # noqa: F811
 def test_a_machine_that_falls_asleep(world, by_ssh, server):  # noqa: F811
     """No end of the connection arrives, there is only silence."""
     world.answers = ["yes"]
-    ok, address = ask(by_ssh, "live")
+    ok, address = ask(by_ssh, REMOTE)
     assert ok, address
     client = Client(address)
     below = children(server.process.pid)
@@ -213,7 +214,7 @@ def test_a_client_in_a_real_chrome(
                  "window": "shown" if shown else "hidden"}
     made, other = started(world), Elsewhere()
     world.answers = ["yes"]
-    ok, address = ask(made, "live")
+    ok, address = ask(made, REMOTE)
     assert ok, address
     client = Client(address)
     site = made.settings.address
@@ -245,6 +246,19 @@ def test_a_client_in_a_real_chrome(
         assert ask(made, "type", target="Name", text="Gerda")[0]
         assert ask(made, "picture")[0]
         assert runs(one, "document.querySelector('[name=name]').value") == ""
+        # Also behind the client's tab, each time, and as it is by now.
+        client.does("Page.bringToFront", one)
+        seen = []
+        for name in ("Ada", "Ada", "Ada", "Ada", "Gerda with a long name"):
+            assert ask(made, "type", target="Name", text=name)[0]
+            start = time.monotonic()
+            assert ask(made, "picture")[0]
+            assert time.monotonic() - start < 10
+            seen.append((world.home / "picture.png").read_bytes())
+        assert seen[3] != seen[4]
+        assert ask(made, "open", path="/customers")[0]
+        assert all(ask(made, "picture")[0] for _ in range(4))
+        assert ask(made, "open", path="/")[0]
         picture = base64.b64decode(client.does("Page.captureScreenshot", one)[
             "data"])
         assert picture.startswith(b"\x89PNG")
@@ -312,7 +326,7 @@ def test_a_client_in_a_real_chrome(
         assert "Alva" in ask(made, "text")[1]
         assert ask(made, "type", target="Name", text="Gerda")[0]
         assert ask(made, "console") == (True, "nothing")
-        assert ask(made, "live")[0]
+        assert ask(made, REMOTE)[0]
     finally:
         other.server.close()
         other.words.close()

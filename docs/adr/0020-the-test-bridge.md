@@ -29,7 +29,7 @@ Python's standard library is all it needs.
 | `bridge ask ...`, in the VM | Leaves a request in a folder and waits for the answer |
 | `~/test-bridge/`, on the Mac | The settings, the VM's key, the yeses, the log |
 | `connectors.toml` | Names each connector: a sentence, the command, a time limit, its inputs |
-| `bridge ask live`, in the VM | The live line: an address in the VM that a client of the DevTools protocol connects to, such as Playwright |
+| `bridge ask chrome-remote-control`, in the VM | The live line, off until the settings switch it on: an address in the VM that a client of the DevTools protocol connects to, such as Playwright |
 
 ## What we chose
 
@@ -82,6 +82,10 @@ Python's standard library is all it needs.
     list of ours would look like a wall and not be one. So a person reads what
     it means and types yes, and a sample shows how it is done. With a filter
     the rule is strict: no answer, no message, and no line either.
+13. **One list, `actions`, says what the VM may ask for.** A person takes a word
+    out to switch it off. `chrome-remote-control` is not in it at first: it can
+    do more than the others together. It has the browser in its name because
+    another browser's would speak another protocol, and get a switch of its own.
 
 ## What we chose not to do
 

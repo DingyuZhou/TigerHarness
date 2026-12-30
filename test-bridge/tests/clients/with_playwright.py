@@ -49,16 +49,20 @@ def takes(page, rounds: int) -> dict:
     """The time of small commands and of pictures, in milliseconds."""
     line = page.context.new_cdp_session(page)
 
-    def each(count: int, method: str, words: dict) -> list[float]:
+    def each(count: int, does) -> list[float]:
         found = []
         for _ in range(count):
             start = time.perf_counter()
-            line.send(method, words)
+            does()
             found.append((time.perf_counter() - start) * 1000)
         return sorted(found)
-    each(50, "Runtime.evaluate", {"expression": "1"})  # to warm up
-    small = each(rounds, "Runtime.evaluate", {"expression": "1"})
-    large = each(10, "Page.captureScreenshot", {"format": "png"})
+
+    def one() -> None:
+        line.send("Runtime.evaluate", {"expression": "1"})
+    each(50, one)  # to warm up
+    # A full Chrome without a window gives none of a tab behind its popup.
+    page.bring_to_front()
+    small, large = each(rounds, one), each(10, page.screenshot)
     return {"median": small[rounds // 2], "worst": small[-1],
             "picture": large[5]}
 

@@ -113,6 +113,11 @@ def _texts(given: list) -> bool:
 #: What `is_branch` takes, in words.
 BRANCH = ("plain letters (a-z, A-Z), digits and . _ / -, at most 100, a "
           "letter or digit first")
+#: What the settings may switch off, each by its name in a request, and the one
+#: that is off until a person switches it on.
+ACTIONS = ("open", "click", "type", "text", "console", "picture", "run")
+REMOTE = "chrome-remote-control"
+
 #: Each request with its fields: a check, and what to say when it fails.
 FIELDS = {
     "test": {"branch": (_a_branch, f"a branch name: {BRANCH}"),
@@ -123,14 +128,14 @@ FIELDS = {
     "type": {"target": (_a_target, "1 to 200 characters on one line"),
              "text": (_a_text, "at most 500 characters on one line, no keys "
                                "such as Enter")},
-    "connectors": {},
+    "actions": {},
     "run": {"name": (_a_connector, "a connector's name, such as fill-data"),
             "inputs": (_texts, "at most 10 texts, each at most 200 "
                                "characters on one line")},
     "picture": {},
     "text": {},
     "console": {},
-    "live": {},
+    REMOTE: {},
     "done": {},
 }
 #: What a request may leave out: the settings say it then.

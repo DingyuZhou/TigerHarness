@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler
 from . import websocket
 from .hand import MARK
 from .line import ASK, LAST, OVER, PART, PIECE, REPLY, Frames, Sender
+from .requests import REMOTE
 
 #: Where Chrome's own port usually is. Taken? Then any free one.
 USUAL = 9222
@@ -234,7 +235,8 @@ class _Caller(BaseHTTPRequestHandler):
             return
         if not port.taken.acquire(blocking=False):
             self._say(409, "A client is connected already: one at a time. When "
-                           "it has gone, ask for a new line: bridge ask live")
+                           "it has gone, ask for a new line: bridge ask "
+                           f"{REMOTE}")
             return
         given = port.ask({"do": "open", "target": target})
         if not given["ok"]:

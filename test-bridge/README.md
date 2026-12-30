@@ -163,7 +163,7 @@ With a small site that comes with the bridge: a list of invented customers.
 4. **Use it,** in the second window:
 
    ```sh
-   bridge ask connectors
+   bridge ask actions
    bridge ask run fill-data 20
    bridge ask open /
    bridge ask type "Name" "Gerda Pinfold"
@@ -172,7 +172,7 @@ With a small site that comes with the bridge: a list of invented customers.
    bridge ask console
    ```
 
-   You should see: what the connectors can do, `exit code 0` and `20 invented customers`,
+   You should see: what is on and what is off, `exit code 0` and `20 invented customers`,
    three times `done`, `a picture: first.png`, and `nothing`, for no error so far. The last
    picture is on the Mac too: `open ~/test-bridge/picture.png`, in a window of the Mac.
    There are 26 customers now, and Bodo is in the form.
@@ -202,9 +202,9 @@ project names them, so do not open it first.
 | `bridge ask picture out.png` | A picture of the page, in a new file, and in `~/test-bridge/picture.png` on the Mac |
 | `bridge ask text` | The words on the page |
 | `bridge ask console` | The errors and warnings since the last time |
-| `bridge ask connectors` | What else the Mac can do for a test, and with which inputs |
+| `bridge ask actions` | What the Mac does for a test, each `on` or `off`, and the connectors with their inputs |
 | `bridge ask run fill-data 20` | Runs that connector, during a test. It says the exit code |
-| `bridge ask live` | Opens [the live line](#the-live-line), for Playwright and programs like it. It says the address |
+| `bridge ask chrome-remote-control` | Opens [the live line](#the-live-line), for Playwright and programs like it. It says the address. Off until you switch it on |
 | `bridge ask done` | The site and the browser close |
 
 Exit codes: `0` done, `1` refused or did not work, `2` a wrong command line, `3` nobody is
@@ -214,7 +214,8 @@ settings, and the same in `TEST_BRIDGE_FOLDER` in the machine.
 
 **To stop:** `bridge ask done` ends one test, and so do `minutes` in the settings. Ctrl-C
 in the bridge's window, or closing it, ends all of it, the site and the browser too. To
-take back every yes: `rm -r ~/test-bridge/allowed.json ~/test-bridge/connectors.yes`. To
+take back every yes:
+`rm -rf ~/test-bridge/allowed.json ~/test-bridge/connectors.yes ~/test-bridge/live.yes`. To
 remove it all, on both sides: `uv tool uninstall test-bridge` and `rm -r ~/test-bridge`
 (and the `TEST_BRIDGE_FOLDER` line in `~/.zshrc`, if you wrote one).
 
@@ -323,6 +324,10 @@ developers**, and under **Developer** tick **Allow remote automation**.
 | `alert`, `confirm`, `prompt` | Answered at once: OK for `alert`, Cancel for the others | Not handled: the step fails |
 | Downloads | None | Into your Downloads folder |
 
+**`actions`**, under `[mac]`, is what the machine may ask for in a test: `open`, `click`, `type`,
+`text`, `console`, `picture` and `run`, all of them if the line is not there, and
+`chrome-remote-control` if you add it. What is not in the list is off, and the machine is told so.
+
 Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `chrome` or
 `driver` if the browser's program is not in its usual place.
 
@@ -330,11 +335,21 @@ Also under `[mac]`: `window = "shown"` to watch Chrome, `size`, `minutes`, and `
 
 `bridge ask` does one step at a time. With the live line a program in the machine steers this
 Chrome itself, as it would one next to it: Playwright, Puppeteer, or anything else that speaks
-the [DevTools protocol](https://chromedevtools.github.io/devtools-protocol/). During a test in
-Chrome, in the machine:
+the [DevTools protocol](https://chromedevtools.github.io/devtools-protocol/).
+
+It is **off** until you switch it on. Read [what this does not
+protect](#what-this-does-not-protect) first. Then add it to the line `actions` under `[mac]` in
+`~/test-bridge/settings.toml` on the Mac (no such line there yet? write it), and start the bridge
+again:
+
+```toml
+actions = ["open", "click", "type", "text", "console", "picture", "run", "chrome-remote-control"]
+```
+
+During a test in Chrome, in the machine:
 
 ```sh
-bridge ask live
+bridge ask chrome-remote-control
 ```
 
 The first time, the person at the Mac reads what that means and types `yes`. You should see
@@ -352,13 +367,17 @@ browserURL: ... })`. All of `bridge ask` works meanwhile, in the bridge's own ta
 - **One client, once.** A second one is told that there is one already. When the client goes, the
   test ends, the machine sleeps or the connection drops, all of it closes, with every tab the
   client opened. (Did the client close the bridge's own tab? Then its others follow at the next
-  look, some 5 seconds later, or after a connector that runs.) `bridge ask live` opens the next
-  line. The bridge's own tab starts anew then, at `/`.
+  look, some 5 seconds later, or after a connector that runs.) `bridge ask chrome-remote-control`
+  opens the next line. The bridge's own tab starts anew then, at `/`.
 - **The walls around the addresses stay.** Only the site and `others` are there, for the client's
   tabs too. What a page asks (`alert`) and downloads is the client's to handle. Until it says
   otherwise, there are no downloads.
 - In the bridge's own tab, `window.open` works once the page has loaded again (`page.reload()`).
-- To take back the yes for it: `rm ~/test-bridge/live.yes`. The next `bridge ask live` asks again.
+- **A picture of a tab behind another tab** may never come, while Chrome has no window. That is
+  Chrome's own way. Bring it to the front first: `page.bring_to_front()`. The bridge's own
+  pictures need nothing.
+- To switch it off again, take the word out of `actions`. To take back only the yes for it:
+  `rm ~/test-bridge/live.yes`. The next request asks again.
 - One message may have 100 MB, which is Chrome's own limit. A client that reads slowly loses
   nothing: up to 512 MB wait on the machine's disk, then the line closes.
 - `browser.close()` in Puppeteer ends Chrome, and so the test. Use `browser.disconnect()`. In
@@ -451,7 +470,7 @@ with the same number and nothing else in it:
   fits is the job of whoever runs the bridge, and the sample is not one that fits everybody. The
   yes for it stays, until the filter's part in `connectors.toml` changes or you delete
   `~/test-bridge/live.yes`. `log.txt` says when a live line opened and closed, not what went
-  over it. Do you not need it? Say no.
+  over it. Do you not need it? Leave it off.
 - **In the machine, the live line is open to each program there** that finds its address, other
   users' too: `http://127.0.0.1:9222/json/version` names it, as with any Chrome that has such a
   port. A page in a browser of the machine gets no answer.
@@ -524,8 +543,9 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
    Ctrl-C, and back: `mv ~/test-bridge/machine.key.mine ~/test-bridge/machine.key` and
    `rm ~/test-bridge/other ~/test-bridge/other.pub`.
 
-6. **The live line,** five minutes. Ask for a test again (`bridge ask test main`), then
-   `bridge ask live`, in the machine. On the Mac you read what it means, and type `yes`. Then:
+6. **The live line,** five minutes. [Switch it on](#the-live-line), and start the bridge again.
+   Then, in the machine, `bridge ask test main` and `bridge ask chrome-remote-control`.
+   On the Mac you read what it means, and type `yes`. Then:
 
    - On the Mac: `lsof -nP -iTCP:9222 -sTCP:LISTEN`. You should see: nothing.
    - In the machine, a small Playwright script:
@@ -548,8 +568,9 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
      You should see: `Edit Bodo Marrowick`, and that it waits. `bridge ask picture two.png` works
      in another window of the machine meanwhile.
    - Let the Mac sleep for a minute now, and wake it. You should see, on the Mac: `the live line is
-     closed`, and why. Enter ends the script, with or without an error. `bridge ask live` gives an
-     address again, without a question, and the script works once more.
+     closed`, and why. Enter ends the script, with or without an error.
+     `bridge ask chrome-remote-control` gives an address again, without a question, and the
+     script works once more.
 
 Is one of them not so? The last lines of `~/test-bridge/log.txt` belong in a report.
 

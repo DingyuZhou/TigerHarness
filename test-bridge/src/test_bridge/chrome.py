@@ -203,6 +203,11 @@ _NO_WINDOWS = {"autoAttach": True, "waitForDebuggerOnStart": True,
                "flatten": True, "filter": [{"type": "page"}]}
 _WINDOWS = {"autoAttach": False, "waitForDebuggerOnStart": False,
             "flatten": True}
+#: Keeps our page drawn while a tab of the client's is in front of it: a full
+#: Chrome without a window gives no picture of a tab behind another, and does
+#: not say so. Nobody takes the frames, so one or two tiny ones are all.
+_DRAWN = ("Page.startScreencast", {"format": "jpeg", "quality": 1,
+                                   "maxWidth": 16, "maxHeight": 16})
 _NO_DOWNLOADS = {"behavior": "deny", "eventsEnabled": True}
 
 
@@ -483,7 +488,7 @@ class Chrome(Browser):
             self._ask("Fetch.enable", {}, "")
             before, self._session = self._session, ""
             self._ask("Target.detachFromTarget", {"sessionId": before}, "")
-            self._sit(_STEPS)
+            self._sit((*_STEPS, _DRAWN))
             self._lent = _get(self._ask("Target.attachToBrowserTarget", {},
                                         ""), "sessionId")
         self._pipe.most = MOST_MESSAGE

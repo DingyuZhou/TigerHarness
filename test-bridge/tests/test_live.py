@@ -28,7 +28,7 @@ from test_the_bridge import (PORTS, PRODUCT, Terminal, World, ask, box,  # noqa:
                              gone, script, started, world)
 
 from test_bridge import bridge, connectors, line as wire, live, mac
-from test_bridge.requests import Failed
+from test_bridge.requests import REMOTE, Failed
 
 
 class Client:
@@ -170,7 +170,7 @@ def opened(world: World, *answers: str,  # noqa: F811
     """The program with a live line, and the address of its port."""
     made = started(world, browser="chrome") if test else world.bridges[-1]
     world.answers = list(answers or ["yes"])
-    ok, said = ask(made, "live")
+    ok, said = ask(made, REMOTE)
     assert ok, said + world.log()
     assert re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", said)
     return made, said
@@ -307,13 +307,13 @@ def test_the_two_do_not_get_in_each_others_way(world):  # noqa: F811
 
 def test_one_client_at_a_time(world):  # noqa: F811
     made, address = opened(world)
-    assert ask(made, "live") == (True, address), "nobody came yet: the same"
+    assert ask(made, REMOTE) == (True, address), "nobody came yet: the same"
     first = Client(address)
     for path in (None, "/devtools/page/page"):
         second = Client(address, path)
         assert second.code == 409
         assert "A client is connected already: one at a time" in second.said
-    ok, said = ask(made, "live")
+    ok, said = ask(made, REMOTE)
     assert not ok and "one at a time" in said
     assert first.does("Play.echo", a=1)["a"] == 1
     assert asks(address, "/json/list")[0] == 200
@@ -548,7 +548,7 @@ def test_a_spool_goes_round(tmp_path, monkeypatch):
 def starts_clean(world: World, made: bridge.Bridge) -> None:  # noqa: F811
     """Another line opens, without a question, and works."""
     world.answers = []
-    ok, address = ask(made, "live")
+    ok, address = ask(made, REMOTE)
     assert ok, address + world.log()
     client = Client(address)
     assert client.does("Play.echo", a=1)["a"] == 1
@@ -594,6 +594,18 @@ def test_the_client_loses_chrome_at_once(world):  # noqa: F811
     assert len(world.calls("Browser.setDownloadBehavior")) == 3
     assert its.busy is False
     over(made, "went away")
+
+
+def test_our_page_is_drawn_behind_a_tab_of_the_clients(world):  # noqa: F811
+    """Only while there is a client. ``test_live_for_real.py`` has why."""
+    made, address = opened(world)
+    client = Client(address)
+    assert client.does("Play.echo") and ask(made, "picture")[0]
+    assert len(world.calls("Page.startScreencast")) == 1
+    client.close()
+    over(made, "went away")
+    assert ask(made, "picture")[0]
+    assert len(world.calls("Page.startScreencast")) == 1
 
 
 def test_the_browser_is_as_before_afterwards(world):  # noqa: F811
@@ -711,7 +723,7 @@ def test_the_test_ends(world):  # noqa: F811
     assert ask(made, "done")[0]
     assert client.closed() == (1001, "the test is over")
     assert its._line.poll() is not None and shut(address)
-    ok, said = ask(made, "live")
+    ok, said = ask(made, REMOTE)
     assert not ok and "no test runs now" in said
     assert started(world, browser="chrome")
 
@@ -812,7 +824,7 @@ def test_the_program_is_killed(world, tmp_path):  # noqa: F811
         assert asked.wait(60) == 0
         asked = subprocess.Popen(
             [sys.executable, "-m", "test_bridge", "ask", "--folder", world.vm,
-             "live"], stdout=subprocess.PIPE, text=True)
+             REMOTE], stdout=subprocess.PIPE, text=True)
         terminal.until("NO FILTER is set")
         terminal.until("anything else for no:")
         terminal.type("yes\n")
@@ -846,7 +858,7 @@ def test_a_machine_that_opens_no_port(world, says, why):  # noqa: F811
     made = started(world, browser="chrome")
     script(world.bin / "ssh", says)
     world.answers = ["yes"]
-    ok, said = ask(made, "live")
+    ok, said = ask(made, REMOTE)
     assert not ok and why in said
     assert made.live is None and ask(made, "text")[0]
 
@@ -860,7 +872,7 @@ def test_a_machine_that_says_nonsense_later(world, frame):  # noqa: F811
     (world.folder / "says").write_bytes(text)
     script(world.bin / "ssh", f"cat {world.folder}/says; exec sleep 30")
     world.answers = ["yes"]
-    assert ask(made, "live") == (True, "http://127.0.0.1:1")
+    assert ask(made, REMOTE) == (True, "http://127.0.0.1:1")
     over(made, "what the machine says makes no sense")
 
 
@@ -891,7 +903,7 @@ def harmed(world: World, does: str) -> bridge.Bridge:  # noqa: F811
     script(world.bin / "ssh",
            f"exec {sys.executable} {world.folder}/harm.py")
     world.answers = ["yes"]
-    assert ask(made, "live")[0]
+    assert ask(made, REMOTE)[0]
     return made
 
 
@@ -988,7 +1000,7 @@ def test_the_warning(world, capsys):  # noqa: F811
     made = started(world, browser="chrome")
     capsys.readouterr()
     world.answers = ["y"]
-    ok, said = ask(made, "live")
+    ok, said = ask(made, REMOTE)
     assert not ok and "did not say yes" in said and "until the bridge" in said
     assert not (world.folder / "ssh-calls").exists()  # nobody was called
     shown = " ".join(capsys.readouterr().out.split())
@@ -997,7 +1009,7 @@ def test_the_warning(world, capsys):  # noqa: F811
                   "read, and writing some", "is the job of whoever runs"):
         assert words in shown
     world.answers = ["yes"]  # not asked: a no holds
-    assert "said no to the live line" in ask(made, "live")[1]
+    assert "said no to the live line" in ask(made, REMOTE)[1]
     assert world.answers == ["yes"] and ask(made, "done")[0]
     made = world.line()
     world.answers = []
@@ -1008,13 +1020,13 @@ def test_the_warning(world, capsys):  # noqa: F811
     made = world.line()
     assert ask(made, "test", branch="main", browser="chrome")[0]
     world.answers = []
-    assert ask(made, "live")[0] and ask(made, "done")[0]
+    assert ask(made, REMOTE)[0] and ask(made, "done")[0]
     # Now there is a filter.
     filtered(world, "")
     capsys.readouterr()
     assert ask(made, "test", branch="main", browser="chrome")[0]
     world.answers = ["yes"]
-    ask(made, "live")
+    ask(made, REMOTE)
     shown = " ".join(capsys.readouterr().out.split())
     assert "Your filter sees each message first" in shown
     assert "./filter Holds back." in shown and "NO FILTER" not in shown
@@ -1029,7 +1041,7 @@ def test_the_warning(world, capsys):  # noqa: F811
         filtered(world, change)
         assert ask(made, "test", branch="main", browser="chrome")[0]
         world.answers = ["yes"]
-        ask(made, "live")
+        ask(made, REMOTE)
         assert len(world.answers) == 1 - asked
 
 
@@ -1039,7 +1051,7 @@ def test_the_question_fits_in_a_row(world, capsys):  # noqa: F811
             filtered(world, text)
         made = started(world, browser="chrome")
         capsys.readouterr()
-        ask(made, "live")
+        ask(made, REMOTE)
         shown = capsys.readouterr().out.partition("NEW:")[2].splitlines()
         assert max(map(len, shown[1:7])) <= 80 and len(shown) < 12
         assert ask(made, "done")[0]
@@ -1048,7 +1060,7 @@ def test_the_question_fits_in_a_row(world, capsys):  # noqa: F811
 def test_the_live_line_is_for_chrome(world):  # noqa: F811
     made = started(world, browser="safari")
     world.answers = ["yes"]
-    ok, said = ask(made, "live")
+    ok, said = ask(made, REMOTE)
     assert not ok and "for a test in Chrome alone" in said
     assert world.answers == ["yes"]
 
@@ -1274,7 +1286,7 @@ def test_a_filter_that_does_not_start(world):  # noqa: F811
     world.yes()
     made = started(world, browser="chrome")
     world.answers = ["yes"]
-    ok, said = ask(made, "live")
+    ok, said = ask(made, REMOTE)
     assert not ok and "its command does not start" in said
     assert made.live is None and "chmod +x ./filter" in world.log()
 
@@ -1305,7 +1317,7 @@ def test_an_entry_for_a_filter_that_is_refused(entry, why):
 def test_a_filter_is_not_for_the_machine_to_run(world):  # noqa: F811
     filtered(world, SEES)
     made = started(world, browser="chrome")
-    assert "filter" not in ask(made, "connectors")[1]
+    assert "filter" not in ask(made, "actions")[1]
     ok, said = ask(made, "run", name="filter", inputs=[])
     assert not ok and "no connector filter to run" in said
 

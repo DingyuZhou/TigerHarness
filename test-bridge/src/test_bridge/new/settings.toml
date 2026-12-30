@@ -15,6 +15,11 @@ others = []                             # what a page may load from or go to
 
 [mac]
 connectors = CONNECTORS
+# What the machine may ask for in a test. A word that you take out is off.
+actions = ["open", "click", "type", "text", "console", "picture", "run"]
+# "chrome-remote-control" is off. In that list, it lets a program in the machine,
+# such as Playwright, steer this Chrome, and through it read files of this Mac.
+# README.md has more: "The live line".
 browser = ["chrome"]                    # Safari too: ["chrome", "safari"]
 window = "hidden"                       # or "shown", to watch Chrome
 size = [1440, 900]                      # the window: width and height

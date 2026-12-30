@@ -31,7 +31,7 @@ from .chrome import Chrome
 from .commits import FIRST, Repository
 from .live import Filter, Live
 from .person import Book, show, some, typed
-from .requests import Failed, Refused, clean, read
+from .requests import ACTIONS, REMOTE, Failed, Refused, clean, read
 from .settings import BROWSERS, Settings
 from .vm import (STOPS, Machine, Stranger, no_stop_yet, small_environment,
                  stop, stop_now)
@@ -344,7 +344,7 @@ class Bridge:
         and its last lines."""
         one = self.connectors.get(name)
         if one is None or name in connectors.OWN:
-            raise Refused(f"there is no connector {name} to run: connectors "
+            raise Refused(f"there is no connector {name} to run: actions "
                           "lists them")
         words = one.words(given)
         code = connectors.run(
@@ -385,8 +385,8 @@ class Bridge:
             raise Refused("the person at the Mac said no to the live line "
                           f"({AGAIN})")
         self._ready("the live line")
-        show("NEW: the machine asks for the live line: a program there steers "
-             "this Chrome")
+        show(f"NEW: {REMOTE}: a program in the machine steers this "
+             "Chrome")
         if one:
             show("  Your filter sees each message first, and may refuse it:")
             show("    ", shlex.join(one.command))
@@ -523,15 +523,16 @@ class Bridge:
             self.end("done")
             return "the site and the browser are closed", ""
         self.watch()
-        if verb == "connectors":
-            named = self.connectors or self._connectors()[1]
-            return "\n".join(x.told() for x in named.values()
-                             if x.name not in connectors.OWN) or "none", ""
+        if verb == "actions":
+            return self._actions(), ""
+        if verb not in self.settings.actions:
+            raise Refused(f"{verb} is switched off: the person at the Mac can "
+                          "switch it on, with actions in settings.toml")
         if self.browser is None:
             raise Failed("no test runs now: ask for one with test BRANCH")
         if verb == "run":
             return self.connect(request["name"], request["inputs"]), ""
-        if verb == "live":
+        if verb == REMOTE:
             return self.steer(), ""
         self.browser.until = min(time.monotonic() + STEP, self.over + 1)
         fields = {k: v for k, v in request.items() if k != "do"}
@@ -545,6 +546,18 @@ class Bridge:
             self.book.tell(f"to see it: open {path}")
             return "a picture", given
         return given or ("nothing" if verb == "console" else "done"), ""
+
+    def _actions(self) -> str:
+        """What the machine may ask for in a test, and what is off."""
+        told = [*(x for x in ACTIONS if x != "run"),
+                f"{REMOTE}\n    Opens a port in the machine, with which "
+                "Playwright and its like steer this Mac's Chrome.",
+                *(f"run {x.told()}" for x in (
+                    self.connectors or self._connectors()[1]).values()
+                  if x.name not in connectors.OWN)]
+        return "\n".join(
+            f"{'on ' if x.split()[0] in self.settings.actions else 'off'} {x}"
+            for x in told)
 
     def handle(self, raw: str) -> tuple[bool, str, str]:
         """Answer one request, and write both down."""

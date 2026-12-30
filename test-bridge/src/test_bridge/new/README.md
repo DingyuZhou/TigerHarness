@@ -47,7 +47,7 @@ exec docker compose down
 Make it a program (`chmod +x stop`), and take the `#` away before `[stop]` and its lines in
 `connectors.toml`.
 
-**`filter` is for the live line** (`bridge ask live`), with which a program in the
+**`filter` is for the live line** (`bridge ask chrome-remote-control`), with which a program in the
 machine steers this Mac's Chrome itself. Without a filter each message passes, so whoever
 controls the machine can use this Chrome fully, which includes reading files of this Mac that
 you can read, and writing some. The one here is a sample, not a complete wall. What it reads
