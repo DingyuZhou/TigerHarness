@@ -19,6 +19,7 @@ import json
 import os
 import pty
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -2035,22 +2036,25 @@ def test_safaris_scripts_in_a_real_browser(real, traps, tmp_path):
         page.stop()
 
 
-def test_a_page_that_chrome_has_not_painted_yet(world, real):
-    """Chrome drops keys and clicks for one for half a second, so that no
-    person clicks what they do not see. A window that is new, on a busy
-    computer, is such a page for a moment; one without colour is it for sure."""
-    world.mac = {"chrome": real[0], "window": "shown" if real[1] else "hidden"}
-    with (world.origin / "site" / "page.css").open("a") as style:
-        style.write("html { opacity: 0 }")
-    world.commit("no colour")
+# FOR ONE RUN ON GITHUB ALONE, and gone with the next commit: how often a new
+# window drops what is typed at once, and what the page says of itself then.
+@pytest.mark.parametrize("turn", range(14))
+@pytest.mark.parametrize("more", [(), ("--allow-pre-commit-input",)])
+def test_measure(world, real, more, turn, monkeypatch):
+    if not real[1]:
+        pytest.skip("the window that shows is the one that failed")
+    monkeypatch.setattr(chrome, "_SWITCHES", (*chrome._SWITCHES, *more))
+    world.mac = {"chrome": real[0], "window": "shown"}
     line = started(world, browser="chrome")
-    said = []
-    for _ in range(5):
-        assert ask(line, "open", path="/")[0]
-        said.append(ask(line, "type", target="Name", text="Gerda Pinfold"))
-        assert ask(line, "open", path="/")[0]
-        said.append(ask(line, "click", target="Edit Bodo Marrowick"))
-    assert said == [(True, "done")] * 10
+    facts = ("const f = document.querySelector('#form input:not([type=hidden])'"
+             "); return JSON.stringify([f.value, document.hasFocus(), "
+             "document.activeElement.name, performance.now(), "
+             "performance.getEntriesByType('paint').map(x => x.startTime)]);")
+    before = line.browser._script(facts)
+    ok, said = ask(line, "type", target="Name", text="Gerda Pinfold")
+    after = line.browser._script(facts)
+    again = ok or ask(line, "type", target="Name", text="Gerda Pinfold")
+    assert ok, (before, after, again)
 
 
 def test_the_example_in_a_real_chrome(world, real):
@@ -2456,6 +2460,8 @@ class Terminal:
     def until(self, text: str) -> None:
         """Read what it shows up to *text*."""
         while text not in self.shown:
+            if not select.select([self.keys], [], [], 40)[0]:
+                pytest.fail(f"went quiet without {text!r}:\n{self.shown}")
             try:
                 self.shown += os.read(self.keys, 65536).decode()
             except OSError:
