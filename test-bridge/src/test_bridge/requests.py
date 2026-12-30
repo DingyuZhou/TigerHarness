@@ -110,12 +110,19 @@ def _texts(given: list) -> bool:
         isinstance(x, str) and len(x) <= 200 and printable(x) for x in given)
 
 
+#: Which connector, and its inputs.
+_CONNECTOR = {"name": (_a_connector, "a connector's name, such as fill-data"),
+              "inputs": (_texts, "at most 10 texts, each at most 200 "
+                                 "characters on one line")}
+
+
 #: What `is_branch` takes, in words.
 BRANCH = ("plain letters (a-z, A-Z), digits and . _ / -, at most 100, a "
           "letter or digit first")
 #: What the settings may switch off, each by its name in a request, and the one
 #: that is off until a person switches it on.
-ACTIONS = ("open", "click", "type", "text", "console", "picture", "run")
+ACTIONS = ("open", "click", "type", "text", "console", "picture", "live",
+           "run")
 REMOTE = "chrome-remote-control"
 
 #: Each request with its fields: a check, and what to say when it fails.
@@ -129,9 +136,8 @@ FIELDS = {
              "text": (_a_text, "at most 500 characters on one line, no keys "
                                "such as Enter")},
     "actions": {},
-    "run": {"name": (_a_connector, "a connector's name, such as fill-data"),
-            "inputs": (_texts, "at most 10 texts, each at most 200 "
-                               "characters on one line")},
+    "run": _CONNECTOR,
+    "live": _CONNECTOR,
     "picture": {},
     "text": {},
     "console": {},

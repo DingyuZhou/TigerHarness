@@ -113,6 +113,9 @@ def command_line() -> argparse.ArgumentParser:
             ("actions", "what the Mac does for a test, and what is off there", {}),
             ("run", "run one of the Mac's connectors",
              {"name": "as actions lists it"}),
+            ("live", "open one of the Mac's live lines: a port here that "
+                     "leads to a program there. It prints the address",
+             {"name": "as actions lists it"}),
             ("picture", "a picture of the window", {"file": "a new .png here"}),
             ("text", "the words on the page", {}),
             ("console", "the errors in the console since the last time", {}),
@@ -122,7 +125,7 @@ def command_line() -> argparse.ArgumentParser:
         verb = verbs.add_parser(name, help=about, description=about)
         for word, meaning in words.items():
             verb.add_argument(word, help=meaning)
-        if name == "run":
+        if name in ("run", "live"):
             verb.add_argument("inputs", nargs="*", metavar="input",
                               help="what it takes, as actions says")
         if name == "test":

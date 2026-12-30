@@ -97,10 +97,10 @@ class Frames:
     def ready(self) -> Iterator[tuple[bytes, bytes]]:
         """Those that are whole by now, after one look at what has come. It
         never waits."""
+        yield from iter(self._whole, None)  # before it may be the end
         with contextlib.suppress(Quiet):
             self._more(0)
-        while found := self._whole():
-            yield found
+        yield from iter(self._whole, None)
 
 
 class Sender:
