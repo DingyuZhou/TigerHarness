@@ -197,7 +197,8 @@ try](#a-second-try-in-five-minutes).
 For somebody who did the first try before Chrome was here. It shows two things: a test
 in Chrome that you do not notice, and clicks that work in a Safari behind your window.
 
-1. **Update both copies.** End the program in its window (Ctrl-C). Then, on the Mac:
+1. **Update both copies.** End the program in its window (Ctrl-C). Then, on the Mac, not in
+   a window that is still inside the machine (`exit` leaves it):
 
    ```sh
    git -C ~/browser-line-program pull --ff-only
@@ -215,13 +216,17 @@ in Chrome that you do not notice, and clicks that work in a Safari behind your w
    python3 mac/browser_line.py
    ```
 
-   You should see: `looking for requests in helper`.
+   You should see: `looking for requests in helper`. `It runs already`? The old program is
+   still in another window: Ctrl-C there.
 
-3. **Say yes, if it asks.** In a second window, go into the machine, and ask:
+3. **Say yes, if it asks.** In a second window, go into the machine (skip this line in a
+   window that is still inside it from the first try):
 
    ```sh
    limactl shell --workdir /home/tiger/browser-line-box/examples/browser-line/box helper
    ```
+
+   Then ask:
 
    ```sh
    python3 ask.py test develop --browser chrome
@@ -231,7 +236,8 @@ in Chrome that you do not notice, and clicks that work in a Safari behind your w
    of Chrome. A question comes first only if the site has changed since your last yes:
    then answer it as in step 7 above.
    `Chrome is not where the settings on the Mac say`? Install it, or write its place into
-   `mac/settings.toml`, under `[mac]`: `chrome = "/..."`.
+   `mac/settings.toml`, under `[mac]`: `chrome = "/..."`. Then Ctrl-C in the first window,
+   step 2 again, and ask again: the settings are read at the start.
 
 4. **Chrome, while you type somewhere else.** Open an empty text in any program. Then put
    this line into the second window, go to your text at once, and type there until you
@@ -242,9 +248,9 @@ in Chrome that you do not notice, and clicks that work in a Safari behind your w
    ```
 
    You should see: nothing of Chrome at all, and each letter of yours in your text. In
-   the second window: `done`, `done`, `a picture: chrome.png` and `nothing`. On the Mac,
-   `open ~/browser-line/picture.png` shows the page with Bodo's data in the form: the
-   click arrived.
+   the second window: `done`, `done`, `a picture: chrome.png` and `nothing`. In a third
+   window, on the Mac, `open ~/browser-line/picture.png` shows the page with Bodo's data in
+   the form: the click arrived. (Doing it again? Give the picture a new name, `chrome2.png`.)
 
    Is Chrome the browser you use yourself? Then also click a link in a mail while this
    test is on: it should open in your own Chrome. If nothing opens, tell the project. To
@@ -258,9 +264,11 @@ in Chrome that you do not notice, and clicks that work in a Safari behind your w
 
    You should see: Safari's window comes in front once, at the start. What you type in
    that moment goes to Safari. Then your text is in front again, and stays there while
-   Safari works behind it. `open ~/browser-line/picture.png` shows Bodo's data in the
-   form here too. (Before this update the click said `done` as well, and the form still
-   held Gerda.)
+   Safari works behind it. In the second window: `commit ... of develop runs in Safari, and
+   / is open`, `done`, `done`, `a picture: safari.png`. Only after that last line is the
+   picture on the Mac Safari's, and no longer Chrome's: `open ~/browser-line/picture.png`
+   shows Bodo's data in the form here too. (Before this update the click said `done` as
+   well, and the form still held Gerda. Doing it again? `safari2.png`.)
 
    Your text does not come back in front by itself? Click on it, and tell the project:
    that part has not been seen on every macOS.
@@ -271,7 +279,7 @@ in Chrome that you do not notice, and clicks that work in a Safari behind your w
 
 | Command | What happens |
 |---|---|
-| `ask.py test BRANCH` | The site starts from that branch, and the browser opens `/`. A test that runs ends first |
+| `ask.py test BRANCH` | The site starts from that branch, and the browser opens `/`. A test that runs ends first, also when the new one is refused |
 | `ask.py test BRANCH --browser chrome` | The same in that browser, `safari` or `chrome`, if the settings allow it |
 | `ask.py open /customers` | The browser goes to that page of the site |
 | `ask.py click "Save"` | Clicks the one thing with these words; `css:#save` finds it by a CSS selector |
@@ -356,7 +364,8 @@ program in `mac/browser_line.py`.
   `lsof -nP -iTCP:3000 -sTCP:LISTEN` shows the site, and `kill` with the number under
   `PID` ends it. `pkill safaridriver` ends the driver. The Chrome of the test ends by
   itself. The site's files and that Chrome's profile stay in `~/browser-line/run-...`
-  until you delete them.
+  until you delete them. Wait ten seconds before you start the program again: what it
+  left in the machine may take the first request.
 - **`git fetch failed` again and again?** `tail -3 ~/browser-line/log.txt` says why. If it
   names a `.lock` file, `rm -rf ~/browser-line/commits.git`: the next test fetches anew.
 - **Take back every yes:** `rm ~/browser-line/allowed.json`. The program asks again.
@@ -428,16 +437,16 @@ program in `mac/browser_line.py`.
 - **Chrome has walls of its own**, and this trusts them: a page that breaks out of Chrome is
   a program on your Mac. Keep Chrome up to date.
 - **A page that means harm can still ask for some things in Chrome:** another window (closed
-  before it loads anything), the printer, or another program on the Mac, as a `mailto:` link
+  before it loads anything), the printer, the mouse pointer, or another program on the Mac, as a `mailto:` link
   does. What holds that back is only a script in the page, and such a page finds a way round
   it. Then a program such as Mail may open.
 - **A company's rules for Chrome go before these switches.** On a managed Mac they may keep
   Chrome from starting here (`test` says `the browser ended`), or put an extension of theirs
   into it. `chrome://policy` in your own Chrome shows them.
 - **A page can use Safari as any page can.** A click may overwrite your clipboard (in a
-  `"shown"` Chrome too). A
-  download lands in your Downloads folder, and Safari opens some kinds by itself: turn off
-  **Open "safe" files after downloading** in its Settings, under **General**.
+  `"shown"` Chrome too). A download lands in your Downloads folder, and Safari opens some
+  kinds by itself: turn off **Open "safe" files after downloading** in its Settings, under
+  **General**.
 - **Other programs on the Mac**, while a test runs: the site, and in Safari `safaridriver`,
   listen on the Mac's own address (`localhost`), as they always do. A machine that reaches
   that address can use them, without asking this program. Lima lets a machine do that unless
@@ -460,6 +469,7 @@ program in `mac/browser_line.py`.
 - In both browsers `console` leaves out `console.log` and `console.info`, and workers, and
   keeps 200 lines between two looks. In Chrome also a missing `/favicon.ico`: Chrome asks
   every site for one by itself.
+- In Chrome a PDF of the site gives `done` and no words: Chrome's own viewer is held back.
 - No file fields, no Enter key, one test at a time, and branches only by their full names.
   In Safari no `alert` or `confirm` boxes.
 - A site that needs its packages installed first (`node_modules`) does not start by

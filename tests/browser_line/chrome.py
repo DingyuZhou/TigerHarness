@@ -136,6 +136,8 @@ class Chrome:
             return {"value": self.page.text()}
         if kind == "loaded":
             return {"value": True}
+        if kind == "error":
+            return {"value": False}
         if kind == "room":
             return {"value": [0, 25, 1280, 775]}
         number = int(given[0]["objectId"].removeprefix("thing "))

@@ -84,7 +84,7 @@ _QUIET = """(() => {
   for (const [kind, what] of [["click", "a[target], area[target]"], ["submit", "form[target]"]])
     addEventListener(kind, (e) => {
       const one = e.composedPath().find((x) => x.matches && x.matches(what));
-      if (!one || e.defaultPrevented || here(one.target)) return;
+      if (!one || e.defaultPrevented || here(one.getAttribute("target"))) return;
       e.preventDefault();
       say("another window");
     });
@@ -101,6 +101,13 @@ _QUIET = """(() => {
       say("the whole screen");
       return Promise.reject(new TypeError("Permissions check failed"));
     });
+  const no = (thing, name, what) => put(thing, name, () => {
+    say(what);
+    return Promise.reject(new DOMException("refused", "NotAllowedError"));
+  });
+  no(Element.prototype, "requestPointerLock", "the mouse pointer");
+  no(HTMLVideoElement.prototype, "requestPictureInPicture", "another window");
+  no(window.documentPictureInPicture, "requestWindow", "another window");
   for (const kind of [HTMLInputElement, HTMLSelectElement])
     put(kind.prototype, "showPicker", () => say("a picker"));
 })();"""
@@ -149,6 +156,11 @@ field.focus();
 if (field.getRootNode().activeElement !== field) return -1;
 if (plain) field.select(); else getSelection().selectAllChildren(field);
 return (plain ? field.value : field.innerText).length;
+"""
+
+#: Whether Chrome shows a page of its own in the place of one that failed.
+_ERROR = """/* browser-line: error */
+return location.protocol === "chrome-error:";
 """
 
 _HOLDS = "/* browser-line: holds */" + HELD + """
@@ -601,6 +613,9 @@ class Chrome(Browser):
         if self._crashed:
             raise Failed("the page crashed: open it again")
         self._stay()
+        if self._script(_ERROR) is True:
+            raise Failed("the page did not open: Chrome shows one of its own "
+                         "that says why")
 
     def _stay(self) -> None:
         """`Failed` when the step wanted to lead the page away."""

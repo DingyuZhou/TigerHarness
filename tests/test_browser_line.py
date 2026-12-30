@@ -1461,6 +1461,10 @@ early.x = 1;
 <button onclick="this.textContent = 'said ' + confirm('Sure?')">Ask</button>
 <button onclick="this.textContent = 'opened ' + window.open('/two')">Open</button>
 <button onclick="print()">Print</button>
+<button onclick="document.body.requestPointerLock().catch(() => 0)">Lock</button>
+<button onclick="documentPictureInPicture.requestWindow().catch(() => 0)">Pip</button>
+<svg width="60" height="20"><a href="/two" target="_blank" id="drawn">
+<text y="15">Drawn</text></a></svg> <a href="/breaks">Breaks</a>
 <button onclick="document.querySelector('[type=month]').showPicker()">Pick</button>
 <form action="/two" target="_blank"><button>Send</button></form>
 <div style="position: relative"><button>Under</button>
@@ -1511,6 +1515,8 @@ class Traps(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """One of `pages`."""
+        if self.path == "/breaks":
+            return  # and the connection ends without a word
         code, headers, text = self.pages.get(self.path, (404, {}, "none"))
         self.send_response(code)
         for name, value in {"Content-Type": "text/html", **headers}.items():
@@ -1616,9 +1622,15 @@ def test_a_real_chrome(real, traps, tmp_path):
                      "another program, for mailto:"):
             assert line in heard, heard
         for name, line in (("Pick", "a picker"), ("Send", "another window"),
+                           ("Lock", "the mouse pointer"),
+                           ("Pip", "another window"),
+                           ("css:#drawn", "another window"),
                            ("Blank", "another window")):
             does("click", name)
-            assert does("console") == f"warn: blocked: the page asked for {line}"
+            # Not alone: the page's EventSource tries again now and then.
+            heard = does("console").splitlines()
+            assert f"warn: blocked: the page asked for {line}" in heard
+            assert not any("Uncaught" in x for x in heard), heard
         fails("wanted to go to http://localhost", "type", "Menu",
               "Away from here")
         for path in ("/leaves", "/refresh"):
@@ -1634,6 +1646,8 @@ def test_a_real_chrome(real, traps, tmp_path):
         assert 1000 < width <= 1100 and 500 < height <= 700
         does("click", "Two")
         assert does("text") == "Page two"
+        does("open", "/")
+        fails("Chrome shows one of its own", "click", "Breaks")
         does("open", "/sign-in")
         assert "Who are you?" in does("text")
         fails("a file to download", "open", "/file")
