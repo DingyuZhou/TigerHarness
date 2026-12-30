@@ -58,7 +58,9 @@ held, the most urgent first and the older first among equals:
 
 1. **Pick a helper** from the lead's list (below). It must be:
    - inside its hours;
-   - named in no unfinished order, by anyone trusted;
+   - named in fewer unfinished orders than it takes at once, by anyone trusted: in
+     none, unless its line in the roll call says more
+     ([ADR 0018](0018-several-projects-and-a-team-that-helps.md), section 1, item 6);
    - not tried for this task before;
    - not withdrawn for going quiet in the last day;
    - not paused at its usage lines (ADR 0015), as its line in the roll call says:
@@ -106,7 +108,7 @@ held, the most urgent first and the older first among equals:
    the Operator chose that helper, and ADR 0015's four-hour message covers it. When
    that helper is offline for long, its task goes back on the lead's board (below).
    Orders the Operator named that wait at a helper are not withdrawn: after an hour
-   with nothing else in hand the helper is asked, and its silence is one message to
+   with a place free (with one order at a time: nothing else in hand) the helper is asked, and its silence is one message to
    the Operator for all of them (ADR 0015, the lead's side).
 
 **Lost answers and unknown reads:**
@@ -270,6 +272,14 @@ held, the most urgent first and the older first among equals:
   itself where that person allowed it (ADR 0015, rule 9): the program holds the helper
   to its rules. A renewal that failed adds ` failed=<commit>`, one that worked
   ` renewed=<commit>`: `helpers status` shows each, and the Operator is told once.
+- **Several orders at once** (2026-12-30): a helper whose Operator allows that adds
+  `<!-- tigerharness:orders v1 helper=<name> takes=2 of=3 on=5:4,6 -->`: it can work two
+  now (three allowed, two sessions open), has #5 and #6 in hand, and the work on #5
+  moved 4 minutes before it wrote this. Its other line then names the first order at
+  work, or says `waiting` or `paused` only when none is, so an older lead reads one
+  order as before. A helper without this line, or with one that is not of this
+  form, takes one. Whichever of its sessions writes, it writes for all of them, under a
+  lock on that computer.
 - **How the lead reads it:**
   - It reads only the comments of the accounts in its list.
   - It keeps the last one it could read for each helper, also across a new roll
@@ -421,7 +431,7 @@ These come in addition to ADR 0015's rules.
    time the withdrawal landed. Only marks by the account the list gives that helper
    count.
 4. The lead picks only a listed helper that is inside its hours (in its own time
-   zone), is named in no unfinished order, was not tried for this task, was not
+   zone), is named in fewer unfinished orders than it takes at once, was not tried for this task, was not
    withdrawn for going quiet in the last day, is not paused at its usage lines by its
    line in the roll call, and was seen in the roll call today or yesterday with a
    `here v2` line; while the roll call cannot be read, by its hours

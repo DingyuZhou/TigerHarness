@@ -181,11 +181,12 @@ answered it, tries the new program, and starts the session again with the option
 gave `tigerharness helper start`. That is a new conversation; `/resume` in it finds
 the old one.
 
-- **Never in the middle of something:** not while an order is in progress or
+- **Never in the middle of something:** not while any order is in progress or
   offered, at a usage line, while the notebook's copy is held, or when the session
   did anything in the last five minutes, such as talk with you.
 - **Not beside another sandboxed session on this login,** another project's helper
-  included, whether that one works or waits: end it, or run
+  included, or [a second one of this helper](#several-orders-at-once), whether that
+  one works or waits: end it, or run
   `tigerharness helper update --all` yourself. The log names the process.
 - **When the new program fails** (it does not install, does not start, or its wait
   refuses), the one from before comes back and starts, that commit is not tried
@@ -212,7 +213,8 @@ the old one.
 ## Change it to fit you
 
 - **Size.** 4 cores, 8 GB of memory and a 40 GB disk, unless you add others to
-  step 1's `limactl start` line: `--cpus 6 --memory 12 --disk 80`.
+  step 1's `limactl start` line: `--cpus 6 --memory 12 --disk 80`. What that
+  carries: [Several orders at once](#several-orders-at-once).
 - **More Ubuntu packages:** add `--param packages="jq postgresql"`.
 - **See a web page the machine serves:** add `--port-forward
   3000:3000,static=true`, and its port 3000 opens on the Mac as
@@ -958,6 +960,52 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   goes on by itself after the pause. `helpers status` and the roll call say why
   it waits.
 
+## Several orders at once
+
+A helper works one order at a time until you set a higher number on its computer. No
+session, order or issue can change it. In a terminal, in the `TigerHarness` folder:
+
+```sh
+tigerharness helper parallel      # the number, and what this computer carries
+tigerharness helper parallel 2    # up to two at once; from 1 to 16
+```
+
+1. **Set it**, as above. It warns when the computer is small for that many, and
+   writes it all the same.
+2. **End the session that runs, and start it again:** its wait keeps the old number
+   for up to two hours, and until it ends a second session is told that one waits
+   already.
+3. **Open one more session for each further order.** Each works one order at a time,
+   and waits for itself. In the machine above, `Ctrl-b`, then `c`, opens a second
+   window beside the first; `Ctrl-b`, then `n`, goes from one to the other. In it:
+
+   ```sh
+   cd ~/TigerHarness
+   tigerharness helper start --permission-mode auto 'start the helper loop'
+   ```
+
+**Check:** once every session waits, `tigerharness helpers status` on the lead's
+computer says `It takes 2 order(s) at once now and has 0`. A number lower than yours
+means that a session is missing, or that the helper is at its usage line.
+
+- **What a computer carries.** One order of TigerHarness takes about 4 processes and
+  1.5 GB of memory at most, while it runs the project's tests. So the Lima machine of 4
+  cores and 8 GB carries **one** at full speed. Two fit into its memory, and share the
+  cores whenever both run their tests, which then take longer. For two at full speed
+  give it 8 cores ([sizes change later](#change-it-to-fit-you) too).
+- **The plan.** Each order spends the same Claude plan, so two reach a
+  [usage line](#usage-lines) sooner. There each stops at a safe point, and each
+  session goes on with its own order afterwards.
+- **The notebook.** Each sub-agent reads a copy of its own. While any order is in
+  progress, a session writes no note: the end of an order puts the notebook back,
+  and what was written meanwhile is kept aside.
+- **It does not [keep itself current](#it-can-keep-itself-current)** while two of its
+  sessions are open: a renewal ends and starts its own session only. End all but one
+  now and then, or run `tigerharness helper update --all`, which wants all of them
+  ended.
+- **To go back to one:** `tigerharness helper parallel 1`, and end the further
+  sessions once their orders are done.
+
 ## When something goes wrong
 
 - **Trouble with TigerHarness itself** (it refuses without a good reason, or a
@@ -1036,11 +1084,13 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   as for `.git/commondir`, just above.
 - **"The notebook is not set up in this clone".** Run step 3's command again
   in this folder.
-- **"A project works one order at a time".** `wait` says it once, then goes on
-  waiting: another order of the project is in progress on this computer, which
-  it names. It ends with its pull request ready or closed, or when it is returned
+- **"This helper works one order at a time", or "works 2 at a time".** `wait` says
+  it once, then goes on waiting: as many orders of the project as
+  [you allow](#several-orders-at-once) are in progress on this computer, and it names
+  them. One ends with its pull request ready or closed, or when it is returned
   (`tigerharness helper return <issue> --why "..."`), withdrawn, or its issue
-  closes.
+  closes. "A session works one order at a time" names the order this same session
+  has not finished.
 - **"Does not run `... helper scan --pre-push "$@"`", "names the program",
   "another hook" or "core.hooksPath".** `wait` and `check` refuse while the
   pre-push hook git would run is not the scan, or this clone's git config names
@@ -1051,11 +1101,13 @@ takes no new work order once the plan is used to a **usage line**: 50% of the
   put it back. What changed is in `working/notebook-<issue>.changed/`, in the
   folder `tigerharness helper where` prints: read it, tell the
   helper's session which notes to keep, in its own words, and delete the folder.
-- **`wait` or `notebook before` refuses: a copy of the notebook stays.** No
-  order is taken meanwhile. If another session holds it, wait for that order to
+- **`notebook before` or `after` refuses: another session still holds the
+  notebook's saved copy for that order.** Wait for that order to
   end. Only if you know that session is gone (ended, though its program
   may still run): `tigerharness helper notebook after --holder-gone
-  <session id>`, with the id it printed. For a copy that cannot be read:
+  <session id>`, with the id it printed.
+- **`wait` or `notebook before` refuses: the notebook's saved copy cannot be
+  read.** No order is taken meanwhile. Run
   `tigerharness helper notebook after --set-aside`, then compare the
   folder `working/notebook-unread/`, in the project's folder, with the notebook
   by hand. If it says the notebook holds more than its check reads, move out
