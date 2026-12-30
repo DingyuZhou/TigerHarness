@@ -65,11 +65,36 @@ class Report(NamedTuple):
     text: str
 
 
+#: Words a code follows, so that the number is kept (:func:`_id`), and
+#: those that may stand between.
+CODES = frozenset(("http", "status", "code", "error", "errno", "exit",
+                   "exits", "exited", "signal"))
+BETWEEN = frozenset(("with", "a", "an", "the", "of", "is", "was"))
+#: Words after which even a number like an HTTP error's is an issue's or a
+#: line's.
+NO_CODES = frozenset(("issue", "issues", "pull", "request", "pr", "order",
+                      "take", "check", "watch", "line", "lines", "py",
+                      "pid"))
+
+
 def _id(words: str) -> str:
-    """The trouble *words* tell of: their letters alone, so that another
-    issue number, time or line end makes it no other trouble."""
-    same = " ".join(re.findall(r"[^\W\d_]+", words.casefold()))
-    return hashlib.sha256(same.encode()).hexdigest()[:12]
+    """The trouble *words* tell of: their letters and the codes among their
+    numbers, an HTTP error's or an exit code. Another issue number, time or
+    line end makes it no other trouble; another code does."""
+    same, coded = [], False
+    text = re.sub(r"http/\d(?:\.\d)?", "http", words.casefold())
+    # A time, a date, a version and "#4" are one token each, and no code.
+    for token in re.findall(r"[^\W\d_]+|#?\d+(?:[:.,-]\d+)*", text):
+        if token[0] != "#" and not token[0].isdecimal():
+            same.append(token)
+            coded = token in CODES or coded and token in BETWEEN
+            continue
+        if re.fullmatch("[0-9]{1,3}", token) and (
+                coded or 400 <= int(token) <= 599
+                and not (same and same[-1] in NO_CODES)):
+            same.append(token)
+        coded = False
+    return hashlib.sha256(" ".join(same).encode()).hexdigest()[:12]
 
 
 def body(helper: str, runs: str, parts: list[str]) -> str:

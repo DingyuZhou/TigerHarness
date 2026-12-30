@@ -327,9 +327,13 @@ def unfinished(data: dict[str, Any], h: Known,
     """The orders the lead follows that *h* has not answered yet: each
     one's issue number, and its record."""
     return [(number, rec) for number, rec in data["sent"].items()
-            if rec.get("account") == h.account and "pull" not in rec
-            and not rec.get("ready") and not rec.get("resumed")
-            and not rec.get("ended")]
+            if rec.get("account") == h.account and is_unfinished(rec)]
+
+
+def is_unfinished(rec: dict[str, Any]) -> bool:
+    """Is the order *rec*, which the lead follows, not answered yet?"""
+    return ("pull" not in rec and not rec.get("ready")
+            and not rec.get("resumed") and not rec.get("ended"))
 
 
 def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:

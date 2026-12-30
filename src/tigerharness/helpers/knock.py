@@ -225,10 +225,11 @@ def orders(data: dict[str, Any], h: Known, entry: dict[str, Any] | None,
 def waiting(ck: Check, data: dict[str, Any]) -> None:
     """For a check: tell the Operator, once and in one message, of a
     helper that gives no sign of life while jobs named for it wait. The
-    hour (:data:`.lead.NOT_TAKEN_S`) counts from when it had nothing else
-    in hand, in its hours; then it is asked whether it is there, and its
-    silence is told, or that it answers and takes nothing (:func:`_idle`). A job for any helper is not counted: it goes to
-    the next by itself. An answer that is unknown is no silence."""
+    hour (:data:`.lead.NOT_TAKEN_S`) counts from when a check first saw it
+    with nothing else in hand, in its hours; then it is asked whether it is
+    there, and its silence is told, or that it answers and takes nothing
+    (:func:`_idle`). A job for any helper is not counted: it goes to the
+    next by itself. An answer that is unknown is no silence."""
     waits = data.setdefault("waits", {})
     for name in set(waits) - {h.name for h in ck.cfg.helpers}:
         del waits[name]
