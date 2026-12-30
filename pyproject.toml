@@ -57,6 +57,9 @@ dev = [
     "pytest-xdist>=3.6",
     "coverage[toml]>=7.0",
 ]
+# The build tool above, so that uv.lock holds its version and hashes: a
+# helper's update builds the package with exactly those (helpers/pinned.py).
+build = ["hatchling"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
