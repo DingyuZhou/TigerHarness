@@ -103,6 +103,47 @@ def test_that_fails_under_its_cap(limit_after_a_failure):
     assert False
 """
 
+#: Memory so full that pluggy gets no iterator over a hook's wrappers, until
+#: somebody raises the limit. Whether a real runaway leaves so little is chance
+#: (its last free bytes), so here pluggy is told that it did.
+NOT_A_BYTE_LEFT = """\
+import resource
+import pytest
+from pluggy._callers import _multicall
+
+PLUGGY = _multicall.__globals__
+
+def not_a_byte_left():
+    def needs_some(teardowns):
+        if resource.getrlimit(resource.RLIMIT_DATA)[0] <= 1_500_000_000:
+            raise MemoryError
+        del PLUGGY["reversed"]
+        return reversed(teardowns)
+    PLUGGY["reversed"] = needs_some
+    raise MemoryError
+
+@pytest.fixture
+def at_setup():
+    not_a_byte_left()
+
+@pytest.fixture
+def at_teardown():
+    yield
+    not_a_byte_left()
+
+def test_in_a_fixture(at_setup):
+    pass
+
+def test_in_the_test():
+    not_a_byte_left()
+
+def test_in_its_end(at_teardown):
+    pass
+
+def test_after_them():
+    assert "reversed" not in PLUGGY
+"""
+
 #: In a run started with less than the cap.
 LOWER = """\
 import resource
@@ -171,6 +212,18 @@ def test_a_runaway_test_fails_and_the_next_one_runs(tmp_path: Path) -> None:
     # A skip is said to be in the test, not in pytest's own file.
     assert re.search(r"SKIPPED \[1\] \S*test_runaway\.py:\d+: no naps here", said), said
     assert said.count("Look for a loop that never") == 8, said
+
+
+def test_a_runaway_that_leaves_not_a_byte_does_not_end_the_run(
+        tmp_path: Path) -> None:
+    said = run_inner(tmp_path, NOT_A_BYTE_LEFT, limit=2_000_000_000,
+                     cap=1_500_000_000)
+    assert "1 failed, 2 passed, 2 errors" in said, said
+    for name in ("_ ERROR at setup of test_in_a_fixture _",
+                 "_ test_in_the_test _",
+                 "_ ERROR at teardown of test_in_its_end _"):
+        assert name in said, said
+    assert said.count("Look for a loop that never") == 3, said
 
 
 @pytest.mark.parametrize(("limit", "hard"), [
