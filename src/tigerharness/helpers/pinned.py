@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import github, project, usage
+from .tool import HELPER
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ PINS = "src/tigerharness/helpers/pins.txt"
 #: runs it, the language, the tool's folder, and the way to the network.
 #: Nothing else: a variable can send ``uv`` or git to another place.
 KEEP = ("USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR",
-        "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "DBUS_SESSION_BUS_ADDRESS",
+        HELPER.folder_env, "GH_CONFIG_DIR", "DBUS_SESSION_BUS_ADDRESS",
         "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
         "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
 

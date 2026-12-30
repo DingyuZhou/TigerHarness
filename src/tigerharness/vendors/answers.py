@@ -311,8 +311,10 @@ class Helper:
     start_env: Callable[[], dict[str, str]]
     #: The variables that tell a command the session's process and its id.
     session_env: tuple[str, str]
-    #: ``(env)``: the tool's own folder on this login.
+    #: ``(env)``: the tool's own folder on this login, and the variable
+    #: that may name it.
     folder: Callable[[Mapping[str, str]], Path]
+    folder_env: str
     #: ``(that folder, session id)``: the files and folders the tool writes
     #: while the session works.
     record: Callable[[Path, str], list[Path]]

@@ -695,8 +695,8 @@ class TestAnOrderChangesNoKeptFile:
                 ) == refused
 
     @pytest.mark.parametrize("old, new, named", [
-        ("docs/x.md", ".claude/skills/x.md", ".claude/skills/x.md"),
-        ("sub/AGENTS.md", "docs/old.md", "sub/AGENTS.md")])
+        ("words/x.md", ".claude/skills/x.md", ".claude/skills/x.md"),
+        ("sub/AGENTS.md", "words/old.md", "sub/AGENTS.md")])
     def test_one_moved_there_or_away_is_refused(
             self, proj, monkeypatch, fake, cfg_path, old, new, named):
         """git shows a rename by one of its two names, unless told not to
