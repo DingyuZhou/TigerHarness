@@ -2,16 +2,16 @@
 
 # tigerharness 1.0.0
 
-Your AI team can now test your website in your Mac's own Chrome and Safari. Change the AI behind a teammate, and its notes stay. And a second computer that helps you looks after itself.
+Your AI team can now test your website in your Mac's own Chrome and Safari. Change the AI behind a teammate, and its notes stay. And a helper computer (for work on TigerHarness itself) can keep itself current.
 
-**1.0** says that our own teams do their work on it every day. It does not say that all of it is finished: each page tells what a part cannot do yet.
+**1.0** says that our own teams do their work on it every day. It does not say that all of it is finished: each page tells what a part cannot do yet, and commands may still change. When one does, the upgrade guide says what to do.
 
 ## New: the test bridge
 
 - **What it is.** Your team works in a small Linux machine on your Mac. The bridge opens your site in the Mac's real browser for it: open, click, type, take a picture, read the errors. Chrome needs no window, so you go on using your Mac meanwhile. It is a small program of its own, not part of the package. [How to install and try it](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md)
-- **Safe by its shape.** The Mac calls the machine, never the other way round, and only the one machine whose key you compared. New code runs only after you typed yes. Chrome reaches your site and the addresses you list, nothing else. What it cannot protect is on [the same page](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md#what-this-does-not-protect): after your yes, your site runs on your Mac with your rights.
+- **Safe by its shape.** The Mac calls the machine, never the other way round, and only the one machine whose key you compared. New code runs only after you typed yes. Chrome reaches your site and the addresses you list, nothing else. (Safari has no such wall: a page there can reach the internet and your network.) What it cannot protect is on [the same page](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md#what-this-does-not-protect): after your yes, your site runs on your Mac with your rights.
 - **Your company's part is yours.** How your site starts and gets its test data are small programs that you write, in a folder of your own. The page leads from an empty folder to the first one in ten minutes.
-- **As if it sat at the Mac.** Switch on `chrome-remote-control`, and Playwright and Puppeteer in the machine steer the Mac's Chrome live; on our Mac that took 0.7 milliseconds a command. It is off until you switch it on, and it has a price: without a filter of your own, whoever controls the machine can read files of your Mac through Chrome, and write some. The bridge says so and asks for a yes. A sample filter comes with it.
+- **As if it sat at the Mac.** Switch on `chrome-remote-control`, and Playwright and Puppeteer in the machine steer the Mac's Chrome live; on our Mac Playwright took 0.7 milliseconds a command. It is off until you switch it on, and it has a price: without a filter of your own, whoever controls the machine can read files of your Mac through Chrome, and write some. The bridge says so and asks for a yes. A sample filter comes with it.
 - Tried on one Mac so far (macOS 15.7, Apple silicon, with a Lima machine). Not on Windows yet.
 
 ## New for every team
@@ -24,10 +24,10 @@ Your AI team can now test your website in your Mac's own Chrome and Safari. Chan
 
 A helper is a second computer that builds for your team; for now it works on TigerHarness itself only.
 
-- **It keeps itself current,** if you say yes when its setup asks, on Linux: it installs only what a person merged into `main`, six hours later, once GitHub's tests are green, and goes back when that fails. Each job starts from the newest files.
-- **It takes several jobs at once,** as many as you allow: `tigerharness helper parallel`.
+- **It keeps itself current,** if you say yes when its setup asks, on Linux: it installs only what was merged into the project's `main`, six hours later, once GitHub's tests are green, and goes back when that fails. Each job starts from the newest files.
+- **It takes several jobs at once,** as many as you allow: `tigerharness helper parallel`. While two of its sessions are open, it does not keep itself current.
 - **It asks less.** `tigerharness helper update --all` updates it in one line, and asks only what is new.
-- **It speaks up, and only then.** It reports trouble with TigerHarness to the lead by itself. The lead writes to you when a helper really does not answer, once for all that waits there. `tigerharness helpers status` shows which version it runs, what it has in hand, and what stands in line.
+- **It speaks up, and only then.** It reports trouble with TigerHarness to the lead by itself, in public on GitHub, checked for keys and private words first. The lead writes to you when a helper really does not answer, once for all that waits there. `tigerharness helpers status` shows which version it runs, what it has in hand, and what stands in line.
 - Its setup now asks you to pick its model and effort.
 - **A helper from before 1.0** needs this once: [To bring it up to date](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#to-bring-it-up-to-date).
 
@@ -37,4 +37,4 @@ A helper is a second computer that builds for your team; for now it works on Tig
 - The upgrade guide's steps for going back to an older TigerHarness deleted rules that a team had written into its journal's `OPERATING.md`. Now they set that file aside, and you copy your rules back.
 - When a file sat in the place of a team's journal folder, the watch over the task list saw an empty list. Now it says what is wrong.
 
-**Updating from 0.9.0?** Put the new version in, run `tigerharness init --refresh` in each team's folder, commit what changed (`AGENTS.md` gets a new part), and open new chats. If you have workers: `tigerharness worker restart`, then open them again. **From an older one?** Follow [the upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md): most of what is new came with [0.9.0](https://github.com/DingyuZhou/TigerHarness/blob/v0.9.0/docs/release-notes.md), and its known limits still hold. One of them: on Claude, if you turned on extra usage, work past the plan's limit is billed.
+**Updating from 0.9.0?** `uv tool install --force 'tigerharness[all]>=1.0'` (one install per teams folder: `uv add 'tigerharness[all]>=1.0'` there), then `tigerharness init --refresh` in each team's folder. Commit what changed: `AGENTS.md` gets a new part, and `knowledge/team-lessons.md` is a new file, so `git add` it. Open new chats, and with workers `tigerharness worker restart`. [Step by step, with the way back](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md#from-09). **From an older one?** Follow [the upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md): most of what is new came with [0.9.0](https://github.com/DingyuZhou/TigerHarness/blob/v0.9.0/docs/release-notes.md), and its other known limits still hold. One of them: on Claude, if you turned on extra usage, work past the plan's limit is billed.

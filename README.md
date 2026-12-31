@@ -26,12 +26,13 @@ phone.
   reviews had missed. (For both AIs you need both plans.)
 - **Your AI lives apart from your real work.** Give it [a virtual
   machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer)
-  of its own: separate from your computer and from your dev, QA and production
-  environments, it gets only what you open for it. *For example:* it tests your
-  website in the real Chrome or Safari on your Mac, through [the test
+  of its own, separate from your dev, QA and production environments: it sees no
+  file of your computer, and has no sign-in to those environments unless you give
+  it one. *For example:* it tests your website in the real Chrome or Safari on
+  your Mac, through [the test
   bridge](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md).
-  The site, its settings and its database stay on the Mac, new code runs there
-  only after your yes, and you go on working meanwhile.
+  The site runs on the Mac, its settings and its database stay there, new code
+  runs only after your yes, and you go on working meanwhile.
 - **A whole team for one monthly subscription.** It works on the Claude or
   ChatGPT plan you already have. Before each job that runs by itself, it checks
   that the job uses your plan and not a pay-per-use key. Made for personal
