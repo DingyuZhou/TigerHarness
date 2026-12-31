@@ -43,7 +43,7 @@ hand](add-a-computer.md#to-bring-it-up-to-date).
 
 **Back to 0.9**, while no task is at work: install it (`uv tool install --force
 'tigerharness[all]==0.9.0'`, or `uv add 'tigerharness[all]==0.9.0'` in the teams
-folder), run `tigerharness init --refresh` in each team's folder, and open new
+folder; a checkout: `git checkout v0.9.0`, then `uv sync`), run `tigerharness init --refresh` in each team's folder, and open new
 sessions; with workers, `tigerharness worker restart --team-dir <team>` first (a
 worker chat from before can stop with an error). The page of lessons and the part of
 `AGENTS.md` that loads it may stay. So may the newer board watch, which the refresh
@@ -181,8 +181,9 @@ your way back.
 
    It brings the skills, the hooks and the installed units up to date. The
    phone server goes on running. Run it again: it says `Nothing to do`, or
-   names what is left for you. If the folder is in git, add the new page by its
-   name, `git add knowledge/team-lessons.md`, then commit what changed.
+   names what is left for you. If the folder is in git, add the new files by
+   name (`git commit -a` leaves them out): `git add knowledge/team-lessons.md
+   .claude/skills/worker .claude/skills/report-bug`. Then commit what changed.
 
 4. **Open new sessions.** A chat that was open keeps the old skills and rules.
 
@@ -640,10 +641,10 @@ The drive timer replaces autodrive: a systemd user timer that runs
 as soon as a task lands in `journal/active/`. Only when a task is
 actionable does that start a `claude -p` drive, one at a time unless you
 raise `tigerharness journal parallel` ([drive-timer.md](drive-timer.md)).
-Two things autodrive did and the timer does not: it works only the team's
-own `journal/` folder, so a journal kept elsewhere (`--journal-dir`,
-`TIGERHARNESS_JOURNAL_DIR`) has to move there, and its drives always run
-Claude, also for a persona with `vendor: chatgpt`.
+It works only the team's own `journal/` folder, so a journal kept elsewhere
+(`--journal-dir`, `TIGERHARNESS_JOURNAL_DIR`) has to move there. A persona
+with `vendor: chatgpt` is worked on Codex, once that is
+[set up](teammate-on-codex.md); until then their tasks wait.
 
 ```bash
 uv run tigerharness drive-timer install --team-dir <team>
