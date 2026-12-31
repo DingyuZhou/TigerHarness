@@ -9,6 +9,7 @@ Your AI team can now test your website in your Mac's own Chrome and Safari. Chan
 - **What it is.** Your team works in a small Linux machine on your Mac. The bridge opens your site in the Mac's real browser for it: open, click, type, take a picture, read the errors. Chrome needs no window, so you go on using your Mac meanwhile. It is a small program of its own, not part of the package. [How to install and try it](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md)
 - **Safe by its shape.** The Mac calls the machine, never the other way round, and only the one machine whose key you compared. New code runs only after you typed yes. Chrome reaches your site and the addresses you list, nothing else. (Safari has no such wall: a page there can reach the internet and your network.) What it cannot protect is on [the same page](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md#what-this-does-not-protect): after your yes, your site runs on your Mac with your rights.
 - **Your company's part is yours.** How your site starts and gets its test data are small programs that you write, in a folder of your own. The page leads from an empty folder to the first one in ten minutes.
+- **Your own actions.** Hook up a small program of yours by a name you choose, and the machine asks for it by that name: `echo 'select count(*) from customers' | bridge ask database-read-only`. That example comes with it: your program keeps the sign-in on the Mac, and the machine gets the rows. What your program reaches, the machine reaches, so point it at things made for tests. [Try it in five minutes](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md#a-live-line-of-your-own)
 - **As if it sat at the Mac.** Switch on `chrome-remote-control`, and Playwright and Puppeteer in the machine steer the Mac's Chrome live; on our Mac Playwright took 0.7 milliseconds a command. It is off until you switch it on, and it has a price: without a filter of your own, whoever controls the machine can read files of your Mac through Chrome, and write some. The bridge says so and asks for a yes. A sample filter comes with it.
 - Tried on one Mac so far (macOS 15.7, Apple silicon, with a Lima machine). Not on Windows yet.
 
@@ -31,6 +32,7 @@ A helper is a second computer that builds for your team; for now it works on Tig
 
 ## Fixed
 
+- When a task was stopped, its teammate still wrote you a Slack message about it. Now that goes to the team's log channel.
 - After you raised a usage line, a worker went on for a while as if the old one held, and took the same task again and again.
 - The upgrade guide's steps for going back to an older TigerHarness deleted rules that a team had written into its journal's `OPERATING.md`. Now they set that file aside, and you copy your rules back.
 - When a file sat in the place of a team's journal folder, the watch over the task list saw an empty list. Now it says what is wrong.
