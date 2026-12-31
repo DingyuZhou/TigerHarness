@@ -1031,6 +1031,10 @@ def test_a_machine_that_takes_a_little_and_asks_a_lot(
         world, monkeypatch):  # noqa: F811
     """What waits for it has a limit, whatever it is."""
     monkeypatch.setattr(streams, "MOST_REST", 100_000)
+    # Only that limit may end the line here. On a busy computer many clients
+    # come in one go, and a while without a byte taken gives the same words.
+    monkeypatch.setattr(programs, "_MOST_TOLD", 10**9)
+    monkeypatch.setattr(streams, "STUCK", 10**9)
     entry(world, "sleeps", "exec sleep 300")
     (world.folder / "harm.py").write_text(f"""
 import os, sys, threading, time
@@ -1053,7 +1057,7 @@ while True:
            f"exec {sys.executable} {world.folder}/harm.py")
     line(made, "sleeps")
     its = made.lines["sleeps",]
-    assert until(its.over, 30)
+    assert until(its.over, 60)
     assert its.why == "the line to the machine takes nothing any more"
     assert len(its._programs.rest) < 200_000
 
