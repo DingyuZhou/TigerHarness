@@ -18,6 +18,9 @@ again: the drive timer's checks leave ``journal/.usage-pause.json``
 or a worker (either marker, :data:`MARKERS`), and no session a person
 opened, then hears the same. So it does outside the team's work hours,
 which the same file marks (``hours``; :mod:`tigerharness.work_hours`).
+In a team whose own vendor is another and where a teammate works on Claude,
+Claude's pause is in :data:`OWN_PAUSE_FILE`, and the other file says whose it
+is: a session here stops for Claude's alone (:func:`usage_pause`).
 
 In a worker (the worker marker set), the helper that works a task (agent
 type :data:`TASK_AGENT`) hears a driver's message, not a helper's: it
@@ -98,6 +101,9 @@ TASK_AGENT = "worker-task"
 TEAM_FLAG = "--team-dir"
 #: ``usage_guard.PAUSE_FILE``.
 PAUSE_FILE = ".usage-pause.json"
+#: This vendor's pause file in a team on another one
+#: (``usage_guard.file_of``).
+OWN_PAUSE_FILE = ".usage-pause-claude.json"
 #: Why drives pause (:func:`usage_pause`).
 PLAN = "plan"
 OFF_HOURS = "off hours"
@@ -269,23 +275,36 @@ def held_task(journal: Path, session: str, asked: bool) -> str | None:
 
 
 def usage_pause(journal: Path) -> str:
-    """:data:`PLAN` or :data:`OFF_HOURS` when drives pause now: the file
-    says so, until a time to come, and why; else "". Only that: its
+    """:data:`PLAN` or :data:`OFF_HOURS` when drives on this vendor pause
+    now: its own file says so, else the team's (:func:`_pause_in`); else
+    ""."""
+    return (_pause_in(journal / OWN_PAUSE_FILE)
+            or _pause_in(journal / PAUSE_FILE))
+
+
+def _pause_in(path: Path) -> str:
+    """:data:`PLAN` or :data:`OFF_HOURS` when the file at *path* says that
+    drives pause, until a time to come, and why, and names no other vendor
+    (a team with one names none); else "". Only that: its
     sentence is not passed on, since any session can write the file. One held, a link or too big is no pause,
     as for the drive timer's own reader (``usage_guard._read_small``)."""
     try:
-        data = _read(journal / PAUSE_FILE)
+        data = _read(path)
     except _Held:
         return ""
     if data is None:
         return ""
     try:
         pause = json.loads(data.decode("utf-8"))
+        if ("vendor" in pause and OWN_PAUSE_FILE
+                != f".usage-pause-{pause['vendor']}.json"):
+            return ""
         if not (pause["paused"] and time.time() < pause["until"]
                 and str(pause["why"])):
             return ""
         return OFF_HOURS if pause.get("hours") else PLAN
-    except (ValueError, KeyError, TypeError, RecursionError):
+    except (ValueError, KeyError, TypeError, AttributeError,
+            RecursionError):
         return ""
 
 
@@ -377,8 +396,11 @@ def message(task: str, helper: bool, usage: bool = False,
             if off_hours else
             ", and end."
             if hours else
-            ", which parks the task as paused, tell the Operator it is "
-            "paused (with a Slack DM, if nobody is watching), and end.")
+            ", which parks the task as paused, and end. If nobody is "
+            "watching, first say where it stopped, not who asked, in one "
+            "line to the team's log channel: `tigerharness notify text "
+            f"'<where it stopped>' --kind paused --task {task} --log`. No "
+            "DM: whoever stopped it knows.")
     return asked + (
         "Finish the step you are on and start no other. Leave the work easy "
         "to pick up: commit what is whole, and append to the task's "

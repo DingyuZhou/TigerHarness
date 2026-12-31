@@ -2679,9 +2679,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     log.info("released %s state=%s detached", status.id, new_state.value)
     if new_state is State.PAUSED:
-        print(f"Released {status.id}: the Operator asked to stop it, so it "
-              f"is now paused and no drive takes it. Tell the Operator; "
-              f"`tigerharness journal resume {status.id}` starts it again.")
+        print(f"Released {status.id}: it was asked to stop, so it "
+              f"is now paused and no drive takes it. Send no DM: whoever "
+              f"stopped it knows. `tigerharness journal resume "
+              f"{status.id}` starts it again.")
     else:
         print(f"Released {status.id} (state={new_state.value}, detached)")
     if args.after:
