@@ -1260,15 +1260,18 @@ def _cmd_text(args: argparse.Namespace) -> int:
                         "message about no task: start it another way.")
     else:
         text = slack_words(text)
+    if args.kind == "paused" and not args.channel and not _resolve_env(
+            "SLACK_NOTIFY_CHANNEL", _read_slack_bridge_dotenv()).strip():
+        # A team with no log channel gets the rest of --log as a DM. Before
+        # _open_send, which needs a token and logs that DM. Exit 0: whoever
+        # stopped, on a team without Slack too, has nothing to mend.
+        print("Nothing sent: the team has no log channel "
+              "(SLACK_NOTIFY_CHANNEL is not set), and a stopped task is no "
+              "DM: whoever stopped it knows it.")
+        return 0
     n, channel, thread, to_log = _open_send(args)
     if n is None:
         return 2
-    if args.kind == "paused" and not to_log and not args.channel:
-        # A team with no log channel gets the rest of --log as a DM. Exit
-        # 0: an older session that still sends one has nothing to mend.
-        print("Nothing sent: the team has no log channel, and a stopped task "
-              "is no DM: whoever stopped it knows it.")
-        return 0
     ok = n.dm_text(text, channel=channel, thread_ts=thread)
     return _sent(moved if to_log else "") if ok else 1
 

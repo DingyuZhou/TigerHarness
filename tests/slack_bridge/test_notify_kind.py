@@ -744,17 +744,40 @@ def test_a_stopped_task_is_no_dm_from_any_session(
 
 @pytest.mark.parametrize("marker", [None, *ALONE])
 @pytest.mark.parametrize("where", [[], ["--log"]])
+@pytest.mark.parametrize("dotenv", [
+    "SLACK_BOT_TOKEN=xoxb-t\nSLACK_ALLOWED_USER_IDS=U0OP\n",
+    "",  # no Slack at all: nothing to set up for a message nobody gets
+    "SLACK_BOT_TOKEN=xoxb-your-bot-token\nSLACK_NOTIFY_CHANNEL=C0123ABCDEF\n",
+])
 def test_a_stopped_task_is_no_dm_on_a_team_with_no_log_channel(
-        team, slack, capsys, monkeypatch, marker, where):
-    (team / "configs" / ".env").write_text(
-        "SLACK_BOT_TOKEN=xoxb-t\nSLACK_ALLOWED_USER_IDS=U0OP\n")
+        team, slack, capsys, caplog, monkeypatch, marker, where, dotenv):
+    caplog.set_level("INFO")
+    (team / "configs" / ".env").write_text(dotenv)
     if marker:
         monkeypatch.setenv(marker, "d")
     _task(team, tray="active", state=State.PAUSED)
     assert main(["text", "x", "--kind", "paused", "--task", TASK,
                  *where]) == 0
     assert slack == []
-    assert capsys.readouterr().out.startswith("Nothing sent: ")
+    said = capsys.readouterr()
+    assert said.out.startswith("Nothing sent: the team has no log channel")
+    assert "error" not in said.err
+    # nor a log line of a DM that never went, or of a token it did not need
+    assert caplog.messages == []
+
+
+@pytest.mark.parametrize("where", [["--log"], [], ["--channel", "C0X"]])
+def test_a_stopped_task_for_a_channel_with_no_token_is_an_error(
+        team, slack, capsys, where):
+    """A log channel, or one named, and no token: a setup to mend."""
+    (team / "configs" / ".env").write_text(
+        "SLACK_ALLOWED_USER_IDS=U0OP\n"
+        + ("" if "--channel" in where else "SLACK_NOTIFY_CHANNEL=C0LOG\n"))
+    _task(team, tray="active", state=State.PAUSED)
+    assert main(["text", "x", "--kind", "paused", "--task", TASK,
+                 *where]) == 2
+    assert slack == []
+    assert "slack creds not configured" in capsys.readouterr().err
 
 
 def test_a_stopped_task_goes_to_a_channel_named(team, slack, capsys):

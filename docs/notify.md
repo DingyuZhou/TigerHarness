@@ -128,9 +128,11 @@ reach the DM. A drive holds the bot token, so this keeps an honest
 session to the rule; it is no wall against one that means to break it.
 
 **`--kind paused` is never a DM**, from any session: it goes to the log
-channel, and a team with none gets nothing (it says so, exit 0). Whoever
-stopped a task knows it. A session that stopped sends it with `--log` as
-well; one with older instructions, without `--log`, gets no error.
+channel, and a team with none, or with no Slack at all, gets nothing (it
+says so, exit 0). Whoever stopped a task knows it. A session that stopped
+sends it with `--log` as well; one with older instructions, without
+`--log`, gets no error. A log channel set without a bot token is still an
+error (exit 2).
 
 `--task <id>` names the task a message is about. A task made from a Slack
 message before 0.7 also has a `deferred_origin.json` sidecar (only the
