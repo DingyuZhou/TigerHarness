@@ -53,6 +53,9 @@ class One:
         #: What the other end said of it: END, and GONE. And whether this end
         #: said GONE.
         self.last = self.gone = self.said = False
+        #: How it ended, for the other end to hear with GONE: the exit code of
+        #: a program, in one byte. Nothing when it was cut off.
+        self.code = b""
         #: When something of it passed here.
         self.moved = time.monotonic()
 
@@ -123,7 +126,7 @@ class Streams:
         one.source = one.sink = None
         one.waiting.clear()
         one.said = True
-        self.say(GONE, one)
+        self.say(GONE, one, one.code)
 
     def turn(self, *others: int) -> list[int]:
         """Wait a moment for something to do, and do it. It gives the files
@@ -194,7 +197,7 @@ class Streams:
             if not more or one.room > WINDOW:
                 raise ValueError
         elif kind == GONE:
-            one.gone = True
+            one.gone, one.code = True, data[:1]
             if not one.said:
                 self.gone(one)
         else:

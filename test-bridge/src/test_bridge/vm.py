@@ -302,6 +302,8 @@ class Machine:
         ).encode("ascii"))
 
 
+#: A port of the machine's loopback, as it says it.
+PORT = r"127\.0\.0\.1:[0-9]{1,5}"
 #: How long the machine has for its first word on a live line, in seconds.
 _FIRST = 30
 #: How much is kept of what ssh says, in bytes: the machine can say more.
@@ -333,14 +335,13 @@ class Line:
         self._frames = Frames(self._line.stdout.fileno())
         self._send = Sender(self._line.stdin.fileno(), stuck)
 
-    def _first(self, before: str = "") -> str:
-        """Where the machine listens, by its first word: *before*, and a port
-        of its loopback."""
+    def _first(self, form: str) -> str:
+        """Where the machine listens, by its first word, which has the
+        *form*."""
         try:
             word = json.loads(self._frames.first(MARK, _FIRST))
             if isinstance(word, dict) and isinstance(word.get("address"), str) \
-                    and re.fullmatch(before + r"127\.0\.0\.1:[0-9]{1,5}",
-                                     word["address"]):
+                    and re.fullmatch(form, word["address"]):
                 return word["address"]
         except EOFError:
             code, said = self._last_words()

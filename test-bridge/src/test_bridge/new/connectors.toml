@@ -23,10 +23,18 @@ inputs = [{ name = "how-many", from = 1, to = 500 }]
 #   command = ["./stop"]    # README.md has one for docker compose
 #   seconds = 60
 
-# A live line of your own: `bridge ask live test-database` opens a port in the
-# machine, and for each client there this program runs here, with the client at
-# its standard input and output. WHATEVER IT REACHES, THE MACHINE REACHES: point
+# `live = true`: the program goes on for as long as whoever asks. In the machine:
+#   echo 'select count(*) from customers' | bridge ask database-read-only
+# What comes through that pipe is the program's standard input, and its output
+# goes back, with its exit code. WHATEVER IT REACHES, THE MACHINE REACHES: point
 # it at things made for tests.
+[database-read-only]
+about = "Reads the test's database. One SQL statement a line, rows as JSON."
+command = ["./database-read-only"]
+live = true
+
+# With a port, `bridge ask test-database` opens that one in the machine, and the
+# program runs once for each client there. For tools that want an address:
 #   [test-database]
 #   about = "The test database, as if it ran in the machine."
 #   command = ["nc", "localhost", "5433"]   # or a program of yours: ["./name"]

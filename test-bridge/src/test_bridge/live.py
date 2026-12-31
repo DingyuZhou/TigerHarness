@@ -27,7 +27,7 @@ from .chrome import Chrome, Pipe
 from .connectors import Connector, begin
 from .line import (ASK, LAST, MOST_FRAME, MOST_MESSAGE, OVER, PART, REPLY)
 from .requests import Failed, clean
-from .vm import Line, Machine, no_stop_yet, stop
+from .vm import PORT, Line, Machine, no_stop_yet, stop
 
 #: The version of what a filter reads and answers. README.md has it.
 VERSION = 1
@@ -219,7 +219,7 @@ class Live(Line):
             with no_stop_yet():
                 self._filter = self._begun()
         self._connect("live", _STUCK)
-        self.address = self._first("http://")
+        self.address = self._first("http://" + PORT)
         self._pipe, self._base = self._browser.lend(self)
         for thread in (*self._threads.values(), self._keeper):
             thread.start()

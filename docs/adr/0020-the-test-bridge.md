@@ -30,7 +30,7 @@ Python's standard library is all it needs.
 | `~/test-bridge/`, on the Mac | The settings, the VM's key, the yeses, the log |
 | `connectors.toml` | Names each connector: a sentence, the command, a time limit, its inputs |
 | `bridge ask chrome-remote-control`, in the VM | The live line, off until the settings switch it on: an address in the VM that a client of the DevTools protocol connects to, such as Playwright |
-| `bridge ask live NAME`, in the VM | A live line of the company's own: a port in the VM that leads to a program on the Mac, once for each client. An entry in `connectors.toml` with `live = true` |
+| `bridge ask NAME`, in the VM | A connector of the company's own. With `live = true` in its entry a live line: the caller's input and output, or with a `port` each client of that port in the VM, joined with a program on the Mac |
 
 ## What we chose
 
@@ -87,18 +87,27 @@ Python's standard library is all it needs.
     out to switch it off. `chrome-remote-control` is not in it at first: it can
     do more than the others together. It has the browser in its name because
     another browser's would speak another protocol, and get a switch of its own.
-14. **A live line of the company's own is a program with a standard input and
+14. **A connector is asked for by its own name**, and the commands of `bridge
+    ask` stay ours: a connector from before with such a name goes on as `run
+    NAME`. One switch, `run`, is for all of them, live or not, so no settings
+    file needs an edit.
+15. **Without a port, a live line goes through named pipes** in the bridge's
+    folder in the VM. A port is open to each user there, and to a page in a
+    browser; the folder is its owner's. And an AI's sandbox may have the folder
+    and no sockets. The exit code comes back in a file, just before the end:
+    without it, what came was cut off.
+16. **A live line of the company's own is a program with a standard input and
     output**, once for each client. So `nc` is one, any language can write one,
     and the bridge knows no protocol. There is no filter for it: the program
     stands in the middle already. And no yes of its own: a person wrote the
     entry, and the yes for the connectors covers it, as with `run`.
-15. **Each line has an ssh connection of its own**, and its clients share it.
+17. **Each line has an ssh connection of its own**, and its clients share it.
     So no line can hold up another, nor Chrome's. Within a line, 512 KB of a
     client may be under way in one direction, and the other end reads no more
     of it until some of that was taken. So a slow one is held back, as TCP
     itself does it. (Chrome's line has a file on the disk instead: there, one
     pipe carries the bridge's own steps too, and must not stand still.)
-16. **A connection that is cut is reset, not ended.** Half an answer must not
+18. **A connection that is cut is reset, not ended.** Half an answer must not
     look like a whole one when a test ends in the middle.
 
 ## What we chose not to do

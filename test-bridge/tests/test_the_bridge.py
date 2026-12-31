@@ -710,14 +710,19 @@ def test_what_bridge_new_makes_works_at_once(world):
     """With the sample site: `start` brings it up, `fill-data` fills it."""
     line = started(world)
     assert ask(line, "actions") == (True, "".join(
-        f"on  {x}\n" for x in ACTIONS if x not in ("live", "run")) + (
+        f"on  {x}\n" for x in ACTIONS if x != "run") + (
         "on  chrome-remote-control\n"
         "    In a test in Chrome, opens a port in the machine, with which "
         "Playwright and its like steer it.\n"
-        "on  live\n    There is no live line of the company's own.\n"
-        "on  run fill-data how-many\n"
+        "on  run\n    Those of the company, each by its name:\n"
+        "on  fill-data how-many\n"
         "    Adds invented customers to the test's database.\n"
-        "    how-many: a whole number from 1 to 500"))
+        "    how-many: a whole number from 1 to 500\n"
+        "on  database-read-only\n"
+        "    Reads the test's database. One SQL statement a line, rows as "
+        "JSON.\n"
+        "    Give it your input: ... | bridge ask database-read-only. Its "
+        "output and its exit code are yours."))
     assert ask(line, "run", name="fill-data", inputs=["20"]) == (
         True, "exit code 0\n20 invented customers")
     assert ask(line, "open", path="/")[0]
@@ -742,16 +747,16 @@ def test_a_question_comes_before_connectors_run(world, capsys):
     shown = capsys.readouterr().out
     assert "NEW: the machine" not in shown, "the site was asked about too"
     rows = [x.strip() for x in shown.splitlines()]
-    first = rows.index("6 files (your first yes: nothing to compare with):")
+    first = rows.index("7 files (your first yes: nothing to compare with):")
     assert rows[first - 1] == f"NEW: the connectors in {world.connectors}"
-    assert rows[first + 1:first + 7] == [f"new      {x}" for x in (
-        ".gitignore", "README.md", "connectors.toml", "fill-data", "filter",
-        "start")]
+    assert rows[first + 1:first + 8] == [f"new      {x}" for x in (
+        ".gitignore", "README.md", "connectors.toml", "database-read-only",
+        "fill-data", "filter", "start")]
     command = next(x for x in rows if x.startswith("diff -aruN "))
     read = subprocess.run(["sh", "-c", command.replace("less", "cat")],
                           capture_output=True, text=True, check=True).stdout
     assert '+exec python3 app.py --port "$BRIDGE_PORT"' in read
-    assert "start, fill-data" in rows
+    assert "start, fill-data, database-read-only (live line)" in rows
     # Another start of the program, and a yes.
     line = world.line()
     world.answers = ["yes", "yes"]
@@ -926,7 +931,7 @@ def test_connectors_need_a_test_that_runs(world):
     assert ask(line, "run", name="fill-data", inputs=["1"]) == (
         False, "it did not work: no test runs now: ask for one with test "
                "BRANCH")
-    assert "\non  run fill-data how-many\n" in ask(line, "actions")[1]
+    assert "\non  fill-data how-many\n" in ask(line, "actions")[1]
     names = world.connectors / "connectors.toml"
     names.write_text(names.read_text().partition("[fill-data]")[0])
     assert ask(line, "actions")[1].endswith(
@@ -939,8 +944,7 @@ def test_connectors_need_a_test_that_runs(world):
 
 WORDS = {"open": {"path": "/"}, "click": {"target": "Export list"},
          "type": {"target": "Name", "text": "Gerda"},
-         "run": {"name": "fill-data", "inputs": ["1"]},
-         "live": {"name": "fill-data", "inputs": ["1"]}}
+         "run": {"name": "fill-data", "inputs": ["1"]}}
 
 
 @pytest.mark.parametrize("off", [*ACTIONS, REMOTE])
@@ -954,7 +958,8 @@ def test_an_action_that_is_switched_off(world, off):
     assert not ok and f"refused: {off} is switched off" in said
     assert not (world.folder / "ssh-calls").exists() and line.live is None
     told = ask(line, "actions")[1].splitlines()
-    assert [x.split()[1] for x in told if x.startswith("off ")] == [off]
+    assert [x.split()[1] for x in told if x.startswith("off ")] == [
+        off, *["fill-data", "database-read-only"] * (off == "run")]
     other = "text" if off != "text" else "console"
     assert ask(line, other)[0] and ask(line, "done")[0]
 
@@ -1116,6 +1121,7 @@ def test_a_folder_of_connectors_that_is_refused(world, monkeypatch):
     folder = world.connectors
     assert set(connectors.look(folder)) == {
         "connectors.toml", "start", "fill-data", "filter", "README.md",
+        "database-read-only",
         ".gitignore"}
     for make, why in (
             (lambda x: x.symlink_to("/etc/passwd"), "x is a link"),
@@ -2253,7 +2259,8 @@ def test_the_page_asks_as_bridge_does():
     page = (PRODUCT / "README.md").read_text(encoding="utf-8")
     lines = re.findall(r"bridge ask ([^;`|\n]+)", page)
     parser = ask_box.command_line()
-    asked = {parser.parse_args(shlex.split(x)).do for x in lines}
+    asked = {parser.parse_args(ask_box._by_name(shlex.split(
+        x.replace("NAME", "its-name")))).do for x in lines}
     assert asked == set(requests.FIELDS)
     commands = set(re.findall(r"^ *(?:\S+ )*bridge (new|pair|serve|ask)\b", page,
                               re.MULTILINE))

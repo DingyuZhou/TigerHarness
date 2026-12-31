@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Reads the sample site's database for the machine, and changes nothing.
+
+`bridge ask database-read-only` there runs it here. One SQL statement a line
+comes in. Its rows go out, each as a line of JSON, and an error as one, too.
+The exit code is 1 if a statement did not work.
+
+It opens the database to read only, so SQLite itself refuses a change. For your
+own test database, sign in here with a user that may only read. The machine
+never sees the password. README.md of the bridge has such a program.
+"""
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+
+def rule(action, *_):
+    """No ATTACH: it would open any other SQLite file of this Mac."""
+    return (sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_ATTACH
+            else sqlite3.SQLITE_OK)
+
+
+path = Path(os.environ["BRIDGE_TEMP"], "customers.db")
+database = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True,
+                           isolation_level=None)
+database.set_authorizer(rule)
+database.row_factory = sqlite3.Row
+sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+failed = False
+for statement in sys.stdin:
+    try:
+        for row in database.execute(statement):
+            print(json.dumps(dict(row), default=repr))
+    except (sqlite3.Error, sqlite3.Warning, ValueError) as error:
+        failed = True
+        print(json.dumps({"error": str(error)}))
+    sys.stdout.flush()
+sys.exit(failed)

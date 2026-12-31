@@ -1,7 +1,8 @@
 """The machine's end of a live line of the company's own: ``bridge hand line``,
 which the Mac's program runs over ssh and keeps running. It opens a port, on
-this machine's loopback alone. What a client says there goes to a program on
-the Mac, one for each client, and what that writes comes back.
+this machine's loopback alone, or a door for callers of ``bridge ask``
+(pipes.py). What a client says there goes to a program on the Mac, one for each
+client, and what that writes comes back.
 
 When the Mac says that it is over, or nothing comes from there any more, this
 program ends, and the port and each connection with it.
@@ -19,6 +20,7 @@ import sys
 
 from .hand import MARK
 from .line import OVER, Frames, Sender, frame
+from .pipes import Caller, Door
 from .streams import COME, One, Over, Streams
 
 #: The Mac says each second that it is there. After so many without a word the
@@ -41,6 +43,13 @@ def _as_linux(address: tuple[str, int]) -> str:
     return f"{host:08X}:{address[1]:04X}"
 
 
+def _named(number: int) -> str:
+    try:
+        return pwd.getpwuid(number).pw_name
+    except KeyError:
+        return str(number)
+
+
 def user(theirs: tuple[str, int], ours: tuple[str, int]) -> str:
     """Whose program it is that connects from *theirs* to *ours*."""
     there, here = _as_linux(theirs), _as_linux(ours)
@@ -51,10 +60,7 @@ def user(theirs: tuple[str, int], ours: tuple[str, int]) -> str:
                 # One that has hung up belongs to nobody any more: no inode.
                 if words[1].endswith(there) and words[2].endswith(here) \
                         and words[9] != "0":
-                    try:
-                        return pwd.getpwuid(int(words[7])).pw_name
-                    except KeyError:
-                        return words[7]
+                    return _named(int(words[7]))
     return "unknown"
 
 
@@ -88,10 +94,35 @@ class _Client(One):
         self._line.close()
 
 
-class _Clients(Streams):
-    """All clients of the port *server*."""
+class _Caller(One):
+    """A caller of ``bridge ask``. It hears the end only with the exit code of
+    its program, so `out` stays open until that is here."""
 
-    def __init__(self, server: socket.socket, frames: Frames, line: int,
+    both = True
+
+    def __init__(self, number: int, its: Caller) -> None:
+        super().__init__(number, its.fds["in"], its.fds["out"])
+        self._its = its
+
+    def there(self) -> bool:
+        """Whether it still runs."""
+        return self._its.there()
+
+    def end_source(self) -> None:
+        self._its.end("in")
+        self.source = None
+
+    def end_sink(self) -> None:
+        self.sink = None
+
+    def close(self, broken: bool) -> None:
+        self._its.close(b"" if broken else self.code)
+
+
+class _Clients(Streams):
+    """All clients of the port or the door *server*."""
+
+    def __init__(self, server: socket.socket | Door, frames: Frames, line: int,
                  idle: float) -> None:
         # The Mac looks at the same limit, and it has a log.
         super().__init__(frames, line, idle and idle + 2, SILENT)
@@ -103,13 +134,17 @@ class _Clients(Streams):
         while True:
             if door in self.turn(*([door] if len(self.ones) < MOST else [])):
                 with contextlib.suppress(OSError):  # it hung up already
-                    self._let_in(*self._server.accept())
+                    self._let_in(self._server.accept())
 
-    def _let_in(self, line: socket.socket, address: tuple[str, int]) -> None:
+    def _let_in(self, found: Caller | tuple[socket.socket, tuple]) -> None:
         self._count += 1
-        one = self.ones[self._count] = _Client(self._count, line)
-        self.say(COME, one, user(
-            address, self._server.getsockname()).encode("utf-8"))
+        if isinstance(found, Caller):
+            one, whose = _Caller(self._count, found), _named(found.user)
+        else:
+            one = _Client(self._count, found[0])
+            whose = user(found[1], self._server.getsockname())
+        self.ones[self._count] = one
+        self.say(COME, one, whose.encode("utf-8"))
 
     def gone(self, one: One) -> None:
         if not one.last:
@@ -117,7 +152,14 @@ class _Clients(Streams):
         # Else it gets the rest first, and `look` closes it.
 
     def look(self, one: One, now: float) -> None:
-        if one.said or one.sink is not None:
+        if one.said:
+            return
+        if isinstance(one, _Caller):
+            over = one.gone and one.sink is None
+            if over or not one.there():
+                self.leave(one, broken=not over)
+            return
+        if one.sink is not None:
             return
         if one.gone:
             # While it still speaks, to close it would take away what it has
@@ -127,19 +169,28 @@ class _Clients(Streams):
             self.leave(one, broken=False)
 
 
-def main() -> int:
-    """Open the port that the Mac wishes or another one, say which, and serve
-    until it is over."""
+def _opened(port: int | None, folder: str) -> tuple[socket.socket | Door, str]:
+    """The *port*, or another one if it is taken, or a door in *folder*, and
+    how a client finds it."""
+    if port is None:
+        door = Door(folder)
+        return door, door.address
+    try:
+        server = socket.create_server(("127.0.0.1", port))
+    except OSError:
+        server = socket.create_server(("127.0.0.1", 0))
+    return server, "127.0.0.1:%d" % server.getsockname()[1]
+
+
+def main(folder: str) -> int:
+    """Open what the Mac wishes, say where, and serve until it is over."""
     # Nothing else that this program may say gets between the frames.
     out = os.dup(1)
     os.dup2(2, 1)
     frames, sender = Frames(0, SILENT), Sender(out, GOODBYE)
     wish, why = json.loads(next(iter(frames))[1]), ""
-    try:
-        server = socket.create_server(("127.0.0.1", wish["port"]))
-    except OSError:
-        server = socket.create_server(("127.0.0.1", 0))
-    first = json.dumps({"address": "127.0.0.1:%d" % server.getsockname()[1]})
+    server, address = _opened(wish["port"], folder)
+    first = json.dumps({"address": address})
     sender.raw(f"\n{MARK}{first}\n".encode("ascii"))
     clients = _Clients(server, frames, out, wish["idle"])
     try:
@@ -150,9 +201,9 @@ def main() -> int:
         why = str(error)
     except (ValueError, KeyError):
         why = "what the Mac says makes no sense"
-    server.close()
     for one in clients.ones.values():
         one.close(broken=one.sink is not None)
+    server.close()
     if why:
         with contextlib.suppress(OSError):
             sender.raw(clients.rest + frame(OVER, why.encode("utf-8")))

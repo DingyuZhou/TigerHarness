@@ -1,5 +1,5 @@
-"""The Mac's end of a live line of the company's own: for each client of the
-port in the machine, the program that ``connectors.toml`` names runs once.
+"""The Mac's end of a live line of the company's own: for each client in the
+machine, the program that ``connectors.toml`` names runs once.
 
 What the client sends arrives on the program's standard input, and what it
 writes to its standard output goes back, bytes as they are. The end of one is
@@ -16,9 +16,10 @@ import time
 from collections.abc import Callable
 
 from .line import ASK, Frames
+from .pipes import ADDRESS
 from .requests import Failed, clean
 from .streams import GONE, STUCK, One, Over, Streams
-from .vm import Line, Machine, stop
+from .vm import PORT, Line, Machine, stop
 
 #: So many programs may run at a time for one line.
 MOST = 16
@@ -151,6 +152,8 @@ class _Programs(Streams):
                 self.read(one, all_of_it=True)
             if one.source is None:
                 one.itself = True
+                code = one.process.returncode  # below 0 for a signal, 128 + it
+                one.code = bytes([code if code >= 0 else 128 - code])
                 self.leave(one, broken=False)
         if one.itself and one.process.returncode:
             one.itself = False  # once
@@ -174,9 +177,10 @@ class _Programs(Streams):
 
 
 class Own(Line):
-    """One live line of the company's own, from its start to its end."""
+    """One live line of the company's own, from its start to its end. Without a
+    *port* its clients are callers of ``bridge ask`` (pipes.py)."""
 
-    def __init__(self, machine: Machine, port: int, idle: int,
+    def __init__(self, machine: Machine, port: int | None, idle: int,
                  begin: Callable[[], subprocess.Popen],
                  note: Callable[[str], None]) -> None:
         super().__init__(machine)
@@ -190,7 +194,8 @@ class Own(Line):
         self._connect("line", STUCK)
         with contextlib.suppress(OSError):  # `_first` says what is wrong
             self._send.send(ASK, json.dumps(self._wish).encode("ascii"))
-        self.address = self._first()
+        self.address = self._first(
+            ADDRESS.pattern if self._wish["port"] is None else PORT)
         self._programs = _Programs(
             self._begin, self._note, self._frames, self._line.stdin.fileno(),
             self._wish["idle"])

@@ -9,10 +9,11 @@ programs it may run for that. Keep this folder in a private repository.
 | `connectors.toml` | Names each connector, its command, its time limit and its inputs |
 | `start` | Brings the site up. The one that has to be here |
 | `fill-data` | Puts invented customers into the test's database |
+| `database-read-only` | Reads the test's database for the machine: SQL in, rows as JSON out. It cannot change it |
 | `filter` | A sample, switched off: it sees each message of the live line and may refuse it |
 
 As they are, they run the bridge's sample site. For a site of your own, change
-`start`, then `fill-data`, or delete that one here and in `connectors.toml`.
+`start`, then `fill-data` and `database-read-only`, or delete those here and in `connectors.toml`.
 
 **What a connector finds in its environment:**
 
@@ -56,11 +57,13 @@ and what it has to answer is in the
 Take the `#` away before `[filter]` and its lines in `connectors.toml` to switch it on. The
 machine cannot ask for it with `bridge ask run`.
 
-**An entry with `live = true` is a live line of your own** (`bridge ask live NAME`): a port in the
-machine that leads to a program here, such as `nc localhost 5433` for a test database. The program
-runs once for each client, which is its standard input and output. Whatever it reaches, the machine
-reaches. `connectors.toml` has a sample, switched off, and the bridge's README
-[the steps](https://github.com/DingyuZhou/TigerHarness/tree/main/test-bridge#a-live-line-of-your-own).
+**An entry with `live = true` is a live line of your own,** such as `database-read-only`: in the
+machine, `echo 'select count(*) from customers' | bridge ask database-read-only` runs the program
+here, with that as its standard input, and gets its output and its exit code. Whatever the program
+reaches, the machine reaches, so do not put `psql` there: its `\!` runs any command on this Mac.
+With a `port` the line opens that one in the machine instead, for tools that want an address. The
+bridge's README has
+[a program for your own database](https://github.com/DingyuZhou/TigerHarness/tree/main/test-bridge#your-own-database).
 
 **All of them:**
 

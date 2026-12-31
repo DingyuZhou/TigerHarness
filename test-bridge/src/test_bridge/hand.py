@@ -193,7 +193,7 @@ def main(words: list[str]) -> int:
         return port.main(folder)
     if verb == "line":
         from . import clients
-        return clients.main()
+        return clients.main(folder)
     if verb == "take":
         said = take(folder)
     elif verb == "answer":

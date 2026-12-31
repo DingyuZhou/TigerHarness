@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
-from .requests import CONNECTOR, Failed, Refused, printable
+from .requests import CONNECTOR, FIELDS, Failed, Refused, printable
 from .vm import no_stop_yet, stop
 
 NAMES = "connectors.toml"
@@ -62,8 +62,8 @@ class Input(NamedTuple):
 
 class Connector(NamedTuple):
     """One entry of ``connectors.toml``. A *live* one has a *port* in the
-    machine, or 0 for any, and may have an *idle* limit in place of
-    *seconds*."""
+    machine, or 0 for none: then it joins the input and output of whoever
+    asks. It may have an *idle* limit in place of *seconds*."""
     name: str
     about: str
     command: list[str]
@@ -86,9 +86,17 @@ class Connector(NamedTuple):
 
     def told(self) -> str:
         """For the machine: how to ask for it, and what it does."""
-        lines = [" ".join([self.name, *(x.name for x in self.inputs)]),
+        # One from before may have the name of a command.
+        name = f"run {self.name}" if self.name in FIELDS else self.name
+        lines = [" ".join([name, *(x.name for x in self.inputs)]),
                  f"    {self.about}",
                  *(f"    {x.name}: {x.rule()}" for x in self.inputs)]
+        if self.live:
+            lines.append("    Opens a port in the machine, and says its "
+                         "address." if self.port else
+                         "    Give it your input: ... | bridge ask "
+                         f"{self.name}. Its output and its exit code are "
+                         "yours.")
         return "\n".join(lines)
 
 
@@ -163,6 +171,9 @@ def _connector(name: str, given: object) -> Connector:
         raise ValueError("it takes no inputs: the bridge itself runs it")
     if live and name in OWN:
         raise ValueError("it is no live line: the bridge itself runs it")
+    if live and name in FIELDS:
+        raise ValueError(f"bridge ask {name} is a command of the bridge: "
+                         "give it another name")
     return Connector(name, given["about"], command, seconds, given["output"],
                      [_input(x) for x in inputs], live, given["port"],
                      given["idle"])
