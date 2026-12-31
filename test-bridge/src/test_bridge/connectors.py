@@ -25,6 +25,8 @@ OWN = ("start", "stop", "filter")
 MOST_FILES, MOST_BYTES = 500, 20_000_000
 #: The longest a connector may take, in seconds.
 LONGEST = 900
+#: What a log that goes on from one program to the next may hold, in bytes.
+_MOST_LOG = 1_000_000
 #: The longest that a filter may take for one answer, in seconds.
 LONGEST_ANSWER = 20
 #: How much of its output the machine may see.
@@ -123,6 +125,7 @@ def _connector(name: str, given: object) -> Connector:
     live = given.get("live", False)
     if type(live) is not bool:
         raise ValueError("live has to be true or false")
+    written = given
     given = {"live": live, "inputs": [], **(
         {"port": 0, "idle": 0} if live else {"output": False}), **given}
     keys = {"live", "about", "command", "inputs", *(
@@ -135,8 +138,8 @@ def _connector(name: str, given: object) -> Connector:
                           "output and inputs, no others")
                          + (f": not {odd}" if odd else ""))
     for key, most in (("port", 65535), ("idle", LONGEST)):
-        if live and given[key] != 0 and (
-                type(given[key]) is not int or not 1 <= given[key] <= most):
+        if key in written and not (
+                type(given[key]) is int and 1 <= given[key] <= most):
             raise ValueError(f"{key} has to be 1 to {most}")
     given = {"seconds": 1, "output": False, "port": 0, "idle": 0, **given}
     command, seconds, inputs = (given["command"], given["seconds"],
@@ -250,11 +253,14 @@ def begin(words: list[str], folder: Path, environment: dict[str, str],
           ) -> subprocess.Popen:
     """Start *words* in *folder*, with all it says in *log*, in a process group
     of its own. One that *talks* with the bridge has two pipes for that, and
-    only its errors in the log. *more*: after what is in the log already.
+    only its errors in the log. *more*: after what is in the log already,
+    unless that is much.
     Whoever calls this in the main thread holds Ctrl-C back (`no_stop_yet`)
     until the process is noted."""
     with open(log, "ab" if more else "wb",
               opener=lambda p, f: os.open(p, f, 0o600)) as said:
+        if said.tell() > _MOST_LOG:
+            said.truncate(0)
         try:
             return subprocess.Popen(
                 words, cwd=folder, env=environment, bufsize=0,

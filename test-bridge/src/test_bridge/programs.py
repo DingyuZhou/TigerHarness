@@ -30,6 +30,9 @@ _MOST_TOLD = 8 * MOST
 _ALONE = _ASKED = 2
 #: How long what came before the end still has to go out, in seconds.
 _REST = 2
+#: So many lines a minute go into the log for one line, and the rest is counted.
+#: Clients can come and go by the thousand, and the disk is the Mac's.
+_NOTES = 100
 
 
 class _Program(One):
@@ -37,6 +40,8 @@ class _Program(One):
 
     def __init__(self, number: int, process: subprocess.Popen | None) -> None:
         self.process, self._stopper = process, None
+        #: Whether it ended by itself, so that the log should have how.
+        self.itself = False
         pipes = [None, None]
         if process is not None:
             pipes = [process.stdout.fileno(), process.stdin.fileno()]
@@ -89,16 +94,30 @@ class _Programs(Streams):
                  note: Callable[[str], None], frames: Frames, line: int,
                  idle: float) -> None:
         super().__init__(frames, line, idle)
-        self._begin, self._note, self._limit = begin, note, idle
-        #: Whether the log says already that there are too many.
-        self._told = False
+        self._begin, self._write_down, self._limit = begin, note, idle
+        #: How many lines this minute had for the log, and when it is over.
+        self._notes, self._minute = 0, 0.0
+
+    def _note(self, text: str) -> None:
+        if time.monotonic() >= self._minute:
+            self._count()
+            self._minute = time.monotonic() + 60
+        self._notes += 1
+        if self._notes <= _NOTES:
+            self._write_down(text)
+
+    def _count(self) -> None:
+        """Say how many lines the last minute had too many."""
+        if self._notes > _NOTES:
+            self._write_down(f"and {self._notes - _NOTES} more lines like "
+                             "these within a minute, left out")
+        self._notes = 0
 
     def come(self, number: int, data: bytes) -> None:
         if len(self.ones) >= _MOST_TOLD:
             raise ValueError
         process = None
         if sum(x.busy() for x in self.ones.values()) < MOST:
-            self._told = False
             who = clean(data.decode("utf-8", "replace"), 40)
             self._note(f"client {number} connects. The machine says it is of "
                        f"its user {who}")
@@ -106,8 +125,7 @@ class _Programs(Streams):
                 process = self._begin()
             except Failed as failed:
                 self._note(f"client {number}: {failed} ({failed.why})")
-        elif not self._told:
-            self._told = True
+        else:
             self._note(f"client {number} is one too many, and turned away: "
                        f"{MOST} at a time")
         one = self.ones[number] = _Program(number, process)
@@ -117,6 +135,7 @@ class _Programs(Streams):
     def gone(self, one: One) -> None:
         """The program gets the rest of what its client said, and may end by
         itself. What it still says is for nobody."""
+        one.itself = one.source is None  # it was done before its client
         one.last = one.said = True
         self.say(GONE, one)
         one.end_source()
@@ -124,16 +143,19 @@ class _Programs(Streams):
         one.finish(_ALONE)
 
     def look(self, one: One, now: float) -> None:
-        if one.said or one.process.poll() is None:
+        if one.process is None or one.process.poll() is None:
             return
-        one.finish(0)  # what it left behind
-        if one.source is not None and one.room:
-            self.read(one, all_of_it=True)
-        if one.source is None:
-            if one.process.returncode:
-                self._note(f"client {one.number}: its program ended with exit "
-                           f"code {one.process.returncode}")
-            self.leave(one, broken=False)
+        if not one.said:
+            one.finish(0)  # what it left behind
+            if one.source is not None and one.room:
+                self.read(one, all_of_it=True)
+            if one.source is None:
+                one.itself = True
+                self.leave(one, broken=False)
+        if one.itself and one.process.returncode:
+            one.itself = False  # once
+            self._note(f"client {one.number}: its program ended with exit "
+                       f"code {one.process.returncode}")
 
     def idle(self, one: One) -> None:
         self._note(f"client {one.number}: nothing passed for {self._limit} s, "
@@ -143,6 +165,7 @@ class _Programs(Streams):
         """End them all, at once."""
         for one in self.ones.values():
             one.close(True)
+        self._count()
 
     def wait(self) -> None:
         """Until none of them runs any more."""
@@ -193,11 +216,16 @@ class Own(Line):
             self._shut()
 
     def _serve(self) -> None:
-        beat = 0.0
+        beat, dead = 0.0, False
         try:
             while not self._over.is_set():
                 self._programs.turn()
                 if time.monotonic() >= beat:
+                    if dead:
+                        # It had a second to be heard: something that ssh
+                        # started holds the pipe open.
+                        raise EOFError
+                    dead = self._line.poll() is not None
                     self._programs.beat()
                     beat = time.monotonic() + 1
         except Over as over:

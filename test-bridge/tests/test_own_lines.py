@@ -83,6 +83,16 @@ def calls(address: str) -> socket.socket:
     return socket.create_connection((host, int(port)), timeout=30)
 
 
+def cut_off(address: str) -> bool:
+    """Whether a new client hears at once that nobody serves it, maybe while it
+    still connects."""
+    try:
+        with calls(address) as client:
+            return client.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
 def all_of(client: socket.socket) -> bytes:
     """What comes until the other side ends its half."""
     said = bytearray()
@@ -171,11 +181,16 @@ def test_each_half_ends_by_itself(far):
     assert (temp / "heard").read_bytes() == data
 
 
-def test_a_program_that_stops_listening(far):
+@pytest.mark.parametrize("after", [0, 1], ids=["at once", "when it is full"])
+def test_a_program_that_stops_listening(far, after):
     """The client can go on, and hears what the program still says."""
-    entry(far, "deaf", "exec 0<&-\nsleep 0.5\necho bye")
-    client = calls(line(started(far, browser="chrome"), "deaf"))
-    client.sendall(b"x" * 5_000_000)
+    entry(far, "deaf", f'sleep {after}\nexec 0<&-\n'
+          'until [ -e "$BRIDGE_TEMP/go" ]; do sleep 0.1; done\necho bye')
+    made = started(far, browser="chrome")
+    client = calls(line(made, "deaf"))
+    client.settimeout(10)
+    client.sendall(b"x" * 9_000_000)
+    (made.run / "temp" / "go").touch()
     assert all_of(client) == b"bye\n"
 
 
@@ -205,15 +220,25 @@ def test_a_program_that_ends_closes_the_connection(far, text, said, told):
     assert (told in far.log()) if told else "exit code" not in far.log()
 
 
+def test_what_a_program_leaves_behind_does_not_go_on_talking(far):
+    """It is the program's end that counts, not that of its output."""
+    entry(far, "brief", 'cat /dev/zero &\necho $! > "$BRIDGE_TEMP/pids"')
+    made = started(far, browser="chrome")
+    client = calls(line(made, "brief"))
+    pid, = numbers(made.run / "temp" / "pids", 1)
+    assert gone(pid), "also while nobody reads it"
+    end = time.monotonic() + 10
+    while client.recv(1 << 20):
+        assert time.monotonic() < end
+
+
 def test_a_command_that_is_no_program(far):
     """The client learns that at once, and the person at the Mac why."""
     entry(far, "plain", "exec cat")
     (far.connectors / "plain").chmod(0o644)
     far.yes()
     made = started(far, browser="chrome")
-    client = calls(line(made, "plain"))
-    with contextlib.suppress(ConnectionResetError):
-        assert client.recv(1) == b""
+    assert cut_off(line(made, "plain"))
     assert "Make it a program: chmod +x ./plain" in far.log()
 
 
@@ -288,14 +313,12 @@ def test_sixteen_at_a_time(far):
     for number, client in enumerate(all_):
         client.sendall(b"%d" % number)
         assert client.recv(9) == b"%d" % number
-    for _ in range(3):
-        with calls(address) as one, contextlib.suppress(ConnectionResetError):
-            assert one.recv(1) == b""
-    assert far.log().count("one too many, and turned away: 16 at a time") == 1
+    assert all(cut_off(address) for _ in range(3))
+    assert far.log().count("one too many, and turned away: 16 at a time") == 3
     all_.pop().close()
 
     def fits() -> bool:
-        with calls(address) as one, contextlib.suppress(OSError):
+        with contextlib.suppress(OSError), calls(address) as one:
             one.sendall(b"x")
             return one.recv(1) == b"x"
         return False
@@ -413,18 +436,54 @@ def test_the_log_says_who_and_when_and_not_what(far):
     assert (far.home / "echo.log").read_text() == "secret-of-theirs\n"
 
 
+def test_a_client_that_speaks_ipv6(far):
+    """As those in Java do: it calls the same address in another way."""
+    entry(far, "echo", "exec cat")
+    port = int(line(started(far, browser="chrome"), "echo").split(":")[1])
+    with socket.socket(socket.AF_INET6) as client:
+        client.settimeout(20)
+        client.connect(("::ffff:127.0.0.1", port))
+        client.sendall(b"x")
+        assert client.recv(1) == b"x"
+    assert "The machine says it is of its user " in far.log()
+    assert "user unknown" not in far.log()
+
+
 def test_whose_a_client_is(tmp_path, monkeypatch):
-    """Also when it is of nobody that has a name, or has hung up."""
-    row = "  0: 0100007F:{:04X} 0100007F:{:04X} 01 0:0 0:0 0 {} 0 {} 1 0\n"
+    """Also when it is of nobody that has a name, or has hung up. Another
+    connection between two ports of the same numbers is another one."""
     path = tmp_path / "tcp"
-    path.write_text("  sl  local_address rem_address\n" + row.format(
-        7, 80, 0, 5) + row.format(8, 80, 4_000_000, 5) + row.format(
-            9, 80, 0, 0))
-    monkeypatch.setattr(clients, "TCP", str(path))
-    assert [clients.user(x, 80) for x in (7, 8, 9, 10)] == [
-        "root", "4000000", "unknown", "unknown"]
-    monkeypatch.setattr(clients, "TCP", str(tmp_path / "none"))
-    assert clients.user(7, 80) == "unknown"
+    here = clients._as_linux(("127.0.0.1", 80))
+    path.write_text("  sl  local_address rem_address\n" + "".join(
+        f"  0: {clients._as_linux((host, port))} {here} 01 0:0 0:0 0 {uid} 0 "
+        f"{inode} 1 0\n" for host, port, uid, inode in (
+            ("127.0.0.2", 7, 4_000_001, 5), ("127.0.0.1", 7, 0, 5),
+            ("127.0.0.1", 8, 4_000_000, 5), ("127.0.0.1", 9, 0, 0))))
+    monkeypatch.setattr(clients, "TCP", (str(tmp_path / "none"), str(path)))
+    assert [clients.user(("127.0.0.1", x), ("127.0.0.1", 80))
+            for x in (7, 8, 9, 10)] == ["root", "4000000", "unknown",
+                                        "unknown"]
+
+
+def test_the_log_does_not_fill_the_disk(far, monkeypatch):
+    """Clients that come and go by the thousand are counted after a while."""
+    monkeypatch.setattr(programs, "_NOTES", 10)
+    monkeypatch.setattr(connectors, "_MOST_LOG", 1000)
+    entry(far, "loud", "head -c 300 /dev/zero | tr '\\0' x >&2\nexit 3")
+    made = started(far, browser="chrome")
+    address = line(made, "loud")
+    for _ in range(20):
+        with contextlib.suppress(ConnectionResetError), \
+                calls(address) as client:
+            assert client.recv(1) == b""
+    # Each has two lines: that it came, and how its program ended.
+    assert far.log().count("  loud: client ") == 10
+    assert until(lambda: made.lines["loud",]._programs._notes == 40)
+    assert (far.home / "loud.log").stat().st_size <= 1300 + 300
+    made.lines["loud",]._programs._minute = 0  # the next one
+    assert cut_off(address)
+    assert "loud: and 30 more lines like these within a minute" in far.log()
+    assert "loud: client 21 connects" in far.log()
 
 
 # The end, in each way it comes.
@@ -661,11 +720,14 @@ OVER_IT = b"x" * (streams.WINDOW // 8 + 1)
     COMES + about(1, streams.END) + about(1, streams.DATA, b"x"),
     COMES + about(1, streams.GONE) + about(1, streams.END),
     COMES + about(1, streams.TAKEN, b"\0\0\0\1"),
+    # What makes sense, but would keep this end busy for nothing.
+    COMES + about(1, streams.TAKEN, b"\0\0\0\0"),
+    COMES + about(1, streams.DATA), frame(b"b"),
     COMES + 9 * about(1, streams.DATA, OVER_IT),
     b"".join(about(x, streams.COME) for x in range(200))],
     ids=["kind", "length", "short", "no such", "odd", "twice", "other",
-         "two ends", "after the end", "after all", "more room", "too much",
-         "too many"])
+         "two ends", "after the end", "after all", "more room", "no room",
+         "nothing", "beat", "too much", "too many"])
 def test_a_machine_that_says_nonsense(world, said):  # noqa: F811
     """No program outlives it, and the bridge goes on."""
     pids = world.folder / "pids"
@@ -724,6 +786,54 @@ def test_a_machine_that_takes_nothing(world, monkeypatch):  # noqa: F811
     assert its.why == "the line to the machine takes nothing any more"
 
 
+def test_a_machine_that_takes_a_little_and_asks_a_lot(
+        world, monkeypatch):  # noqa: F811
+    """What waits for it has a limit, whatever it is."""
+    monkeypatch.setattr(streams, "MOST_REST", 100_000)
+    entry(world, "sleeps", "exec sleep 300")
+    (world.folder / "harm.py").write_text(f"""
+import os, sys, threading, time
+sys.path.insert(0, {str(PRODUCT / 'src')!r})
+from test_bridge.line import frame
+os.write(1, b'test-bridge: {{"address": "127.0.0.1:1"}}\\n')
+def takes():
+    while os.read(0, 100): time.sleep(0.5)
+threading.Thread(target=takes, daemon=True).start()
+said, number = b"", 0
+while True:
+    number += 1
+    one = number.to_bytes(4)
+    said = frame(b"c", one) + (frame(b"g", one) if number > 16 else b"")
+    while said: said = said[os.write(1, said):]
+    time.sleep(0.0002)
+""")
+    made = started(world, browser="chrome")
+    script(world.bin / "ssh",
+           f"exec {sys.executable} {world.folder}/harm.py")
+    line(made, "sleeps")
+    its = made.lines["sleeps",]
+    assert until(its.over, 30)
+    assert its.why == "the line to the machine takes nothing any more"
+    assert len(its._programs.rest) < 200_000
+
+
+def test_an_ssh_that_leaves_something_behind(world):  # noqa: F811
+    """That has both its pipes open, so neither of them says that it ended."""
+    entry(world, "echo", "exec cat")
+    made = started(world, browser="chrome")
+    script(world.bin / "ssh", "echo 'test-bridge: "
+           '{"address": "127.0.0.1:1"}' "'\n"
+           f"exec 3<&0\nsetsid sleep 20 <&3 & echo $! > {world.folder}/pid\n"
+           "sleep 1")
+    line(made, "echo")
+    its = made.lines["echo",]
+    try:
+        assert until(its.over, 8)
+        assert "the line to the machine dropped" in its.why
+    finally:
+        os.kill(int((world.folder / "pid").read_text()), signal.SIGKILL)
+
+
 def test_a_mac_that_says_nonsense(world):  # noqa: F811
     """The machine's end does not trust either, and says why it ends."""
     hand = subprocess.Popen(
@@ -752,6 +862,9 @@ ENTRY = {"about": "x", "command": ["./x"], "live": True}
     ("x", {"port": -1}, "port has to be 1 to 65535"),
     ("x", {"port": True}, "port has to be 1 to 65535"),
     ("x", {"port": "80"}, "port has to be 1 to 65535"),
+    ("x", {"port": 0}, "port has to be 1 to 65535"),
+    ("x", {"port": 0.0}, "port has to be 1 to 65535"),
+    ("x", {"idle": False}, "idle has to be 1 to 900"),
     ("x", {"idle": 901}, "idle has to be 1 to 900"),
     ("x", {"idle": 1.5}, "idle has to be 1 to 900"),
     ("start", {}, "the bridge itself runs it"),

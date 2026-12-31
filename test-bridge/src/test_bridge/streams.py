@@ -25,8 +25,10 @@ COME, DATA, END, GONE, TAKEN = b"c", b"d", b"e", b"g", b"t"
 WINDOW = 1 << 19
 #: The most that is read from a connection at once, so that all get their turn.
 PIECE = 1 << 16
-#: When more than this waits for the line itself, nobody is read.
-FULL = 1 << 18
+#: When more than this waits for the line itself, nobody is read. And more than
+#: `MOST_REST` never waits: a line that takes a little now and then, while the
+#: other end asks and asks, is over.
+FULL, MOST_REST = 1 << 18, 1 << 22
 #: How long the line may take nothing at all, in seconds.
 STUCK = 15
 
@@ -159,9 +161,9 @@ class Streams:
 
     def _take(self, kind: bytes, data: bytes) -> None:
         """What the other end says. It is not believed: `ValueError` or
-        `KeyError` when it makes no sense."""
-        if kind == BEAT:
-            return
+        `KeyError` when it makes no sense, or only keeps this end busy."""
+        if kind == BEAT and self._patience < math.inf:
+            return  # who waits for no sign of life gets none
         if kind == OVER:
             raise Over(data)
         if len(data) < 4:
@@ -173,7 +175,8 @@ class Streams:
             self.come(number, data)
             return
         one = self.ones[number]
-        if one.gone or one.last and kind in (DATA, END):
+        if one.gone or one.last and kind in (DATA, END) \
+                or not data and kind == DATA:
             raise ValueError
         if kind == DATA:
             if one.said:
@@ -186,8 +189,9 @@ class Streams:
             one.last = True
             self._write(one)
         elif kind == TAKEN:
-            one.room += int.from_bytes(data)
-            if one.room > WINDOW:
+            more = int.from_bytes(data)
+            one.room += more
+            if not more or one.room > WINDOW:
                 raise ValueError
         elif kind == GONE:
             one.gone = True
@@ -256,6 +260,8 @@ class Streams:
 
     def _flush(self, now: float) -> None:
         """Put into the line what it takes now."""
+        if len(self.rest) > MOST_REST:
+            raise Quiet("the line takes too little")
         if self.rest:
             try:
                 done = os.write(self._line, self.rest[:PIECE])

@@ -474,8 +474,8 @@ Mac has, is often enough.
    curl http://127.0.0.1:8025/
    ```
 
-   You should see: `127.0.0.1:8025`, and `hello from the Mac`. Is `live` switched off, says the
-   first? Your settings are older than this. Add `"live"` to `actions` in
+   You should see: `127.0.0.1:8025`, and `hello from the Mac`. Does the first say that `live` is
+   switched off? Your settings are older than this: add `"live"` to `actions` in
    `~/test-bridge/settings.toml`, and start the bridge again.
 
 ### A database
@@ -511,7 +511,8 @@ arrives on its **standard input**; what it writes to its **standard output** goe
 they are.
 
 - When the client has said all, the program's input ends. **The program should end then too,** once
-  it has answered. When it ends, the client's connection closes.
+  it has answered. When it ends, the client's connection closes. One that goes on all the same keeps
+  its place among the 16 below until the test is over, or for `idle` seconds.
 - It gets the same folder and environment as each connector, and `inputs` as they do (`bridge ask
   live NAME INPUT`). What it writes to its error output is in `~/test-bridge/NAME.log`.
 - It may look at what passes, and refuse it in its own way. It stands in the middle anyway, so
@@ -519,6 +520,8 @@ they are.
 - `idle = 600` closes a connection on which nothing passed for so many seconds, 900 at most. Without
   it a connection may be quiet for as long as the test runs. `seconds` and `output` are not for
   a line.
+- `port` is best 1024 or more. Below that, Linux gives a port to root alone, so it would be another
+  one each time.
 
 ### What the bridge does
 
@@ -530,7 +533,7 @@ they are.
 - A client that reads slowly holds back its own program, and nobody else.
 - `bridge ask actions` lists your lines. To switch all of them off, take `live` out of `actions`.
 - `log.txt` says when a line was opened, and for each client when it came and whose it is, as the
-  machine says. Not what passed.
+  machine says. Not what passed. After 100 lines in a minute it only counts the rest.
 
 ## What it protects
 
@@ -609,7 +612,8 @@ they are.
 - **Other programs on the Mac.** One with your rights can change the bridge, the key and the
   yeses. While a test runs, the site is there for each of them. And if one takes the site's
   address while `start` is still busy, its page is tested in the place of the site.
-- **The time limit stands still while the Mac sleeps.** After `kill -9` the site may still run.
+- **The time limit stands still while the Mac sleeps.** After `kill -9` of the bridge the site may
+  still run, and so may a program behind a live line of your own that does not end with its input.
 
 ## A check on a real Mac, ten minutes
 

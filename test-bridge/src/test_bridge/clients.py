@@ -15,6 +15,7 @@ import os
 import pwd
 import socket
 import struct
+import sys
 
 from .hand import MARK
 from .line import OVER, Frames, Sender, frame
@@ -29,22 +30,31 @@ GOODBYE = 2
 #: So many clients are let in here. The Mac says which of them it serves, and
 #: that are fewer: whoever comes too many hears so at once.
 MOST = 32
-#: Where Linux says whose each connection is.
-TCP = "/proc/net/tcp"
+#: Where Linux says whose each connection is. A program that speaks IPv6 can
+#: call an address of IPv4 too, as Java does, and is in the second one.
+TCP = ("/proc/net/tcp", "/proc/net/tcp6")
 
 
-def user(theirs: int, ours: int) -> str:
-    """Whose program it is that connects from port *theirs* to *ours*."""
-    with contextlib.suppress(OSError), open(TCP, encoding="ascii") as file:
-        for line in file.readlines()[1:]:
-            words = line.split()
-            # One that has hung up belongs to nobody any more: no inode.
-            if words[1].endswith(f":{theirs:04X}") and words[9] != "0" \
-                    and words[2].endswith(f":{ours:04X}"):
-                try:
-                    return pwd.getpwuid(int(words[7])).pw_name
-                except KeyError:
-                    return words[7]
+def _as_linux(address: tuple[str, int]) -> str:
+    """*address* as it stands in `TCP`, there at the end of a longer one."""
+    host = int.from_bytes(socket.inet_aton(address[0]), sys.byteorder)
+    return f"{host:08X}:{address[1]:04X}"
+
+
+def user(theirs: tuple[str, int], ours: tuple[str, int]) -> str:
+    """Whose program it is that connects from *theirs* to *ours*."""
+    there, here = _as_linux(theirs), _as_linux(ours)
+    for path in TCP:
+        with contextlib.suppress(OSError), open(path, encoding="ascii") as file:
+            for line in file.readlines()[1:]:
+                words = line.split()
+                # One that has hung up belongs to nobody any more: no inode.
+                if words[1].endswith(there) and words[2].endswith(here) \
+                        and words[9] != "0":
+                    try:
+                        return pwd.getpwuid(int(words[7])).pw_name
+                    except KeyError:
+                        return words[7]
     return "unknown"
 
 
@@ -99,7 +109,7 @@ class _Clients(Streams):
         self._count += 1
         one = self.ones[self._count] = _Client(self._count, line)
         self.say(COME, one, user(
-            address[1], self._server.getsockname()[1]).encode("utf-8"))
+            address, self._server.getsockname()).encode("utf-8"))
 
     def gone(self, one: One) -> None:
         if not one.last:
