@@ -49,15 +49,18 @@ A task is **held** while an order for it names a helper and is not finished, onc
 pull request for its order has been ready until that pull request is closed, while it
 is with the Operator, or while the lead works it. A pull request landed for it, or
 its issue closed by a trusted account, ends the task for any helper: the lead sends it
-no more. So does the task leaving its pause on the lead's board (resumed, finished or
+no more. When its pull request is merged, the check closes the issue too, with the
+commit (ADR 0015, the lead's side). So does the task leaving its pause on the lead's board (resumed, finished or
 gone): the lead withdraws its order, unless the order's pull request has been ready,
-and tells the Operator once that the task no longer goes to a helper. The lead's check runs without a
+and tells the team's log channel once that the task no longer goes to a helper. The lead's check runs without a
 model, under a lock (one check at a time). For each task for any helper that is not
 held, the most urgent first and the older first among equals:
 
 1. **Pick a helper** from the lead's list (below). It must be:
    - inside its hours;
-   - named in no unfinished order, by anyone trusted;
+   - named in fewer unfinished orders than it takes at once, by anyone trusted: in
+     none, unless its line in the roll call says more
+     ([ADR 0018](0018-several-projects-and-a-team-that-helps.md), section 1, item 6);
    - not tried for this task before;
    - not withdrawn for going quiet in the last day;
    - not paused at its usage lines (ADR 0015), as its line in the roll call says:
@@ -104,6 +107,9 @@ held, the most urgent first and the older first among equals:
    named by hand (`helpers send --to`) is not pinged and not given to another helper:
    the Operator chose that helper, and ADR 0015's four-hour message covers it. When
    that helper is offline for long, its task goes back on the lead's board (below).
+   Orders the Operator named that wait at a helper are not withdrawn: after an hour
+   with a place free (with one order at a time: nothing else in hand) the helper is asked, and its silence is one message to
+   the Operator for all of them (ADR 0015, the lead's side).
 
 **Lost answers and unknown reads:**
 - A post whose answer was lost is noted as maybe made. At the next check, a read that
@@ -239,6 +245,8 @@ held, the most urgent first and the older first among equals:
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.
+  One that works several orders at once is: its line in the roll call says how many
+  of its sessions still wait, and the quiet one is not among them.
 ### Who is around: the roll call
 
 - **The issue:** the lead opens one at its first check with a helper in its list, its
@@ -254,6 +262,26 @@ held, the most urgent first and the older first among equals:
   - It edits its one comment, which notifies nobody.
   - When the read of the roll call fails, it writes nothing, so it never makes a second
     comment.
+- **What it runs** (2026-12-29): a last line in that comment, `<!-- tigerharness:runs
+  v1 helper=<name> program=<commit> clone=<commit> -->` on one line, names the commit
+  its program was built from and the one its clone is on, since the version number
+  stays the same for weeks of `develop`. The lead takes ids of 40 hex digits from
+  it and nothing else, shows one only once GitHub knows it as a commit of the project,
+  and compares its files with `develop`'s: an update is worth doing when a file the
+  helper's commands are made of differs (`PROGRAM` in `helpers/version.py`), or, in the
+  clone, one the sandbox keeps, since its sessions then follow the older ones. A
+  person on that computer updates it (`tigerharness helper update --all`), or it renews
+  itself where that person allowed it (ADR 0015, rule 9): the program holds the helper
+  to its rules. A renewal that failed adds ` failed=<commit>`, one that worked
+  ` renewed=<commit>`: `helpers status` shows each, and the Operator is told once.
+- **Several orders at once** (2026-12-30): a helper whose Operator allows that adds
+  `<!-- tigerharness:orders v1 helper=<name> takes=2 of=3 on=5:4,6 -->`: it can work two
+  now (three allowed, two sessions open), has #5 and #6 in hand, and the work on #5
+  moved 4 minutes before it wrote this. Its other line then names the first order at
+  work, or says `waiting` or `paused` only when none is, so an older lead reads one
+  order as before. A helper without this line, or with one that is not of this
+  form, takes one. Whichever of its sessions writes, it writes for all of them, under a
+  lock on that computer.
 - **How the lead reads it:**
   - It reads only the comments of the accounts in its list.
   - It keeps the last one it could read for each helper, also across a new roll
@@ -313,7 +341,8 @@ helper's lid was closed. So the lead asks, when it needs to know.
   nothing.
 - **While a helper works an order**, `helper watch` answers, and says how many
   minutes ago the work moved (`<!-- tigerharness:moved v1 helper=<name> n=<minutes>
-  -->`). So `helpers status` tells three things apart: **working** (it is on, and
+  -->`). So `helpers status`, which also lists what each helper has in hand and what
+  stands in line behind that, tells three things apart: **working** (it is on, and
   the work moved in the last 30 minutes), **stuck** (it is on, and nothing moved for
   longer) and no answer: **gone**. An answer that said "moving" and is too old to
   say so still is shown as not known, not as stuck: the work may have moved since.
@@ -404,11 +433,11 @@ These come in addition to ADR 0015's rules.
    time the withdrawal landed. Only marks by the account the list gives that helper
    count.
 4. The lead picks only a listed helper that is inside its hours (in its own time
-   zone), is named in no unfinished order, was not tried for this task, was not
+   zone), is named in fewer unfinished orders than it takes at once, was not tried for this task, was not
    withdrawn for going quiet in the last day, is not paused at its usage lines by its
    line in the roll call, and was seen in the roll call today or yesterday with a
    `here v2` line; while the roll call cannot be read, by its hours
-   alone, among the helpers last seen with a `here v2` line and not paused. Within one check it names a helper at most once, counting the posts it noted.
+   alone, among the helpers last seen with a `here v2` line and not paused. Within one check it names a helper for no more orders than that, counting the posts it noted.
 5. The lead notes each post before it posts. A post in doubt is posted again only
    after a read that worked does not show it, and nothing else is posted in that issue
    meanwhile.
@@ -437,7 +466,8 @@ These come in addition to ADR 0015's rules.
     #<issue>` in its body), a draft too, is closed and never becomes a review task,
     also after the 30 days the lead keeps the withdrawal. One first seen open after
     those 30 days is read as any other pull request.
-15. A helper that lost an order for going quiet is not picked for a day.
+15. A helper that lost an order for going quiet is not picked for a day, unless it
+    works several at once.
 16. An issue of a taken order that cannot be read for longer than its waiting time is
     told to the Operator once; the order stays where it is. Unless it answered "not
     found" at every read all that time, while the project could be read: then the
@@ -494,9 +524,10 @@ These come in addition to ADR 0015's rules.
   each order's pull request has been ready, each helper's last withdrawal for going
   quiet, the roll call's last good read (and lines carried from an earlier roll call),
   the posts seen in each issue, the messages for the Operator not yet sent, the
-  tasks the lead works whose resume is not yet done, and the pull requests of
+  tasks the lead works whose resume is not yet done, the pull requests of
   withdrawn orders it closed or left to the Operator, and those it still tries to
-  close. Its reader checks each of these
+  close, when each order was first seen taken, and for each helper with orders that
+  wait, when it last had something else in hand and whether its silence was told. Its reader checks each of these
   fields as the check writes it, and refuses the record otherwise, before anything
   reaches GitHub or the board; it ignores keys it does not know (the account an older
   record kept for the lead is one: the lead is the account each check signs in as),

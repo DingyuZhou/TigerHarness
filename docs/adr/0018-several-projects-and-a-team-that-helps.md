@@ -19,7 +19,9 @@
 - Deciders: Operator (2026-12-19: one order at a time for each project, not for
   the whole computer; the helper's skill and rules installed once, like an app; a team helps another project as one helper; each persona keeps one
   notebook for each project, and the team works the way Shohoku does; a team's
-  helping folder runs as a Linux user of its own), helper Sai (this proposal)
+  helping folder runs as a Linux user of its own; 2026-12-30: several orders at
+  once for a project whose Operator sets a number on that computer, section 1,
+  item 6), helper Sai (this proposal)
 
 ## In short
 
@@ -27,7 +29,8 @@
   `~/.config/tigerharness/projects/<owner>/<repo>/`. That folder holds:
   - a helper's trust file, locks and working files;
   - a lead's list of helpers.
-- Each project gets one wait and one order at a time.
+- Each project gets one wait and one order at a time, unless its Operator sets a
+  higher number on that computer: then one of each for each session.
 - A clone knows its project from one line of its own git config,
   `tigerharness.project`, which `helper setup` writes. Every command run in the
   clone reads it, in its worktrees and its pre-push hook too.
@@ -133,7 +136,7 @@
 2. The notebook stays where ADR 0017 part 1 put it, under
    `~/.local/share/tigerharness/notebooks/`: notes are not settings.
 3. **One wait and one order at a time for each project** (the Operator,
-   2026-12-19):
+   2026-12-19), until its Operator allows more on that computer (item 6):
    - Two projects means two clones and two Claude Code sessions, each in its own
      loop. They share the computer and the subscription, not a lock.
    - Two clones of one project share its folder, so between them they still take
@@ -175,6 +178,58 @@
    the move, where the project itself may be the one GitHub no longer shows.
 5. Leases, watchers, logs and the notebook's saved copy live in the project's own
    `working/`, so issue numbers from two projects never meet.
+6. **Several orders at once, each in a session of its own** (the Operator,
+   2026-12-30). `tigerharness helper parallel N` sets how many, from a terminal. It
+   is in the trust file, which a session cannot write.
+
+   Two ways were compared:
+
+   | | One session, several sub-agents | Several sessions, each with its own wait |
+   |---|---|---|
+   | Lease, watcher, saved notebook copy | name the session, so all of a session's orders look alike: its next wait would end the watchers and put back the notebook of orders still at work | already tell the orders apart |
+   | The loop | must run its sub-agents in the background and wait beside them; the skill does neither, and an order cannot change the skill | the same skill, unchanged, once in each session |
+   | A session that ends or hangs | takes every order with it | takes its own |
+   | What the main conversation holds | the reports of all orders, mixed | those of one order after another |
+   | Cost | one Claude Code | one Claude Code for each, which the Operator opens |
+
+   **Several sessions**, since every guard here asks which session an order belongs
+   to. The cost is the last row. What each guard does now:
+   - **Lease.** `take` still decides alone, under the take lock: it refuses once as
+     many orders as the number are in progress, and always a second one for the
+     same session. An order that ends touches its own lease only, and its place is
+     free. Where no command can see a session (the sandbox on Linux), its lease now
+     counts for longer than six hours as long as its order's watcher runs: a
+     computer that slept must not give the order to a session that waits beside. So
+     a watcher runs only for a session that is there. No session returns another's
+     order, or stops its watcher, while that one works.
+   - **A newer order in the same issue.** No session gets it while another one's
+     sub-agent still works there on the order it replaced.
+   - **Wait.** With a number above one the waits share `helper.lock`, which setup, an
+     update, a renewal and the move still want alone. Before a wait ends for an
+     order, it notes under the take lock whose session gets it, and for ten minutes
+     no other session is offered that one. With one place, a wait beside another
+     session's order is refused, as before.
+   - **Notebook.** All orders at work share one saved copy, made while none was, and
+     each sub-agent reads a folder of its own made from it. What one writes
+     there reaches no other. What it writes in the notebook itself, against its
+     brief, is put back when any order begins or ends, and by `helper start` before a
+     session loads it. The copy goes with the last order, and until then a session
+     writes no note. As in ADR 0017, this guards against a careless note: a sub-agent
+     can write in all of `working/`.
+   - **Watcher.** One for each order, as before. Whoever sees a knock first answers
+     for all, under a lock: the one comment names every order in hand and when
+     its work moved.
+   - **A session that ends in the middle of an order** while another goes on: that
+     one answers the lead, so the lead sees an order whose work stands still, not a
+     helper that is silent. Another session continues it six hours after its last
+     check, or the lead withdraws it as any stuck one. That bars the helper from no
+     other job, as its line says how many sessions still wait.
+   - **Usage lines.** `check` stops each order on its own, and each session's wait
+     offers it its own again, first.
+   - **Renewal.** Only with no order in hand, none offered a moment ago, and no other
+     session that waits or runs a command: to end a session that belongs to another
+     terminal is not this one's to do. One that is open and does nothing is not
+     noticed, and its next command is the new program's.
 
 ### 2. How a command finds its project (which trust file does a pre-push hook read?)
 

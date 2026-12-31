@@ -4,19 +4,74 @@
 [![Python](https://img.shields.io/pypi/pyversions/tigerharness.svg)](https://pypi.org/project/tigerharness/)
 [![License](https://img.shields.io/pypi/l/tigerharness.svg)](https://github.com/DingyuZhou/TigerHarness/blob/main/LICENSE)
 
-**Turn a folder into a team of AI teammates that works through your to-do
-list, checks its own work, and remembers what it learned.**
+## Build your dream AI team, and put it to work
 
-TigerHarness sits around [Claude Code](https://code.claude.com/docs). You
-write down what you want. The team picks it up, whether or not you are at
-the keyboard, and tells you when it is done or needs you.
+Name your teammates after your favorite anime or TV show, give each one a
+role, and hand them your to-do list. They plan, build, test each other's work,
+and message you when they need you. On Claude, you can lead them from your
+phone.
 
-**Want it set up? Let an AI do it.** You need a Linux computer and a paid
-Claude plan. (On a Mac, first make a small Linux machine in it, then go on
-here, inside that machine: [A team's computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).)
-**On a ChatGPT plan instead?** Follow [this
-page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md),
-not the steps below.
+> **Our own team is Shohoku**, from the basketball anime *Slam Dunk*. Rukawa
+> builds it, Sakuragi tries to break it, Akagi has the last word, and Coach
+> Anzai talks to the boss.
+>
+> **TigerHarness is built by this team, led by one person, mostly from a
+> phone.** One afternoon that person asked in a chat whether one teammate could
+> always run on another AI. The same evening it was built, tested and in use.
+
+- **Different AIs that check each other.** Claude builds and ChatGPT's Codex
+  tests: as [one teammate in your team](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/teammate-on-codex.md),
+  or as [a team of its own](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md).
+  On its first day, our Codex team found seven real bugs that Claude's own
+  reviews had missed. (For both AIs you need both plans.)
+- **Your AI lives apart from your real work.** Give it [a virtual
+  machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer)
+  of its own, separate from your dev, QA and production environments: it sees no
+  file of your computer, and has no sign-in to those environments unless you give
+  it one. *For example:* it tests your website in the real Chrome or Safari on
+  your Mac, through [the test
+  bridge](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md).
+  The site runs on the Mac, its settings and its database stay there, new code
+  runs only after your yes, and you go on working meanwhile.
+- **A whole team for one monthly subscription.** It works on the Claude or
+  ChatGPT plan you already have. Before each job that runs by itself, it checks
+  that the job uses your plan and not a pay-per-use key. Made for personal
+  projects and small teams.
+- **One plan, several teams.** Let a side project stop once 25% of the plan is
+  used, and your main team at 75%. A team that reaches its limit stops at a safe
+  point, and goes on by itself after the reset.
+- **Nobody checks their own work.** Another teammate, who did not write it,
+  tries to break it first.
+- **It works while you sleep, and nothing gets lost.** Tasks wait in a list. After
+  a crash or a closed window, the next session reads the log and goes on. Each
+  teammate keeps a notebook of what it learned.
+- **It is yours.** Free, open source, plain files. Change the AI, and your team,
+  its tasks and its notes stay: the new AI reads what the old one wrote.
+
+You need a Linux computer (or a small Linux machine on your Mac, which one
+command sets up) and a paid Claude or ChatGPT plan.
+
+*On our list next: AI models that run on your own computer, and teams on several
+computers that work together through GitHub. (We already build TigerHarness that
+second way.)*
+
+---
+
+TigerHarness sits around [Claude Code](https://code.claude.com/docs) or
+[Codex](https://github.com/openai/codex). You write down what you want. The team
+picks it up, whether or not you are at the keyboard, and tells you when it is
+done or needs you.
+
+**Want it set up?** You need a Linux computer. (On a Mac, first make a small
+Linux machine in it, whichever plan you have: only steps 1 and 2 of [A team's
+computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).
+Then go on here, inside that machine.)
+
+**On a ChatGPT plan?** Follow [its own
+page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md):
+you need no Claude account, and nothing of the setup below.
+
+**On a Claude plan, let an AI do it.**
 No Claude Code yet? Run `curl -fsSL https://claude.ai/install.sh | bash` in a
 terminal (no `curl`? `sudo apt install curl` first). Then open a new terminal,
 type `claude`, sign in, and paste this. (`claude` not found? Sign out of the
@@ -98,8 +153,10 @@ weekly), or at the numbers you choose.
 
 # Set it up
 
-Steps 0 to 5 give you a working team. Steps 6 to 9 are extras you can add at
-any time.
+These steps are for a Claude plan. (On a ChatGPT plan, follow [its own
+page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md)
+instead.) Steps 0 to 5 give you a working team. Steps 6 to 9 are extras you can
+add at any time.
 
 ## If you are the AI doing the setup
 
@@ -505,7 +562,7 @@ what is running, and how much of your plan is used.
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
 | Give a teammate another model | The `model:` line in `.claude/agents/<name>.md`. [Which AI and which model each teammate uses](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md#which-model-a-persona-uses) |
-| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. Then open new chats. ([The upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md) has more; from 0.6 or 0.7, read it first.) |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. Then open new chats. (If `uv` says that the version is pinned, use `uv tool install --force 'tigerharness[all]>=0.9'` in place of the first command. [The upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md) has more; from 0.6 or 0.7, read it first.) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run
 `git init` in the team's folder. Secrets are already ignored.

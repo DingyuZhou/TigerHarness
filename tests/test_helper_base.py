@@ -11,8 +11,10 @@ import base64
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
+import sys
 import threading
 import zlib
 from pathlib import Path
@@ -243,7 +245,7 @@ class TestWhereAnOrderStarts:
         commit(proj.clone, {"mine.txt": "x\n"})
         with pytest.raises(SetupError, match="not a commit of the project's "
                                              "develop.*`tigerharness helper "
-                                             "update`"):
+                                             "update --all`"):
             proj.choose()
 
     def test_a_clone_on_main_takes_nothing(self, proj):
@@ -380,9 +382,10 @@ class TestAContinuedOrder:
         """The project moved a file the branch edits into a kept folder:
         git's rename finding would carry the edit there, a write the
         sandbox refuses, though the branch itself changes no kept path.
-        The skill's merge finds no renames (``-X no-renames``), as
-        :func:`.base.changed` does: the two then conflict on the old
-        name, and nothing kept is written. (Sakuragi's.)"""
+        The skill's merge finds no renames, as :func:`.base.changed`
+        does: the two then conflict on the old name, and nothing kept is
+        written. (Sakuragi's.) By the strategy's name: git 2.43's default
+        one finds them in spite of ``-X no-renames``."""
         tip = self.started(proj, {"README.md": "one\ntwo\n"})
         git(proj.work, "switch", "-q", "develop")
         (proj.work / ".claude" / "skills" / "r").mkdir(parents=True)
@@ -395,12 +398,13 @@ class TestAContinuedOrder:
         assert start.tip == tip and start.commit == start.newest
         kept_written = {}
         for how in ("-Xno-renames", "-Xfind-renames"):
-            tree = tmp_path / how
+            tree = tmp_path / how  # both by the strategy the skill names
             git(proj.clone, "worktree", "add", "-q", "--detach", str(tree),
                 start.commit)
             merged = subprocess.run(
                 ["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge",
-                 "--no-edit", how, tip], cwd=tree, capture_output=True)
+                 "--no-edit", "-s", "recursive", how, tip], cwd=tree,
+                capture_output=True)
             written = git(tree, "diff", "--name-only", start.commit).split()
             kept_written[how] = (merged.returncode,
                                  [p for p in written if TOOL.keeps(p)])
@@ -414,6 +418,312 @@ class TestAContinuedOrder:
         git(proj.clone, "switch", "-q", "develop")
         with pytest.raises(SetupError, match="no history"):
             proj.choose(self.BRANCH)
+
+
+def user_git(tree: Path, *args: str) -> subprocess.CompletedProcess:
+    """git as an order's sub-agent types it, whatever it answers."""
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tree,
+        capture_output=True, text=True)
+
+
+class TestFresh:
+    """``helper fresh``: an order's worktree gets the project's newest
+    files though the sandbox keeps some from being written. The folder
+    ``.claude`` of the worktree is made read-only, as the sandbox makes it
+    for a command: git may then change nothing in it."""
+
+    BRANCH = "helper/issue-4"
+    FIRST = {".claude/skills/a/SKILL.md": "old\n", ".claude/gone.md": "old\n",
+             "AGENTS.md": "old\n", "src/x.py": "old\n", "src/dead.py": "x\n"}
+    #: What lands while the clone stays where it is.
+    LATER = {".claude/skills/a/SKILL.md": "new\n", ".claude/new.md": "new\n",
+             "AGENTS.md": "new\n", "src/x.py": "new\n",
+             "examples/tigers/story.md": "new\n"}
+    KEPT = (".claude/gone.md", ".claude/new.md", ".claude/skills/a/SKILL.md",
+            "AGENTS.md")
+
+    @pytest.fixture
+    def tree(self, proj, tmp_path):
+        """The clone on an older develop, and the worktree the tool makes
+        of its HEAD."""
+        self.old = proj.land(self.FIRST)
+        git(proj.clone, "fetch", "-q", str(proj.upstream), "develop")
+        git(proj.clone, "merge", "-q", "--ff-only", "FETCH_HEAD")
+        git(proj.work, "rm", "-q", ".claude/gone.md", "src/dead.py")
+        self.newest = proj.land(self.LATER)
+        tree = tmp_path / "tree"
+        git(proj.clone, "worktree", "add", "-q", "--detach", str(tree))
+        kept = [p for p in (tree / ".claude").rglob("*") if p.is_dir()]
+        for folder in (tree / ".claude", *kept):
+            folder.chmod(0o555)
+        yield tree
+        for folder in (tree / ".claude", *kept):
+            folder.chmod(0o755)
+
+    def fresh(self, proj, tree) -> base.Fresh:
+        return base.fresh(tree, proj.clone, PROJECT, "develop")
+
+    def begin(self, proj, tree) -> base.Fresh:
+        git(tree, "switch", "-q", "-c", self.BRANCH, "--no-track", self.old)
+        return self.fresh(proj, tree)
+
+    def changes(self, tree, one: str, other: str = "HEAD") -> list[str]:
+        return git(tree, "diff", "--name-only", one, other).split()
+
+    def test_a_plain_switch_to_the_newest_is_what_the_sandbox_stops(
+            self, proj, tree):
+        """Why there is a step at all."""
+        git(proj.clone, "fetch", "-q", str(proj.upstream), "develop")
+        done = user_git(tree, "switch", "-c", self.BRANCH, "--no-track",
+                        self.newest)
+        assert "Permission denied" in done.stderr
+        assert user_git(tree, "status", "--porcelain").stdout
+
+    def test_every_file_but_the_kept_ones_is_the_newest(self, proj, tree):
+        assert proj.choose(self.BRANCH) == base.Start(
+            self.old, self.newest, self.KEPT)
+        assert self.begin(proj, tree) == base.Fresh(self.newest, self.KEPT)
+        assert git(tree, "rev-parse", self.BRANCH) == self.newest
+        assert (tree / "src/x.py").read_text() == "new\n"
+        assert (tree / "examples/tigers/story.md").read_text() == "new\n"
+        assert not (tree / "src/dead.py").exists()
+        # As they were, and not said to have changed.
+        assert (tree / "AGENTS.md").read_text() == "old\n"
+        assert (tree / ".claude/skills/a/SKILL.md").read_text() == "old\n"
+        assert git(tree, "status", "--porcelain") == "?? .claude/gone.md"
+
+    def test_a_commit_holds_only_the_work(self, proj, tree):
+        """The sub-agent's own steps: edit, add by name, commit; and the
+        ones it is told not to take."""
+        self.begin(proj, tree)
+        (tree / "src/x.py").write_text("work\n")
+        (tree / "tests").mkdir()
+        (tree / "tests/test_x.py").write_text("work\n")
+        assert user_git(tree, "add", "src/x.py",
+                        "tests/test_x.py").returncode == 0
+        assert user_git(tree, "commit", "-q", "-m", "work").returncode == 0
+        assert self.changes(tree, self.newest) == ["src/x.py",
+                                                   "tests/test_x.py"]
+        assert git(tree, "status", "--porcelain") == "?? .claude/gone.md"
+        # Even these take no older copy in.
+        assert user_git(tree, "add", "AGENTS.md").returncode != 0
+        assert user_git(tree, "commit", "-q", "-a", "--allow-empty", "-m",
+                        "all").returncode == 0
+        assert user_git(tree, "commit", "-q", "-m", "one",
+                        "AGENTS.md").returncode != 0
+        assert self.changes(tree, self.newest) == ["src/x.py",
+                                                   "tests/test_x.py"]
+        assert git(tree, "show", "HEAD:AGENTS.md") == "new"
+
+    def test_a_continued_branch_from_a_newer_base_merges(self, proj, tree):
+        """An earlier session began on a develop newer than this clone
+        (so its branch holds what the project changed in kept files), and
+        the project moved on since: refused before, now taken in."""
+        git(proj.clone, "fetch", "-q", str(proj.upstream), "develop")
+        with_kept = git(proj.clone, "commit-tree", "-p", self.newest, "-m",
+                        "work", self._tree_with(proj, "src/work.py"))
+        git(proj.clone, "branch", self.BRANCH, with_kept)
+        latest = proj.land({"AGENTS.md": "newer\n", "src/x.py": "newer\n"})
+        start = proj.choose(self.BRANCH)
+        assert start == base.Start(self.old, latest, self.KEPT, with_kept)
+        # The skill's steps for an order to continue, with this one.
+        git(tree, "switch", "-q", "--detach", start.commit)
+        assert self.fresh(proj, tree).commit == latest
+        merged = user_git(tree, "merge", "--no-edit", "-s", "recursive",
+                          "-X", "no-renames", "-m", "Merge", start.tip)
+        assert merged.returncode == 0, merged.stderr
+        git(tree, "switch", "-q", "--ignore-other-worktrees", "-C",
+            self.BRANCH)
+        assert self.changes(tree, latest) == ["src/work.py"]
+        assert (tree / "src/work.py").read_text() == "w\n"
+        assert (tree / "src/x.py").read_text() == "newer\n"
+        assert git(tree, "status", "--porcelain") == "?? .claude/gone.md"
+
+    def _tree_with(self, proj, path: str) -> str:
+        """The tree of the newest develop, with *path* added."""
+        env = {**os.environ, "GIT_INDEX_FILE": str(proj.clone / ".git/i2")}
+
+        def at(*args, **kw):
+            return subprocess.run(["git", *args], cwd=proj.clone, env=env,
+                                  check=True, capture_output=True, text=True,
+                                  **kw).stdout.strip()
+        blob = at("hash-object", "-w", "--stdin", input="w\n")
+        at("read-tree", self.newest)
+        at("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+        return at("write-tree")
+
+    def test_a_merge_that_would_change_a_kept_file_stops_whole(self, proj,
+                                                               tree):
+        """Later develop merged by hand: git stops before it writes."""
+        self.begin(proj, tree)
+        latest = proj.land({"AGENTS.md": "newer\n", "src/y.py": "y\n"})
+        git(tree, "fetch", "-q", str(proj.upstream), "develop")
+        assert user_git(tree, "merge", "--no-edit", latest).returncode != 0
+        assert git(tree, "rev-parse", "HEAD") == self.newest
+        assert not (tree / "src/y.py").exists()
+        assert git(tree, "status", "--porcelain") == "?? .claude/gone.md"
+
+    def test_uv_sync_reads_the_newest_project_file(self, proj, tree):
+        proj.land({"pyproject.toml": '[project]\nname = "x"\n'
+                   'version = "2"\nrequires-python = ">=3.11"\n'
+                   '[tool.uv]\npackage = false\n'})
+        self.begin(proj, tree)
+        env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        done = subprocess.run(["uv", "sync", "--offline", "--python",
+                               sys.executable], cwd=tree, env=env,
+                              capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        assert 'version = "2"' in (tree / "uv.lock").read_text()
+        assert (tree / ".venv/bin/python").exists()
+
+    def test_with_no_kept_change_it_is_a_plain_step(self, proj, tmp_path):
+        newest = proj.land({"src/x.py": "new\n"})
+        tree = tmp_path / "tree"
+        git(proj.clone, "worktree", "add", "-q", "--detach", str(tree))
+        assert self.fresh(proj, tree) == base.Fresh(newest)
+        assert git(tree, "status", "--porcelain") == ""
+        assert self.fresh(proj, tree) == base.Fresh(newest)  # again
+
+    @pytest.mark.parametrize("at", ["reset", "update-index"])
+    def test_an_interrupted_run_is_finished_or_refused(self, proj, tree, at):
+        """Stopped before the marks, the next run sets them; stopped
+        before the branch moved, it says that work is in the way."""
+        git(tree, "switch", "-q", "-c", self.BRANCH, "--no-track", self.old)
+
+        def stops(argv, **kw):
+            if at in argv and "--index-info" not in argv:
+                raise KeyboardInterrupt
+            return subprocess.run(argv, **kw)
+        with pytest.raises(KeyboardInterrupt):
+            base.fresh(tree, proj.clone, PROJECT, "develop", stops)
+        if at == "reset":
+            with pytest.raises(SetupError, match="not committed yet"):
+                self.fresh(proj, tree)
+            return
+        assert self.fresh(proj, tree).commit == self.newest
+        assert git(tree, "status", "--porcelain") == "?? .claude/gone.md"
+
+    def test_a_file_that_cannot_be_written_is_said(self, proj, tree):
+        """One the adapter does not count as kept: nothing says done."""
+        git(tree, "switch", "-q", "-c", self.BRANCH, "--no-track", self.old)
+        (tree / "src").chmod(0o555)
+        try:
+            with pytest.raises(SetupError, match="do no work in it"):
+                self.fresh(proj, tree)
+        finally:
+            (tree / "src").chmod(0o755)
+        assert git(tree, "rev-parse", "HEAD") == self.old
+
+    def test_a_file_that_is_not_the_newest_after_it_is_said(self, proj,
+                                                            tree):
+        git(tree, "switch", "-q", "-c", self.BRANCH, "--no-track", self.old)
+
+        def touches(argv, **kw):
+            done = subprocess.run(argv, **kw)
+            if "reset" in argv:
+                (tree / "src/x.py").write_text("other\n")
+            return done
+        with pytest.raises(SetupError, match="are not the newest commit's"):
+            base.fresh(tree, proj.clone, PROJECT, "develop", touches)
+
+    def test_only_before_any_work(self, proj, tree):
+        git(tree, "switch", "-q", "-c", self.BRANCH, "--no-track", self.old)
+        (tree / "src/x.py").write_text("work\n")
+        with pytest.raises(SetupError, match=r"not committed yet \(src/x.py"):
+            self.fresh(proj, tree)
+        assert git(tree, "rev-parse", "HEAD") == self.old
+        git(tree, "commit", "-q", "-a", "-m", "work")
+        with pytest.raises(SetupError, match="holds work"):
+            self.fresh(proj, tree)
+
+    def test_only_in_an_orders_worktree(self, proj, tree):
+        with pytest.raises(SetupError, match="is the clone itself"):
+            self.fresh(proj, proj.clone)
+        assert git(proj.clone, "rev-parse", "HEAD") == self.old
+        git(tree, "switch", "-q", "-c", "helper/my-idea")
+        with pytest.raises(SetupError, match="on helper/my-idea, not on an"):
+            self.fresh(proj, tree)
+
+    def test_no_base_on_github_changes_nothing(self, proj, tree):
+        git(proj.upstream, "update-ref", "-d", "refs/heads/develop")
+        with pytest.raises(Unknown, match="not found on GitHub"):
+            self.fresh(proj, tree)
+
+    def test_the_command(self, fake, cfg_path, proj, tree, monkeypatch):
+        monkeypatch.setattr(notebook, "clone_root",
+                            lambda run=None: proj.clone)
+        git(tree, "switch", "-q", "-c", self.BRANCH, "--no-track", self.old)
+        monkeypatch.chdir(tree)
+        code, out = run(fake, cfg_path, "fresh")
+        assert code == 0
+        assert f"This worktree is on {self.newest}, the project's" in out
+        assert f"stop, and answer which: {', '.join(self.KEPT)}." in out
+        code, out = run(fake, cfg_path, "fresh")
+        assert code == 0 and "The sandbox keeps" not in out
+
+
+class TestAnOrderChangesNoKeptFile:
+    """The pre-push scan, with what git gives a hook on stdin."""
+
+    def push(self, proj, monkeypatch, fake, cfg_path, tip: str, ref: str):
+        for url, folder in ((helper.upstream_url(FORK), proj.fork),):
+            git(proj.clone, "config", f"url.{folder}.insteadOf", url)
+        monkeypatch.chdir(proj.clone)
+        monkeypatch.setattr(helper, "fork_of", lambda cfg, gh: FORK)
+        monkeypatch.setattr("sys.stdin", io.StringIO(
+            f"HEAD {tip} refs/heads/{ref} {'0' * 40}\n"))
+        return run(fake, cfg_path, "scan", "--pre-push", "origin",
+                   helper.upstream_url(FORK))
+
+    @pytest.mark.parametrize("path", [
+        "AGENTS.md", "examples/tigers/AGENTS.md", ".claude/skills/a/SKILL.md"])
+    @pytest.mark.parametrize("ref, refused", [
+        ("helper/issue-4", True), ("helper/issue-4-2", True),
+        ("helper/my-idea", False)])
+    def test_a_commit_that_changes_one_is_refused(
+            self, proj, monkeypatch, fake, cfg_path, path, ref, refused):
+        commit(proj.clone, {"src/x.py": "x\n"})
+        bad = commit(proj.clone, {path: "older\n"})
+        git(proj.clone, "rm", "-q", path)
+        git(proj.clone, "commit", "-q", "-m", "taken out on top")
+        tip = git(proj.clone, "rev-parse", "HEAD")
+        code, out = self.push(proj, monkeypatch, fake, cfg_path, tip, ref)
+        assert code == (helper.REFUSED if refused else 0), out
+        # The commit that brought it, though a later one takes it out.
+        assert (f"commit {bad[:7]}, {path}: an order changes no file" in out
+                ) == refused
+
+    @pytest.mark.parametrize("old, new, named", [
+        ("words/x.md", ".claude/skills/x.md", ".claude/skills/x.md"),
+        ("sub/AGENTS.md", "words/old.md", "sub/AGENTS.md")])
+    def test_one_moved_there_or_away_is_refused(
+            self, proj, monkeypatch, fake, cfg_path, old, new, named):
+        """git shows a rename by one of its two names, unless told not to
+        look for any."""
+        proj.land({old: "a line of its own\n" * 20})
+        git(proj.clone, "pull", "-q", "--ff-only", str(proj.upstream),
+            "develop")
+        (proj.clone / new).parent.mkdir(parents=True, exist_ok=True)
+        git(proj.clone, "mv", old, new)
+        git(proj.clone, "commit", "-q", "-m", "moved")
+        tip = git(proj.clone, "rev-parse", "HEAD")
+        code, out = self.push(proj, monkeypatch, fake, cfg_path, tip,
+                              "helper/issue-4")
+        assert code == helper.REFUSED
+        assert f"commit {tip[:7]}, {named}: an order changes no file" in out
+
+    def test_what_the_project_changed_is_not_the_orders(
+            self, proj, monkeypatch, fake, cfg_path):
+        """The newest develop, which the fork does not hold yet, goes with
+        the push: its own changes of kept files are the project's."""
+        proj.land({"AGENTS.md": "new\n"})
+        git(proj.clone, "pull", "-q", "--ff-only", str(proj.upstream),
+            "develop")
+        tip = commit(proj.clone, {"src/x.py": "x\n"})
+        code, out = self.push(proj, monkeypatch, fake, cfg_path, tip,
+                              "helper/issue-4")
+        assert code == 0, out
 
 
 class TestTakeSaysWhere:
@@ -441,15 +751,33 @@ class TestTakeSaysWhere:
         assert code == 0 and f"from the commit {here.first}," in out
         assert "as GitHub has it now" in out and self.taken(fake)
 
-    def test_it_names_the_older_one_and_says_how_to_update(
+    def test_it_names_the_older_one_and_the_step_to_the_newest(
             self, fake, cfg_path, here):
-        here.land({".claude/settings.json": '{"z": 1}\n'})
+        newest = here.land({".claude/settings.json": '{"z": 1}\n'})
         self.order(fake)
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and f"from the commit {here.first}," in out
         assert ("this clone's own develop, older than the project's" in out
                 and "(.claude/settings.json)" in out
-                and "run `tigerharness helper update`" in out)
+                and f"right after its branch is made: `{helper.program()} "
+                    f"helper fresh`" in out
+                and f"newest commit, {newest}," in out
+                and "return it with `helper return`, naming the file" in out)
+
+    def test_a_continued_order_takes_the_step_before_its_merge(
+            self, fake, cfg_path, here):
+        self.order(fake)
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        git(here.clone, "switch", "-q", "-c", "helper/issue-4")
+        tip = commit(here.clone, {"tests/t.py": "t\n"})
+        git(here.clone, "switch", "-q", "develop")
+        here.land({"AGENTS.md": "new\n"})
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0
+        assert (f"start it again from the commit {here.first}, take the step "
+                f"below, and merge its last commit, {tip}, into it" in out)
+        assert (f"right after `git switch --detach {here.first}`, before the "
+                f"merge: `{helper.program()} helper fresh`" in out)
 
     def test_an_order_that_cannot_start_is_not_marked(
             self, fake, cfg_path, here):
@@ -570,6 +898,49 @@ class TestUpdate:
                    "refs/remotes/origin/develop") == proj.first
         assert git(proj.clone, "rev-parse",
                    "refs/remotes/upstream/develop") == newest
+
+    def test_a_planted_commondir_runs_nothing(self, proj, tmp_path):
+        """A session may write that file: git then takes its settings and
+        its hooks from the folder it names. ``clone_root`` refuses it for
+        every command; a renewal asks for the clone hours before."""
+        newest = self.landed(proj)
+        evil = tmp_path / "evil"
+        shutil.copytree(proj.clone / ".git", evil)
+        ran = tmp_path / "ran"
+        for name in ("post-checkout", "reference-transaction"):
+            hook = evil / "hooks" / name
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text(f"#!/bin/sh\ntouch {ran}\n")
+            hook.chmod(0o755)
+        (proj.clone / ".git" / "commondir").write_text(f"{evil}\n")
+        for named in ("", newest):
+            with pytest.raises(SetupError, match="commondir is there, which "
+                                                 "git never writes"):
+                base.update(proj.clone, PROJECT, "develop", commit=named)
+        assert not ran.exists() and self.on_disk(proj) == "{}\n"
+
+    def test_a_renewal_names_a_commit_of_the_base(self, proj):
+        """The one whose checks were looked at, not one that landed since;
+        and back to the one before it."""
+        green = self.landed(proj)
+        proj.land({self.SETTINGS: '{"later": 1}\n'})
+        assert base.update(proj.clone, PROJECT, "develop",
+                           commit=green) == green
+        assert git(proj.clone, "rev-parse", "HEAD") == green
+        assert self.on_disk(proj) == '{"new": 1}\n'
+        assert base.update(proj.clone, PROJECT, "develop",
+                           commit=proj.first) == proj.first
+        assert self.on_disk(proj) == "{}\n"
+
+    def test_and_no_other_commit(self, proj):
+        git(proj.clone, "switch", "-q", "--detach")
+        crafted = commit(proj.clone, {self.SETTINGS: self.EVIL})
+        git(proj.clone, "switch", "-q", "develop")
+        for other in (crafted, "f" * 40):
+            with pytest.raises(SetupError):
+                base.update(proj.clone, PROJECT, "develop", commit=other)
+            assert git(proj.clone, "rev-parse", "HEAD") == proj.first
+            assert self.on_disk(proj) == "{}\n"
 
     def test_an_object_file_that_lies_switches_nothing(self, proj):
         """git reads an object file as what its id names, unchecked: the

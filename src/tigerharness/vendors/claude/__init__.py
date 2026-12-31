@@ -45,7 +45,7 @@ ADAPTER = Adapter(
                 agent_note=later(f"{__name__}.setup", "agent_note"),
                 leftovers=later(f"{__name__}.setup", "leftovers"),
                 left=later(f"{__name__}.setup", "left")),
-    trial=Trial(uses="two short jobs of under a minute, some 250,000 "
+    trial=Trial(uses="three short jobs, under two minutes and some 370,000 "
                      "tokens in all, most of them cached",
                 start=later(f"{__name__}.trial", "start"),
                 plant=later(f"{__name__}.trial", "plant")),
@@ -60,9 +60,11 @@ ADAPTER = Adapter(
                   "them with --write): no shell, web or account tools"),
     helper=Helper(
         command=later(f"{__name__}.helper", "command"),
+        again=later(f"{__name__}.helper", "again"),
         start_env=later(f"{__name__}.helper", "start_env"),
         session_env=("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"),
         folder=later(f"{__name__}.helper", "folder"),
+        folder_env="CLAUDE_CONFIG_DIR",
         record=later(f"{__name__}.helper", "record"),
         notes=later(f"{__name__}.helper", "notes"),
         settings=".claude/settings.local.json",
@@ -78,12 +80,27 @@ ADAPTER = Adapter(
         keeps=later(f"{__name__}.helper", "keeps"),
         kept=later(f"{__name__}.helper", "kept"),
         warnings=later(f"{__name__}.helper", "warnings"),
+        # Claude Code saves both itself, the effort for each model, so
+        # `helper start` has nothing to remember
+        # (code.claude.com/docs/en/model-config, read 2026-12-30).
+        choice=(
+            "One choice is yours: the model this helper works with, and its "
+            "effort, how long it thinks. Type both in its session once it is "
+            "started, the model first:\n"
+            "  /model opus, then /effort high       for a plan with plenty "
+            "left\n"
+            "  /model sonnet, then /effort medium   for a small plan, or one "
+            "that other work needs too\n"
+            "Claude Code keeps both for every later session of this login. To "
+            "change them, type them again; /model or /effort alone shows what "
+            "there is."),
         sorter=later(f"{__name__}.helper", "sorter"),
     ),
     limits=later(f"{__name__}.limits", "limits"),
     events=later(f"{__name__}.events", "events"),
     cost=later(f"{__name__}.cost", "cost"),
     stop_hook=later("tigerharness.stop_check", "answer"),
+    notebook=later(f"{__name__}.setup", "notebook"),
     phone=Phone(app="the Claude app",
                 main=later(f"{__name__}.remote_control", "main"),
                 owned=later(f"{__name__}.remote_control", "owned_units"),

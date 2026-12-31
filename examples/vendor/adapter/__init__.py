@@ -82,6 +82,9 @@ ADAPTER = Adapter(
     # ask=: one question, reading only (`tigerharness ask acme`). It needs
     #   backend= too, the class that starts it: vendors/codex/codex_exec.py.
     # stop_hook=: a hook's answer that tells a running session to stop.
+    # notebook=: for a tool that loads a persona's notes by itself, from a
+    # folder of the team's, never one under the user's home. Without it a
+    # job's prompt names the notebook's folder.
     # helper=, web=, subagents=, phone=, workers=, board_watch=: extras that
     #   only Claude's adapter has so far. Leave them for a later change: the
     #   team goes without, and `tigerharness worker` and `remote-control` say so.

@@ -1033,21 +1033,22 @@ def _too_long(words: str) -> str:
             f"means for them and what they must do")
 
 
-def _for_the_log(kind: str, status: Any, words: str) -> str:
-    """Why a message of *kind* about the task *status* (a
-    :class:`~tigerharness.journal.models.Status`), sent from a drive or a
-    worker with neither ``--log`` nor ``--channel``, goes to the team's
-    log channel and not to the Operator's DM, in fixed words; "" when it
-    waits for them, and goes to the DM. A question, a block and a break
-    always do; a pause when its task is paused, which only their ``journal
-    resume`` ends; a risk when its words say what they must do."""
-    if kind in ("done", "news"):
-        return "done and news go there"
-    if kind == "paused" and status.state.value != "paused":
-        return ("paused goes there while its task is not paused, waiting for "
-                "the Operator's `journal resume`")
-    if kind == "risk" and not _quoted_words(words):
-        return "a risk with no words of what the Operator must do goes there"
+def _for_the_log(kind: str, words: str, alone: bool) -> str:
+    """Why a message of *kind* about a task, sent with neither ``--log``
+    nor ``--channel``, goes to the team's log channel and not to the
+    Operator's DM, in fixed words; "" when it goes to the DM. A stopped
+    task never does, whoever sends it: the Operator got three such DMs in
+    two hours for stops that were a teammate's, and knows of their own
+    (2026-12-30). From a drive or a worker (*alone*) only what waits for
+    them does: a question, a block and a break always, a risk when its
+    words say what they must do."""
+    if kind == "paused":
+        return "whoever stopped the task knows it"
+    if alone and kind in ("done", "news"):
+        return "from a drive or a worker, done and news go there"
+    if alone and kind == "risk" and not _quoted_words(words):
+        return ("from a drive or a worker, a risk with no words of what the "
+                "Operator must do goes there")
     return ""
 
 
@@ -1214,9 +1215,8 @@ def _sent(moved: str = "") -> int:
     reader that left, a full disk) changes neither: an error here would
     get the message sent twice."""
     try:
-        print(f"Sent to the team's log channel, not the Operator's DM: from "
-              f"a drive or a worker, {moved}." if moved else "Sent to Slack.",
-              flush=True)
+        print(f"Sent to the team's log channel, not the Operator's DM: "
+              f"{moved}." if moved else "Sent to Slack.", flush=True)
     except OSError:
         sys.stdout = None  # or Python flushes it again on exit: code 120
     return 0
@@ -1231,19 +1231,20 @@ def _refused(why: str) -> int:
 #: about a task that waits for them (``notify text --kind``).
 DM_ONLY = ("from a drive or a worker, the Operator's DM takes only a message "
            "about a task that waits for them: `--kind question|blocked|broken"
-           "|paused|risk --task <task-id>`. Anything else goes to the team's "
-           "log channel: add --log")
+           "|risk --task <task-id>`. Anything else goes to the team's log "
+           "channel: add --log")
 
 
 def _cmd_text(args: argparse.Namespace) -> int:
     text = args.text or ""
-    alone = markers.by_itself() and not (args.log or args.channel)
+    placed = bool(args.log or args.channel)
+    alone = markers.by_itself() and not placed
     moved = ""
     if args.kind:  # before anything is sent: a wrong task sends nothing
         status, why = about_task(args.kind, args.task)
         if status is None:
             return _refused(why)
-        moved = _for_the_log(args.kind, status, text) if alone else ""
+        moved = "" if placed else _for_the_log(args.kind, text, alone)
         if moved:  # a --thread given is the DM's, not the channel's
             args.log, args.thread = True, ""
         text, why = task_message(args.kind, status, text,
@@ -1259,6 +1260,15 @@ def _cmd_text(args: argparse.Namespace) -> int:
                         "message about no task: start it another way.")
     else:
         text = slack_words(text)
+    if args.kind == "paused" and not args.channel and not _resolve_env(
+            "SLACK_NOTIFY_CHANNEL", _read_slack_bridge_dotenv()).strip():
+        # A team with no log channel gets the rest of --log as a DM. Before
+        # _open_send, which needs a token and logs that DM. Exit 0: whoever
+        # stopped, on a team without Slack too, has nothing to mend.
+        print("Nothing sent: the team has no log channel "
+              "(SLACK_NOTIFY_CHANNEL is not set), and a stopped task is no "
+              "DM: whoever stopped it knows it.")
+        return 0
     n, channel, thread, to_log = _open_send(args)
     if n is None:
         return 2
@@ -1288,8 +1298,9 @@ def main(argv: list[str] | None = None) -> int:
         description="Send the Operator a Slack message or a file: by DM, or "
                     "with --log to the team's log channel. From a drive or a "
                     "worker, the DM takes only --kind question, blocked, "
-                    "broken, and paused or risk when they wait for the "
-                    "Operator; done and news go to the log channel.",
+                    "broken, and risk when it says what the Operator must "
+                    "do; done and news go to the log channel. --kind paused "
+                    "goes there from any session.",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 

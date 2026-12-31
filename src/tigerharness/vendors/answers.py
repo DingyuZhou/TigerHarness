@@ -303,13 +303,18 @@ class Helper:
     #: Its command line, with the helper's own options. Raises
     #: FileNotFoundError, in words for a person, when it is not here.
     command: Callable[[Sequence[str]], list[str]]
+    #: ``(its options)``: the command line's options that start the session
+    #: again, so that it waits for work as the one before did.
+    again: Callable[[Sequence[str]], list[str]]
     #: ``()``: variables its session starts with, so that a lost connection
     #: does not end its work.
     start_env: Callable[[], dict[str, str]]
     #: The variables that tell a command the session's process and its id.
     session_env: tuple[str, str]
-    #: ``(env)``: the tool's own folder on this login.
+    #: ``(env)``: the tool's own folder on this login, and the variable
+    #: that may name it.
     folder: Callable[[Mapping[str, str]], Path]
+    folder_env: str
     #: ``(that folder, session id)``: the files and folders the tool writes
     #: while the session works.
     record: Callable[[Path, str], list[Path]]
@@ -353,6 +358,10 @@ class Helper:
     #: ``(the tool's folder)``: what weakens the sandbox on this computer,
     #: in sentences.
     warnings: Callable[[Path], list[str]]
+    #: For the person who set a helper up: how they pick the model and the
+    #: effort it works with, a good start for a plan with plenty left and
+    #: for a small one, and how long the choice holds.
+    choice: str
 
     #: ``(rules, model)``: one answer with no tools at all, the lead's
     #: reader of a stranger's issue.
@@ -487,6 +496,26 @@ class NotRead(Exception):
 Extra = Callable[[], ModuleType]
 
 
+@dataclass(frozen=True)
+class Notebook:
+    """The answer ``notebook`` for one persona: the *folder* that holds their
+    notes, and what the prompt of an unattended session on this vendor says
+    of it (*told*, a sentence or two; "" when the tool loads the notes
+    itself).
+
+    The folder is inside the team's: git then keeps the notes with the team,
+    and whoever has the team has them. A folder of the tool's own under the
+    user's home is not an answer, since git would not keep it with the team;
+    a tool that writes its notes there takes the shim's answer. Start from
+    ``layout.notebook``, which refuses a name that could lead elsewhere
+    (``ValueError``: the persona has no notebook then).
+
+    *told* names a path and never what is in it: sessions wrote that."""
+
+    folder: Path
+    told: str = ""
+
+
 # ------------------------------------------------------- phone and workers
 
 
@@ -615,6 +644,9 @@ class Adapter:
     #: ``(hook event, team, env)``: the hook's answer that tells a session
     #: to stop, None when there is nothing to say.
     stop_hook: Callable[..., dict[str, Any] | None] | None = None
+    #: ``(team, persona)``: where the persona's notes are, and what a session
+    #: is told of them.
+    notebook: Callable[[Path, str], Notebook] | None = None
     phone: Phone | None = None
     workers: Workers | None = None
     web: Extra | None = None

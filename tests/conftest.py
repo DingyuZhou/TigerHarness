@@ -32,12 +32,14 @@ and green in CI, and nothing pointed at the cause.
 from __future__ import annotations
 
 import contextlib
+import functools
 import gc
 import itertools
 import os
 import resource
 import shutil
 import signal
+import sys
 import traceback
 from typing import TYPE_CHECKING
 
@@ -54,11 +56,18 @@ if TYPE_CHECKING:
 one_computer.list_backwards()
 
 
-#: The most data memory one process of a run may take, in bytes, and what it
-#: may take on top once a test ran into that, for the report. The whole suite
-#: takes 0.3 GB a process at its peak (2026-12-27, under coverage).
+#: The most data memory one process of a run may take, in bytes (less when the
+#: run was started with less), and what it may take on top once a test ran into
+#: that, for the report. The whole suite takes 0.3 GB a process at its peak
+#: (2026-12-27, under coverage). A hard limit (``ulimit -d`` sets one) cannot
+#: be raised, so the cap leaves the room below it (half of a very low one).
 MEMORY_CAP = 1_500_000_000
 REPORT_ROOM = 200_000_000
+SOFT, HARD = resource.getrlimit(resource.RLIMIT_DATA)
+if SOFT != resource.RLIM_INFINITY:
+    MEMORY_CAP = min(MEMORY_CAP, SOFT)
+if HARD != resource.RLIM_INFINITY:
+    MEMORY_CAP = min(MEMORY_CAP, max(HARD - REPORT_ROOM, HARD // 2))
 
 
 def cap_memory() -> None:
@@ -76,11 +85,10 @@ def cap_memory() -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
 
 
-def memory_errors(error: BaseException) -> Iterator[MemoryError]:
-    """The ``MemoryError`` it is, those in the group it is (pytest groups the
-    errors of a teardown in which more than one fixture failed), and those
-    any of them came after: with no memory left, the way out of a test may
-    run into a second one, and only the first knows the test's frames."""
+def errors_behind(error: BaseException | None) -> Iterator[BaseException]:
+    """The error itself, those in the group it is (pytest groups the errors of
+    a teardown in which more than one fixture failed), and those any of them
+    came after."""
     left: list[BaseException | None] = [error]
     seen = set()
     while left:
@@ -88,63 +96,84 @@ def memory_errors(error: BaseException) -> Iterator[MemoryError]:
         if one is None or id(one) in seen:
             continue
         seen.add(id(one))
-        if isinstance(one, MemoryError):
-            yield one
-        elif isinstance(one, BaseExceptionGroup):
+        yield one
+        if isinstance(one, BaseExceptionGroup):
             left += one.exceptions
         left += (one.__context__, one.__cause__)
 
 
-@contextlib.contextmanager
-def room_to_report() -> Iterator[None]:
+def with_room_to_report(step: "Callable[..., None]") -> "Callable[..., None]":
     """A test, or its fixture, that ran into the cap is reported as failed,
     with the reason. It gets some room for that: with no memory left to
     write the report in, pytest stops the whole run and names no test. And
     what it filled is let go: the report holds the error, the error its
     frames, and they the list, so the next test would start with no memory
     left (Python 3.14, 2026-12-27). Any error may have come after a
-    ``MemoryError``: code that wraps what it catches makes it another."""
-    try:
-        yield
-    except Exception as error:
-        soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-        if hard == resource.RLIM_INFINITY:  # before anything that needs some
-            resource.setrlimit(resource.RLIMIT_DATA,
-                               (MEMORY_CAP + REPORT_ROOM, hard))
-        errors = list(memory_errors(error))
-        if not errors:
-            resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
+    ``MemoryError``: code that wraps what it catches makes it another, and
+    ``pytest.fail`` is no ``Exception``. Each of them can hold the list: with
+    no memory left the way out may fail too, and only the first error knows
+    the test's frames; a thread's error does not, only the test's own does."""
+    @functools.wraps(step)
+    def with_room(*args: object) -> None:
+        before = _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        most = MEMORY_CAP + REPORT_ROOM
+        if hard != resource.RLIM_INFINITY and hard < most:
+            most = hard
+        room = (most, hard)
+        try:
+            step(*args)
+        except BaseException as error:
+            # Before anything that needs some: not a byte may be left, so
+            # what this line needs was made above.
+            resource.setrlimit(resource.RLIMIT_DATA, room)
+            errors = list(errors_behind(error))
+            if not any(isinstance(one, MemoryError) for one in errors):
+                resource.setrlimit(resource.RLIMIT_DATA, before)
+                raise
+            # Pytest notes a test's error in ``sys``, too, and it may be the
+            # only one that still knows the test's frames: a ``MemoryError``
+            # Python raises with nothing left comes without the one before.
+            errors += errors_behind(getattr(sys, "last_value", None))
+            errors += errors_behind(getattr(sys, "last_exc", None))
+            for one in errors:
+                for frame, _ in traceback.walk_tb(one.__traceback__):
+                    # Not pytest.skip's own and its like: pytest reads this
+                    # name there, and leaves them out of where it says a test
+                    # stopped.
+                    if "__tracebackhide__" not in frame.f_code.co_varnames:
+                        with contextlib.suppress(RuntimeError):  # it still runs
+                            frame.clear()
+            error.add_note(
+                f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
+                "(tests/conftest.py, cap_memory). Look for a loop that never "
+                "ends (a fake clock that stands still?) before you raise it.")
             raise
-        for one in errors:
-            traceback.clear_frames(one.__traceback__)
-        error.add_note(
-            f"A process of the suite may take {MEMORY_CAP / 1e9} GB "
-            "(tests/conftest.py, cap_memory). Look for a loop that never "
-            "ends (a fake clock that stands still?) before you raise it.")
-        raise
+    return with_room
 
 
-@pytest.hookimpl(wrapper=True, trylast=True)
-def pytest_runtest_setup() -> Generator[None, object, object]:
-    if resource.getrlimit(resource.RLIMIT_DATA)[0] == MEMORY_CAP + REPORT_ROOM:
+def give_steps_room(config: pytest.Config) -> None:
+    """Put :func:`with_room_to_report` around whatever sets a test up,
+    runs it and ends it: pytest's own three steps, and what stands beside them
+    (one words the error of a test's dead thread, whose list is still full
+    then). Not in a hook wrapper of ours: between those and the wrappers,
+    pluggy itself needs a few bytes (``reversed(teardowns)``). With none left
+    it ran no wrapper at all, and the whole run ended with a bare
+    ``MemoryError`` (it stopped two landings on 2026-12-30)."""
+    for hook in (config.hook.pytest_runtest_setup,
+                 config.hook.pytest_runtest_call,
+                 config.hook.pytest_runtest_teardown):
+        for step in hook.get_hookimpls():
+            if not (step.wrapper or step.hookwrapper):
+                step.function = with_room_to_report(step.function)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup() -> None:
+    if resource.getrlimit(resource.RLIMIT_DATA)[0] > MEMORY_CAP:
         # The test before had the room. Out of memory, Python may leave the
         # frame that holds the list out of the error (3.14): this finds it.
         gc.collect()
     cap_memory()  # again: the test before may have raised it
-    with room_to_report():
-        return (yield)
-
-
-@pytest.hookimpl(wrapper=True, trylast=True)
-def pytest_runtest_call() -> Generator[None, object, object]:
-    with room_to_report():
-        return (yield)
-
-
-@pytest.hookimpl(wrapper=True, trylast=True)
-def pytest_runtest_teardown() -> Generator[None, object, object]:
-    with room_to_report():
-        return (yield)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -152,6 +181,7 @@ def pytest_configure(config: pytest.Config) -> None:
     (:mod:`tests.one_computer`), before a test file is read. An xdist worker
     starts with what the process that starts it has."""
     cap_memory()
+    give_steps_room(config)
     if not hasattr(config, "workerinput"):
         top = one_computer.plain_start()
         config.add_cleanup(lambda: shutil.rmtree(top, ignore_errors=True))
@@ -183,7 +213,8 @@ SLACK_ENV_VARS = (
 #: reader (rung 1 of ``notify._ssl_context``) and the team ``.env`` sets it,
 #: so an unscrubbed dev shell silently green-lights the rung-1 tests for the
 #: wrong reason. ``SSL_CERT_DIR`` is read *below* us, by OpenSSL inside
-#: ``create_default_context()``; it is scrubbed so the rung tests start from
+#: ``create_default_context()`` (``src/`` only passes it on to a helper's
+#: update's steps); it is scrubbed so the rung tests start from
 #: a known capath rather than the dev shell's.
 #:
 #: Neither variable makes a default context trust nothing, and no test may
@@ -257,6 +288,7 @@ SESSION_ENV_VARS = (
     "TIGERHARNESS_RC_UNIT",
     "TIGERHARNESS_WORKER_UNIT",
     "TIGERHARNESS_HELPER_BESIDE",  # ``helper start`` sets it (helpers.usage)
+    "TIGERHARNESS_HELPER_KEPT",  # and this one (helpers.renew)
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
@@ -361,6 +393,8 @@ EXEMPT_ENV_VARS = {
     # What ``helper start`` gives Claude Code (vendors/claude/helper.py).
     "CLAUDE_CODE_MAX_RETRIES": "set for the helper's session, never read",
     "CLAUDE_CODE_RETRY_WATCHDOG": "set for the helper's session, never read",
+    # git's: a renewal of a helper runs its steps with it (helpers.renew).
+    "GIT_TERMINAL_PROMPT": "set for a renewal's steps, never read",
     # Claude Code's switch that sends every helper to the background: the
     # worker unit unsets it and the worker settings set it to "" (worker.
     # FORKED_HELPERS_ENV). Named, never read from os.environ.
@@ -400,6 +434,10 @@ EXEMPT_ENV_VARS = {
     **{name: "set for the push scan's git, never read"
        for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE",
                     "GIT_HTTP_PROXY_AUTHMETHOD")},
+    # An update's steps get them when they are set (helpers/pinned.py KEEP);
+    # their values are never read.
+    **{name: "passed on to a helper's update's steps, never read"
+       for name in ("LC_ALL", "NO_PROXY", "DBUS_SESSION_BUS_ADDRESS")},
     # helpers/project.py (git) leaves these out of the environment of the
     # git it runs in a clone, so that the clone alone names the repository
     # (git sets GIT_DIR for a hook); it never reads their values.
@@ -441,11 +479,6 @@ NOT_ENV_VAR_LITERALS = {
 #: purpose. Asserted by the guard's reverse direction so a genuinely dead
 #: entry cannot accumulate unnoticed behind this one.
 SCRUBBED_NOT_IN_SOURCE = {
-    # Read *below* us, by OpenSSL inside ``create_default_context()``, so it
-    # never appears as a literal here. Scrubbed so the ``notify._ssl_context``
-    # rung tests start from a known capath rather than the dev shell's. See
-    # ``TLS_ENV_VARS`` for why neither TLS var makes a context trust nothing.
-    "SSL_CERT_DIR": "read by OpenSSL beneath us, never named in src/",
     # Names in ``guard_check.START_ENV`` that the scan's shape does not
     # match (no ``_``, or a trailing one): read beneath us, by glibc or by
     # the shell a hook runs in.

@@ -20,7 +20,7 @@ from tests.test_due_by_vendor import (  # noqa: F401 - the fixtures
 )
 from tigerharness import (
     drive_feed, drive_slots, drive_timer as dt, init, markers, next_drive,
-    one_login, persona_model, systemd as sd, vendor_waits, vendors,
+    one_login, persona_model, shims, systemd as sd, vendor_waits, vendors,
 )
 from tigerharness.journal import board, due, owner
 from tigerharness.journal.lock import TaskLockTimeout
@@ -467,8 +467,42 @@ def test_a_teammates_drive_runs_its_own_tool(team, paths, tool) -> None:  # noqa
     tasks(paths)
     tool.does("exit 3")
     assert drive(team, "b1", ["made-up"]) == 3
+    prompt = dt.PROMPT.format(task="b1")
+    # Its tool loads no notebook, so the prompt names it.
     assert tool.said.read_text().splitlines() == [
-        "run", "drive-tigers-b1", "", dt.PROMPT.format(task="b1"), "guarded"]
+        "run", "drive-tigers-b1", "",
+        f"{prompt} {shims.answer(vendors.adapter('made-up'), 'notebook')(team, 'Bo').told}",
+        "guarded"]
+
+
+@pytest.mark.parametrize("persona, own", [
+    ("Bo", lambda team, name: answers.Notebook(team / "notes")),  # loads them
+    ("../Bo", None),  # names no notebook
+    ("Bo", lambda team, name: 1 / 0),
+])
+def test_a_prompt_with_nothing_to_add(team, paths, tool, made_up_vendor,  # noqa: F811
+                                      persona, own) -> None:
+    made_up_vendor(command=tool.drive(), **({"notebook": own} if own else {}))
+    _seed(paths, "b1", persona=persona)
+    words = ["x", dt.PROMPT.format(task="b1")]
+    assert dt._with_notebook(team, dt.drive_unit_name(team, "b1"),
+                             vendors.adapter("made-up"), words) == words
+
+
+def test_a_prompt_somebody_rewrote_and_a_check_stay(team, paths) -> None:  # noqa: F811
+    tasks(paths)
+    made, unit = vendors.adapter("made-up"), dt.drive_unit_name(team, "b1")
+    assert dt._with_notebook(team, unit, made, ["Work b1."]) == ["Work b1."]
+    for other in (dt.drive_unit_name(team, "gone"), "tigers-check"):
+        prompt = [dt.PROMPT.format(task="b1")]
+        assert dt._with_notebook(team, other, made, prompt) == prompt
+
+
+def test_the_default_vendors_prompt_is_as_before(team, paths) -> None:  # noqa: F811
+    tasks(paths)
+    words = ["claude", "-p", dt.PROMPT.format(task="a1")]
+    assert dt._with_notebook(team, dt.drive_unit_name(team, "a1"),
+                             vendors.adapter("claude"), words) == words
 
 
 def test_the_cli_takes_the_units_words(team, paths, tool, monkeypatch,  # noqa: F811

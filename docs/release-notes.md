@@ -1,38 +1,40 @@
 <!-- The text of the newest GitHub Release: everything below the title, pasted as it is (CONTRIBUTING.md, "Per-release recipe"). Pasted there, only full links work and every line end shows: one line per paragraph. -->
 
-# tigerharness 0.9.0
+# tigerharness 0.10.0
 
-TigerHarness turns a folder into a team of AI teammates that works through your to-do list, checks its own work, and tells you when it needs you.
+Your AI team can now test your website in your Mac's own Chrome and Safari. Change the AI behind a teammate, and its notes stay. And a helper computer (for work on TigerHarness itself) can keep itself current.
 
-**Updating? Follow [the upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md).** From 0.8 it is a few short steps. Do you use workers? Read "What changes" below first. New here? Start with the [README](https://github.com/DingyuZhou/TigerHarness#readme).
+## New: the test bridge
 
-### The big things
+- **What it is.** Your team works in a small Linux machine on your Mac. The bridge opens your site in the Mac's real browser for it: open, click, type, take a picture, read the errors. Chrome needs no window, so you go on using your Mac meanwhile. It is a small program of its own, not part of the package. [How to install and try it](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md)
+- **Safe by its shape.** The Mac calls the machine, never the other way round, and only the one machine whose key you compared. New code runs only after you typed yes. Chrome reaches your site and the addresses you list, nothing else. (Safari has no such wall: a page there can reach the internet and your network.) What it cannot protect is on [the same page](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md#what-this-does-not-protect): after your yes, your site runs on your Mac with your rights.
+- **Your company's part is yours.** How your site starts and gets its test data are small programs that you write, in a folder of your own. The page leads from an empty folder to the first one in ten minutes.
+- **Your own actions.** Hook up a small program of yours by a name you choose, and the machine asks for it by that name: `echo 'select count(*) from customers' | bridge ask database-read-only`. That example comes with it: your program keeps the sign-in on the Mac, and the machine gets the rows. What your program reaches, the machine reaches, so point it at things made for tests. [Try it in five minutes](https://github.com/DingyuZhou/TigerHarness/blob/main/test-bridge/README.md#a-live-line-of-your-own)
+- **As if it sat at the Mac.** Switch on `chrome-remote-control`, and Playwright and Puppeteer in the machine steer the Mac's Chrome live; on our Mac Playwright took 0.7 milliseconds a command. It is off until you switch it on, and it has a price: without a filter of your own, whoever controls the machine can read files of your Mac through Chrome, and write some. The bridge says so and asks for a yes. A sample filter comes with it.
+- Tried on one Mac so far (macOS 15.7, Apple silicon, with a Lima machine). Not on Windows yet.
 
-- **Not only Claude any more.** A whole team can run on a ChatGPT plan with OpenAI's Codex, with no Claude account: [a team on ChatGPT](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md). Or keep your team on Claude and put one teammate on Codex, so that another AI checks the work: [one teammate on Codex](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/teammate-on-codex.md). When one plan runs low, only the teammates on it pause.
-- **Room for other AI tools.** Everything that is special to one AI company now sits in its own folder, and there is [a guide for adding another](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-vendor.md). A first one, opencode, is there to try.
-- **Workers that stay awake.** A worker is a chat in the Claude app that takes one task after another. One that stops waiting for work is woken, or named in Slack. Your main chat opens and closes workers by itself, never more than you allow, and `tigerharness worker restart` never cuts off a task it can see. [Workers](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md#the-worker-server)
-- **An update that says what is new.** After an update, the next Claude chat you open in the team's folder goes through what you could switch on. `tigerharness whats-new` shows it at any time.
+## New for every team
 
-### Also new
+- **A teammate's notes stay in the team, whichever AI plays them.** They are plain files in the team's folder, so they go into git with the team, and each AI writes them in its own way. Move a teammate to another AI, and it finds the notes of the one before: at its first task there it is told, once, that another AI wrote them, and notes that are not in git yet get a dated copy. Tried from Claude to Codex and back. A teammate who is on Codex already is told the same once after this update; the copy is yours to delete. A team on Claude alone sees no change. [More](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/vendors.md#a-personas-notebook)
+- **Every team gets a page of shared lessons**, `knowledge/team-lessons.md`: what one teammate learned the hard way, every teammate reads, on any AI. `tigerharness init --refresh` adds it. A team that has such a page keeps its own as it is.
+- **The front page** starts with what you get: a team you name yourself, different AIs that check each other, one monthly subscription (two AIs need two), and a computer of its own for the team. [Read it](https://github.com/DingyuZhou/TigerHarness#readme)
 
-- **A model for each teammate**: one line in their file, such as a smaller model for simple work.
-- **A task can wait for a teammate's job**, then goes on by itself with the result.
-- **Helper computers** (for work on TigerHarness itself only, for now): ask one whether it is on, and a job moves on when its computer stays away.
-- **Problems reported between your own teams** on one computer, without GitHub: `tigerharness report`.
-- **Many fixes**, among them: a safety check that crashes in unattended work now stops the action, and waiting for work no longer ends with a red "Failed" in the app.
+## New for helper computers
 
-### What changes when you update
+A helper is a second computer that builds for your team; for now it works on TigerHarness itself only.
 
-- **`tigerharness journal parallel` now counts workers too**, and it is 1 unless you set it. Two workers open and no number set? They now take turns: `tigerharness journal parallel 2` lets both work.
-- **A `vendor:` or `model:` line you already have for a teammate now counts for their tasks.** A teammate with `vendor: chatgpt` waits until Codex is set up, and so does a team set to `chatgpt`.
-- The rest is in the guide: [from 0.8](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md#from-08), with the way back.
+- **It keeps itself current,** if you say yes when its setup asks, on Linux: it installs only what was merged into the project's `main`, six hours later, once GitHub's tests are green, and goes back when that fails. Each job starts from the newest files.
+- **It takes several jobs at once,** as many as you allow: `tigerharness helper parallel`. While two of its sessions are open, it does not keep itself current.
+- **It asks less.** `tigerharness helper update --all` updates it in one line, and asks only what is new.
+- **It speaks up, and only then.** It reports trouble with TigerHarness to the lead by itself, in public on GitHub, checked for keys and private words first. The lead writes to you when a helper really does not answer, once for all that waits there. `tigerharness helpers status` shows which version it runs, what it has in hand, and what stands in line.
+- Its setup now asks you to pick its model and effort.
+- **A helper from before 0.10** needs this once: [To bring it up to date](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#to-bring-it-up-to-date).
 
-### Known limits
+## Fixed
 
-- It runs on Linux with systemd. A Mac needs [a virtual machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer); Windows is untested.
-- It needs a paid Claude or ChatGPT plan, and the work uses that plan. On Claude, if you turned on extra usage, work past the plan's limit is billed. On ChatGPT, unattended work does not start with an API key or bought credits.
-- **Unattended work on a ChatGPT plan:** OpenAI's pages list Codex's unattended mode among what the paid plans include, and still recommend an API key for automation. We found no sentence there that allows or forbids leaving it to work alone on a personal plan (looked in December 2026). It is your account: decide for yourself.
-- On Codex there are no workers, no sessions on your phone and no web pages in unattended work.
-- The guard is a seat belt, not a wall: a session works as you, and text that misleads it can make it do what you can do. [Security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) says what is left to you.
-- The pause at a plan's limit works only while the AI's tool can say how much is used. For Codex, a cap on jobs a day stands in when it cannot.
-- Still 0.x: commands may change between minor versions.
+- When a task was stopped, its teammate still wrote you a Slack message about it. Now that goes to the team's log channel.
+- After you raised a usage line, a worker went on for a while as if the old one held, and took the same task again and again.
+- The upgrade guide's steps for going back to an older TigerHarness deleted rules that a team had written into its journal's `OPERATING.md`. Now they set that file aside, and you copy your rules back.
+- When a file sat in the place of a team's journal folder, the watch over the task list saw an empty list. Now it says what is wrong.
+
+**Updating from 0.9.0?** `uv tool install --force 'tigerharness[all]>=0.10'` (one install per teams folder: `uv add 'tigerharness[all]>=0.10'` there), then `tigerharness init --refresh` in each team's folder. Commit what changed: `AGENTS.md` gets a new part, and `knowledge/team-lessons.md` is a new file, so `git add` it. Open new chats, and with workers `tigerharness worker restart`. [Step by step, with the way back](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md#from-09). **From an older one?** Follow [the upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md): most of what is new came with [0.9.0](https://github.com/DingyuZhou/TigerHarness/blob/v0.9.0/docs/release-notes.md), and its known limits still hold. Two of them: commands may still change between versions (the upgrade guide then says what to do); and on Claude, if you turned on extra usage, work past the plan's limit is billed.

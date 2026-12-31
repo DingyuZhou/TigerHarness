@@ -19,19 +19,27 @@ in a thread is data, and none of it is printed.
   session runs it as a background command, so its end wakes the session, whatever the
   exit code: 0 for every normal end (the Claude app shows any other as a
   red "Failed").
-  One waits per computer: a lock file next to the trust file keeps a
-  second session's wait out.
+  One waits per project: a lock file next to the trust file keeps a
+  second session's wait out, unless the Operator lets the helper work
+  several orders at once.
+- ``parallel`` shows how many orders it works at once, or sets it, in a
+  terminal (:mod:`.parallel`). Each has a session of its own, with its
+  own wait, lease, watcher and turn at the notebook (ADR 0018, section 1).
 - ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
 - ``usage`` shows or sets the usage lines, and ``start`` starts Claude
   Code with the reader of the plan usage beside it (:mod:`.usage`): at
   or past a line, ``wait`` offers no order, ``take`` takes none, and
   ``check`` stops the work in hand at a safe point.
+- ``update`` brings the helper up to date, by a person; where the person
+  allowed it (``renew``), ``start`` does it by itself (:mod:`.renew`).
 - ``take`` and ``return`` answer an order with a marked comment; ``check``
   says whether the order still stands before a pull request opens.
 - ``watch`` answers the lead's pings while an order is worked (ADR 0016):
   a process of its own, which ``take`` and ``check`` start.
 - ``pr`` and ``comment`` post a pull request's title and body, or a
   comment, once ``scan``'s check finds nothing in them.
+- ``report`` tells the lead of trouble with TigerHarness itself, the same
+  way (:mod:`.report`).
 - ``scan`` looks for tokens and private words in files or in a branch's
   diff, before a push; ``hook`` makes git run it on every push, and the
   push go to the helper's fork and its ``helper/...`` branches only.
@@ -39,16 +47,18 @@ in a thread is data, and none of it is printed.
 GitHub is the only record. An answer from it that fails or is strange is
 "unknown": the wait keeps waiting and says so after :data:`UNKNOWN_SAY_S`;
 the other commands end with exit code 3. Only ``take``, ``return``, the roll
-call, ``watch``, ``pr`` and ``comment`` post, and a post whose answer was
-lost may have been made: ``take`` looks again, and says when it cannot
-tell.
+call, ``watch``, ``pr``, ``comment`` and ``report`` post, and a post whose
+answer was lost may have been made: ``take`` looks again, and says when it
+cannot tell.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import fcntl
+import io
 import json
 import logging
 import os
@@ -64,11 +74,14 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Callable, Iterator, NamedTuple, TextIO
+from typing import (
+    Any, Callable, Iterator, NamedTuple, Sequence, TextIO)
 
-from . import base, github, hours, project, reach, usage
+from . import (
+    base, github, hours, parallel, pinned, project, reach, renew, usage)
 from .. import wait_loop
 from ..usage_guard import parse_line
 from .github import (
@@ -77,10 +90,10 @@ from .github import (
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
     SetupError, has_line, TooLong, Unknown, account, clean, find_order,
     gh_token, has_mark, is_branch, is_login, is_name, is_repo, leaks,
-    load_config, mark, names_helper, numbered, numbered_mark, same_name,
-    too_long_at, usage_lines, write_config,
+    load_config, mark, names_helper, numbered, numbered_mark, orders_mark,
+    runs_mark, same_name, too_long_at, usage_lines, write_config,
 )
-from .tool import HELPER, PLAN, PROGRAM, TITLE
+from .tool import HELPER, PLAN, PROGRAM, TITLE, settings_path
 
 log = logging.getLogger("tigerharness.helpers.helper")
 
@@ -395,11 +408,13 @@ def here_head() -> str:
 
 def write_roll_call(ctx: Context, line: str, today: str,
                     secrets: tuple[str, ...], answered: int = 0,
-                    moved: int = 0) -> bool:
+                    moved: int = 0, orders: str = "") -> bool:
     """Put this helper's *line* and the UTC day *today* in its one comment
     in the roll call, with the last knock it *answered* (0: none), how many
-    minutes ago its order's work *moved* then (0: not said), and that it
-    answers knocks (:data:`.github.HEARS_HEAD`); False when there is no roll call. The comment is
+    minutes ago its order's work *moved* then (0: not said), its marker
+    line of several *orders*, that it
+    answers knocks (:data:`.github.HEARS_HEAD`), and what it runs
+    (:attr:`Context.runs`); False when there is no roll call. The comment is
     found first: when that read fails (Unknown), nothing is written, so a
     second comment is never made."""
     number = find_roll_call(ctx.gh, ctx.cfg)
@@ -411,6 +426,14 @@ def write_roll_call(ctx: Context, line: str, today: str,
         body += "\n" + numbered_mark(ANSWER_HEAD, ctx.cfg.helper, answered)
     if moved:
         body += "\n" + numbered_mark(MOVED_HEAD, ctx.cfg.helper, moved)
+    if orders:
+        body += "\n" + orders
+    runs = runs_mark(ctx.cfg.helper, ctx.runs)
+    # A short private word can stand in a commit id by chance: the line
+    # that says the helper is there must not wait for that.
+    if runs and not leaks(runs, ctx.cfg.private_words, secrets,
+                          ctx.cfg.other_words):
+        body += "\n" + runs
     hits = leaks(body, ctx.cfg.private_words, secrets,
                  ctx.cfg.other_words)
     if hits:
@@ -437,41 +460,145 @@ def write_roll_call(ctx: Context, line: str, today: str,
     return True
 
 
+#: How long after ``take`` or ``check`` an order counts as worked on with no
+#: watcher running yet: the process beside the session starts it within a
+#: minute (:func:`keep_watchers`).
+STARTS_S = 180
+
+
+def _worked_on(working: Path, number: int) -> bool:
+    """Does a session work on the order in issue *number*, as its watcher
+    tells: it ends with its session, and is asked to end when the
+    sub-agent returns. Not one paused at the usage lines."""
+    if (_lease_paused(working, number)
+            or watch_file(working, number, "stop").exists()):
+        return False
+    if watched(working, number):
+        return True
+    try:
+        at = read_note(lease_path(working, number)).get("at")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return False
+    now = time.time()  # compared, not subtracted, as in lease_state
+    return type(at) is int and now - STARTS_S < at <= now
+
+
+def _in_hand(ctx: Context, line: str, own: int, spare: int
+             ) -> tuple[str, int, list[int]]:
+    """For a helper that may work several orders at once: its roll-call
+    line, how many it can work now, and those in its hand. Each session
+    sees its own order only, so all of it is read from the leases and the
+    locks in ``working/``, whichever session writes.
+
+    The line is *line* only when no order is worked on (*own* is one the
+    writer works on): an older lead reads no more than one order. It can
+    work those in its hand, and one more for each session that waits for
+    work (*spare*: the writer is about to), has no order of its own and
+    none to continue whose session is gone, up to the Operator's number;
+    none more at the usage lines."""
+    assert ctx.working is not None
+    working, hand, gone, theirs = ctx.working, [], 0, set()
+    for number, path in leases(working):
+        take = _lease_take(path)
+        state = "alive" if take is None else lease_state(path, take)
+        if state == "finished":
+            continue
+        hand.append(number)
+        if state == "dead":
+            gone += 1
+        else:
+            theirs.add(_held_by(path).get("session"))
+    waiting = waits_running(working)
+    at_work = [n for n in hand if n == own or _worked_on(working, n)]
+    if at_work:
+        line = f"on #{at_work[0]}"
+    elif line == OFF_LINE and waiting:
+        line = "waiting"
+    most = ctx.cfg.parallel
+    free = 0 if usage.hold(ctx.cfg, time.time()) else (
+        spare + sum(s not in theirs for s in waiting) - gone)
+    return line, min(most, len(hand) + max(free, 0)), hand
+
+
+def _still(ctx: Context, number: int, now: float) -> int:
+    """How many minutes ago the work on the order in issue *number* moved;
+    0 when nothing shows."""
+    if ctx.working is None or ctx.records is None:
+        return 0
+    moved, _found = moved_at(ctx.working, number, ctx.records, now)
+    return (min(max(int((now - moved) // 60), 1), NUMBER_MAX)
+            if moved else 0)
+
+
 def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
               today: Callable[[], str] = utc_day, *,
-              once_a_day: bool = False, knock: int = 0,
-              moved: int = 0) -> bool:
+              once_a_day: bool = False, knock: int = 0, own: int = 0,
+              spare: int = 0,
+              moved: Callable[[int], int] | None = None) -> bool:
     """Write this helper's roll-call line, and never let that stop the
     command: a failure is logged, and the next write tries again. With
     *once_a_day*, only when the line or the day changed since the last
     write that worked, or the lead's newest *knock* (:func:`knocked`; 0:
-    none seen) is not answered yet. *moved* as for
-    :func:`write_roll_call`. False when the write failed."""
+    none seen) is not answered yet. *moved* tells how many minutes ago an
+    order's work moved, here of *own*, the one the writer works on. A
+    helper that may work several says it of all in its hand
+    (:func:`_in_hand`), under a lock: several sessions write one comment.
+    False when the write failed."""
     if ctx.working is None:
         return True
+    try:
+        ctx.working.mkdir(parents=True, exist_ok=True)
+        with lock_file(ctx.working / "roll-call.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return _roll_call(ctx, line, secrets, today, once_a_day, knock,
+                              own, spare, moved)
+    except (Unknown, SetupError, OSError) as exc:
+        log.info("helper: the roll call was not written: %s", exc)
+        return False
+
+
+def _roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
+               today: Callable[[], str], once_a_day: bool, knock: int,
+               own: int, spare: int,
+               moved: Callable[[int], int] | None) -> bool:
+    """:func:`roll_call`, under its lock."""
+    assert ctx.working is not None
     memory = ctx.working / "roll-call.json"  # where a session may write
-    # The marker's version too: a helper updated today writes v2 at once.
+    several = ctx.cfg.parallel > 1
+    takes, hand, orders = 0, [], ""
+    if several:
+        line, takes, hand = _in_hand(ctx, line, own, spare)
+        orders = orders_mark(ctx.cfg.helper, takes, ctx.cfg.parallel,
+                             dict.fromkeys(hand, 0))
+    # The marker's version and what it runs too: a helper updated today
+    # says so at once.
     record = {"line": line, "day": today(), "here": here_head(),
-              "answered": knock or _answered(memory)}
+              "answered": knock or _answered(memory), "runs": ctx.runs,
+              **({"orders": orders} if several else {})}
     try:
         before = read_note(memory)
     except (OSError, ValueError, RecursionError):
         before = None
     if once_a_day and before == record:
         return True
-    try:
-        if before is not None:
-            # Killed after the post and before its note (a goodbye), the
-            # note must not say that an earlier line stands.
-            write_lease(memory, {"answered": _answered(memory)})
-        # With no roll call yet, it is looked for again at the next write:
-        # the lead opens one at its first check.
-        if write_roll_call(ctx, line, record["day"], secrets,
-                           record["answered"], moved):
-            write_lease(memory, record)
-    except (Unknown, SetupError, OSError) as exc:
-        log.info("helper: the roll call was not written: %s", exc)
-        return False
+    if several:
+        # At each write: one that left them out would hide from the lead
+        # that an order's work goes on.
+        now = time.time()
+        still = {n: moved(n) if moved else _still(ctx, n, now) for n in hand}
+        orders = orders_mark(ctx.cfg.helper, takes, ctx.cfg.parallel, still)
+        minutes = next((still[n] for n in hand if line == f"on #{n}"), 0)
+    else:
+        minutes = moved(own) if moved else 0
+    if before is not None:
+        # Killed after the post and before its note (a goodbye), the
+        # note must not say that an earlier line stands.
+        write_lease(memory, {"answered": _answered(memory)})
+    # With no roll call yet, it is looked for again at the next write:
+    # the lead opens one at its first check.
+    if write_roll_call(ctx, line, record["day"], secrets,
+                       record["answered"], minutes, orders):
+        write_lease(memory, record)
     return True
 
 
@@ -486,12 +613,13 @@ def _answered(memory: Path) -> int:
 
 
 def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
-                 today: Callable[[], str] = utc_day,
-                 moved: Callable[[], int] = lambda: 0) -> str:
+                 today: Callable[[], str] = utc_day, own: int = 0,
+                 moved: Callable[[int], int] | None = None) -> str:
     """Has an open issue changed since *tag* (:data:`NEWEST`), and does the
     roll call now hold a knock not answered yet? Then answer it, with
-    *line* and how many minutes ago the work *moved*. The tag for the next call; "" when something failed, so that
-    the next looks again."""
+    *line* and how many minutes ago the work *moved* (*own* and *moved* as
+    for :func:`roll_call`). The tag for the next call; "" when something
+    failed, so that the next looks again."""
     if ctx.working is None:
         return ""
     try:
@@ -504,8 +632,9 @@ def answer_knock(ctx: Context, line: str, tag: str, secrets: tuple[str, ...],
         return ""
     if knock and knock != _answered(ctx.working / "roll-call.json"):
         log.info("helper: answering the lead's knock %d", knock)
-        if not roll_call(ctx, line, secrets, today, knock=knock,
-                         moved=moved()):
+        # Not twice, when another session's watcher or wait just did.
+        if not roll_call(ctx, line, secrets, today, once_a_day=True,
+                         knock=knock, own=own, moved=moved):
             return ""
     return new
 
@@ -519,6 +648,55 @@ PACKAGE = Path(__file__).resolve().parents[1]
 #: and with no uv settings from the folder it runs in (ADR 0015, rule 9).
 INSTALL = ("uv tool install --no-config --reinstall "
            f"'tigerharness[all] @ git+{project.PROJECT_URL}@develop'")
+
+
+#: The one command that brings a helper up to date (``helper update
+#: --all``), as a shell script: its first step replaces the program that
+#: runs it (:func:`install_newest`), so none of that program's code may run
+#: after it. Its
+#: words: the new program's path (the old one's), the clone, and the clone
+#: quoted for a shell, for the line a person pastes. Each step is a
+#: command of its own, of the newest program; the first that fails ends
+#: it, and running it again is always safe. The order is the page's
+#: (docs/add-a-computer.md): the program first, whose ``update`` then
+#: checks git's files in the clone before any git runs there.
+UPDATE_ALL = f"""\
+program=$1 clone=$2 quoted=$3
+say() {{ printf '\\n== %s\\n' "$1"; }}
+stop() {{
+  printf '\\nSTOPPED at step %s of 4. %s\\n' "$1" "$2" >&2
+  exit 1
+}}
+again="Then run it again:
+  cd $quoted && tigerharness helper update --all"
+up=$(command -v helper-up || :)
+session=$(basename "$clone" | tr -c '[:alnum:]\\n' _)
+if [ -n "$up" ] && tmux has-session -t "=$session" 2> /dev/null; then
+  echo "The helper is still open: helper-up shows it. End it there with
+/exit, then run this again. Nothing was done." >&2
+  exit 1
+fi
+say 'Step 1 of 4: the newest program'
+"$program" helper update --program || stop 1 "The new program was
+not installed: the lines above say why (often the network was away).
+$again
+If tigerharness is not found then, run this line first:
+  {INSTALL}"
+cd "$clone" || stop 2 "The folder $clone cannot be opened."
+say "Step 2 of 4: the project's files"
+"$program" helper update || stop 2 "The program is
+new, the clone is as it was. Do what the lines above say.
+$again"
+say "Step 3 of 4: the helper's setup, as before"
+"$program" helper setup --again || stop 3 "The program and
+the clone are new, but setup did not finish. Do what the lines above say.
+$again"
+say 'Step 4 of 4: the helper starts'
+if [ -n "$up" ]; then "$up" "$clone"; else
+  "$program" helper start --permission-mode auto 'start the helper loop'
+fi || stop 4 "All is up to date, but the helper
+did not start, or ended with an error. Start it as you did before."
+"""
 
 
 def program_path() -> str:
@@ -680,6 +858,19 @@ class Context:
     #: The checkout ``take`` runs in, noted in the lease: the order's
     #: worktree is one of its clone's (the helper-loop skill).
     checkout: str = ""
+    #: Claude Code's folder, with its records of the sessions, which say
+    #: when an order's work moved; None looks at none.
+    records: Path | None = None
+    _runs: dict[str, str] | None = None
+
+    @property
+    def runs(self) -> dict[str, str]:
+        """The commits this helper runs (:data:`.github.RUNS_PARTS`), read
+        once: an install that replaces the program on the disk does not
+        change what this process runs."""
+        if self._runs is None:
+            self._runs = what_runs()
+        return self._runs
 
     def _whoami(self) -> None:
         number, login = account(self.gh)
@@ -705,6 +896,22 @@ class Context:
         if not self._login:
             self._whoami()
         return self._login
+
+
+def what_runs() -> dict[str, str]:
+    """The commit this program was built from, the one the clone it runs
+    in is on, and those a renewal failed on and made last
+    (:mod:`.renew`), for the lead (:mod:`.version`); what cannot be told is left out."""
+    from . import notebook as nb
+    try:
+        clone = base.head(nb.clone_root())
+    except (SetupError, Unknown, OSError) as exc:
+        log.info("helper: the clone's commit cannot be told: %s", exc)
+        clone = ""
+    return {name: commit for name, commit in (
+        ("program", project.program_commit()), ("clone", clone),
+        ("failed", renew.last("failing")),
+        ("renewed", renew.last("renewed"))) if commit}
 
 
 class LockError(SetupError, OSError):
@@ -753,14 +960,51 @@ def _kind(mode: int) -> str:
     return "not a plain file"
 
 
-def _lock(path: Path) -> Any:
+def _lock(path: Path, shared: bool = False) -> Any:
+    """*path* locked, or None while another holds it: *shared* with others
+    that take it so, else alone."""
     fh = lock_file(path)
     try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fh, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+                    | fcntl.LOCK_NB)
     except OSError:
         fh.close()
         return None
     return fh
+
+
+def wait_place(working: Path, session: str) -> Any:
+    """A lock of its own for the wait of *session* beside others, which can
+    then see it (:func:`waits_running`): the first of ``wait-<n>.lock``
+    that is free, with the session in it. None when there is none: nobody
+    sees that wait, and it works all the same."""
+    working.mkdir(parents=True, exist_ok=True)
+    for n in range(1, github.PARALLEL_MAX + 1):
+        held = _lock(working / f"wait-{n}.lock")
+        if held is not None and os.fstat(held.fileno()).st_nlink != 1:
+            held.close()  # a session gave it the name of another file
+        elif held is not None:
+            held.truncate(0)
+            print(json.dumps({"session": session}), file=held, flush=True)
+            return held
+    return None
+
+
+def waits_running(working: Path) -> list[str]:
+    """The sessions of the waits that hold a :func:`wait_place` now, ""
+    for one that cannot be told. A lock's holder may be killed at any time:
+    its lock goes with it."""
+    found = []
+    for path in sorted(working.glob("wait-*.lock")):
+        try:
+            held = _lock(path)
+        except OSError:
+            continue  # no lock: something a session put there
+        if held is None:
+            found.append(str(_held_by(path).get("session", "")))
+        else:
+            held.close()
+    return found
 
 
 def setup_lock(path: Path) -> Any:
@@ -916,7 +1160,9 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
     be told), ``dead`` (its session is gone, or it is the session *mine*
     asking again, :func:`_same_session`) or ``finished``. Where the
     command that wrote it saw its session, its session's process tells;
-    elsewhere its age: it is alive for :data:`LEASE_S`. A lease that
+    elsewhere its age: it is alive for :data:`LEASE_S`, and longer while
+    its order's watcher runs (:func:`watched`): a computer that slept, or
+    work that took longer, gives the order to nobody else. A lease that
     cannot be read counts as alive: never two sessions on one order. A
     lease of another order in the issue counts as none."""
     try:
@@ -947,7 +1193,9 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
         return "alive"
     # Compared, not subtracted: an int too big for a float (the lease is
     # a session's to write) is then still an answer, never an error.
-    return "alive" if at > now() - LEASE_S else "dead"
+    issue = data.get("issue")
+    return "alive" if at > now() - LEASE_S or (
+        type(issue) is int and watched(path.parent, issue)) else "dead"
 
 
 def pull_finished(gh: GitHub, cfg: Config, login: str, me: int,
@@ -1035,68 +1283,131 @@ def ended(ctx: Context, number: int, take: int) -> bool:
     return pull_finished(ctx.gh, ctx.cfg, ctx.login, ctx.me, number, take)
 
 
-def holding(ctx: Context, number: int, continuing: bool, mark: bool = True
-            ) -> tuple[int, int] | None:
-    """The order in progress on this computer that keeps the project from
-    taking the order in issue *number* (ADR 0018, section 1): its issue
-    and take, the lowest issue first; None when there is none. A project
-    works one order at a time. The lease of *number* is left out, and,
-    when *continuing* an order whose session ended, so is every lease
-    whose process is gone. A lease whose order ended on GitHub, or whose
-    issue is too long to read, is marked
-    finished, so GitHub is read once for each (only with *mark*; the
-    caller then holds the take lock); one that cannot be read holds (take
-    0)."""
+def _over(ctx: Context, number: int, take: int) -> bool:
+    """:func:`ended`, also for an order nobody can check any more: its issue
+    was deleted, moved or hidden, or is too long to read (rule 6)."""
+    try:
+        return ended(ctx, number, take)
+    except (Gone, TooLong):
+        return True
+
+
+def _asked(ctx: Context) -> dict[tuple[int, int], bool]:
+    """Of each order a lease on this computer names (its issue and take):
+    is it over on GitHub? Read with no lock held, so that nothing another
+    session does waits for GitHub."""
+    found = {}
+    for number, path in leases(ctx.working) if ctx.working else []:
+        take = _lease_take(path)
+        if take is not None and lease_state(path, take) != "finished":
+            found[number, take] = _over(ctx, number, take)
+    return found
+
+
+def holding(ctx: Context, number: int, continuing: bool, mark: bool = True,
+            asked: dict[tuple[int, int], bool] | None = None
+            ) -> list[tuple[int, int]]:
+    """The orders in progress on this computer beside the one in issue
+    *number* (ADR 0018, section 1): each one's issue and take, by issue.
+    The lease of *number* is left out, and,
+    when *continuing* an order, so is every lease that waits to be
+    continued too, its process gone or its session paused at the usage
+    lines: else two such orders would each wait for the other. A lease
+    whose order ended on GitHub, or whose issue is too long to read, is
+    marked finished, so GitHub is read once for each (only with *mark*;
+    the caller then holds the take lock), and no other lease is touched;
+    one that cannot be read holds (take 0). With *asked* (:func:`_asked`)
+    GitHub is not read again: an order not in it began since, and holds."""
+    found: list[tuple[int, int]] = []
     if ctx.working is None:
-        return None
+        return found
     for other, path in leases(ctx.working):
         if other == number:
             continue
         take = _lease_take(path)
         if take is None:
-            return other, 0
+            found.append((other, 0))
+            continue
         state = lease_state(path, take)
-        if state == "finished" or (continuing and state == "dead"):
+        if state == "finished" or (continuing and _to_come_back(path, take)):
             continue
-        try:
-            done = ended(ctx, other, take)
-        except Gone:  # the issue was deleted, moved or hidden: the order too
-            done = True
-        except TooLong:
-            # Its order can be neither checked nor returned (rule 6).
-            done = True
-        if done:
-            if mark:
-                write_lease(path, {**_held_by(path), "issue": other,
-                                   "take": take, "finished": True})
-            continue
-        return other, take
-    return None
+        done = (_over(ctx, other, take) if asked is None
+                else asked.get((other, take), False))
+        if not done:
+            found.append((other, take))
+        elif mark:
+            write_lease(path, {**_held_by(path), "issue": other,
+                               "take": take, "finished": True})
+    return found
 
 
-def busy_message(number: int, held: tuple[int, int]) -> str:
-    other, take = held
+def _to_come_back(path: Path, take: int) -> bool:
+    """Does the order of the lease at *path* wait for a session to
+    continue it?"""
+    return lease_state(path, take) == "dead" or _paused(path, take)
+
+
+def in_the_way(ctx: Context, held: list[tuple[int, int]], session: str
+               ) -> list[tuple[int, int]]:
+    """Which of the orders in progress, *held* (:func:`holding`), keep
+    *session* from one more: all of them, once they are as many as the
+    Operator lets this helper work at once, else the session's own, as
+    each session works one."""
+    if ctx.working is None or len(held) >= ctx.cfg.parallel:
+        return held
+    return [(n, take) for n, take in held if session and _held_by(
+        lease_path(ctx.working, n)).get("session") == session][:1]
+
+
+def issues(numbers: Sequence[int]) -> str:
+    """The issues *numbers*, for a sentence."""
+    said = [f"#{n}" for n in numbers]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1
+                        else said)
+
+
+def busy_message(number: int, held: list[tuple[int, int]],
+                 most: int = 1) -> str:
+    if len(held) > 1:
+        return (f"{len(held)} orders are in progress on this computer, in "
+                f"issues {issues([n for n, _take in held])}, and this helper "
+                f"works {most} at a time, so issue #{number}'s waits. "
+                f"One ends when its pull request is ready or closed, when "
+                f"it is returned (`tigerharness helper return <issue> --why "
+                f"\"...\"`), withdrawn, or its issue closes.")
+    other, take = held[0]
     which = f" (take {take})" if take > 1 else (
         " (its lease cannot be read)" if take == 0 else "")
-    return (f"Issue #{other}'s order{which} is in progress on this "
-            f"computer, and a project works one order at a time, so issue "
+    # With a number above one, a single order in the way is the session's.
+    where, who = (("on this computer", "this helper") if most == 1 else
+                  ("in this session", "a session"))
+    return (f"Issue #{other}'s order{which} is in progress {where}, and "
+            f"{who} works one order at a time, so issue "
             f"#{number}'s waits. It ends when its pull request is ready or "
             f"closed, when it is returned (`tigerharness helper return "
             f"{other} --why \"...\"`), withdrawn, or its issue closes.")
 
 
-def _told(working: Path | None, held: tuple[int, int]) -> bool:
-    """Has a wait said already that this order holds the project back?
-    Else note that it does now."""
+def _told(working: Path | None, held: list[tuple[int, int]],
+          session: str = "") -> bool:
+    """Has a wait said already, to *session* where several wait, that these
+    orders hold the project back? Else note that they do now."""
     if working is None:
         return True
-    note = working / HELD
-    record = {"issue": held[0], "take": held[1]}
+    note, orders = working / HELD, [list(order) for order in held]
     try:
-        if read_note(note) == record:
-            return True
+        before = read_note(note)
     except (OSError, ValueError, RecursionError):
-        pass
+        before = None
+    record: dict[str, Any] = {"held": orders}
+    if session:
+        said = before.get("sessions") if isinstance(before, dict) else None
+        said = dict(said) if isinstance(said, dict) else {}
+        said.pop(session, None)  # the newest last, and few are kept
+        record = {"sessions": dict([*said.items(), (session, orders)][
+            -github.PARALLEL_MAX:])}
+    if before == record:
+        return True
     try:
         write_lease(note, record)
     except OSError as exc:
@@ -1105,25 +1416,112 @@ def _told(working: Path | None, held: tuple[int, int]) -> bool:
     return False
 
 
-def _locked_holding(ctx: Context, number: int, continuing: bool
-                    ) -> tuple[int, int] | None:
+#: The note, in ``working/``, of the orders offered to a session that may
+#: not have taken them yet, and how long one is not offered to another. A
+#: session takes an order within a minute or two of its wait's end.
+OFFERED = "offered.json"
+OFFER_S = 600
+
+
+def _offered(working: Path, now: float) -> dict[str, dict[str, Any]]:
+    """The orders offered in the last :data:`OFFER_S`, by issue number:
+    to which ``session``, and when (``at``)."""
+    try:
+        note = read_note(working / OFFERED)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(note, dict):
+        return {}
+    return {number: said for number, said in note.items()
+            if isinstance(said, dict) and type(said.get("at")) is int
+            # Compared, not subtracted, as in lease_state.
+            and now - OFFER_S < said["at"] <= now}
+
+
+def _busy_issues(ctx: Context, mine: tuple[int, str]) -> set[int]:
+    """The issues in which another live session's sub-agent works, as the
+    notebook's saved copy says. An order that replaced its order there
+    waits until it has stopped: two would work in one issue, and the second
+    would be refused the notebook. The caller holds the take lock."""
+    from . import notebook as nb
+    assert ctx.working is not None
+    return nb.at_work(ctx.working, ctx.cfg.notebook, mine)
+
+
+def _offer(ctx: Context, orders: list[Waiting], session: str, now: float,
+           mine: tuple[int, str] = (0, "")
+           ) -> tuple[Waiting | None, list[tuple[int, int]]]:
+    """Which of *orders* the wait of *session* offers it, and what keeps
+    ``take`` from it (:func:`in_the_way`): the first, or, where several
+    sessions wait, its own that it paused, then the first not offered to
+    another one a moment ago, nor paused by one that waits too. None in an
+    issue where another session (not *mine*) still works
+    (:func:`_busy_issues`). Under the take lock, so that two waits never
+    offer one order."""
     if ctx.working is None:
-        return None
+        return (orders[0] if orders else None), []
+    several = ctx.cfg.parallel > 1
+    if not several and not orders:
+        return None, []
+    # Read with no order to offer too: what ended is marked so, and the
+    # roll call counts it no more.
+    asked = _asked(ctx) if several else None
     with lock_file(ctx.working.parent / TAKE_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return holding(ctx, number, continuing)
+        busy = _busy_issues(ctx, mine)
+        orders = [w for w in orders if w.number not in busy]
+        if not several:
+            return (orders[0], holding(ctx, orders[0].number, orders[0].resume)
+                    ) if orders else (None, [])
+        held = holding(ctx, 0, continuing=False, asked=asked)
+        note = _offered(ctx.working, now)
+        others = set(waits_running(ctx.working)) - {session, ""}
+        by = {w.number: _held_by(lease_path(ctx.working, w.number)).get(
+            "session") for w in orders if w.resume}
+        orders = sorted((w for w in orders if by.get(w.number) not in others),
+                        key=lambda w: not (session and by.get(w.number)
+                                           == session))
+        first = next((w for w in orders if note.get(str(w.number), {}).get(
+            "session", session) == session), None)
+        if first is None:
+            return None, []
+        held = in_the_way(ctx, [
+            (n, take) for n, take in held if n != first.number
+            and not (first.resume and _to_come_back(
+                lease_path(ctx.working, n), take))], session)
+        if held:
+            return first, held
+        if session:
+            write_lease(ctx.working / OFFERED, {
+                **note, str(first.number): {"session": session,
+                                            "at": int(now)}})
+        return first, []
 
 
 def _held_by(path: Path) -> dict[str, Any]:
     """The session the lease at *path* names (its ``pid`` and
-    ``session``), or nothing when it names none or cannot be read."""
+    ``session``), and when that last checked its order (``at``: the
+    notebook's turn is judged by it, also once the order is over and its
+    sub-agent still runs), or nothing when it names none or cannot be read.
+    A session can write it: what is no number, or no text, is left out."""
     try:
         data = read_note(path)
     except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(data, dict):
         return {}
-    return {key: data[key] for key in ("pid", "session") if key in data}
+    return {key: data[key] for key, kind in (
+        ("pid", int), ("session", str), ("at", int))
+        if type(data.get(key)) is kind}
+
+
+def _another(working: Path, number: int, session: str) -> str:
+    """The session, not *session*, that works on the order in issue
+    *number* now, as its watcher tells, paused or not; "" when none does.
+    Nor for a command of no session: a person's, in a terminal."""
+    by = _held_by(lease_path(working, number)).get("session", "")
+    return by if session and by != session and (
+        watched(working, number) or _worked_on(working, number)) else ""
 
 
 class _Stopped(BaseException):
@@ -1170,20 +1568,28 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
     own session (*mine*) paused is offered back to it once it may work
     again. The watchers whose lease names its *session* are asked to end
     first: this session's sub-agent no longer runs
-    (:func:`stop_own_watchers`). When its session is gone, or it is told
+    (:func:`stop_own_watchers`). Where the Operator lets the helper work
+    several orders at once, the waits of several sessions run side by side,
+    each for its own session, and none offers what another just did
+    (:func:`_offer`). When its session is gone, or it is told
     to end (SIGTERM, which Claude Code sends as it closes, about 1.5
     seconds before it kills), it says "off" in the roll call, if there is
     time."""
-    start = clock()
-    held = _lock(lock_path)
+    start, several = clock(), ctx.cfg.parallel > 1
+    held, place = _lock(lock_path, several), None
     while held is None:
         if clock() - start >= LOCK_WAIT_S:
             log.info("helper wait: %s is held by another wait", lock_path)
             print(already_waiting(ctx.cfg), file=ctx.out)
             return 0
         sleep(LOCK_RETRY_S)
-        held = _lock(lock_path)
+        held = _lock(lock_path, several)
     try:
+        if ctx.working is not None and several:
+            place = wait_place(ctx.working, session)
+        if ctx.working is not None:  # for `start`, which may end this one
+            write_lease(ctx.working / renew.WAITING,
+                        {"pid": mine[0], "session": mine[1]})
         stop_own_watchers(ctx.working, session)
         every = ctx.cfg.every_minutes * 60.0
         windows = [hours.parse(h) for h in ctx.cfg.hours]
@@ -1231,16 +1637,17 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     new = ctx.gh.tag(f"/repos/{ctx.cfg.repo}/issues", NEWEST,
                                      tag)
                     if new and new == tag and clock() < whole_at:
+                        if several:  # another session's order began or ended
+                            roll_call(ctx, "waiting", (ctx.gh.token,), today,
+                                      once_a_day=True)
                         return min(QUICK_S, whole_at - clock())
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
                         lambda n, t: _locked_continue(ctx, n, t,
                                                       mine) == "yes", rolls)
-                    # One order at a time for the project: the first is
-                    # offered only when take would not refuse it.
-                    first = orders[0] if orders else None
-                    holds = first and _locked_holding(ctx, first.number,
-                                                      first.resume)
+                    # Offered only when take would not refuse it.
+                    first, holds = _offer(ctx, orders, session, epoch(),
+                                          mine)
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -1258,11 +1665,13 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                             named.add(number)
                             print(too_long_message(number), file=ctx.out)
                     if first and holds:
-                        log.info("helper wait: issue #%d holds the project "
-                                 "back", holds[0])
-                        if not _told(ctx.working, holds):
-                            print(f"tigerharness helper wait: "
-                                  f"{busy_message(first.number, holds)} This "
+                        log.info("helper wait: %s hold(s) the project back",
+                                 issues([n for n, _take in holds]))
+                        if not _told(ctx.working, holds,
+                                     session if several else ""):
+                            why_not = busy_message(first.number, holds,
+                                                   ctx.cfg.parallel)
+                            print(f"tigerharness helper wait: {why_not} This "
                                   f"is said once: run `tigerharness helper "
                                   f"wait` again to go on waiting.",
                                   file=ctx.out)
@@ -1308,9 +1717,13 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             if code is not None:
                 return code
         log.info("helper wait: its session is gone")
+        if place is not None:  # it waits no more: not counted
+            place.close()
         roll_call(ctx, OFF_LINE, (ctx.gh.token,), today)
         return code or 0
     finally:
+        if place is not None:
+            place.close()
         held.close()
 
 
@@ -1330,9 +1743,9 @@ def take(ctx: Context, number: int, lock_path: Path,
     mark took (:func:`_take_open`); or, for an order this helper took whose
     session is gone (or that this same session, *pid* and *session*, asks
     for again), continue it. Either way the lease then notes that this
-    session works on it. While another order of the project is in
-    progress on this computer, :data:`BUSY` and nothing is taken
-    (:func:`holding`). A taken mark whose answer was lost has no lease,
+    session works on it. While as many others are in progress on this
+    computer as the Operator lets it work at once, :data:`BUSY` and nothing
+    is taken (:func:`in_the_way`). A taken mark whose answer was lost has no lease,
     and the next take continues it. The roll call is written after the
     lock is let go. At the usage lines nothing is taken or continued:
     exit :data:`PAUSED`, and an order this same session holds (one
@@ -1351,9 +1764,16 @@ def take(ctx: Context, number: int, lock_path: Path,
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
             code = REFUSED
-        elif busy := holding(ctx, number, continuing=False):
-            print(busy_message(number, busy) + " Nothing was taken: wait "
-                  "again.", file=ctx.out)
+        elif ctx.working is not None and number in _busy_issues(
+                ctx, (pid, session)):
+            print(f"Another session on this computer still works in issue "
+                  f"#{number}, on the order this one replaced, and stops at "
+                  f"its next check. Nothing was taken: wait again.",
+                  file=ctx.out)
+            code = BUSY
+        elif busy := in_the_way(ctx, holding(ctx, number, False), session):
+            print(busy_message(number, busy, ctx.cfg.parallel) + " Nothing "
+                  "was taken: wait again.", file=ctx.out)
             code = BUSY
         else:
             # Before the mark: an order that cannot start here is not
@@ -1374,7 +1794,7 @@ def take(ctx: Context, number: int, lock_path: Path,
                 code = 0
         ctx.out.flush()
     if code == 0:
-        roll_call(ctx, f"on #{number}", secrets)
+        roll_call(ctx, f"on #{number}", secrets, own=number)
         start_watch(ctx, number)
     return code
 
@@ -1392,12 +1812,32 @@ def start_lines(cfg: Config, start: base.Start) -> list[str]:
     """What ``take`` says of the commit an order starts from."""
     if start.commit == start.newest:
         return [f"It is the project's {cfg.base} as GitHub has it now."]
+    when = (f"right after `git switch --detach {start.commit}`, before the "
+            f"merge" if start.tip else "right after its branch is made")
     return [f"It is this clone's own {cfg.base}, older than the project's, "
             f"which has changed files since that the sandbox keeps a session "
-            f"from writing ({start.shown()}): the order works from the "
-            f"older one. Tell the Operator in a line, once: to bring this "
-            f"clone up to date when no order is in progress, "
-            f"{base.UPDATE_LINE}."]
+            f"from writing ({start.shown()}). So one more step, in the "
+            f"order's worktree, {when}: `{program()} helper fresh`. It "
+            f"brings every other file to the project's newest commit, "
+            f"{start.newest}, and leaves those as they are. An order that is "
+            f"about one of those files cannot be done here: return it with "
+            f"`helper return`, naming the file."]
+
+
+def fresh_lines(cfg: Config, made: base.Fresh) -> list[str]:
+    """What ``fresh`` says of the worktree it made."""
+    said = [f"This worktree is on {made.commit}, the project's {cfg.base} as "
+            f"GitHub has it now: the order's start commit from here on."]
+    if made.kept:
+        said.append(
+            f"The sandbox keeps a session from writing some files that "
+            f"changed: they stay here as this clone has them, older. git "
+            f"leaves them out of `git status` and of your commits; one that "
+            f"the project removed shows as a new file. Never add one: the "
+            f"push is refused. Tests that read them may fail here and pass "
+            f"on GitHub. If the order is about one of them, stop, and answer "
+            f"which: {base.shown(made.kept, len(made.kept))}.")
+    return said
 
 
 def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
@@ -1553,16 +1993,18 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         print(f"Issue #{number} holds an order this helper took, and "
               f"{why[state]}. Nothing to continue.", file=ctx.out)
         return REFUSED
-    held = holding(ctx, number, continuing=True)
+    held = in_the_way(ctx, holding(ctx, number, True), session)
     if held:
-        print(busy_message(number, held) + " Nothing was continued: wait "
-              "again.", file=ctx.out)
+        print(busy_message(number, held, ctx.cfg.parallel) + " Nothing was "
+              "continued: wait again.", file=ctx.out)
         return BUSY
     name = branch(number, st.takes)
     start = where(ctx, name)  # nothing is noted for one that cannot go on
     _lease(ctx, number, (pid, session), st.takes)
+    first = ", take the step below," if start.kept else ""
     how = (f"which holds work already: start it again from the commit "
-           f"{start.commit} and merge its last commit, {start.tip}, into it"
+           f"{start.commit}{first} and merge its last commit, {start.tip}, "
+           f"into it"
            if start.tip else
            f"which holds no commit yet: start it from the commit "
            f"{start.commit}, as a new order")
@@ -1621,8 +2063,9 @@ def _mark_taken(ctx: Context, number: int,
 
 
 def give_back(ctx: Context, number: int, why: str,
-              secrets: tuple[str, ...]) -> int:
-    """Return the order in issue *number*, with the reason in a line."""
+              secrets: tuple[str, ...], session: str = "") -> int:
+    """Return the order in issue *number*, with the reason in a line: not,
+    for *session*, one another session works on (:func:`_another`)."""
     why = " ".join(clean(why, WHY_MAX).split())
     if not why:
         print("Say why in a line: --why \"...\". Nothing was posted.",
@@ -1635,6 +2078,13 @@ def give_back(ctx: Context, number: int, why: str,
         print(_state_line(number, st.state) + " Only an order this helper "
               "took can be returned. Nothing was posted.", file=ctx.out)
         return REFUSED
+    other = (_another(ctx.working, number, session)
+             if ctx.working is not None else "")
+    if other:
+        print(f"Session {other} on this computer works on the order in issue "
+              f"#{number} now: it is not this session's to give back. "
+              f"Nothing was posted.", file=ctx.out)
+        return REFUSED
     post_comment(ctx.gh, ctx.cfg, number, "\n".join([
         mark(RETURNED_HEAD, ctx.cfg.helper),
         f"Returned by helper {ctx.cfg.helper}: {why}",
@@ -1643,7 +2093,7 @@ def give_back(ctx: Context, number: int, why: str,
         lease_path(ctx.working, number).unlink(missing_ok=True)
     print(f"Returned: issue #{number}.", file=ctx.out)
     ctx.out.flush()
-    roll_call(ctx, "waiting", secrets)
+    roll_call(ctx, "waiting", secrets, spare=1)
     return 0
 
 
@@ -1702,6 +2152,24 @@ def watch_file(working: Path, number: int, kind: str) -> Path:
     """A file of the watcher of issue *number*: its ``lock``, the ``stop``
     that asks it to end, its ``log``."""
     return working / f"watch-{number}.{kind}"
+
+
+def watched(working: Path, number: int) -> bool:
+    """Does the watcher of the order in issue *number* run, not asked to
+    end? Then the session that has the order is there: its watcher ends
+    with it (:func:`keep_watchers`), and is asked to end once the
+    sub-agent has returned."""
+    lock = watch_file(working, number, "lock")
+    if not lock.exists() or watch_file(working, number, "stop").exists():
+        return False
+    try:
+        held = _lock(lock)
+    except OSError:
+        return False  # a link or a pipe a session made: no watcher's
+    if held is None:
+        return True
+    held.close()
+    return False
 
 
 def start_watch(ctx: Context, number: int,
@@ -1770,21 +2238,22 @@ def stop_own_watchers(working: Path | None, session: str) -> None:
             stop_watch(working, data["issue"])
 
 
-#: The most watchers :func:`keep_watchers` starts at one look: a project
-#: works one order at a time, and a session writes the leases.
+#: The most watchers :func:`keep_watchers` starts at one look, a minute
+#: before the next: a session writes the leases.
 KEEP_MAX = 3
 
 
 def keep_watchers(trust: Path, spawn: Callable[[list[str]], object],
-                  ended: int) -> None:
-    """For the process that runs beside a helper's session, outside its
-    sandbox (``helper start``): start the watcher of each order in
-    progress that has none, as on Linux, where the sandbox ends the one
-    ``take`` starts with the command. Not one that ended by itself or was
-    asked to (its ``stop``). Once the session, the process *ended*, is gone (0: it
-    runs), ask those of its leases to end: a helper without its session
-    answers nothing, but one started again meanwhile keeps its own. Never
-    raises."""
+                  session: int, ended: bool = False) -> None:
+    """For the process that runs beside a helper's session, the process
+    *session*, outside its sandbox (``helper start``): start the watcher of
+    each order in progress that has none, as on Linux, where the sandbox
+    ends the one ``take`` starts with the command. Not one that ended by
+    itself or was asked to (its ``stop``), nor one of a session that is
+    gone: a watcher that runs says that its session is there
+    (:func:`watched`). Once *session* has *ended*, ask those of its leases
+    to end: a helper without its session answers nothing, but one started
+    again meanwhile keeps its own. Never raises."""
     working, started = trust.with_name("working"), 0
     try:
         for number, path in leases(working):
@@ -1799,9 +2268,14 @@ def keep_watchers(trust: Path, spawn: Callable[[list[str]], object],
                 continue
             if not isinstance(lease, dict) or lease.get("finished") is True:
                 continue
+            pid = lease.get("pid")
             if ended:
-                if lease.get("pid") == ended:
+                if pid == session:
                     stop_watch(working, number)
+                continue
+            if pid != session and (
+                    lease_state(path, lease.get("take", 1)) == "dead"
+                    or not pid_alive(pid if type(pid) is int else 0)):
                 continue
             held = _lock(watch_file(working, number, "lock"))
             if held is None:
@@ -2051,16 +2525,14 @@ def watch(ctx: Context, number: int, tool_dir: Path,
         return REFUSED
     ctx.working.mkdir(parents=True, exist_ok=True)
     held = _lock(watch_file(ctx.working, number, "lock"))
+    if held is None:  # or somebody just looks whether one runs
+        sleep(START_RETRY_S)
+        held = _lock(watch_file(ctx.working, number, "lock"))
     if held is None:
         log.info("helper watch: another watcher has issue #%d", number)
         return 0
     stop = watch_file(ctx.working, number, "stop")
-
-    def minutes_still() -> int:
-        """How many minutes ago the work moved; 0 when nothing shows."""
-        moved, _found = moved_at(ctx.working, number, tool_dir, clock())
-        return (min(max(int((clock() - moved) // 60), 1), NUMBER_MAX)
-                if moved else 0)
+    ctx.records = tool_dir
 
     handler = None
     if log_to is not None:
@@ -2107,7 +2579,8 @@ def watch(ctx: Context, number: int, tool_dir: Path,
             # order paused at the usage lines the session's wait says so.
             if not (stop.exists() or _lease_paused(ctx.working, number)):
                 tag = answer_knock(ctx, f"on #{number}", tag, secrets,
-                                   moved=minutes_still)
+                                   own=number, moved=lambda n: _still(
+                                       ctx, n, clock()))
             looked = clock()
             # A wall clock set back meanwhile ends the round, not more.
             while 0 <= clock() - looked < WATCH_S and not stop.exists():
@@ -2462,17 +2935,17 @@ def _diff_texts(base: str, head: str,
 SUBMODULE = "160000"
 
 
-def _submodules(base: str, head: str,
-                run: Callable[..., subprocess.CompletedProcess],
-                held: tuple[str, ...] = ()) -> Iterator[str]:
-    """``commit <c>, <path>`` for each submodule a commit of *head* adds or
-    moves, of the commits neither *base* nor the remote holds (*held*, as
-    :func:`_diff_texts` reads it). Git
-    pushes such a submodule's own commits along (``--recurse-submodules``),
-    which no scan of this repository reads. A merge counts where it
-    differs from every parent, as git reads it then; one that takes a
-    parent's submodule as it is does not."""
-    log = _git(run, "log", "--root", "--raw", "-c", "--ignore-submodules=none",
+def _changes(base: str, head: str,
+             run: Callable[..., subprocess.CompletedProcess],
+             held: tuple[str, ...] = ()) -> Iterator[tuple[str, str, str]]:
+    """``(commit, new mode, path)`` for each path a commit of *head*
+    changes, of the commits neither *base* nor the remote holds (*held*, as
+    :func:`_diff_texts` reads it). A merge counts where it differs from
+    every parent, as git reads it then; what it takes from a parent as it
+    is does not."""
+    # Both names of a rename: the one it leaves changes too.
+    log = _git(run, "log", "--root", "--raw", "-c", "--no-renames",
+               "--ignore-submodules=none",
                "--format=%x00%h", head, "--ignore-missing",
                *([f"^{base}"] if base else []), "--stdin",
                stdin=_excluded(held))
@@ -2484,8 +2957,29 @@ def _submodules(base: str, head: str,
             # ":old new ..." for one parent, "::p1 p2 new ..." for two.
             parents = len(row) - len(row.lstrip(":"))
             meta, _, path = row.partition("\t")
-            if meta.lstrip(":").split(" ")[parents] == SUBMODULE:
-                yield f"commit {commit}, {path}"
+            yield commit, meta.lstrip(":").split(" ")[parents], path
+
+
+def _submodules(base: str, head: str,
+                run: Callable[..., subprocess.CompletedProcess],
+                held: tuple[str, ...] = ()) -> Iterator[str]:
+    """``commit <c>, <path>`` for each submodule a new commit adds or moves
+    (:func:`_changes`). Git pushes such a submodule's own commits along
+    (``--recurse-submodules``), which no scan of this repository reads."""
+    for commit, mode, path in _changes(base, head, run, held):
+        if mode == SUBMODULE:
+            yield f"commit {commit}, {path}"
+
+
+def _kept(base: str, head: str,
+          run: Callable[..., subprocess.CompletedProcess],
+          held: tuple[str, ...] = ()) -> Iterator[str]:
+    """``commit <c>, <path>`` for each file the sandbox keeps a session
+    from writing (the adapter's ``keeps``) that a new commit changes
+    (:func:`_changes`)."""
+    for commit, _mode, path in _changes(base, head, run, held):
+        if HELPER.keeps(path.strip('"')):  # git quotes an odd name
+            yield f"commit {commit}, {path}"
 
 
 #: What git gives a pre-push hook for a ref it deletes, or one the remote
@@ -2515,6 +3009,14 @@ def read_push(lines: str) -> tuple[list[tuple[str, str]], str]:
         ranges.append(("" if parts[3].strip("0") == "" else parts[3],
                        parts[1]))
     return ranges, "\n".join(names)
+
+
+def order_pushes(sent: str) -> list[tuple[str, str]]:
+    """``(base, head)``, as :func:`read_push` reads them, for each order's
+    branch a push sends (:func:`branch`)."""
+    return read_push("\n".join(
+        row for row in sent.split("\n")
+        if base.ORDER_BRANCH.fullmatch(row.rsplit(" ", 3)[-2:][0])))[0]
 
 
 #: The forms of a GitHub repository's address a helper pushes to:
@@ -2578,11 +3080,16 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          out: TextIO, secrets: tuple[str, ...],
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
          stdin: TextIO | None = None, refs: str = "",
-         held: tuple[str, ...] = ()) -> int:
+         held: tuple[str, ...] = (),
+         orders: Sequence[tuple[str, str]] = ()) -> int:
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
     or a private word, and no such commit changes a submodule; 1, and
-    where, when something does."""
+    where, when something does. Nor may a commit of *orders*, those of
+    the ranges that are an order's branch, change a file the sandbox keeps
+    a session from writing: the order's worktree may hold an older copy of
+    it (:func:`.base.fresh`), which would undo what the project changed. A
+    branch the Operator asked for directly may."""
     texts: list[tuple[str, str, int]] = ([("the ref names", refs, 1)]
                                          if refs else [])
     for p in paths:
@@ -2605,6 +3112,12 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
         hits += [f"{where}: a submodule changes; a helper's push changes "
                  f"none (ADR 0015, rule 5)"
                  for where in _submodules(base, head, run, held)]
+    for base, head in orders:
+        hits += [f"{where}: an order changes no file the sandbox keeps a "
+                 f"session from writing (ADR 0015, rule 9): take it out of "
+                 f"the commit, or, if the order is about it, stop and answer "
+                 f"which file"
+                 for where in _kept(base, head, run, held)]
     for hit in hits:
         print(hit, file=out)
     if hits:
@@ -2874,6 +3387,17 @@ def program_problem(clone: Path, run: Callable[..., subprocess
             f"tigerharness")
 
 
+def _hook_text(config: Path | None = None) -> str:
+    """The pre-push hook :func:`hook` writes."""
+    command = [program(), "helper"]
+    if config is not None:
+        # Git runs the hook from each worktree's top: a full path.
+        command += ["--config", shlex.quote(str(config.resolve()))]
+    # Git gives the hook the remote's name and the address it pushes to.
+    command += ["scan", "--pre-push", '"$@"']
+    return HOOK_HEAD + "exec " + " ".join(command) + "\n"
+
+
 def hook(config: Path | None, out: TextIO,
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
          ) -> int:
@@ -2893,21 +3417,147 @@ def hook(config: Path | None, out: TextIO,
         print(f"Git runs {target}, which runs the scan already. Nothing was "
               f"written.", file=out)
         return 0
-    hooks = target.parent
-    command = [program(), "helper"]
-    if config is not None:
-        # Git runs the hook from each worktree's top: a full path.
-        command += ["--config", shlex.quote(str(config.resolve()))]
-    # Git gives the hook the remote's name and the address it pushes to.
-    command += ["scan", "--pre-push", '"$@"']
-    hooks.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(".pre-push.tigerharness")
-    tmp.write_text(HOOK_HEAD + "exec " + " ".join(command) + "\n",
-                   encoding="utf-8")
+    tmp.write_text(_hook_text(config), encoding="utf-8")
     tmp.chmod(0o755)
     os.replace(tmp, target)
     print(f"Written: {target}", file=out)
     return 0
+
+
+def update_all(ctx: Context, folder: Path, clone: Path,
+               env: dict[str, str],
+               execv: Callable[[str, list[str], dict[str, str]], object]
+               ) -> int:
+    """``helper update --all``: bring the helper up to date and start it
+    again (:data:`UPDATE_ALL`), in this terminal, once nothing of it
+    runs: no wait or take holds a lock in the project's *folder*, and no
+    order is in progress. *env* holds the helper's GitHub sign-in. Returns
+    only when it could not start."""
+    from . import moving as mv
+    problem = install_problem(clone)
+    if problem:
+        print(f"{problem} Nothing was done.", file=ctx.out)
+        return REFUSED
+    # uv's own place, for a terminal that does not look there.
+    env = {**env, "PATH": os.pathsep.join(
+        [env.get("PATH") or os.defpath,
+         str(github.real_home() / ".local" / "bin")])}
+    if shutil.which("uv", path=env["PATH"]) is None:
+        print("`uv` is not found, which installs the new program: "
+              "docs/add-a-computer.md, \"By hand\", says where to get it. "
+              "Nothing was done.", file=ctx.out)
+        return REFUSED
+    with mv.held(folder) as free:
+        if not free:
+            print("The helper still runs. End its session first (/exit), "
+                  "then run this again. Nothing was done.", file=ctx.out)
+            return REFUSED
+        held = holding(ctx, 0, False, mark=False)
+    if held:
+        number, take = held[0]
+        unread = [n for n, t in held if not t]
+        print((f"The helper has an order in progress, in issue #{number}"
+               if len(held) == 1 else f"The helper has {len(held)} orders "
+               f"in progress, in issues {issues([n for n, _t in held])}")
+              + (f" (the note here of {issues(unread)} cannot be read)"
+                 if unread else "")
+              + f". Start the helper again and let it finish, or give the "
+                f"order back with `tigerharness helper return "
+                f"{number if len(held) == 1 else '<issue>'} --why "
+                f"\"...\"`; then run this again. Nothing was done.",
+              file=ctx.out)
+        return REFUSED
+    ctx.out.flush()
+    execv("/bin/sh", ["sh", "-c", UPDATE_ALL, "helper-update",
+                      program_path(), str(clone), shlex.quote(str(clone))],
+          env)
+    return REFUSED  # only a stand-in for execv comes back
+
+
+def install_newest(env: dict[str, str], out: TextIO,
+                   run: Callable[..., subprocess.CompletedProcess]
+                   = subprocess.run) -> int:
+    """``helper update --program``, the first step of ``update --all``:
+    the project's newest commit, installed as a renewal does
+    (:func:`.pinned.install`), noted first as one of ours
+    (:func:`.project.other_source`). uv's own words go to the terminal."""
+    env = pinned.small_env(env)
+
+    def step(what: str, argv: list[str], cwd: Path,
+             more: dict[str, str]) -> None:
+        code = run(argv, env={**env, **more}, cwd=cwd).returncode
+        if code:
+            raise SetupError(f"{what} ended with exit code {code}")
+    try:
+        why = pinned.uv_problem(env, run)
+        if why:
+            raise SetupError(why)
+        tip = base.remote_tip(run, Path("/"), f"{project.PROJECT_URL}.git",
+                              "develop", fetch=False)
+        if not tip:
+            raise SetupError("the project's develop was not found on GitHub")
+        print(f"The project's newest commit is {tip}.", file=out, flush=True)
+        renew.write_state(installed=sorted(
+            {tip, project.program_commit()} - {""}))
+        pinned.install(tip, step)
+    except (OSError, SetupError, Unknown) as exc:
+        print(f"tigerharness helper: {exc}", file=out)
+        return REFUSED
+    return 0
+
+
+#: Setup's questions: whether the login is the helper's alone, and, with
+#: the places it names, whether to write.
+OWN_LOGIN = ("Is this computer login the helper's alone: no person's own "
+             "work, passwords, GitHub sign-in or company files on it? [y/N] ")
+WRITE_THIS = "Write this to"
+
+
+def as_before(before: Config, out: TextIO) -> Callable[[str], str] | None:
+    """How ``setup --again --unattended`` answers setup's questions: as the
+    trust file *before* says the person did. None, said, when it does not
+    say that a renewal is allowed and that the login is the helper's
+    alone. A question it does not know has no answer: setup then writes
+    nothing, since nobody was asked."""
+    if (before.renew, before.login) != ("yes", "own"):
+        print("--unattended is for the renewal the person at this computer "
+              "allowed (`tigerharness helper renew on`), and this helper's "
+              "trust file does not say so. Nothing was written.", file=out)
+        return None
+
+    def answer(question: str) -> str:
+        if question == OWN_LOGIN or question.startswith(f"{WRITE_THIS} "):
+            return "y"
+        raise EOFError
+    return answer
+
+
+def _config_changes(before: Config, cfg: Config) -> list[str]:
+    """What the trust file would say otherwise than *before*, a line for
+    each: of the private words only how many, as the person may copy these
+    lines somewhere."""
+    old, new = before.as_json(), cfg.as_json()
+    lines = [f"{key}: {json.dumps(old[key])} -> {json.dumps(new[key])}"
+             for key in new if key != "private_words"
+             and old[key] != new[key]]
+    if old["private_words"] != new["private_words"]:
+        lines.append(f"private_words: {len(old['private_words'])} -> "
+                     f"{len(new['private_words'])} of them")
+    return lines
+
+
+def _settings_changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """The lines of the clone's settings that go (``-``) and come
+    (``+``). The commas between them are left out: else a line whose
+    neighbour changed would show too, whatever it holds."""
+    def lines(data: dict[str, Any]) -> list[str]:
+        return [line.rstrip(",")
+                for line in json.dumps(data, indent=2).splitlines()]
+    return [line for line in difflib.unified_diff(
+        lines(old), lines(new), n=0, lineterm="")
+        if not line.startswith(("---", "+++", "@@"))]
 
 
 def _clone_problem(repo: str, root: Path, clone: Path,
@@ -2966,7 +3616,8 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
           run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
           forget_old: bool = False, move_anyway: bool = False,
           clone: Path | None = None, env: dict[str, str] | None = None,
-          mac: bool = False, lines: dict[str, int] | None = None) -> int:
+          mac: bool = False, lines: dict[str, int] | None = None,
+          ask_again: bool = False) -> int:
     """Look up *logins*, show them, and write the trust file, and into the
     clone's local settings the tool's sandbox (its adapter's) and the
     helper's notebook as its memory, once the person at this computer
@@ -2975,6 +3626,11 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     where the helper's GitHub CLI folder is and which system this is.
     *lines* are the usage lines given (by limit name); the others stay as
     the trust file had them, else the defaults.
+
+    What the person answered already stands, for the same project, name
+    and account: the first two questions are not put again, and the last
+    one only when something would be written otherwise than it is now,
+    with the difference. *ask_again* puts them all.
 
     Without a *path* (no ``--config``), the trust file goes into the
     project's folder (:func:`.project.folder`), and the clone it runs in
@@ -3154,36 +3810,84 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                                         if w.strip())]))
     limits = usage_lines(lines or {},
                          dict(before.usage_lines) if before else None)
+    # Shown only when there is a question.
+    told = io.StringIO()
     print(f"This computer acts on GitHub as {my_login} (account {me}). "
-          f"Helper {helper} will take work orders in {repo} from:", file=out)
+          f"Helper {helper} will take work orders in {repo} from:", file=told)
     for number, name in ids.items():
-        print(f"  {name} (account {number})", file=out)
+        print(f"  {name} (account {number})", file=told)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
-          file=out)
+          file=told)
     print(f"It takes no new work order at or past "
           f"{dict(limits)['5-hour']}% of its 5-hour limit or "
           f"{dict(limits)['weekly']}% of its weekly limit (its own {PLAN} "
-          f"plan).", file=out)
-    print(f"Its pull requests go to {base}.", file=out)
+          f"plan).", file=told)
+    if before and before.parallel > 1:
+        print(f"It works up to {before.parallel} orders at once, as it was "
+              f"set here (`tigerharness helper parallel`).", file=told)
+    print(f"Its pull requests go to {base}.", file=told)
     print(f"Its notebook: {folder}, which {settings} names as {TITLE}'s "
-          f"memory for this clone.", file=out)
+          f"memory for this clone.", file=told)
     if moves:
         print(f"Its files move from {root} into {path.parent} (ADR 0018), "
               f"and {root / 'working'} becomes a plain file, so that an "
-              f"older tigerharness cannot use them.", file=out)
+              f"older tigerharness cannot use them.", file=told)
     if aside:
         print(f"{old}'s files move aside, from {root} into "
               f"{root / mv.FORGOTTEN}, where the scan still reads its "
-              f"private words.", file=out)
+              f"private words.", file=told)
     if in_clone:
         print(f"This clone's git config will name {repo}, and the program "
               f"{program_path()}; its exclude file keeps "
               f"{', '.join(project.EXCLUDED)} out of git, and its "
-              f"pre-push hook scans every push.", file=out)
+              f"pre-push hook scans every push.", file=told)
     walls = HELPER.sandbox(
         clone, path, home, gh_dir, mac, programs, tool_dir, folder,
         project.closed_places(top, path.parent), project.word_places(top),
         installs=installs)
+    # What the person said for this project, name and account still stands.
+    known = (before is not None and before.repo.lower() == repo.lower()
+             and not replacing and not ask_again)
+    own = "y" if known and before.login == "own" else ""
+    allowed = before.renew if before and not replacing else ""
+
+    def wanted() -> Config:
+        cfg = Config(repo, helper, frozenset(ids), kept, me,
+                     notebook=str(folder), base=base, fork=fork,
+                     login="own" if own.strip().lower() == "y" else "",
+                     usage_lines=limits, renew=allowed)
+        return (replace(cfg, every_minutes=before.every_minutes,
+                        hours=before.hours, parallel=before.parallel)
+                if before else cfg)
+
+    def changes() -> list[str]:
+        """What would be written otherwise than it is now."""
+        had = HELPER.read(settings)
+        found = [(path, _config_changes(before, wanted())),
+                 (settings, _settings_changes(had, {
+                     **HELPER.merged(had, walls), nb.SETTING: str(folder)}))]
+        if in_clone:
+            found.append(("this clone's git config", [
+                f"{key}: {was or 'none'} -> {line}" for key, line in (
+                    (project.PROJECT_KEY, repo),
+                    (project.PROGRAM_KEY, program_path()))
+                if (was := project.local(clone, key, run)) != line]))
+            target, _why, write = _hook_target(run)
+            found.append((target, ["the hook that scans each push is not "
+                                   "there as setup writes it"] * (
+                write and not (target.exists() and _executable(target)
+                               and _text(target) == _hook_text()))))
+        return [f"  {where}:" + "".join(f"\n    {line}" for line in lines)
+                for where, lines in found if lines]
+    # Asked once, where it can be: `helper renew` changes it. The program
+    # is this project's own, or its branch says nothing of it.
+    may_renew = (in_clone and (not allowed or ask_again)
+                 and repo.lower() == project.PROJECT_REPO.lower()
+                 and not renew.no_linux())
+    confirm = not known or moves or aside
+    asks = confirm or not own or may_renew or bool(changes())
+    if asks:
+        out.write(told.getvalue())
     for other in reach.open_homes(home, reach.homes(mac),
                                   tuple(programs)):
         print(f"Note: {other} is another login's home folder, open to this "
@@ -3192,24 +3896,40 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               file=out)
     for note in HELPER.warnings(tool_dir):
         print(f"Note: {note}", file=out)
+    if known and own and asks:
+        print("What you said of this login still stands (--ask-again asks "
+              "it all again).", file=out)
+    answer = "y"
     try:
-        own = ask("Is this computer login the helper's alone: no person's "
-                  "own work, passwords, GitHub sign-in or company files on "
-                  "it? [y/N] ")
-        answer = ask(f"Write this to {path}, and {TITLE}'s sandbox and "
-                     f"memory to {settings}? [y/N] ")
+        if not own:
+            own = ask(OWN_LOGIN)
+        if may_renew and own.strip().lower() == "y":
+            print(f"It can keep itself current: {renew.MEANS}"
+                  f". With n, somebody runs `tigerharness helper update "
+                  f"--all` here. `tigerharness helper renew` changes it "
+                  f"later.", file=out)
+            allowed = "yes" if ask(renew.QUESTION).strip().lower() == "y" \
+                else "no"
+        differs = changes() if known else []
+        if differs:
+            print("Written otherwise than it is now (- goes, + comes):",
+                  *differs, sep="\n", file=out)
+        if confirm or differs:
+            answer = ask(f"{WRITE_THIS} {path}, and {TITLE}'s sandbox and "
+                         f"memory to {settings}? [y/N] ")
     except EOFError:
-        own = answer = ""  # no terminal to ask in
+        answer = ""  # no terminal to ask in
     if answer.strip().lower() != "y":
         print("Nothing was written.", file=out)
         return REFUSED
-    cfg = Config(repo, helper, frozenset(ids), kept, me,
-                 notebook=str(folder), base=base, fork=fork,
-                 login="own" if own.strip().lower() == "y" else "",
-                 usage_lines=limits)
-    if before:  # its schedule stays
-        cfg = replace(cfg, every_minutes=before.every_minutes,
-                      hours=before.hours)
+    same = not confirm and not differs
+    if same:
+        print(f"As you confirmed it before: helper {helper} in {repo}, "
+              f"GitHub account {my_login}, orders from "
+              f"{', '.join(ids.values())}, {path} and {settings}. Nothing "
+              f"differs, so nothing is asked (--ask-again asks it all "
+              f"again).", file=out)
+    cfg = wanted()
     with contextlib.ExitStack() as stack:
         if moves or aside:
             free = stack.enter_context(mv.held(root))
@@ -3250,7 +3970,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                 return REFUSED
         return _write_setup(cfg, path, before, other, folder, new, kept_book,
                             named, tool_dir, clone, settings, walls, repo,
-                            in_clone, moves, out, run)
+                            in_clone, moves, out, run, same)
 
 
 def _their_account(cfg: Config, gh: GitHub, me: int, login: str
@@ -3305,18 +4025,18 @@ def _replacing(before: Config, gh: GitHub, out: TextIO,
                     f"no more. Once you have checked that no session works "
                     f"it, delete {path} and run setup again.")
         ctx = Context(before, gh, out, *who, working=working)
-        held = holding(ctx, 0, continuing=False, mark=mark)
-        if held and not held[1]:
-            return (f"{before.helper}'s lease of issue #{held[0]} cannot be "
-                    f"read. Once you have checked that no session works it, "
-                    f"delete {working / f'issue-{held[0]}.json'} and run "
-                    f"setup again.")
-        if held:
-            return (f"{before.helper}'s order in issue #{held[0]} is in "
+        for number, take in holding(ctx, 0, continuing=False, mark=mark):
+            if not take:
+                return (f"{before.helper}'s lease of issue #{number} cannot "
+                        f"be read. Once you have checked that no session "
+                        f"works it, delete "
+                        f"{working / f'issue-{number}.json'} and run setup "
+                        f"again.")
+            return (f"{before.helper}'s order in issue #{number} is in "
                     f"progress on this computer, and --replace is refused "
                     f"until it ends: when its pull request is ready or "
                     f"closed, when it is returned (`tigerharness helper "
-                    f"return {held[0]} --why \"...\"`), withdrawn, or its "
+                    f"return {number} --why \"...\"`), withdrawn, or its "
                     f"issue closes. Then run setup again.")
     return ""
 
@@ -3326,9 +4046,12 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
                  named: Any, tool_dir: Path, clone: Path, settings: Path,
                  walls: dict[str, Any], repo: str, in_clone: bool,
                  moves: bool, out: TextIO,
-                 run: Callable[..., subprocess.CompletedProcess]) -> int:
-    """What setup writes, once confirmed (and the old place moved)."""
+                 run: Callable[..., subprocess.CompletedProcess],
+                 same: bool = False) -> int:
+    """What setup writes, once confirmed (and the old place moved). When
+    it is all the *same* as it was, that is written too, without a word."""
     from . import notebook as nb
+    told = io.StringIO() if same else out
     # First what a session may have put a link or a pipe at: refused
     # there, setup leaves the notebook and the settings as they were.
     added = (project.exclude(clone, run) if in_clone else project.add_lines(
@@ -3351,11 +4074,11 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
           f"session started in this clone from now on" + (
               f" (it named {was}: the notes there stay there; move what you "
               f"want by hand)" if was not in (None, str(folder))
-              else "") + ".", file=out)
+              else "") + ".", file=told)
     code = 0
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_config(path, cfg)
-    print(f"Written: {path}", file=out)
+    print(f"Written: {path}", file=told)
     if before is None or other or before.trusted_ids != cfg.trusted_ids:
         # A new helper, or new accounts: its roll-call line is written
         # again today, into the roll call they keep.
@@ -3364,8 +4087,8 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
         project.write_lines(clone, repo, program_path(), run)
         print(f"Written: this clone's git config" + (
             f", and {', '.join(added)} in its exclude file" if added
-            else ""), file=out)
-        hook(None, out, run)
+            else ""), file=out if added else told)
+        hook(None, told, run)
         # The effect, not the exit code: every worktree's hook, as `wait`
         # and `check` read it.
         try:
@@ -3509,10 +4232,21 @@ def _parser() -> argparse.ArgumentParser:
                              "login's own home; `wait` takes no other)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("setup", help="write the trust file")
-    p.add_argument("--repo", required=True, help="the project, owner/name")
-    p.add_argument("--name", required=True, help="this helper's name")
-    p.add_argument("--trust", action="append", required=True,
+    p.add_argument("--repo", help="the project, owner/name")
+    p.add_argument("--name", help="this helper's name")
+    p.add_argument("--trust", action="append",
                    metavar="LOGIN", help="an account whose orders count")
+    p.add_argument("--again", action="store_true",
+                   help="set this clone up as its trust file says already, "
+                        "in place of --repo, --name and --trust: after an "
+                        "update")
+    who = p.add_mutually_exclusive_group()
+    who.add_argument("--unattended", action="store_true",
+                     help="with --again, for a renewal (`helper renew`): "
+                          "answer as the trust file says the person did")
+    who.add_argument("--ask-again", action="store_true",
+                     help="put every question again, also one answered "
+                          "before with nothing changed since")
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
     _line_flags(p)
@@ -3538,10 +4272,35 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("where", help="print the folder of this clone's "
                                  "project: its trust file, locks and "
                                  "working files")
-    sub.add_parser("update", help="the Operator, in a terminal, with no "
-                                  "session in this clone: bring it to the "
-                                  "project's base branch as GitHub has it "
-                                  "now, once git's files here are checked")
+    p = sub.add_parser("update", help="the Operator, in a terminal, with no "
+                                      "session in this clone: bring it to "
+                                      "the project's base branch as GitHub "
+                                      "has it now, once git's files here are "
+                                      "checked")
+    p.add_argument("--all", action="store_true",
+                   help="all it takes to bring the helper up to date, once "
+                        "it has ended: the newest program, this clone, setup "
+                        "again, and the helper's start")
+    p.add_argument("--program", action="store_true",
+                   help="the first step of --all, and no more: the newest "
+                        "program, with the libraries it names")
+    p = sub.add_parser("renew", help="show, allow (on) or end (off) that "
+                                     "this helper keeps itself current: the "
+                                     "person at this computer, in a terminal")
+    p.add_argument("what", nargs="?", default="",
+                   choices=("", "on", "off", "commit"),
+                   help="commit: print the commit this program was built "
+                        "from, and nothing else")
+    p = sub.add_parser("parallel", help="show how many orders this helper "
+                                        "works at once, or set it: the "
+                                        "person at this computer, in a "
+                                        "terminal")
+    p.add_argument("number", nargs="?", type=int, default=None,
+                   help=f"from 1 to {github.PARALLEL_MAX}")
+    sub.add_parser("fresh", help="an order's first step, in its worktree, "
+                                 "when `take` names it: bring every file to "
+                                 "the project's newest commit, but those the "
+                                 "sandbox keeps from being written")
     p = sub.add_parser("wait", help="wait for a work order, and print it")
     p.add_argument("--minutes", type=float, default=None,
                    help="end after this long (default: wait until an order "
@@ -3574,6 +4333,27 @@ def _parser() -> argparse.ArgumentParser:
                                        "private word")
     p.add_argument("issue", type=int)
     p.add_argument("--body-file", required=True, metavar="FILE")
+    p = sub.add_parser(
+        "report", help="tell the lead of trouble with TigerHarness itself",
+        description="Tell the lead, in public on GitHub, of trouble with "
+                    "TigerHarness itself: a refusal without a good reason, "
+                    "a step of the helper-loop skill that does not fit, a "
+                    "misleading message, an order that could not start. "
+                    "Never a security hole: tell the Operator of that. "
+                    "Trouble with the code an order is about goes into its "
+                    "pull request. Each part is cut to 1500 characters.")
+    p.add_argument("--did", required=True, metavar="TEXT",
+                   help="what was done: the command or the step")
+    p.add_argument("--expected", required=True, metavar="TEXT",
+                   help="what was expected")
+    happened = p.add_mutually_exclusive_group(required=True)
+    happened.add_argument("--happened", metavar="TEXT",
+                          help="what happened, in your words. A message goes "
+                               "in a file: in double quotes the shell runs "
+                               "what stands in backticks in it")
+    happened.add_argument("--happened-file", metavar="FILE",
+                          help="what happened: the message, word for word, "
+                               "from a file")
     p = sub.add_parser("scan", help="look for tokens and private words")
     p.add_argument("paths", nargs="*", metavar="FILE",
                    help="files to read; - reads stdin")
@@ -3668,6 +4448,13 @@ def _here() -> str:
         return ""
 
 
+def _set_up(given: Path | None) -> Config:
+    """The trust file ``setup --again`` reads: the one *given*, else the
+    one of the clone it runs in."""
+    from . import notebook as nb
+    return load_config(given or project.trust_file(nb.clone_root()))
+
+
 def _trust_here() -> Path | None:
     """The trust file of the clone this command runs in, or None when it
     is no clone set up for a helper: for the reader, which then asks as
@@ -3677,6 +4464,21 @@ def _trust_here() -> Path | None:
         return project.trust_file(nb.clone_root())
     except (SetupError, OSError):  # a reader that died would hold it
         return None
+
+
+def tidy_notebook(trust: Path | None) -> None:
+    """Before a session starts and loads the notebook: put it back as its
+    saved copy holds it, while orders of other sessions are in progress
+    (:func:`.notebook.put_back_now`). Whatever is in the way, the session
+    starts: its ``wait`` then says what is wrong."""
+    from . import notebook as nb
+    try:
+        if trust is not None:
+            nb.put_back_now(trust.with_name("working"),
+                            trust.with_name(TAKE_LOCK),
+                            load_config(trust).notebook)
+    except (SetupError, OSError) as exc:
+        log.warning("helper start: the notebook was not looked at: %s", exc)
 
 
 def detach(argv: list[str]) -> None:
@@ -3704,19 +4506,34 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         # The rest is the tool's, options too, which argparse would refuse:
         # it reads the command's name alone.
         _parser().parse_args(argv[:1])
-        return usage.start(argv[1:], out, program=program_path(),
-                           spawn=spawn, execv=execv, env=env)
+        given_env, trust = dict(os.environ) if env is None else env, \
+            _trust_here()
+
+        def plain() -> int:
+            """What starts each session, a renewed one too."""
+            tidy_notebook(trust)
+            return usage.start(
+                argv[1:], out, program=program_path(), spawn=spawn,
+                execv=execv, env={k: v for k, v in given_env.items()
+                                  if k != renew.CHILD_ENV})
+        return renew.start(
+            argv[1:], out, trust=trust, clone=clone or clone_root,
+            program=program_path(), env=given_env,
+            terminal=terminal or _stdin_is_a_terminal, plain=plain,
+            **({"api": api} if api else {}),
+            **({"execv": execv} if execv else {}))
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         # A wrong argument is a refusal, as every other command's.
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
-    if args.cmd in ("wait", "notebook", "update") and args.config is not None:
+    if (args.cmd in ("wait", "notebook", "update", "renew", "parallel")
+            and args.config is not None):
         # Its trust file says whether this login is the helper's alone,
         # names the notebook `notebook after` puts back, and the project
-        # whose branch `update` switches to: never one a session could
-        # have written.
+        # whose branch `update` switches to and a renewal follows: never
+        # one a session could have written.
         print(f"tigerharness helper: `{args.cmd}` reads the trust file in "
               f"this login's own home folder only, as its password entry "
               f"names it: run it without --config. Nothing was done.",
@@ -3729,13 +4546,29 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
               "person at this computer does, in a terminal, with no session "
               "working here. Nothing was done.", file=out)
         return REFUSED
+    if args.cmd == "renew" and args.what == "commit":
+        print(project.program_commit(), file=out)
+        return 0
+    if (args.cmd == "renew" and args.what
+            and not (terminal or _stdin_is_a_terminal)()):
+        print("tigerharness helper: only the person at this computer says "
+              "whether this helper keeps itself current, in a terminal. "
+              "Nothing was written.", file=out)
+        return REFUSED
+    if (args.cmd == "parallel" and args.number is not None
+            and not (terminal or _stdin_is_a_terminal)()):
+        print("tigerharness helper: only the person at this computer says "
+              "how many orders it works at once, in a terminal. Nothing was "
+              "written.", file=out)
+        return REFUSED
     # From the top: the sandbox's settings name the trust file so.
     given = Path(os.path.abspath(args.config)) if args.config else None
     mac = sys.platform == "darwin" if mac is None else mac
     try:
         if args.cmd == "hook":
             return hook(args.config, out)
-        if args.cmd == "start":  # after --config: it reads no trust file
+        if args.cmd == "start":
+            tidy_notebook(given)
             return usage.start([], out, program=program_path(), spawn=spawn,
                                execv=execv, env=env)
         if args.cmd == "usage" and args.follow is not None:
@@ -3745,7 +4578,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             trust = given or _trust_here()
             return usage.follow(
                 args.follow, trust=trust, beside=lambda ended: trust
-                and keep_watchers(trust.absolute(), spawn or detach, ended))
+                and keep_watchers(trust.absolute(), spawn or detach,
+                                  args.follow, ended))
         if args.cmd == "setup":
             if not (terminal or _stdin_is_a_terminal)():
                 # The person at this computer answers, not a pipe: the
@@ -3757,15 +4591,49 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             lines = _given_lines(args, out)
             if lines is None:
                 return REFUSED
+            if not args.again and not (args.repo and args.name
+                                       and args.trust):
+                print("Give --repo, --name and --trust, or, in a clone that "
+                      "is set up already, --again. Nothing was written.",
+                      file=out)
+                return REFUSED
+            before = _set_up(given) if args.again else None
+            if args.unattended:
+                if before is None:
+                    print("--unattended goes with --again. Nothing was "
+                          "written.", file=out)
+                    return REFUSED
+                ask = as_before(before, out)
+                if ask is None:
+                    return REFUSED
             gh = GitHub(token(), api) if api else GitHub(token())
-            return setup(gh, given, args.repo, args.name, args.trust,
+            if before:
+                args.repo, args.name = before.repo, before.helper
+                args.trust = [account(gh, f"/user/{number}")[1]
+                              for number in sorted(before.trusted_ids)]
+            code = setup(gh, given, args.repo, args.name, args.trust,
                          args.private_word, out, ask, args.notebook,
                          HELPER.folder(env), base=args.base,
                          replace_helper=args.replace,
                          forget_old=args.forget_old,
                          move_anyway=args.move_anyway,
                          clone=clone() if clone else None, env=env, mac=mac,
-                         lines=lines)
+                         lines=lines, ask_again=args.ask_again)
+            if code == 0 and not args.unattended:
+                renew.by_hand()
+            if before and code == 0 and _set_up(given).login != "own":
+                # Else `update --all` starts a helper that takes no order.
+                print("The helper would take no work order: it waits only on "
+                      "a login that is its alone (the first question). Run "
+                      "this again and answer y, or give the helper a login "
+                      "of its own.", file=out)
+                return REFUSED
+            if code == 0 and not before and _set_up(given).login == "own":
+                # On a login that is a person's too, it would change theirs.
+                print(f"\n{HELPER.choice}", file=out)
+            return code
+        if args.cmd == "update" and args.program:
+            return install_newest(env, out)
         from . import notebook as nb
         if args.cmd == "update":
             # In the clone's top, as the page says: before the git commands
@@ -3788,9 +4656,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             """The trust file, with the other projects' private words."""
             return replace(load_config(path),
                            other_words=project.other_words(path))
-        # Not for `return`: it writes nothing in the clone, and gives an
-        # order back when `check` found the clone not as setup left it.
-        if args.config is None and args.cmd != "return":
+        # Not for `return` and `report`: they write nothing in the clone,
+        # and give an order back, or tell the lead why it could not start,
+        # when `check` found the clone not as setup left it.
+        if args.config is None and args.cmd not in ("return", "report"):
             top = nb.clone_root()
             # The clone's commit, whose file Claude Code reads, and the
             # one of the worktree the command runs in: switched in the
@@ -3810,11 +4679,42 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         if args.cmd == "where":
             print(path.parent, file=out)
             return 0
+        if args.cmd == "update" and args.all:
+            top = nb.clone_root()
+            # The helper's own sign-in, which a terminal may not name.
+            env = {**env, "GH_CONFIG_DIR": str(HELPER.gh_folder(
+                env, HELPER.read(settings_path(top)), top,
+                github.real_home()))}
+            secret = token() if token is not gh_token else gh_token(
+                partial(subprocess.run, env=env))
+            ctx = Context(load(path), GitHub(secret, api) if api
+                          else GitHub(secret), out,
+                          working=path.with_name("working"))
+            return update_all(ctx, path.parent, top, env,
+                              execv or usage._execv)
         if args.cmd == "update":
             cfg = load_config(path)
             made = base.update(nb.clone_root(), cfg.repo, cfg.base)
             print(f"This clone is on {made}, the project's {cfg.base} as "
                   f"GitHub has it now. Start the helper again.", file=out)
+            return 0
+        if args.cmd == "renew":
+            cfg = load_config(path)
+            if args.what:
+                return renew.allow(path, cfg, args.what == "on", out)
+            print("\n".join(renew.show(cfg)), file=out)
+            return 0
+        if args.cmd == "parallel":
+            cfg = load_config(path)
+            if args.number is not None:
+                return parallel.allow(path, cfg, args.number, out)
+            print("\n".join(parallel.show(cfg)), file=out)
+            return 0
+        if args.cmd == "fresh":
+            cfg = load_config(path)
+            made = base.fresh(Path.cwd(), nb.clone_root(), cfg.repo,
+                              cfg.base)
+            print("\n".join(fresh_lines(cfg, made)), file=out)
             return 0
         if args.cmd == "schedule":
             return schedule(path, args.every, args.hours, args.any_time, out)
@@ -3828,6 +4728,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return usage.set_lines(path, cfg, lines, out)
         if args.cmd == "watch" and args.stop:
             load_config(path)
+            other = _another(path.with_name("working"), args.issue,
+                             session_id(env))
+            if other:
+                print(f"The watcher of issue #{args.issue} goes on: session "
+                      f"{other} works on the order there now.", file=out)
+                return 0
             stop_watch(path.with_name("working"), args.issue)
             print(f"The watcher of issue #{args.issue} is asked to end; it "
                   f"does within a minute.", file=out)
@@ -3856,6 +4762,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 pass  # no sign-in to leak
             ranges, refs = [(args.diff, "HEAD")] if args.diff else [], ""
             held: tuple[str, ...] = ()
+            orders: list[tuple[str, str]] = []
             cfg, paths = load(path), args.paths
             if args.pre_push:
                 if len(paths) != 2:
@@ -3873,6 +4780,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                     return REFUSED
                 pushed, refs = read_push(sent)
                 ranges += pushed
+                orders = order_pushes(sent)
                 if pushed:  # what the fork or the project holds is not new
                     fork = remote_commits(url, subprocess.run, out)
                     held = tuple(sorted(set(
@@ -3884,7 +4792,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                         print(f"{problem}. Nothing was pushed.", file=out)
                         return REFUSED
             return scan(cfg, paths, ranges, out, secret, refs=refs,
-                        held=held)
+                        held=held, orders=orders)
         gh = GitHub(token(), api) if api else GitHub(token())
         # Not resolved: its working folder is beside the path given, a
         # link included, as this command's is.
@@ -3894,7 +4802,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       spawn=lambda n: spawn([program_path(), "helper",
                                              "--config", config, "watch",
                                              str(n)]),
-                      checkout=_here())
+                      checkout=_here(), records=HELPER.folder(env))
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
             if ctx.cfg.login != "own":
@@ -3905,15 +4813,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 return REFUSED
             changed, stays = nb.sweep(ctx.working, path.with_name(TAKE_LOCK),
                                       ctx.cfg.notebook,
-                                      (session_pid(env), session_id(env)))
+                                      (session_pid(env), session_id(env)),
+                                      alone=ctx.cfg.parallel == 1)
             if changed:  # a copy put back: none stays then
                 print(changed + " Then run `tigerharness helper wait` "
                       "again.", file=out)
                 return WAKE
             if stays:  # `notebook before` would refuse any order taken
-                print(f"tigerharness helper: no order is taken while a copy "
-                      f"of the notebook stays: {stays}. Nothing else was "
-                      f"done.", file=out)
+                print(f"tigerharness helper: no order is taken: {stays}. "
+                      f"Nothing else was done.", file=out)
                 return REFUSED
             problem = nb.root_problem(ctx.cfg.notebook)
             if problem:  # `notebook before` would refuse too
@@ -3931,13 +4839,20 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),
                         (gh.token,), session_pid(env), session_id(env))
         if args.cmd == "return":
-            return give_back(ctx, args.issue, args.why, (gh.token,))
+            return give_back(ctx, args.issue, args.why, (gh.token,),
+                             session_id(env))
         if args.cmd == "pr":
             return pull_request(ctx, args.number, args.title, args.body_file,
                                 args.head, args.draft, (gh.token,),
                                 args.base)
         if args.cmd == "comment":
             return comment(ctx, args.issue, args.body_file, (gh.token,))
+        if args.cmd == "report":
+            from . import report
+            return report.post(ctx, [
+                args.did, args.expected, args.happened
+                if args.happened_file is None
+                else _body(args.happened_file)], (gh.token,))
         return check(ctx, args.issue, (session_pid(env), session_id(env)))
     except SetupError as exc:
         print(f"tigerharness helper: {exc}", file=out)

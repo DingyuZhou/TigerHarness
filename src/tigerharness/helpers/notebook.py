@@ -29,7 +29,9 @@ from typing import Any, Callable
 
 from . import github
 from .github import SetupError
-from .helper import LEASE_S, PID_ENV, SESSION_ENV, pid_alive
+from .helper import (
+    LEASE_S, PID_ENV, SESSION_ENV, issues, lease_path, pid_alive, read_note,
+    watched)
 from .tool import HELPER, TITLE, settings_path
 
 log = logging.getLogger(__name__)
@@ -259,7 +261,7 @@ MAX_ISSUE = 10 ** 9
 #: How long these wait for the take lock, in seconds: a process left
 #: running may hold it for good. Under Claude Code's two minutes for a
 #: command, so the session sees the refusal.
-LOCK_S = 60.0
+LOCK_S = 100.0
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -303,6 +305,16 @@ def changed_folder(working: Path, issue: int) -> Path:
 
 def _changed_name(issue: int) -> str:
     return f"notebook-{issue}.changed"
+
+
+def reading_folder(working: Path, issue: int) -> Path:
+    """The notebook as one order's sub-agent reads it: a folder of its own,
+    so that nothing another order's sub-agent writes reaches it."""
+    return working / _reading_name(issue)
+
+
+def _reading_name(issue: int) -> str:
+    return f"notebook-{issue}.read"
 
 
 def _read_file(name: str, at: int | None, limit: int) -> bytes:
@@ -627,43 +639,87 @@ def _read_copy(working: int, folder: str) -> dict[str, Any] | None:
         data = json.loads(text.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
         raise ValueError(type(exc).__name__) from None
-    ok = (isinstance(data, dict)
-          and type(data.get("issue")) is int
-          and 0 < data["issue"] <= MAX_ISSUE
-          and type(data.get("pid")) is int and data["pid"] > 0
-          and type(data.get("at")) is int and data["at"] >= 0
-          and isinstance(data.get("session"), str)
-          and 0 < len(data["session"]) <= 64
-          and set(data["session"]) <= SESSION_CHARS
+    if not isinstance(data, dict):
+        raise ValueError("it is not as `before` writes it")
+    # One order's holder is written as ever; several, in a list, which an
+    # older tigerharness refuses, as it would end them all with one.
+    holders = data.pop("holders", None)
+    if holders is None:
+        holders = [{key: data.pop(key, None) for key in HOLDER}]
+    ok = (isinstance(holders, list) and 0 < len(holders) <= HOLDERS_MAX
+          and all(_is_holder(h) for h in holders)
+          and len({h["issue"] for h in holders}) == len(holders)
           and isinstance(data.get("folder"), str)
-          and type(data.get("changed")) is bool
-          and type(data.get("seen")) is bool)
+          and type(data.get("changed")) is bool)
     if not ok:
         raise ValueError("it is not as `before` writes it")
     if data["folder"] != folder:
         raise ValueError("it names another folder than the trust file's "
                          "notebook")
+    data["holders"] = holders
     data["entries"] = _decode(data.get("entries"))
     return data
+
+
+#: What the copy says of each order it is saved for: its issue, the session
+#: that works it, whether that could be seen, and when it was saved.
+HOLDER = ("issue", "pid", "session", "seen", "at")
+#: The most orders a copy names.
+HOLDERS_MAX = 99
+
+
+def _is_holder(h: Any) -> bool:
+    return (isinstance(h, dict)
+            and type(h.get("issue")) is int and 0 < h["issue"] <= MAX_ISSUE
+            and type(h.get("pid")) is int and h["pid"] > 0
+            and type(h.get("at")) is int and h["at"] >= 0
+            and isinstance(h.get("session"), str)
+            and 0 < len(h["session"]) <= 64
+            and set(h["session"]) <= SESSION_CHARS
+            and type(h.get("seen")) is bool)
 
 
 def _write_copy(working: int, data: dict[str, Any],
                 saved: dict[str, Entry]) -> None:
     """Write the copy into the folder *working*: beside it first, then
     in place."""
-    text = json.dumps({**{k: v for k, v in data.items() if k != "entries"},
-                       "entries": _encode(saved)}) + "\n"
+    holders = data["holders"]
+    text = json.dumps({
+        **(holders[0] if len(holders) == 1 else {"holders": holders}),
+        "folder": data["folder"], "changed": data["changed"],
+        "entries": _encode(saved)}) + "\n"
     _put(working, COPY, ("file", text.encode("utf-8")))
 
 
 def changed_message(top: str, aside: Path) -> str:
-    return (f"The notebook changed after its copy was saved, while the "
+    return (f"The notebook changed after its copy was saved, while an "
             f"order's sub-agent ran or after that session ended: {top}. "
             f"It is as it was before the order again: each entry the "
             f"sub-agent wrote, changed or made a link is kept in {aside}, "
             f"and each it deleted is back. Tell the Operator: they look "
             f"there, keep any note worth keeping, and delete that folder "
             f"(ADR 0017).")
+
+
+def _wrote_in(aside: Path) -> str:
+    return (f"The sub-agent wrote in the folder it was given to read the "
+            f"notebook from. It is kept whole in {aside}; no session loads "
+            f"it. Tell the Operator: they look there, and delete it.")
+
+
+def _still_at_work(left: list[dict[str, Any]]) -> str:
+    """What a session is told while the orders of *left* go on in others:
+    a note it writes now cannot be told from one a sub-agent wrote."""
+    many = len(left) > 1
+    named = issues([h["issue"] for h in left])
+    return (f"The order{'s' * many} in issue{'s' * many} {named} "
+            f"{'are' if many else 'is'} still in progress here, in another "
+            f"session. Write no note in the notebook until "
+            f"{'they have' if many else 'it has'} ended: the end of an order "
+            f"puts the notebook back, and a note written now is kept aside "
+            f"with what a sub-agent wrote. `tigerharness helper notebook "
+            f"after` says whether one is left. Go on with the loop "
+            f"meanwhile.")
 
 
 def _open_folder(at: int, name: str) -> int:
@@ -676,12 +732,63 @@ def _open_folder(at: int, name: str) -> int:
     return os.open(name, _DIR, dir_fd=at)
 
 
-def _finish(working: Path, wfd: int, top: Path, data: dict[str, Any]
+def _drop(at: int, name: str) -> None:
+    """Remove *name* from the folder *at*, whatever it is, never through a
+    link."""
+    try:
+        mode = os.stat(name, dir_fd=at, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(mode):
+        shutil.rmtree(name, dir_fd=at)
+    else:
+        os.unlink(name, dir_fd=at)
+
+
+def _end_reading(wfd: int, issue: int, saved: dict[str, Entry]) -> bool:
+    """Remove the folder the sub-agent of *issue* read. One it wrote in is
+    kept whole beside its other changes instead: True."""
+    name = _reading_name(issue)
+    try:
+        fd = os.open(name, _DIR, dir_fd=wfd)
+    except FileNotFoundError:
+        return False
+    except OSError:  # a link or a file in its place
+        same = False
+    else:
+        try:
+            same = _entries_at(fd) == saved
+        except (OSError, _TooBig):  # one nobody may read, say
+            same = False
+        finally:
+            os.close(fd)
+    if same:
+        _drop(wfd, name)
+        return False
+    aside = _open_folder(wfd, _changed_name(issue))
+    try:
+        dest, n = "read", 1
+        while _exists(aside, dest):
+            dest, n = f"read.{n}", n + 1
+        os.rename(name, dest, src_dir_fd=wfd, dst_dir_fd=aside)
+    finally:
+        os.close(aside)
+    return True
+
+
+def _finish(working: Path, wfd: int, top: Path, data: dict[str, Any],
+            gone: list[dict[str, Any]], quiet: bool = False
             ) -> tuple[str, bool]:
-    """Put the copy *data* back into the notebook *top*, then delete it:
+    """Put the copy *data* back into the notebook *top*, for the orders of
+    its holders *gone*, which end; the copy goes with the last holder, and
+    stays as it is for the others:
     (the result in a sentence, whether the notebook had changed). Stopped
-    anywhere, it runs again with the same result."""
-    saved, issue = data["entries"], data["issue"]
+    anywhere, it runs again and puts back the same; what is kept aside
+    already is not said twice. With *quiet* nobody reads the result: a
+    change found stays noted in the copy, for the next to tell."""
+    saved = data["entries"]
+    # With several at work, whose sub-agent wrote is not known.
+    issue = (gone or data["holders"])[0]["issue"]
     if not data["changed"]:
         try:
             same = entries(top) == saved
@@ -696,11 +803,22 @@ def _finish(working: Path, wfd: int, top: Path, data: dict[str, Any]
             put_back(top, saved, aside)
         finally:
             os.close(aside)
-    os.unlink(COPY, dir_fd=wfd)
-    log.info("helper notebook: the copy of issue #%s is put back (%s)",
-             issue, "changed" if data["changed"] else "unchanged")
-    if data["changed"]:
-        return changed_message(str(top), changed_folder(working, issue)), True
+    where = ([changed_message(str(top), changed_folder(working, issue))]
+             if data["changed"] else [])
+    for h in gone:
+        if _end_reading(wfd, h["issue"], saved):
+            where.append(_wrote_in(changed_folder(working, h["issue"])))
+    data["holders"] = [h for h in data["holders"] if h not in gone]
+    if data["holders"]:
+        data["changed"] = quiet and data["changed"]
+        _write_copy(wfd, data, saved)
+    else:
+        os.unlink(COPY, dir_fd=wfd)
+    log.info("helper notebook: the copy is put back at the end of %s (%s), "
+             "%d order(s) go on", [h["issue"] for h in gone],
+             "changed" if where else "unchanged", len(data["holders"]))
+    if where:
+        return " ".join(where), True
     return (f"The notebook is as it was before the order of issue "
             f"#{issue}."), False
 
@@ -742,22 +860,43 @@ def _unread(why: str) -> str:
             f"it by hand")
 
 
+def _ended(working: Path, holders: list[dict[str, Any]],
+           mine: tuple[int, str]) -> list[dict[str, Any]]:
+    """Those of *holders* whose turn is over (:func:`holder`). One whose
+    session was not seen is judged by its age, and an order may take longer
+    than that: as its lease, which each ``check`` renews, counts too, and
+    its order's watcher while it runs (:func:`.helper.watched`)."""
+    def checked(h: dict[str, Any]) -> int:
+        try:
+            lease = read_note(lease_path(working, h["issue"]))
+            if lease["session"] != h["session"]:
+                return 0
+            at = lease.get("at")
+        except (OSError, ValueError, RecursionError, KeyError, TypeError):
+            return 0
+        if watched(working, h["issue"]):
+            return int(time.time())
+        return at if type(at) is int else 0
+    return [h for h in holders if holder(
+        {**h, "at": max(h["at"], checked(h))}, mine) == "ended"]
+
+
 def _sweep(working: Path, wfd: int, top: Path, mine: tuple[int, str]
-           ) -> tuple[str, bool, str]:
-    """Put back a copy no other live session holds. Returns (what to
-    tell, whether a change was found, why a copy still stays or ""). A
-    copy held by another live session, or one that cannot be read,
-    stays."""
+           ) -> tuple[str, bool, str, dict[str, Any] | None]:
+    """End the turn at the copy of each order whose session is gone, or is
+    this one. Returns (what to
+    tell, whether a change was found, why the copy cannot be used or "",
+    the copy that stays for other sessions' orders or None)."""
     try:
         data = _read_copy(wfd, str(top))
     except ValueError as exc:
-        return "", False, _unread(str(exc))
+        return "", False, _unread(str(exc)), None
     if data is None:
-        return "", False, ""
-    if holder(data, mine) == "alive":
-        return "", False, _held(data)
-    said, changed = _finish(working, wfd, top, data)
-    return said, changed, ""
+        return "", False, "", None
+    gone = _ended(working, data["holders"], mine)
+    said, changed = _finish(working, wfd, top, data, gone) if gone \
+        else ("", False)
+    return said, changed, "", data if data["holders"] else None
 
 
 def root_problem(folder: str) -> str:
@@ -847,9 +986,12 @@ class _Held:
 def before(working: Path, lock: Path, folder: str, issue: int,
            mine: tuple[int, str], out: Any) -> int:
     """Save a copy of the notebook *folder*, the trust file's, for the
-    order in *issue*, held by *mine* (its process and session id). First
-    it puts back a copy no other live session holds; it refuses while any
-    copy stays."""
+    order in *issue*, held by *mine* (its process and session id), and make
+    the folder its sub-agent reads (:func:`reading_folder`). First
+    it puts back a copy no other live session holds. While an order of
+    another session is in progress, the copy saved before that one is this
+    one's too: the notebook as no sub-agent has written in it. It refuses a
+    copy that cannot be read, or that another session holds for *issue*."""
     pid, session = mine
     if pid <= 0 or not session:
         missing = f"process ({PID_ENV})" if pid <= 0 else \
@@ -864,11 +1006,14 @@ def before(working: Path, lock: Path, folder: str, issue: int,
         raise Refusal(f"#{issue} is no issue. Nothing was saved.")
     top = _top(folder)
     with _Held(working, lock, top) as wfd:
-        told, _, stays = _sweep(working, wfd, top, mine)
+        told, _, stays, data = _sweep(working, wfd, top, mine)
         if told:
             print(told, file=out)
         if stays:
             raise Refusal(stays + ". Nothing was saved.")
+        for h in data["holders"] if data else []:
+            if h["issue"] == issue:
+                raise Refusal(_held(h) + ". Nothing was saved.")
         problem = root_problem(folder)
         if problem:
             raise Refusal(problem + ". Nothing was saved.")
@@ -880,22 +1025,57 @@ def before(working: Path, lock: Path, folder: str, issue: int,
                 os.unlink(name, dir_fd=wfd)
             except OSError:
                 pass  # not a file: `_put` says so, if it is its own
-        saved = entries(top)
-        if any(kind in ("link", "other") for kind, _ in saved.values()):
-            # Claude Code reads the notes outside the sandbox: a link
-            # could bring it what the sandbox keeps from a session.
-            raise Refusal(f"the notebook {top} holds a link, a file with a "
-                          f"second name (a hard link), or an entry that is "
-                          f"neither a file nor a folder (a pipe, say): the "
-                          f"Operator moves it out. Nothing was saved.")
-        _write_copy(wfd, {"issue": issue, "session": session, "pid": pid,
-                          "folder": folder, "changed": False,
-                          "seen": pid_alive(pid), "at": int(time.time())},
-                    saved)
-    print(f"Saved a copy of the notebook {top} for issue #{issue}. As soon as "
+        if data:
+            told, changed = _finish(working, wfd, top, data, [])
+            if changed:
+                print(told, file=out)
+        else:
+            data = {"folder": folder, "changed": False, "holders": [],
+                    "entries": _plain(top)}
+        data["holders"].append({
+            "issue": issue, "session": session, "pid": pid,
+            "seen": pid_alive(pid), "at": int(time.time())})
+        _drop(wfd, _reading_name(issue))
+        reading = _open_folder(wfd, _reading_name(issue))
+        try:
+            for rel in sorted(data["entries"], key=_depth):
+                _put_at(reading, rel, data["entries"][rel])
+        finally:
+            os.close(reading)
+        _write_copy(wfd, data, data["entries"])
+    print(f"Saved a copy of the notebook for issue #{issue}. The notebook's "
+          f"folder for this order, which its sub-agent reads: "
+          f"{reading_folder(working, issue)}. As soon as "
           f"the sub-agent returns: `tigerharness helper notebook after "
           f"{issue}`.", file=out)
     return 0
+
+
+def _plain(top: Path) -> dict[str, Entry]:
+    """The entries of the notebook *top*, which must be files and folders
+    only."""
+    saved = entries(top)
+    if any(kind in ("link", "other") for kind, _ in saved.values()):
+        # Claude Code reads the notes outside the sandbox: a link
+        # could bring it what the sandbox keeps from a session.
+        raise Refusal(f"the notebook {top} holds a link, a file with a "
+                      f"second name (a hard link), or an entry that is "
+                      f"neither a file nor a folder (a pipe, say): the "
+                      f"Operator moves it out. Nothing was saved.")
+    return saved
+
+
+def _put_at(top: int, rel: str, entry: Entry) -> None:
+    """:func:`_put` *entry* at *rel* under the folder *top*."""
+    got = _parent(top, rel)
+    if got is None:
+        raise OSError(errno.ESTALE, "a folder changed while it was written")
+    at, name = got
+    try:
+        _put(at, name, entry)
+    finally:
+        if at != top:
+            os.close(at)
 
 
 def after(working: Path, lock: Path, folder: str, issue: int | None,
@@ -903,9 +1083,10 @@ def after(working: Path, lock: Path, folder: str, issue: int | None,
           set_aside: bool = False) -> int:
     """Put the notebook *folder*, the trust file's, back as its copy
     holds it: 0 unchanged (or no copy, given no *issue*), :data:`CHANGED`
-    when it had changed, each change kept aside. It refuses
-    (:class:`Refusal`) with no copy for *issue*, a copy of another issue,
-    or one another live session holds, but the session *holder_gone*,
+    when it had changed, each change kept aside. The copy stays for the
+    orders other sessions still work on, which is said. It refuses
+    (:class:`Refusal`) with no copy for *issue*, or one
+    another live session holds for it, but the session *holder_gone*,
     which only the Operator names. *set_aside* moves a copy that cannot
     be read aside, whole."""
     top = _top(folder)
@@ -939,29 +1120,79 @@ def after(working: Path, lock: Path, folder: str, issue: int | None,
                 return 0
             raise Refusal(f"no copy of the notebook is saved for issue "
                           f"#{issue}: nothing is put back.")
-        if issue is not None and data["issue"] != issue:
-            raise Refusal(f"the saved copy is for issue #{data['issue']}, "
+        holders = data["holders"]
+        wanted = [h for h in holders if issue in (None, h["issue"])]
+        if not wanted:
+            raise Refusal(f"the saved copy is for issue "
+                          f"{issues([h['issue'] for h in holders])}, "
                           f"not #{issue}: nothing is put back.")
-        if holder_gone and holder_gone != data["session"]:
-            raise Refusal(f"the saved copy is held by session "
-                          f"{data['session']} (process {data['pid']}), not "
-                          f"{holder_gone}: nothing is put back.")
-        if not holder_gone and holder(data, mine) == "alive":
-            raise Refusal(_held(data) + ".")
-        said, changed = _finish(working, wfd, top, data)
-    print(said, file=out)
+        gone = _ended(working, wanted, mine)
+        if holder_gone:
+            gone = [h for h in wanted if h["session"] == holder_gone]
+            if not gone:
+                raise Refusal("the saved copy is held by " + " and ".join(
+                    f"session {h['session']} (process {h['pid']})"
+                    for h in wanted) + f", not {holder_gone}: nothing is put "
+                    f"back.")
+        elif issue is not None and not gone:
+            raise Refusal(_held(wanted[0]) + ".")
+        said, changed = (_finish(working, wfd, top, data, gone) if gone
+                         else ("", False))
+        left = data["holders"]
+    print(*([said] if said else []),
+          *([_still_at_work(left)] if left else []), sep="\n", file=out)
     return CHANGED if changed else 0
 
 
-def sweep(working: Path, lock: Path, folder: str, mine: tuple[int, str]
-          ) -> tuple[str, str]:
+def at_work(working: Path, folder: str, mine: tuple[int, str]) -> set[int]:
+    """The issues in which another live session's sub-agent works, as the
+    saved copy says; none for a copy that cannot be read (``wait`` refuses
+    for that itself). The caller holds the take lock."""
+    try:
+        wfd = os.open(working, _DIR)
+    except OSError:
+        return set()
+    try:
+        data = _read_copy(wfd, folder)
+    except ValueError:
+        return set()
+    finally:
+        os.close(wfd)
+    holders = data["holders"] if data else []
+    gone = _ended(working, holders, mine)
+    return {h["issue"] for h in holders if h not in gone}
+
+
+def put_back_now(working: Path, lock: Path, folder: str) -> None:
+    """Before a session starts and loads the notebook *folder*: put it back
+    as its copy holds it, with every order that holds the copy going on. A
+    change found is told by the next ``after`` or ``wait``."""
+    if not os.path.lexists(working / COPY):
+        return
+    top = _top(folder)
+    with _Held(working, lock, top) as wfd:
+        try:
+            data = _read_copy(wfd, folder)
+        except ValueError as exc:
+            raise Refusal(_unread(str(exc))) from None
+        if data:
+            _finish(working, wfd, top, data, [], quiet=True)
+
+
+def sweep(working: Path, lock: Path, folder: str, mine: tuple[int, str],
+          alone: bool = False) -> tuple[str, str]:
     """``wait``'s check: put back a copy that no other live session
     holds, as ``after`` would. Returns (what changed, to tell the
-    Operator; why a copy stays), each "" when there is nothing to say.
-    While a copy stays, ``before`` would refuse any order taken."""
+    Operator; why no order can be taken), each "" when there is nothing to
+    say. ``before`` would refuse any order taken while the copy cannot be
+    read. A copy other sessions' orders hold keeps no wait from looking for
+    work, but where the helper works one order at a time (*alone*): this
+    wait would be in the way of that session's next."""
     if not working.is_dir():
         return "", ""
     top = _top(folder)
     with _Held(working, lock, top) as wfd:
-        told, changed, stays = _sweep(working, wfd, top, mine)
+        told, changed, stays, left = _sweep(working, wfd, top, mine)
+    if alone and left:
+        stays = _held(left["holders"][0])
     return (told if changed else ""), stays

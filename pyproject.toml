@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "TigerHarness"
-version = "0.9.0"
-description = "Run a team of Claude Code personas from one folder: a durable task journal, a systemd drive timer, Remote Control, Slack notify, and a notebook per persona."
+version = "0.10.0"
+description = "Build your dream AI team and put it to work: teammates on Claude or ChatGPT that work through your to-do list, check each other, and message you when they need you."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -59,7 +59,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "test-bridge/tests"]  # a product of its own beside this one
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 

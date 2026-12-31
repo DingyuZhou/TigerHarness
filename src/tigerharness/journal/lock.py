@@ -120,6 +120,20 @@ def feed_lock(paths: JournalPaths) -> Iterator[None]:
         yield
 
 
+#: The lock a claim holds while it copies the notes an earlier tool wrote
+#: and records whose they are now (:mod:`tigerharness.notebooks`). Taken
+#: after a task's lock; whoever holds it takes no other.
+NOTEBOOK_LOCK = ".notebooks"
+
+
+@contextmanager
+def notebook_lock(paths: JournalPaths) -> Iterator[None]:
+    """Hold the journal's :data:`NOTEBOOK_LOCK`; raises as
+    :func:`task_lock`."""
+    with _flock(paths, NOTEBOOK_LOCK, "the record of the notebooks", None):
+        yield
+
+
 @contextmanager
 def _flock(paths: JournalPaths, name: str, what: str,
            wait_s: float | None) -> Iterator[None]:

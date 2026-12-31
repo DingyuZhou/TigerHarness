@@ -725,22 +725,67 @@ def test_from_a_drive_what_waits_for_them_goes_to_the_dm(
     assert slack == []
 
 
-@pytest.mark.parametrize("state, channel", [
-    (State.PAUSED, "U0OP"), (State.IN_PROGRESS, "C0LOG"),
-    (State.BLOCKED, "C0LOG"), (State.DONE, "C0LOG")])
-def test_from_a_drive_a_pause_goes_to_the_dm_only_when_its_task_is_paused(
-        team, slack, capsys, monkeypatch, state, channel):
-    """Paused, it waits for the Operator's `journal resume`; a drive that
-    pauses for the plan's usage leaves it in progress, for a later drive."""
-    monkeypatch.setenv(markers.DRIVE_ENV, "d")
+@pytest.mark.parametrize("marker", [None, *ALONE])
+@pytest.mark.parametrize("state", [State.PAUSED, State.IN_PROGRESS])
+def test_a_stopped_task_is_no_dm_from_any_session(
+        team, slack, capsys, monkeypatch, marker, state):
+    """Whoever stopped it knows it (the Operator, 2026-12-30)."""
+    if marker:
+        monkeypatch.setenv(marker, "d")
     _task(team, tray="active", state=state)
-    assert main(["text", "Stopped as asked.", "--kind", "paused",
-                 "--task", TASK]) == 0
-    assert slack[0][1]["channel"] == channel
+    assert main(["text", "One. Two. Three.", "--kind", "paused",
+                 "--task", TASK, "--thread", "1786.1"]) == 0
+    assert [p["channel"] for _, p in slack] == ["C0LOG"]
+    assert "thread_ts" not in slack[0][1]
     assert capsys.readouterr().out == (
-        "Sent to Slack.\n" if channel == "U0OP" else
-        f"{MOVED}paused goes there while its task is not paused, waiting "
-        f"for the Operator's `journal resume`.\n")
+        "Sent to the team's log channel, not the Operator's DM: whoever "
+        "stopped the task knows it.\n")
+
+
+@pytest.mark.parametrize("marker", [None, *ALONE])
+@pytest.mark.parametrize("where", [[], ["--log"]])
+@pytest.mark.parametrize("dotenv", [
+    "SLACK_BOT_TOKEN=xoxb-t\nSLACK_ALLOWED_USER_IDS=U0OP\n",
+    "",  # no Slack at all: nothing to set up for a message nobody gets
+    "SLACK_BOT_TOKEN=xoxb-your-bot-token\nSLACK_NOTIFY_CHANNEL=C0123ABCDEF\n",
+])
+def test_a_stopped_task_is_no_dm_on_a_team_with_no_log_channel(
+        team, slack, capsys, caplog, monkeypatch, marker, where, dotenv):
+    caplog.set_level("INFO")
+    (team / "configs" / ".env").write_text(dotenv)
+    if marker:
+        monkeypatch.setenv(marker, "d")
+    _task(team, tray="active", state=State.PAUSED)
+    assert main(["text", "x", "--kind", "paused", "--task", TASK,
+                 *where]) == 0
+    assert slack == []
+    said = capsys.readouterr()
+    assert said.out.startswith("Nothing sent: the team has no log channel")
+    assert "error" not in said.err
+    # nor a log line of a DM that never went, or of a token it did not need
+    assert caplog.messages == []
+
+
+@pytest.mark.parametrize("where", [["--log"], [], ["--channel", "C0X"]])
+def test_a_stopped_task_for_a_channel_with_no_token_is_an_error(
+        team, slack, capsys, where):
+    """A log channel, or one named, and no token: a setup to mend."""
+    (team / "configs" / ".env").write_text(
+        "SLACK_ALLOWED_USER_IDS=U0OP\n"
+        + ("" if "--channel" in where else "SLACK_NOTIFY_CHANNEL=C0LOG\n"))
+    _task(team, tray="active", state=State.PAUSED)
+    assert main(["text", "x", "--kind", "paused", "--task", TASK,
+                 *where]) == 2
+    assert slack == []
+    assert "slack creds not configured" in capsys.readouterr().err
+
+
+def test_a_stopped_task_goes_to_a_channel_named(team, slack, capsys):
+    _task(team, tray="active", state=State.PAUSED)
+    assert main(["text", "x", "--kind", "paused", "--task", TASK,
+                 "--channel", "C0X"]) == 0
+    assert slack[0][1]["channel"] == "C0X"
+    assert capsys.readouterr().out == "Sent to Slack.\n"
 
 
 @pytest.mark.parametrize("words, channel", [
@@ -794,7 +839,7 @@ def test_from_a_drive_a_plain_message_to_the_dm_sends_nothing(
     assert capsys.readouterr().err == (
         "error: nothing sent: from a drive or a worker, the Operator's DM "
         "takes only a message about a task that waits for them: `--kind "
-        "question|blocked|broken|paused|risk --task <task-id>`. Anything "
+        "question|blocked|broken|risk --task <task-id>`. Anything "
         "else goes to the team's log channel: add --log\n")
 
 

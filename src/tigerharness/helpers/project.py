@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import github
-from .github import SetupError, is_repo, load_config
+from .github import SetupError, is_commit, is_repo, load_config
 from .reach import UV_CACHE
 from .tool import HELPER
 
@@ -250,6 +250,15 @@ def _direct_url() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def program_commit() -> str:
+    """The commit of the project this program was built from, as the
+    installer noted it; "" when it was not built from the project's own
+    repository, or the note does not say."""
+    info = _direct_url().get("vcs_info")
+    commit = info.get("commit_id") if isinstance(info, dict) else None
+    return commit if is_commit(commit) and not other_source() else ""
+
+
 def editable() -> bool:
     """Is this program an editable install, such as a checkout's
     ``.venv``? Its code then changes with the checkout's branch, for every
@@ -263,6 +272,11 @@ def editable() -> bool:
 #: lower case, as an installer notes it.
 PROJECT_URL = "https://github.com/DingyuZhou/TigerHarness"
 PROJECT_SOURCE = PROJECT_URL.lower()
+#: The same as owner/name.
+PROJECT_REPO = PROJECT_URL.removeprefix("https://github.com/")
+#: The branch only the Operator merges into, by hand: what a helper renews
+#: itself to (:mod:`.renew`).
+MAIN = "main"
 
 
 def other_source() -> str:
@@ -274,7 +288,9 @@ def other_source() -> str:
     address too), any of which a session may change; with the revision,
     for the project's own. A name is letters, digits and ``_./-``, not
     four or more hex digits alone, which may be a commit id. "" for
-    those two."""
+    those two, and for a commit id that a renewal installed, after it saw
+    GitHub name it for the project's own branch (:func:`.renew.installed`:
+    a note no session can write)."""
     data = _direct_url()
     if not data:
         return ""
@@ -287,6 +303,9 @@ def other_source() -> str:
             if (isinstance(revision, str) and "pull/" not in revision
                     and re.fullmatch(r"[A-Za-z0-9_./-]*", revision)
                     and not re.fullmatch(r"[0-9a-fA-F]{4,64}", revision)):
+                return ""
+            from .renew import installed
+            if revision == vcs.get("commit_id") and revision in installed():
                 return ""
             return f"{url} at {revision!r}"
     return url if isinstance(url, str) and url else "an unknown place"

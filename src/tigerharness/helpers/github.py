@@ -486,6 +486,114 @@ ANSWER_HEAD = "<!-- tigerharness:answer v1 helper="
 #: minutes ago the work moved, as its ``n``.
 MOVED_HEAD = "<!-- tigerharness:moved v1 helper="
 NUMBER_MAX = 999_999
+#: In a helper's roll-call comment: the commit its program was built from,
+#: and the one its clone is on, ``<head><helper> program=<id> clone=<id>
+#: -->`` (:mod:`.version`). Either may be missing; an older helper writes
+#: no such line, and an older lead does not read it.
+RUNS_HEAD = "<!-- tigerharness:runs v1 helper="
+RUNS_PARTS = ("program", "clone", "failed", "renewed")
+#: In the roll-call comment of a helper whose Operator lets it work more
+#: than one order at a time (``helper parallel``): how many it can work now,
+#: with the sessions open there (``takes``), how many the Operator allows
+#: (``of``), and the issues of those in its hand (``on``), each with how
+#: many minutes ago its work moved, when that is known: ``<head><helper>
+#: takes=2 of=2 on=5:3,6 -->``. A helper without this line works one, and
+#: an older lead reads the line above it alone.
+ORDERS_HEAD = "<!-- tigerharness:orders v1 helper="
+#: The most orders a helper may be told to work at once.
+PARALLEL_MAX = 16
+#: The most orders in hand the lead reads of a helper's line: more than it
+#: can have, as one whose session is gone still counts.
+HAND_MAX = 99
+#: The first line of a helper's report of trouble with TigerHarness itself,
+#: a comment of its own in the roll call (:mod:`.report`). A lead from
+#: before it reads no such comment.
+REPORT_HEAD = "<!-- tigerharness:report v1 helper="
+
+
+def is_commit(value: Any) -> bool:
+    """Is *value* a commit id, as git writes one on GitHub?"""
+    return (isinstance(value, str) and len(value) == 40
+            and set(value) <= set("0123456789abcdef"))
+
+
+def runs_mark(helper: str, runs: dict[str, str]) -> str:
+    """The marker line that says what *helper* runs, by
+    :data:`RUNS_PARTS`; "" when it says nothing."""
+    said = "".join(f" {name}={runs[name]}" for name in RUNS_PARTS
+                   if is_commit(runs.get(name)))
+    return f"{RUNS_HEAD}{helper}{said}{_MARK_TAIL}" if said else ""
+
+
+def read_runs(text: str, helper: str) -> dict[str, str]:
+    """What the last :data:`RUNS_HEAD` line for *helper* in *text*,
+    outside a fenced code block, says it runs. Any word in it that is not
+    a known name and a commit id is dropped."""
+    found: dict[str, str] = {}
+    for line, outside in _lines(text):
+        if not (outside and line.startswith(RUNS_HEAD)
+                and line.endswith(_MARK_TAIL)):
+            continue
+        name, *words = line[len(RUNS_HEAD):-len(_MARK_TAIL)].split(" ")
+        if is_name(name) and same_name(name, helper):
+            pairs = (word.partition("=") for word in words)
+            found = {key: value for key, _sep, value in pairs
+                     if key in RUNS_PARTS and is_commit(value)}
+    return found
+
+
+def orders_mark(helper: str, takes: int, most: int,
+                hand: dict[int, int]) -> str:
+    """The marker line :data:`ORDERS_HEAD` for *helper*: *hand* holds the
+    minutes since each order's work moved, by its issue (0: not known)."""
+    on = ",".join(f"{n}:{minutes}" if minutes else str(n)
+                  for n, minutes in sorted(hand.items())[:HAND_MAX])
+    return (f"{ORDERS_HEAD}{helper} takes={takes} of={most}"
+            + (f" on={on}" if on else "") + _MARK_TAIL)
+
+
+def read_orders(text: str, helper: str) -> dict[str, Any]:
+    """What the last :data:`ORDERS_HEAD` line for *helper* in *text*,
+    outside a fenced code block, says: ``takes``, ``most``, and ``hand``,
+    the minutes by issue number as text. Empty when there is none, or it is
+    not as :func:`orders_mark` writes it."""
+    found: dict[str, Any] = {}
+    for line, outside in _lines(text):
+        if not (outside and line.startswith(ORDERS_HEAD)
+                and line.endswith(_MARK_TAIL)):
+            continue
+        name, *words = line[len(ORDERS_HEAD):-len(_MARK_TAIL)].split(" ")
+        if is_name(name) and same_name(name, helper):
+            found = _read_words(words) or found
+    return found
+
+
+def _read_words(words: list[str]) -> dict[str, Any] | None:
+    """The words of an :data:`ORDERS_HEAD` line after its name; None when
+    they are not as it is written."""
+    said = {key: value for key, _sep, value in
+            (word.partition("=") for word in words)}
+    takes, most = _number(said.get("takes")), _number(said.get("of"))
+    if (takes is None or most is None or not takes <= most <= PARALLEL_MAX
+            or len(said) != len(words)):
+        return None
+    hand: dict[str, int] = {}
+    for order in said["on"].split(",") if "on" in said else []:
+        number, sep, still = order.partition(":")
+        minutes = _number(still) if sep else 0
+        if not _number(number) or minutes is None:
+            return None
+        hand[str(int(number))] = minutes
+    return ({"takes": takes, "most": most, "hand": hand}
+            if len(hand) <= HAND_MAX else None)
+
+
+def _number(text: str | None) -> int | None:
+    """The whole number *text* up to :data:`NUMBER_MAX`, else None."""
+    if not (text and text.isascii() and text.isdigit()
+            and len(text) <= len(str(NUMBER_MAX))):
+        return None
+    return int(text)
 
 
 def numbered_mark(head: str, helper: str, n: int) -> str:
@@ -591,6 +699,12 @@ class Config:
     #: The usage lines (:data:`USAGE_LINES`), as ``(name, percent)`` in
     #: its order. A trust file from before has none: the defaults count.
     usage_lines: tuple[tuple[str, int], ...] = tuple(USAGE_LINES.items())
+    #: "yes" when the Operator lets this helper keep itself current
+    #: (:mod:`.renew`), "no" when not; "" when setup never asked.
+    renew: str = ""
+    #: How many orders of the project this helper may work at once
+    #: (``helper parallel``): the Operator's to set, one until they do.
+    parallel: int = 1
     #: The private words of the other projects this user works with,
     #: which no post or push may hold either (ADR 0018). Read with the
     #: trust file, never written into it.
@@ -605,7 +719,8 @@ class Config:
                 "hours": list(self.hours),
                 "notebook": self.notebook, "base": self.base,
                 "fork": self.fork, "login": self.login,
-                "usage_lines": dict(self.usage_lines)}
+                "usage_lines": dict(self.usage_lines),
+                "renew": self.renew, "parallel": self.parallel}
 
 
 def usage_lines(given: Any, before: dict[str, int] | None = None
@@ -643,6 +758,7 @@ def load_config(path: Path) -> Config:
     notebook = data.get("notebook", "")
     base = data.get("base", "develop")
     fork, login = data.get("fork", ""), data.get("login", "")
+    renew, parallel = data.get("renew", ""), data.get("parallel", 1)
     try:
         lines = usage_lines(data.get("usage_lines", {}))
     except ValueError as exc:
@@ -671,6 +787,12 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"fork\" is not an owner/name")
     if login not in ("", "own"):
         raise SetupError(f"{path}: \"login\" is neither \"own\" nor \"\"")
+    if renew not in ("", "yes", "no"):
+        raise SetupError(f"{path}: \"renew\" is none of \"yes\", \"no\" and "
+                         f"\"\"")
+    if type(parallel) is not int or not 1 <= parallel <= PARALLEL_MAX:
+        raise SetupError(f"{path}: \"parallel\" is not a number of orders "
+                         f"from 1 to {PARALLEL_MAX}")
     try:
         windows = [hours_.parse(h).text() for h in hours]
     except ValueError as exc:
@@ -682,7 +804,7 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"base\" is not a branch name")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  notebook, base, fork, login, lines)
+                  notebook, base, fork, login, lines, renew, parallel)
 
 
 def _kept_keys(path: Path, known: dict[str, Any]) -> dict[str, Any]:
