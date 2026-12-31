@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
-from .requests import CONNECTOR, Failed, Refused, printable
+from .requests import CONNECTOR, FIELDS, Failed, Refused, printable
 from .vm import no_stop_yet, stop
 
 NAMES = "connectors.toml"
@@ -25,6 +25,8 @@ OWN = ("start", "stop", "filter")
 MOST_FILES, MOST_BYTES = 500, 20_000_000
 #: The longest a connector may take, in seconds.
 LONGEST = 900
+#: What a log that goes on from one program to the next may hold, in bytes.
+_MOST_LOG = 1_000_000
 #: The longest that a filter may take for one answer, in seconds.
 LONGEST_ANSWER = 20
 #: How much of its output the machine may see.
@@ -59,13 +61,18 @@ class Input(NamedTuple):
 
 
 class Connector(NamedTuple):
-    """One entry of ``connectors.toml``."""
+    """One entry of ``connectors.toml``. A *live* one has a *port* in the
+    machine, or 0 for none: then it joins the input and output of whoever
+    asks. It may have an *idle* limit in place of *seconds*."""
     name: str
     about: str
     command: list[str]
     seconds: int
     output: bool
     inputs: list[Input]
+    live: bool = False
+    port: int = 0
+    idle: int = 0
 
     def words(self, given: list[str]) -> list[str]:
         """The command with the inputs *given*, or `Refused`."""
@@ -79,9 +86,17 @@ class Connector(NamedTuple):
 
     def told(self) -> str:
         """For the machine: how to ask for it, and what it does."""
-        lines = [" ".join([self.name, *(x.name for x in self.inputs)]),
+        # One from before may have the name of a command.
+        name = f"run {self.name}" if self.name in FIELDS else self.name
+        lines = [" ".join([name, *(x.name for x in self.inputs)]),
                  f"    {self.about}",
                  *(f"    {x.name}: {x.rule()}" for x in self.inputs)]
+        if self.live:
+            lines.append("    Opens a port in the machine, and says its "
+                         "address." if self.port else
+                         "    Give it your input: ... | bridge ask "
+                         f"{self.name}. Its output and its exit code are "
+                         "yours.")
         return "\n".join(lines)
 
 
@@ -115,13 +130,26 @@ def _connector(name: str, given: object) -> Connector:
         raise ValueError("a name has small letters, digits and -, at most 40")
     if not isinstance(given, dict):
         raise ValueError("it has to be a table")
-    given = {"output": False, "inputs": [], **given}
-    keys = {"about", "command", "seconds", "output", "inputs"}
+    live = given.get("live", False)
+    if type(live) is not bool:
+        raise ValueError("live has to be true or false")
+    written = given
+    given = {"live": live, "inputs": [], **(
+        {"port": 0, "idle": 0} if live else {"output": False}), **given}
+    keys = {"live", "about", "command", "inputs", *(
+        ("port", "idle") if live else ("seconds", "output"))}
     if set(given) != keys:
         odd = ", ".join(sorted(set(given) - keys))
-        raise ValueError("it needs about, command and seconds, and may have "
-                         "output and inputs, no others"
+        raise ValueError(("a live line needs about and command, and may have "
+                          "port, idle and inputs, no others" if live else
+                          "it needs about, command and seconds, and may have "
+                          "output and inputs, no others")
                          + (f": not {odd}" if odd else ""))
+    for key, most in (("port", 65535), ("idle", LONGEST)):
+        if key in written and not (
+                type(given[key]) is int and 1 <= given[key] <= most):
+            raise ValueError(f"{key} has to be 1 to {most}")
+    given = {"seconds": 1, "output": False, "port": 0, "idle": 0, **given}
     command, seconds, inputs = (given["command"], given["seconds"],
                                 given["inputs"])
     if not _is_line(given["about"], 200):
@@ -141,8 +169,14 @@ def _connector(name: str, given: object) -> Connector:
         raise ValueError("inputs has to be a list of at most 10")
     if inputs and name in OWN:
         raise ValueError("it takes no inputs: the bridge itself runs it")
+    if live and name in OWN:
+        raise ValueError("it is no live line: the bridge itself runs it")
+    if live and name in FIELDS:
+        raise ValueError(f"bridge ask {name} is a command of the bridge: "
+                         "give it another name")
     return Connector(name, given["about"], command, seconds, given["output"],
-                     [_input(x) for x in inputs])
+                     [_input(x) for x in inputs], live, given["port"],
+                     given["idle"])
 
 
 def read(files: Files) -> dict[str, Connector]:
@@ -226,12 +260,18 @@ def changes(new: Files, old: Files) -> list[tuple[str, str]]:
 
 
 def begin(words: list[str], folder: Path, environment: dict[str, str],
-          log: Path, talks: bool = False) -> subprocess.Popen:
+          log: Path, talks: bool = False, more: bool = False
+          ) -> subprocess.Popen:
     """Start *words* in *folder*, with all it says in *log*, in a process group
     of its own. One that *talks* with the bridge has two pipes for that, and
-    only its errors in the log. Whoever calls this holds Ctrl-C back
-    (`no_stop_yet`) until the process is noted."""
-    with open(log, "wb", opener=lambda p, f: os.open(p, f, 0o600)) as said:
+    only its errors in the log. *more*: after what is in the log already,
+    unless that is much.
+    Whoever calls this in the main thread holds Ctrl-C back (`no_stop_yet`)
+    until the process is noted."""
+    with open(log, "ab" if more else "wb",
+              opener=lambda p, f: os.open(p, f, 0o600)) as said:
+        if said.tell() > _MOST_LOG:
+            said.truncate(0)
         try:
             return subprocess.Popen(
                 words, cwd=folder, env=environment, bufsize=0,
