@@ -62,12 +62,16 @@ TigerHarness sits around [Claude Code](https://code.claude.com/docs) or
 picks it up, whether or not you are at the keyboard, and tells you when it is
 done or needs you.
 
-**Want it set up? Let an AI do it.** You need a Linux computer and a paid
-Claude plan. (On a Mac, first make a small Linux machine in it, then go on
-here, inside that machine: [A team's computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).)
-**On a ChatGPT plan instead?** Follow [this
-page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md),
-not the steps below.
+**Want it set up?** You need a Linux computer. (On a Mac, first make a small
+Linux machine in it, whichever plan you have: only steps 1 and 2 of [A team's
+computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).
+Then go on here, inside that machine.)
+
+**On a ChatGPT plan?** Follow [its own
+page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md):
+you need no Claude account, and nothing of the setup below.
+
+**On a Claude plan, let an AI do it.**
 No Claude Code yet? Run `curl -fsSL https://claude.ai/install.sh | bash` in a
 terminal (no `curl`? `sudo apt install curl` first). Then open a new terminal,
 type `claude`, sign in, and paste this. (`claude` not found? Sign out of the
@@ -149,8 +153,10 @@ weekly), or at the numbers you choose.
 
 # Set it up
 
-Steps 0 to 5 give you a working team. Steps 6 to 9 are extras you can add at
-any time.
+These steps are for a Claude plan. (On a ChatGPT plan, follow [its own
+page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md)
+instead.) Steps 0 to 5 give you a working team. Steps 6 to 9 are extras you can
+add at any time.
 
 ## If you are the AI doing the setup
 
