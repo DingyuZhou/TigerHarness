@@ -63,8 +63,9 @@ picks it up, whether or not you are at the keyboard, and tells you when it is
 done or needs you.
 
 **Want it set up?** You need a Linux computer. (On a Mac, first make a small
-Linux machine in it, then go on inside that machine: [A team's
-computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).)
+Linux machine in it, whichever plan you have: only steps 1 and 2 of [A team's
+computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).
+Then go on here, inside that machine.)
 
 **On a ChatGPT plan?** Follow [its own
 page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md):
