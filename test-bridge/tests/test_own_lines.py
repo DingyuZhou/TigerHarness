@@ -821,10 +821,17 @@ def test_an_ssh_that_leaves_something_behind(world):  # noqa: F811
     """That has both its pipes open, so neither of them says that it ended."""
     entry(world, "echo", "exec cat")
     made = started(world, browser="chrome")
-    script(world.bin / "ssh", "echo 'test-bridge: "
-           '{"address": "127.0.0.1:1"}' "'\n"
-           f"exec 3<&0\nsetsid sleep 20 <&3 & echo $! > {world.folder}/pid\n"
-           "sleep 1")
+    (world.folder / "leaves.py").write_text(f"""
+import subprocess, sys, time
+print('test-bridge: {{"address": "127.0.0.1:1"}}', flush=True)
+its = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                       start_new_session=True)
+with open({str(world.folder / 'pid')!r}, "w") as file:
+    file.write(str(its.pid))
+time.sleep(1)
+""")
+    script(world.bin / "ssh",
+           f"exec {sys.executable} {world.folder}/leaves.py")
     line(made, "echo")
     its = made.lines["echo",]
     try:
