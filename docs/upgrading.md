@@ -44,7 +44,10 @@ hand](add-a-computer.md#to-bring-it-up-to-date).
 **Back to 0.9**, while no task is at work: install it (`uv tool install --force
 'tigerharness[all]==0.9.0'`, or `uv add 'tigerharness[all]==0.9.0'` in the teams
 folder), run `tigerharness init --refresh` in each team's folder, and open new
-sessions. The page of lessons and the part of `AGENTS.md` that loads it may stay.
+sessions; with workers, `tigerharness worker restart --team-dir <team>` first (a
+worker chat from before can stop with an error). The page of lessons and the part of
+`AGENTS.md` that loads it may stay. So may the newer board watch, which the refresh
+now calls "hand-edited".
 
 ## From 0.8
 
@@ -67,7 +70,9 @@ command.
    **Check:** `tigerharness --version` says `0.10.0` or newer (from a checkout, a commit
    follows).
 2. **Refresh each team**, and do what its notes say: `tigerharness init
-   --refresh --team-dir <team>`. If the folder is in git, commit what changed.
+   --refresh --team-dir <team>`. If the folder is in git, add the new page by
+   its name, `git add knowledge/team-lessons.md` (`git commit -a` leaves a new
+   file out), then commit what changed.
 3. **Open new sessions.** A chat that was open keeps the old skills and rules.
    If you have workers (`tigerharness worker status` says so):
    `tigerharness worker restart --team-dir <team>`, then open them again. It
@@ -100,12 +105,12 @@ What works differently from 0.8:
 
 **Back to 0.8**, from a terminal, in the team's folder, while no task is at work:
 
-1. With 0.9 still installed, note the timer's settings: `tigerharness
+1. Before you change the version, note the timer's settings: `tigerharness
    drive-timer show` prints its units, flags and all. Then `tigerharness
    drive-timer remove` and `tigerharness worker remove`, those you use: 0.8 does
-   not know what 0.9 wrote into their units. (0.8 works every task on Claude,
+   not know what a newer version wrote into their units. (0.8 works every task on Claude,
    whatever `vendor:` or `default_vendor:` says. A team with no Claude account
-   gets no unattended work there: stay on 0.9.)
+   gets no unattended work there: do not go back.)
 2. Install 0.8: `uv tool install --force 'tigerharness[all]==0.8.0'`. (One
    install per teams folder: `uv add 'tigerharness[all]==0.8.0'`. A checkout:
    `git checkout v0.8.0`, then `uv sync`.)
@@ -145,7 +150,7 @@ your way back.
    cat "$(uv tool dir)"/tigerharness/lib/python*/site-packages/tigerharness-*.dist-info/direct_url.json
    ```
 
-2. **Get 0.9 from PyPI.** Your install follows GitHub until you change where
+2. **Get the newest version from PyPI.** Your install follows GitHub until you change where
    it comes from:
 
    - one command for the whole computer:
@@ -176,7 +181,8 @@ your way back.
 
    It brings the skills, the hooks and the installed units up to date. The
    phone server goes on running. Run it again: it says `Nothing to do`, or
-   names what is left for you.
+   names what is left for you. If the folder is in git, add the new page by its
+   name, `git add knowledge/team-lessons.md`, then commit what changed.
 
 4. **Open new sessions.** A chat that was open keeps the old skills and rules.
 
@@ -216,7 +222,7 @@ What works differently from 0.7:
 
 **Back to 0.7**, from a terminal, in the team's folder:
 
-1. With 0.9 still installed, take out what 0.7 does not know: a worker server
+1. Before you change the version, take out what 0.7 does not know: a worker server
    (`tigerharness worker remove`) and each repeating task (`tigerharness
    schedule remove <name>`). Then `tigerharness drive-timer remove`, if you use
    the timer. (Work hours need nothing: 0.7 ignores them, and works at any time.)
@@ -229,7 +235,7 @@ What works differently from 0.7:
    (One install per teams folder: `uv add`, with the same words in quotes.)
 
 3. Put the team's files back from your own commit (the first three lines
-   take away what 0.9 wrote that 0.7 would leave), then refresh. Commit
+   take away what the newer version wrote and 0.7 would leave), then refresh. Commit
    what the folder holds now first: the next lines put the teammates' files and
    `AGENTS.md` back as they were before the update, and what you changed in them
    since is then only in that commit. `journal/OPERATING.md` is not in git, so it
@@ -292,7 +298,8 @@ listed at the end, under [CLI and config that changed](#cli-and-config-that-chan
 
 Not ready? Stay on it: `'tigerharness[all]==0.6.2'` remains on PyPI.
 
-Read this whole part before you start. Placeholders: `<teams-root>` is the
+Read this whole part before you start. Where it says 0.9, it means the version
+you are about to install, 0.9 or newer. Placeholders: `<teams-root>` is the
 folder that holds your team folders (and, for a scoped install, the venv);
 `<team>` is one team folder. Run each step for every team under the root.
 
