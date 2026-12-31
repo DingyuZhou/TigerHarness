@@ -31,6 +31,7 @@ from .chrome import Chrome
 from .commits import FIRST, Repository
 from .live import Filter, Live
 from .person import Book, show, some, typed
+from .programs import Own
 from .requests import ACTIONS, REMOTE, Failed, Refused, clean, read
 from .settings import BROWSERS, Settings
 from .vm import (STOPS, Machine, Stranger, no_stop_yet, small_environment,
@@ -41,8 +42,13 @@ QUESTION = 300
 #: How many files the question lists. All of it has to fit in a window of 24
 #: rows: nobody reads what has scrolled away.
 LISTED = 6
+#: The one about the connectors has fewer other rows, and `bridge new` makes 7.
+CONNECTORS_LISTED = 10
 #: So many requests that are not allowed, and the program ends.
 MOST_REFUSED = 50
+#: How many live lines of the company's own may be open at a time. With all its
+#: clients one has some 35 files open, and a Mac's Terminal allows a program 256.
+MOST_LINES = 5
 #: The time for one step in the browser, in seconds.
 STEP = 60
 #: How a person takes a no back. No request does: the machine could ask until
@@ -108,6 +114,8 @@ class Bridge:
         self.site: subprocess.Popen | None = None
         self.browser: Browser | None = None
         self.live: Live | None = None
+        #: The company's own live lines that are open, by name and inputs.
+        self.lines: dict[tuple[str, ...], Own] = {}
         self.run: Path | None = None
         self.over = 0.0
         #: Those of the test that runs, and what is in their environment.
@@ -139,11 +147,12 @@ class Bridge:
         return answer
 
     @staticmethod
-    def _list(changes: list[tuple[str, str]], read_them: str) -> None:
+    def _list(changes: list[tuple[str, str]], read_them: str,
+              most: int = LISTED) -> None:
         """The files, as many as fit, and the command that shows all."""
-        for what, path in changes[:LISTED]:
+        for what, path in changes[:most]:
             show(f"    {what:<8} ", path)
-        hidden = len(changes) - LISTED
+        hidden = len(changes) - most
         if hidden > 0:
             show(f"    AND {hidden} MORE, NOT SHOWN HERE")
         show("  To read what is in them, in another Terminal window:")
@@ -231,10 +240,12 @@ class Bridge:
         show(f"  {some(len(changes), 'file')} "
              + ("changed since your last yes:" if any(yes.iterdir()) else
                 "(your first yes: nothing to compare with):"))
-        self._list(changes, shlex.join(["diff", "-aruN", str(yes), str(new)]))
+        self._list(changes, shlex.join(["diff", "-aruN", str(yes), str(new)]),
+                   CONNECTORS_LISTED)
         show("  Yes lets a test run these programs, with all your rights on "
              "this Mac:")
-        show("    ", ", ".join(named))
+        show("    ", ", ".join(x.name + " (live line)" * x.live
+                               for x in named.values()))
         if self._typed("Type yes to let it, anything else for no:") != "yes":
             self.said_no.add(mark)
             raise Refused(f"the person at the Mac did not say yes ({AGAIN})")
@@ -341,12 +352,14 @@ class Bridge:
 
     def connect(self, name: str, given: list[str]) -> str:
         """Run the connector *name* with the inputs *given*: its exit code,
-        and its last lines."""
+        and its last lines. Or the address of its line, if it is live."""
         one = self.connectors.get(name)
         if one is None or name in connectors.OWN:
             raise Refused(f"there is no connector {name} to run: actions "
                           "lists them")
         words = one.words(given)
+        if one.live:
+            return self._line(one, words)
         code = connectors.run(
             words, self.run / "connectors", self.environment, self._log(name),
             min(one.seconds, max(1, self.over - time.monotonic())))
@@ -370,7 +383,34 @@ class Bridge:
         if why:
             self.book.tell(f"stop did not work: {why}. stop.log says more")
 
-    # The live line.
+    # The live lines of the company's own.
+
+    def _line(self, one: connectors.Connector, words: list[str]) -> str:
+        """Open the live line of *one* with the command *words*: the address
+        in the machine that a client connects to."""
+        key = (name := one.name, *words[len(one.command):])
+        if key in self.lines:
+            return self.lines[key].address
+        if len(self.lines) == MOST_LINES:
+            raise Failed(f"{MOST_LINES} live lines are open already")
+        log, run = self._log(name), self.run / "connectors"
+        if name not in {x[0] for x in self.lines}:
+            log.unlink(missing_ok=True)
+        environment = self.environment
+        its = self.lines[key] = Own(
+            self.machine, one.port or None, one.idle,
+            lambda: connectors.begin(words, run, environment, log, talks=True,
+                                     more=True),
+            lambda text: self.book.note(f"{' '.join(key)}: {text}"))
+        try:
+            its.start()
+        except Failed:
+            its.close("it did not start")
+            del self.lines[key]
+            raise
+        return its.address
+
+    # The live line to Chrome.
 
     def _may_steer(self, one: connectors.Connector | None) -> None:
         """`Refused` unless a person said yes to the live line as it is now:
@@ -462,7 +502,14 @@ class Bridge:
             self.end(f"after the live line: {trouble}")
 
     def end(self, why: str) -> None:
-        """End the browser and the site, if any, and tidy up."""
+        """End the live lines, the browser and the site, if any, and tidy
+        up. Did Ctrl-C cut it short? Then `serve` calls it once more."""
+        for line in self.lines.values():  # all at once
+            line.cut("the test is over")
+        while self.lines:
+            key = next(iter(self.lines))
+            self.lines[key].close("the test is over")
+            del self.lines[key]
         if self.run is None:
             return
         try:
@@ -494,6 +541,12 @@ class Bridge:
     def watch(self) -> None:
         """Between requests: end a test whose time is up, whose site is gone,
         or whose page went elsewhere by itself."""
+        for key, line in list(self.lines.items()):
+            if line.over():
+                line.close("")
+                del self.lines[key]
+                self.book.tell(f"the live line {' '.join(key)} is closed: "
+                               f"{line.why}")
         if self.live is not None and self.live.over():
             self._unsteer("")
         if self.browser is None or self.site is None:
@@ -555,16 +608,16 @@ class Bridge:
 
     def _actions(self) -> str:
         """What the machine may ask for in a test, and what is off."""
-        named = self.connectors or self._connectors()[1]
+        named = [x for x in (self.connectors or self._connectors()[1]).values()
+                 if x.name not in connectors.OWN]
         told = [*(x for x in ACTIONS if x != "run"),
                 f"{REMOTE}\n    In a test in Chrome, opens a port in the "
                 "machine, with which Playwright and its like steer it.",
-                *([f"run {x.told()}" for x in named.values()
-                   if x.name not in connectors.OWN]
-                  or ["run\n    There is no connector to run."])]
-        return "\n".join(
-            f"{'on ' if x.split()[0] in self.settings.actions else 'off'} {x}"
-            for x in told)
+                "run\n    " + ("Those of the company, each by its name:"
+                               if named else "There is no connector to run.")]
+        on = [f"{'on ' if x.split()[0] in self.settings.actions else 'off'} {x}"
+              for x in told]
+        return "\n".join([*on, *(f"{on[-1][:3]} {x.told()}" for x in named)])
 
     def handle(self, raw: str) -> tuple[bool, str, str]:
         """Answer one request, and write both down."""

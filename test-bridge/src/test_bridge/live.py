@@ -16,9 +16,7 @@ import contextlib
 import json
 import os
 import queue
-import re
 import select
-import subprocess
 import threading
 import time
 from collections import deque
@@ -27,21 +25,16 @@ from pathlib import Path
 
 from .chrome import Chrome, Pipe
 from .connectors import Connector, begin
-from .line import (ASK, LAST, MOST_FRAME, MOST_MESSAGE, OVER, PART, REPLY,
-                   Frames, Sender)
+from .line import (ASK, LAST, MOST_FRAME, MOST_MESSAGE, OVER, PART, REPLY)
 from .requests import Failed, clean
-from .vm import MARK, Machine, no_stop_yet, reason, stop
+from .vm import PORT, Line, Machine, no_stop_yet, stop
 
 #: The version of what a filter reads and answers. README.md has it.
 VERSION = 1
 #: The longest answer of a filter, in bytes.
 _MOST_ANSWER = 10_000
-#: How long the machine has for its first word, in seconds.
-_FIRST = 30
 #: How long the line has for one frame, in seconds.
 _STUCK = 15
-#: How much is kept of what ssh says, in bytes: the machine can say more.
-_MOST_SAID = 65536
 #: How much may wait here for the line, in bytes. The machine's end takes all
 #: that comes, so more than this waits only when the line itself is too slow.
 _MOST_WAITING = 2 * MOST_MESSAGE
@@ -184,25 +177,19 @@ def _error(number: int | None, session: str, code: int, why: str) -> dict:
             **({"sessionId": session} if session else {})}
 
 
-class Live:
+class Live(Line):
     """One live line, from its start to its end. Nothing of it is used
     twice."""
 
     def __init__(self, machine: Machine, browser: Chrome,
                  begun: Callable[[], Filter] | None) -> None:
-        self._machine, self._browser, self._begun = machine, browser, begun
-        self.address = ""
-        #: Why it is over, once it is, and more of that for the Mac alone.
-        self.why = self.more = ""
+        super().__init__(machine)
+        self._browser, self._begun = browser, begun
         #: How many messages the filter refused.
         self.refused = 0
         #: Whether a client is there.
         self.busy = False
         self._filter: Filter | None = None
-        self._line: subprocess.Popen | None = None
-        self._said = b""
-        self._frames: Frames | None = None
-        self._send: Sender | None = None
         self._pipe: Pipe | None = None
         #: The session that all of this hangs on, the one that a message of
         #: the client's without any means, and those that are the client's.
@@ -218,13 +205,11 @@ class Live:
                            ] = deque()
         self._waiting = 0
         self._news = threading.Condition()
-        self._over, self._cut = threading.Event(), False
-        self._ending = threading.Lock()
+        self._cut = False
         self._threads = {x: threading.Thread(target=self._work, args=(x,),
                                              daemon=True)
                          for x in (self._inward, self._outward)}
         self._keeper = threading.Thread(target=self._keep, daemon=True)
-        self._hearer = threading.Thread(target=self._hear, daemon=True)
 
     # The start and the end.
 
@@ -233,58 +218,14 @@ class Live:
         if self._begun:
             with no_stop_yet():
                 self._filter = self._begun()
-        with no_stop_yet():
-            self._line = self._machine.begin("live")
-        self._hearer.start()
-        self._frames = Frames(self._line.stdout.fileno())
-        self._send = Sender(self._line.stdin.fileno(), _STUCK)
-        self.address = self._first()
+        self._connect("live", _STUCK)
+        self.address = self._first("http://" + PORT)
         self._pipe, self._base = self._browser.lend(self)
         for thread in (*self._threads.values(), self._keeper):
             thread.start()
 
-    def _first(self) -> str:
-        """Where the machine listens, by its first word."""
-        try:
-            word = json.loads(self._frames.first(MARK, _FIRST))
-            if isinstance(word, dict) and isinstance(word.get("address"), str) \
-                    and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}",
-                                     word["address"]):
-                return word["address"]
-        except EOFError:
-            code, said = self._last_words()
-            if code == 2:
-                raise Failed("the machine's bridge knows no live line. Update "
-                             "it there: uv tool upgrade test-bridge") from None
-            raise self._machine.trouble(code, said) from None
-        except (OSError, ValueError, RecursionError):
-            pass
-        raise Failed("the machine did not say where it listens")
-
-    def _last_words(self) -> tuple[int, str]:
-        """The exit code of a connection that is gone, and what ssh said."""
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            self._line.wait(5)
-        self._hearer.join(1)
-        return self._line.returncode or 0, self._said.decode(
-            "utf-8", "replace").strip()
-
-    def _hear(self) -> None:
-        """Take all that ssh and the machine say as errors, keep the last."""
-        with contextlib.suppress(OSError):
-            while piece := os.read(self._line.stderr.fileno(), 1 << 16):
-                self._said = (self._said + piece)[-_MOST_SAID:]
-
-    def over(self) -> bool:
-        """Whether it has ended by itself."""
-        return self._over.is_set()
-
     def _end(self, why: str, more: str = "") -> None:
-        """It is over. The first one to say so gives the reason."""
-        with self._ending:
-            if not self._over.is_set():
-                self.why, self.more = why, more
-                self._over.set()
+        super()._end(why, more)
         with self._news:
             self._news.notify_all()
 
@@ -323,42 +264,14 @@ class Live:
         self._cut, self.busy = True, False
         if self._base:
             self._browser.shut_out()
-        if self._line is not None:
-            if self._send is not None:
-                # Whoever is in the middle of a frame may be stuck there.
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    self._send.send(
-                        OVER, self.why.encode("utf-8", "replace"), _REST)
-                    self._line.wait(3)  # it says goodbye to the client
-            stop(self._line)
+        self._hang_up(_REST)
         if self._filter is not None:
             self._filter.stop()
         for thread in (inward, outward, self._hearer):
             if thread.ident is not None:
                 thread.join(5)
-        if self._line is not None and not inward.is_alive():
-            for pipe in (self._line.stdin, self._line.stdout,
-                         self._line.stderr):
-                pipe.close()
-
-    def _work(self, loop: Callable[[], None]) -> None:
-        """One of the two directions, until it ends or fails."""
-        try:
-            loop()
-        except Failed as failed:
-            self._end(str(failed), failed.why)
-        except EOFError:
-            if not self._over.is_set():
-                code, said = self._last_words()
-                self._end(
-                    # So ssh ends when its own questions get no answer.
-                    "nothing comes from the machine any more: it may sleep"
-                    if code == 255 and not said else
-                    f"the line to the machine dropped: {reason(said)}")
-        except OSError:
-            self._end("the line to the machine takes nothing any more")
-        except (ValueError, KeyError, TypeError, RecursionError):
-            self._end("what the machine says makes no sense")
+        if not inward.is_alive():
+            self._close_pipes()
 
     # From the client to Chrome.
 
@@ -379,9 +292,7 @@ class Live:
             elif kind == ASK:
                 self._answer(json.loads(data))
             elif kind == OVER:
-                words = clean(data.decode("utf-8", "replace"))
-                raise Failed("the machine says: \"%s\""
-                             % words.replace('"', "'"))
+                raise self._theirs(data)
             else:
                 raise ValueError
 

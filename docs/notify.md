@@ -43,10 +43,10 @@ package is still named `slack_bridge`.
 **A DM, or the log channel.** A DM goes to the Operator only when
 something waits for them: `tigerharness notify text '<two short
 sentences>' --kind <kind> --task <id>`, the kind `question` (parked
-first), `blocked` (only they can clear it), `broken`, `paused` (waiting
-for their `journal resume`) or `risk` (say what they must do);
-tigerharness adds the task's title. Anything else, done and news too,
-goes to the team's log channel: `tigerharness notify text "<what
+first), `blocked` (only they can clear it), `broken` or `risk` (say what
+they must do); tigerharness adds the task's title. Anything else, done,
+news and a stopped task too (whoever stopped it knows), goes to the
+team's log channel: `tigerharness notify text "<what
 happened>" --log`. In a drive or a worker the tool holds to this: done
 and news go to the log channel, and a message with neither `--kind` nor
 `--log` sends nothing. Long or routine DMs went unread; the [`slack-notify`
@@ -120,14 +120,17 @@ sent the message, since whoever can run notify can send any text.
 `TIGERHARNESS_WORKER_UNIT` set, as their units set them), a `--kind`
 message with neither `--log` nor `--channel` goes to the Operator's DM
 only when it waits for them: `question`, `blocked` and `broken` do;
-`paused` when the task's state is `paused`, which only their `journal
-resume` ends; `risk` when it has words. The rest, `done` and `news`
-always, goes to the team's log channel (a DM for a team with none), and
+`risk` when it has words. The rest, `done` and `news` always, goes to the team's log channel (a DM for a team with none), and
 it prints "Sent to the team's log channel, not the Operator's DM: ..."
 with the reason. A `text` with no `--kind`, or a `file`, sends nothing
 without `--log` or `--channel` (exit 2): leaving `--kind` out does not
 reach the DM. A drive holds the bot token, so this keeps an honest
 session to the rule; it is no wall against one that means to break it.
+
+**`--kind paused` is never a DM**, from any session: it goes to the log
+channel, and a team with none gets nothing (it says so, exit 0). Whoever
+stopped a task knows it. A session that stopped sends it with `--log` as
+well; one with older instructions, without `--log`, gets no error.
 
 `--task <id>` names the task a message is about. A task made from a Slack
 message before 0.7 also has a `deferred_origin.json` sidecar (only the

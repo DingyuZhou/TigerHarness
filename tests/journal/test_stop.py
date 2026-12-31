@@ -191,6 +191,7 @@ class TestStopAsks:
         out = capsys.readouterr().out
         assert "is now paused" in out
         assert "tigerharness journal resume t1" in out
+        assert "Send no DM: whoever stopped it knows." in out
         status = _status(paths)
         assert status.state is State.PAUSED
         assert status.next_action == "step 3"
