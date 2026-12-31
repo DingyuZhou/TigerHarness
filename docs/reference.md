@@ -104,6 +104,9 @@ uv add 'tigerharness[all]>=0.9'
 `--no-workspace` matters when a folder above has a `pyproject.toml`: without it,
 `uv init` writes this folder into that file.
 
+To update such an install later, name the version you want, as [the upgrade
+guide](upgrading.md) does: the same `uv add` line again keeps the version you have.
+
 With an install per folder, don't add the one-command install too: jobs find that
 one first on their `PATH`, so every team's would call its version by name.
 
