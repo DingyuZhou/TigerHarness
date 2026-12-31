@@ -23,6 +23,16 @@ inputs = [{ name = "how-many", from = 1, to = 500 }]
 #   command = ["./stop"]    # README.md has one for docker compose
 #   seconds = 60
 
+# A live line of your own: `bridge ask live test-database` opens a port in the
+# machine, and for each client there this program runs here, with the client at
+# its standard input and output. WHATEVER IT REACHES, THE MACHINE REACHES: point
+# it at things made for tests.
+#   [test-database]
+#   about = "The test database, as if it ran in the machine."
+#   command = ["nc", "localhost", "5433"]   # or a program of yours: ["./name"]
+#   live = true
+#   port = 5432             # in the machine; another free one if it is taken
+
 # Sees each message of `bridge ask chrome-remote-control` and may refuse it. It
 # is off. Without it every message passes. Read ./filter before you switch it on:
 # it is a sample, not a complete wall.

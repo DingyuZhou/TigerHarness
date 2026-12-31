@@ -30,6 +30,7 @@ Python's standard library is all it needs.
 | `~/test-bridge/`, on the Mac | The settings, the VM's key, the yeses, the log |
 | `connectors.toml` | Names each connector: a sentence, the command, a time limit, its inputs |
 | `bridge ask chrome-remote-control`, in the VM | The live line, off until the settings switch it on: an address in the VM that a client of the DevTools protocol connects to, such as Playwright |
+| `bridge ask live NAME`, in the VM | A live line of the company's own: a port in the VM that leads to a program on the Mac, once for each client. An entry in `connectors.toml` with `live = true` |
 
 ## What we chose
 
@@ -86,6 +87,19 @@ Python's standard library is all it needs.
     out to switch it off. `chrome-remote-control` is not in it at first: it can
     do more than the others together. It has the browser in its name because
     another browser's would speak another protocol, and get a switch of its own.
+14. **A live line of the company's own is a program with a standard input and
+    output**, once for each client. So `nc` is one, any language can write one,
+    and the bridge knows no protocol. There is no filter for it: the program
+    stands in the middle already. And no yes of its own: a person wrote the
+    entry, and the yes for the connectors covers it, as with `run`.
+15. **Each line has an ssh connection of its own**, and its clients share it.
+    So no line can hold up another, nor Chrome's. Within a line, 512 KB of a
+    client may be under way in one direction, and the other end reads no more
+    of it until some of that was taken. So a slow one is held back, as TCP
+    itself does it. (Chrome's line has a file on the disk instead: there, one
+    pipe carries the bridge's own steps too, and must not stand still.)
+16. **A connection that is cut is reset, not ended.** Half an answer must not
+    look like a whole one when a test ends in the middle.
 
 ## What we chose not to do
 
@@ -104,8 +118,12 @@ Python's standard library is all it needs.
   sessions too, and there is no place for a filter.
 - **A library for WebSockets.** The part that this needs is small, and the
   bridge has no dependency so far.
-- **For the live line: Safari, several clients, a recording**, and a filter
-  that is on by itself.
+- **For the live line to a browser: Safari, several clients, a recording**, and
+  a filter that is on by itself.
+- **`ssh -R` for a company's own line.** It needs no code, but it leads to an
+  address, not to a program that may look and refuse. Nor can it end a program
+  with its client, say who came, or limit how many do.
+- **UDP, and a line that opens again by itself.** Nobody has asked yet.
 - **A program in the background.** A person must be there for the yes, so it
   lives in a Terminal window and ends with it.
 - **Our own ssh code, or a server on the Mac.** The Mac has ssh. A server
@@ -144,6 +162,8 @@ Python's standard library is all it needs.
 - **A VM that sends the longest message there may be**, 100 MB of empty lists.
   The Mac's program reads each one whole, so that can cost it some GB of
   memory for a moment.
+- **What a program behind a line of the company's own reaches.** The VM reaches
+  it too, and so does every program in the VM.
 - **What the page shows.** The VM sees it. So do the addresses in `others`.
 
 ## What only a Mac can show

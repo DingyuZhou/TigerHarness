@@ -26,8 +26,10 @@ class Book:
     def __init__(self, folder: Path) -> None:
         self.path = folder / "log.txt"
 
-    def _note(self, text: str) -> str:
-        """Write *text* into the log: the time it got."""
+    def note(self, text: str) -> str:
+        """Write *text* into the log alone: the time it got. Any thread may
+        call this. The screen may have a question just now, and what the
+        machine does must not push that away."""
         now = f"{datetime.now():%Y-%m-%d %H:%M:%S}  "
         with open(self.path, "a", encoding="utf-8",
                   opener=lambda p, f: os.open(p, f, 0o600)) as log:
@@ -36,13 +38,13 @@ class Book:
 
     def tell(self, text: str) -> None:
         """One line, with the time. The screen gets what fits in a row."""
-        show(self._note(text), text)
+        show(self.note(text), text)
 
     def explain(self, text: str) -> None:
         """Words of this program that have to be read whole."""
         show()
         for line in text.splitlines():
-            self._note(line)
+            self.note(line)
             show(line)
 
 

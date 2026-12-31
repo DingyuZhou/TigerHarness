@@ -16,7 +16,7 @@ others = []                             # what a page may load from or go to
 [mac]
 connectors = CONNECTORS
 # What the machine may ask for in a test. A word that you take out is off.
-actions = ["open", "click", "type", "text", "console", "picture", "run"]
+actions = ["open", "click", "type", "text", "console", "picture", "live", "run"]
 # "chrome-remote-control" is off. In that list, it lets a program in the machine,
 # such as Playwright, steer this Chrome, and through it read files of this Mac
 # and write some. You are asked once, before the first time. README.md has more:

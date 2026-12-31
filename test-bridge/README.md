@@ -27,6 +27,8 @@ gets its data is a small program that you write, a **connector**.
 - [Each day](#each-day)
 - [A connector for your own site](#a-connector-for-your-own-site-in-ten-minutes)
 - [The live line](#the-live-line): Playwright in the machine steers the Mac's Chrome
+- [A live line of your own](#a-live-line-of-your-own): the machine uses a test database or a web
+  service of the Mac, as if it ran there
 - [What it protects](#what-it-protects), and [what this does not
   protect](#what-this-does-not-protect). Read the second before you use it at work
 - [A check on a real Mac](#a-check-on-a-real-mac-ten-minutes), once
@@ -204,6 +206,7 @@ project names them, so do not open it first.
 | `bridge ask console` | The errors and warnings since the last time |
 | `bridge ask actions` | What the Mac does for a test, each `on` or `off`, and the connectors with their inputs |
 | `bridge ask run fill-data 20` | Runs that connector, during a test. It says the exit code |
+| `bridge ask live test-database` | Opens [a live line of your own](#a-live-line-of-your-own), during a test. It says the address |
 | `bridge ask chrome-remote-control` | Opens [the live line](#the-live-line), for Playwright and programs like it. It says the address. Off until you switch it on |
 | `bridge ask done` | The site and the browser close |
 
@@ -325,7 +328,7 @@ developers**, and under **Developer** tick **Allow remote automation**.
 | Downloads | None | Into your Downloads folder |
 
 **`actions`**, under `[mac]`, is what the machine may ask for in a test: `open`, `click`, `type`,
-`text`, `console`, `picture` and `run`, all of them if the line is not there, and
+`text`, `console`, `picture`, `live` and `run`, all of them if the line is not there, and
 `chrome-remote-control` if you add it. What is not in the list is off, and the machine is told so:
 if you write the line, name all that you want. With `chrome-remote-control` in it, to leave out the
 others limits little: its client can click and type too.
@@ -345,7 +348,7 @@ protect](#what-this-does-not-protect) first. Then add it to the line `actions` u
 again:
 
 ```toml
-actions = ["open", "click", "type", "text", "console", "picture", "run", "chrome-remote-control"]
+actions = ["open", "click", "type", "text", "console", "picture", "live", "run", "chrome-remote-control"]
 ```
 
 During a test in Chrome, in the machine:
@@ -443,12 +446,112 @@ with the same number and nothing else in it:
   site's, so a filter that has to hold should let the client open your site's addresses only.
 - The steps of `bridge ask` do not pass through it. They are the short list above.
 
+## A live line of your own
+
+Does whoever tests in the machine need something else of this Mac, a test database or a web
+service? A line of your own puts it into the machine during a test, as if it ran there. You write
+a few lines into `connectors.toml`, and at most a small program, in any language. `nc`, which each
+Mac has, is often enough.
+
+**Whatever the program reaches, the machine reaches. So point it at things made for tests.**
+
+### A web service, in five minutes
+
+1. **Something to reach,** on the Mac, in a second window that stays open:
+
+   ```sh
+   mkdir -p /tmp/hello && echo "hello from the Mac" > /tmp/hello/index.html
+   python3 -m http.server 8025 --bind 127.0.0.1 --directory /tmp/hello
+   ```
+
+2. **The line,** at the end of `~/my-connectors/connectors.toml`:
+
+   ```toml
+   [hello]
+   about = "The test's web service, as if it ran in the machine."
+   command = ["nc", "localhost", "8025"]
+   live = true
+   port = 8025            # in the machine, or another one if that is taken
+   ```
+
+   This opens to the machine: all that the service at port 8025 of this Mac answers, and all that
+   it does when asked.
+
+3. **Use it.** In the machine: `bridge ask test main`. The connectors have changed, so the Mac asks
+   you for a yes. Then:
+
+   ```sh
+   bridge ask live hello
+   curl http://127.0.0.1:8025/
+   ```
+
+   You should see: `127.0.0.1:8025`, and `hello from the Mac`. Does the first say that `live` is
+   switched off? Your settings are older than this: add `"live"` to `actions` in
+   `~/test-bridge/settings.toml`, and start the bridge again.
+
+### A database
+
+In `connectors.toml`:
+
+```toml
+[test-database]
+about = "The test database, as if it ran in the machine."
+command = ["./to-database"]
+live = true
+port = 5432
+```
+
+And `~/my-connectors/to-database`, which has to be a program (`chmod +x`):
+
+```sh
+#!/bin/sh
+exec nc localhost 5433
+```
+
+In the machine, `bridge ask live test-database` says `127.0.0.1:5432`, and every client there uses
+that: `psql -h 127.0.0.1 -p 5432 ...`, a driver, a tool with windows.
+
+This opens to the machine: the whole database server at port 5433 of this Mac, with all that the
+user who signs in may do, also change and delete. The server asks for the password as it always
+does. So let it be a server with invented data and nothing else.
+
+### What the program has to do
+
+For each client that connects in the machine, the bridge starts it once. What the client sends
+arrives on its **standard input**; what it writes to its **standard output** goes back, bytes as
+they are.
+
+- When the client has said all, the program's input ends. **The program should end then too,** once
+  it has answered. When it ends, the client's connection closes. One that goes on all the same keeps
+  its place among the 16 below until the test is over, or for `idle` seconds.
+- It gets the same folder and environment as each connector, and `inputs` as they do (`bridge ask
+  live NAME INPUT`). What it writes to its error output is in `~/test-bridge/NAME.log`.
+- It may look at what passes, and refuse it in its own way. It stands in the middle anyway, so
+  there is no filter to switch on.
+- `idle = 600` closes a connection on which nothing passed for so many seconds, 900 at most. Without
+  it a connection may be quiet for as long as the test runs. `seconds` and `output` are not for
+  a line.
+- `port` is best 1024 or more. Below that, Linux gives a port to root alone, so it would be another
+  one each time.
+
+### What the bridge does
+
+- **It exists during a test.** When the test, the machine, the connection or the bridge ends, the
+  port goes, and each program with all that it started. (A program that puts itself into the
+  background as a service of its own is out of reach, as with each connector.) A client in the
+  middle of something sees an error then, not an end.
+- **16 clients at a time** on one line: one more is turned away at once. And 5 lines at a time.
+- A client that reads slowly holds back its own program, and nobody else.
+- `bridge ask actions` lists your lines. To switch all of them off, take `live` out of `actions`.
+- `log.txt` says when a line was opened, and for each client when it came and whose it is, as the
+  machine says. Not what passed. After 100 lines in a minute it only counts the rest.
+
 ## What it protects
 
 - **One machine.** The bridge talks to the machine whose key you compared, and checks it
   each time. If another one answers at that address, or another program of the Mac at that
   port, it gets no connection, none of its requests is read, and `bridge serve` says so.
-- **No door on the Mac.** The bridge takes no request from a caller, and for the live line it is
+- **No door on the Mac.** The bridge takes no request from a caller, and for each live line it is
   the Mac that calls, too. Besides the site itself, two things open a port, on `localhost`
   alone. While it tries the wall, some 10 seconds, the bridge listens for one word, and answers
   nothing. And during a test in Safari Apple's `safaridriver` listens, at a new number each
@@ -488,6 +591,9 @@ with the same number and nothing else in it:
 - **In the machine, the live line is open to each program there** that finds its address, other
   users' too: `http://127.0.0.1:9222/json/version` names it, as with any Chrome that has such a
   port. A page in a browser of the machine gets no answer.
+- **A live line of your own gives the machine all that its program reaches,** and that is up to your
+  program. It is open to each program in the machine, other users' and a page in a browser there
+  too, without a word from the bridge. Your yes for the connectors is the only question.
 - **What the page shows, the machine sees.**
 - **The machine is its key.** A copy of the machine has the same key, and so has whoever took
   the key out of it: the bridge cannot tell them apart. With `way = "ssh"` it goes where
@@ -517,12 +623,13 @@ with the same number and nothing else in it:
 - **Other programs on the Mac.** One with your rights can change the bridge, the key and the
   yeses. While a test runs, the site is there for each of them. And if one takes the site's
   address while `start` is still busy, its page is tested in the place of the site.
-- **The time limit stands still while the Mac sleeps.** After `kill -9` the site may still run.
+- **The time limit stands still while the Mac sleeps.** After `kill -9` of the bridge the site may
+  still run, and so may a program behind a live line of your own that does not end with its input.
 
 ## A check on a real Mac, ten minutes
 
 The project's tests run on Linux. These things only a Mac shows, so try them once, and after a
-big update of macOS, Lima or Chrome. One Mac has shown all five, on 2026-12-30 (macOS 15.7, a
+big update of macOS, Lima or Chrome. One Mac has shown the first five, on 2026-12-30 (macOS 15.7, a
 Lima machine, Chrome and Safari), but for the banner in step 2: it came there, and what most
 likely caused it is switched off since. Do [How to install](#how-to-install) and steps 1 to 3 of
 [a first try](#a-first-try) first, and leave both windows open. (While the bridge is not in the project's `main` branch
@@ -592,13 +699,18 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
      `bridge ask chrome-remote-control` gives an address again, without a question, and the
      script works once more.
 
+7. **A live line of your own,** if you use one: [the web service](#a-web-service-in-five-minutes),
+   with what you should see there. Then, on the Mac, `lsof -nP -iTCP:8025 -sTCP:LISTEN` shows
+   Python alone, and after the `curl` `pgrep -fl "nc localhost 8025"` shows nothing.
+
 Is one of them not so? The last lines of `~/test-bridge/log.txt` belong in a report.
 
 ## What it cannot do yet
 
 - No file fields, no Enter key, one test at a time, no `https://localhost`.
 - `console` leaves out `console.log`, and workers.
-- The live line is for Chrome alone, and for one client at a time.
+- The live line to a browser is for Chrome alone, and for one client at a time. Your own lines carry
+  what goes over TCP, not UDP.
 - Commits with submodules, or that need links between files, do not run as they should.
 - One settings file, so one site. `TEST_BRIDGE_FOLDER=~/other-bridge` names another folder on
   the Mac, for the commands `bridge new`, `bridge pair` and `bridge serve`.

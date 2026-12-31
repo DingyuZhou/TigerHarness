@@ -56,6 +56,12 @@ and what it has to answer is in the
 Take the `#` away before `[filter]` and its lines in `connectors.toml` to switch it on. The
 machine cannot ask for it with `bridge ask run`.
 
+**An entry with `live = true` is a live line of your own** (`bridge ask live NAME`): a port in the
+machine that leads to a program here, such as `nc localhost 5433` for a test database. The program
+runs once for each client, which is its standard input and output. Whatever it reaches, the machine
+reaches. `connectors.toml` has a sample, switched off, and the bridge's README
+[the steps](https://github.com/DingyuZhou/TigerHarness/tree/main/test-bridge#a-live-line-of-your-own).
+
 **All of them:**
 
 - run in a copy of this folder, as it was at your last yes. So use `./name` for a file

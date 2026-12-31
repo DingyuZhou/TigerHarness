@@ -1,5 +1,5 @@
-"""What goes over the live line, the one connection that stays open: small
-frames, the same in both directions.
+"""What goes over a live line, a connection that stays open: small frames, the
+same in both directions.
 
 A frame is a letter, the length of the rest in four bytes, and the rest. A
 message of the DevTools protocol goes in pieces, so that no end has to hold
@@ -38,27 +38,39 @@ class Quiet(OSError):
     """Nothing came for too long."""
 
 
+def frame(kind: bytes, data: bytes = b"") -> bytes:
+    """One frame, as it goes over the line."""
+    return _HEAD.pack(kind, len(data)) + data
+
+
 class Frames:
     """The frames that come in at the file *fd*. `EOFError` at its end, and
     `Quiet` when nothing comes for *patience* seconds."""
 
     def __init__(self, fd: int, patience: float | None = None) -> None:
-        self._fd, self._patience, self._rest = fd, patience, bytearray()
+        self.fd, self._patience, self._rest = fd, patience, bytearray()
 
     def _more(self, patience: float | None) -> None:
-        if not select.select([self._fd], [], [], patience)[0]:
+        if not select.select([self.fd], [], [], patience)[0]:
             raise Quiet("nothing comes any more")
-        piece = os.read(self._fd, 1 << 16)
+        piece = os.read(self.fd, 1 << 16)
         if not piece:
             raise EOFError
         self._rest += piece
 
-    def _next(self, size: int) -> bytes:
-        while len(self._rest) < size:
-            self._more(self._patience)
-        given = bytes(self._rest[:size])
-        del self._rest[:size]
-        return given
+    def _whole(self) -> tuple[bytes, bytes] | None:
+        """The next frame, if all of it is here."""
+        if len(self._rest) < _HEAD.size:
+            return None
+        kind, size = _HEAD.unpack_from(self._rest)
+        if size > MOST_FRAME:
+            raise ValueError("a frame is too long")
+        end = _HEAD.size + size
+        if len(self._rest) < end:
+            return None
+        data = bytes(self._rest[_HEAD.size:end])
+        del self._rest[:end]
+        return kind, data
 
     def first(self, mark: bytes, seconds: float) -> bytes:
         """What stands after *mark* on the first line that starts with it."""
@@ -77,10 +89,18 @@ class Frames:
 
     def __iter__(self) -> Iterator[tuple[bytes, bytes]]:
         while True:
-            kind, size = _HEAD.unpack(self._next(_HEAD.size))
-            if size > MOST_FRAME:
-                raise ValueError("a frame is too long")
-            yield kind, self._next(size)
+            if found := self._whole():
+                yield found
+            else:
+                self._more(self._patience)
+
+    def ready(self) -> Iterator[tuple[bytes, bytes]]:
+        """Those that are whole by now, after one look at what has come. It
+        never waits."""
+        yield from iter(self._whole, None)  # before it may be the end
+        with contextlib.suppress(Quiet):
+            self._more(0)
+        yield from iter(self._whole, None)
 
 
 class Sender:
@@ -96,7 +116,7 @@ class Sender:
     def send(self, kind: bytes, data: bytes = b"",
              within: float | None = None) -> None:
         """One frame. It has *within* seconds, if not the usual ones."""
-        self.raw(_HEAD.pack(kind, len(data)) + data, within)
+        self.raw(frame(kind, data), within)
 
     def raw(self, data: bytes, within: float | None = None) -> None:
         """*data* as it is: the first word, before any frame."""
@@ -122,7 +142,7 @@ class Sender:
             try:
                 if select.select([], [self._fd], [], 0)[1]:
                     with contextlib.suppress(BlockingIOError):
-                        os.write(self._fd, _HEAD.pack(BEAT, 0))
+                        os.write(self._fd, frame(BEAT))
             finally:
                 self._lock.release()
 

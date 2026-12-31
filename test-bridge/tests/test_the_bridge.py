@@ -710,10 +710,11 @@ def test_what_bridge_new_makes_works_at_once(world):
     """With the sample site: `start` brings it up, `fill-data` fills it."""
     line = started(world)
     assert ask(line, "actions") == (True, "".join(
-        f"on  {x}\n" for x in ACTIONS[:-1]) + (
+        f"on  {x}\n" for x in ACTIONS if x not in ("live", "run")) + (
         "on  chrome-remote-control\n"
         "    In a test in Chrome, opens a port in the machine, with which "
         "Playwright and its like steer it.\n"
+        "on  live\n    There is no live line of the company's own.\n"
         "on  run fill-data how-many\n"
         "    Adds invented customers to the test's database.\n"
         "    how-many: a whole number from 1 to 500"))
@@ -938,7 +939,8 @@ def test_connectors_need_a_test_that_runs(world):
 
 WORDS = {"open": {"path": "/"}, "click": {"target": "Export list"},
          "type": {"target": "Name", "text": "Gerda"},
-         "run": {"name": "fill-data", "inputs": ["1"]}}
+         "run": {"name": "fill-data", "inputs": ["1"]},
+         "live": {"name": "fill-data", "inputs": ["1"]}}
 
 
 @pytest.mark.parametrize("off", [*ACTIONS, REMOTE])
