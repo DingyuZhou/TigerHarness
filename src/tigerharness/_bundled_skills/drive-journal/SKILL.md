@@ -112,9 +112,11 @@ resumes from.
   `claim` tells you): finish the step you are on and start no other, not
   even a review round. Commit what is whole, log in `progress.md` what is
   done, half done and next, and release as "work left" (step 5), which
-  parks the task as `paused`. Then say where it stopped in one line to the
-  log channel (step 6), never as a DM and never "as you asked": a teammate
-  may have stopped it. Then end. A drive is also asked to stop when **the
+  parks the task as `paused`. Then, when nobody is watching, say where it
+  stopped in one line to the log channel: `tigerharness notify text
+  '<where it stopped>' --kind paused --task <id> --log`. It is no DM, and
+  does not say who asked: whoever stopped it knows, and it may have been a
+  teammate. Then end. A drive is also asked to stop when **the
   team's plan is nearly used up** or **the team's work hours are over**
   (`journal hours`): do the same, except that nothing is parked (a later
   drive goes on with the task by itself) and there is no need to notify.

@@ -397,9 +397,10 @@ def message(task: str, helper: bool, usage: bool = False,
             ", and end."
             if hours else
             ", which parks the task as paused, and end. If nobody is "
-            "watching, first say where it stopped in one line to the team's "
-            "log channel (`tigerharness notify text \"<where it stopped>\" "
-            "--log`), with no DM: whoever stopped it knows.")
+            "watching, first say where it stopped, not who asked, in one "
+            "line to the team's log channel: `tigerharness notify text "
+            f"'<where it stopped>' --kind paused --task {task} --log`. No "
+            "DM: whoever stopped it knows.")
     return asked + (
         "Finish the step you are on and start no other. Leave the work easy "
         "to pick up: commit what is whole, and append to the task's "
