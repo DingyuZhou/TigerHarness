@@ -457,7 +457,14 @@ echo 'select count(*) from customers' | bridge ask database-read-only
 ```
 
 The program runs on the Mac. What comes through that pipe is its input, its output comes back, and
-its exit code too.
+its exit code too. This is its whole entry, and `./` is the connectors folder:
+
+```toml
+[database-read-only]
+about = "Reads the test's database. One SQL statement a line, rows as JSON."
+command = ["./database-read-only"]
+live = true
+```
 
 **Whatever the program reaches, the machine reaches. So point it at things made for tests.**
 
@@ -479,13 +486,13 @@ its exit code too.
    (echo; sed -n '/^\[database-read-only\]/,/^$/p' "$NEW/connectors.toml") >> "$MINE/connectors.toml"
    ```
 
-   You should see: that the settings are there already, and what to write there for the new folder.
-   Do not: you keep your own. Nothing else changes, in your settings neither. (The program reads
+   You should see: where your folder is, and then a hint about your settings. Skip that hint: you
+   keep your own folder and your settings as they are. (The program reads
    the database of the sample site. For your own site see [below](#your-own-database).)
 
 2. **Start** the bridge on the Mac, `bridge serve` (Ctrl-C first if it runs from before the
    update), and in the machine a test: `bridge ask test main`. The connectors have changed, so
-   the Mac asks for a yes.
+   the Mac asks for a yes, as after each change there.
 
 3. **Read,** in the machine:
 

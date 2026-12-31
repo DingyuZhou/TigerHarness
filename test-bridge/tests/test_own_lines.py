@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -391,14 +392,17 @@ def piped(world: World, name: str, text: str, more: str = "") -> None:  # noqa: 
     world.yes()
 
 
+JOIN = ("import sys; from test_bridge import pipes; "
+        "sys.exit(pipes.join(sys.argv[1], sys.argv[2]))")
+
+
 def caller(world: World, made: bridge.Bridge, name: str, *inputs: str,  # noqa: F811
            **more) -> subprocess.Popen:
     """``bridge ask NAME``, but for the request, which it got answered."""
     ok, said = ask(made, "run", name=name, inputs=list(inputs))
     assert ok, said
     return subprocess.Popen(
-        [sys.executable, "-c", "import sys; from test_bridge import pipes; "
-         "sys.exit(pipes.join(sys.argv[1], sys.argv[2]))", world.vm,
+        [sys.executable, "-c", JOIN, world.vm,
          pipes.ADDRESS.fullmatch(said)[1]],
         **{"stdin": subprocess.PIPE, "stdout": subprocess.PIPE,
            "stderr": subprocess.PIPE, **more})
@@ -444,6 +448,62 @@ def test_callers_at_once_and_a_slow_one(far):
     for number, one in enumerate(all_):
         assert one.stdout.read() == b"%d done\n" % number
         assert one.wait(10) == 0
+
+
+def test_a_caller_waits_until_it_is_let_in(tmp_path):
+    """However late that is: what it said by then is not lost, nor its end."""
+    door = pipes.Door(str(tmp_path))
+    with subprocess.Popen(
+            [sys.executable, "-c", JOIN, tmp_path, door.address[5:]],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE) as one:
+        one.stdin.write(b"short")
+        one.stdin.close()
+        assert until(lambda: len(os.listdir(
+            tmp_path / "pipes" / door.address[5:])) == 2)
+        time.sleep(0.5)
+        its, came = door.accept(), b""
+        while piece := os.read(its.fds["in"], 9) if select.select(
+                [its.fds["in"]], [], [], 5)[0] else pytest.fail("no end"):
+            came += piece
+        os.write(its.fds["out"], b"said")
+        its.close(b"\7")
+        its.close(b"\1")  # once is enough
+        assert (came, one.stdout.read(), one.wait(10)) == (b"short", b"said", 7)
+    door.close()
+
+
+def test_a_caller_whose_input_and_output_do_not_wait(far):
+    """As some programs hand them on."""
+    piped(far, "through", "exec cat")
+    made = started(far, browser="chrome")
+    (given, says), (hears, out) = os.pipe(), os.pipe()
+    for fd in (given, out):
+        os.set_blocking(fd, False)
+    one = caller(far, made, "through", stdin=given, stdout=out)
+    os.close(given)
+    os.close(out)
+    time.sleep(0.7)
+    data, came = os.urandom(1 << 20), b""
+    threading.Thread(target=lambda: (
+        pipes._all_of(data, says), os.close(says))).start()
+    time.sleep(0.5)
+    while piece := os.read(hears, 1 << 16):
+        came += piece
+    os.close(hears)
+    assert came == data and one.wait(10) == 0
+
+
+def test_an_exit_code_that_could_not_be_written(tmp_path, monkeypatch, capfd):
+    """The disk may be full: that is no exit code."""
+    door = pipes.Door(str(tmp_path))
+    real = os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: 0 if data == b"\7"
+                        else real(fd, data))
+    threading.Thread(target=lambda: (select.select(
+        [door], [], []), door.accept().close(b"\7"))).start()
+    assert pipes.join(str(tmp_path), door.address[5:]) == pipes.CUT
+    assert "cut off before" in capfd.readouterr()[1]
+    door.close()
 
 
 @pytest.mark.parametrize("how", ["killed", "its reader leaves", "ctrl-c"])
@@ -1079,7 +1139,7 @@ def blocks(kind: str) -> list[str]:
 @pytest.mark.skipif(not shutil.which("nc"), reason="no nc here")
 def test_the_web_service_of_the_page(far):
     """As it stands there, but for the ports."""
-    web, = blocks("toml")
+    web = blocks("toml")[-1]
     port = next(PORTS)
     with open(far.connectors / "connectors.toml", "a") as file:
         file.write(web.replace("8025", str(port)))
@@ -1136,6 +1196,8 @@ def test_the_samples_of_a_line(world):  # noqa: F811
     text = (world.connectors / "connectors.toml").read_text()
     there = connectors.read({"connectors.toml": (False, text.encode())})
     assert there["database-read-only"][-3:] == (True, 0, 0)
+    assert tomllib.loads(blocks("toml")[0])["database-read-only"] == \
+        tomllib.loads(text)["database-read-only"]
     assert "test-database" not in there
     start, end = text.index("#   [test-database]"), text.index("# Sees each")
     text = text[:start] + re.sub(r"(?m)^#   ", "", text[start:end])

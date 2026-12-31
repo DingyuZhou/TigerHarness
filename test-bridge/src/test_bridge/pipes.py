@@ -17,6 +17,7 @@ import shutil
 import stat
 import sys
 import threading
+import time
 
 from .hand import opened
 
@@ -60,10 +61,10 @@ class Caller:
                 self.fds[pipe] = _pipe(
                     pipe, os.O_WRONLY if pipe == "out" else os.O_RDONLY,
                     self.place)
+            os.unlink("out", dir_fd=self.place)  # so it knows that it is in
         except OSError:
             self.close(b"")
             raise
-        os.unlink("out", dir_fd=self.place)  # so it knows that it is in
         self.user = os.fstat(self.place).st_uid
 
     def there(self) -> bool:
@@ -128,13 +129,23 @@ class Door:
 def _all_of(data: bytes, fd: int) -> None:
     left = memoryview(data)
     while left:
-        left = left[os.write(fd, left):]
+        try:
+            left = left[os.write(fd, left):]
+        except BlockingIOError:  # so whoever started this may have it
+            select.select([], [fd], [])
 
 
 def _say(fd: int) -> None:
     """All that this program's input has goes into *fd*, and then its end."""
     with contextlib.suppress(OSError):  # it was started without an input
-        while data := os.read(0, 1 << 16):
+        while True:
+            try:
+                data = os.read(0, 1 << 16)
+            except BlockingIOError:
+                select.select([0], [], [])
+                continue
+            if not data:
+                break
             _all_of(data, fd)
     os.close(fd)
 
@@ -155,22 +166,25 @@ def join(folder: str, name: str) -> int:
         heard = _pipe("out", os.O_RDONLY, here)
         door = _pipe(DOOR, os.O_WRONLY, place)
         os.write(door, own.encode("ascii"))
-        waits = select.poll()
-        waits.register(heard, select.POLLIN)
-        os.set_blocking(said, True)
-        threading.Thread(target=_say, args=(said,), daemon=True).start()
-        # Linux has news of a pipe only once somebody had it to write.
-        while not waits.poll(LET_IN * 1000):
-            if "out" in os.listdir(here):
+        end = time.monotonic() + LET_IN
+        while "out" in os.listdir(here):
+            if time.monotonic() > end:
                 print("the line to the Mac lets nobody in just now",
                       file=sys.stderr)
                 return CUT
-        os.set_blocking(heard, True)
+            time.sleep(0.01)
+        # Not sooner: what is in a pipe goes when the last one closes it, and
+        # until here nobody else has these open.
+        for pipe in (said, heard):
+            os.set_blocking(pipe, True)
+        threading.Thread(target=_say, args=(said,), daemon=True).start()
         while data := os.read(heard, 1 << 16):
             _all_of(data, 1)
         with open(CODE, "rb", opener=lambda p, f: os.open(
                 p, f | os.O_NOFOLLOW, dir_fd=here)) as file:
-            return file.read(1)[0]
+            if code := file.read(1):
+                return code[0]
+        raise OSError("it has no exit code")
     except BrokenPipeError:
         return 141  # whoever reads this has enough, as `head` does
     except KeyboardInterrupt:
