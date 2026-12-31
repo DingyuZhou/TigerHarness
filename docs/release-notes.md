@@ -1,10 +1,8 @@
 <!-- The text of the newest GitHub Release: everything below the title, pasted as it is (CONTRIBUTING.md, "Per-release recipe"). Pasted there, only full links work and every line end shows: one line per paragraph. -->
 
-# tigerharness 1.0.0
+# tigerharness 0.10.0
 
 Your AI team can now test your website in your Mac's own Chrome and Safari. Change the AI behind a teammate, and its notes stay. And a helper computer (for work on TigerHarness itself) can keep itself current.
-
-**1.0** says that our own teams do their work on it every day. It does not say that all of it is finished: each page tells what a part cannot do yet, and commands may still change. When one does, the upgrade guide says what to do.
 
 ## New: the test bridge
 
@@ -29,7 +27,7 @@ A helper is a second computer that builds for your team; for now it works on Tig
 - **It asks less.** `tigerharness helper update --all` updates it in one line, and asks only what is new.
 - **It speaks up, and only then.** It reports trouble with TigerHarness to the lead by itself, in public on GitHub, checked for keys and private words first. The lead writes to you when a helper really does not answer, once for all that waits there. `tigerharness helpers status` shows which version it runs, what it has in hand, and what stands in line.
 - Its setup now asks you to pick its model and effort.
-- **A helper from before 1.0** needs this once: [To bring it up to date](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#to-bring-it-up-to-date).
+- **A helper from before 0.10** needs this once: [To bring it up to date](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#to-bring-it-up-to-date).
 
 ## Fixed
 
@@ -37,4 +35,4 @@ A helper is a second computer that builds for your team; for now it works on Tig
 - The upgrade guide's steps for going back to an older TigerHarness deleted rules that a team had written into its journal's `OPERATING.md`. Now they set that file aside, and you copy your rules back.
 - When a file sat in the place of a team's journal folder, the watch over the task list saw an empty list. Now it says what is wrong.
 
-**Updating from 0.9.0?** `uv tool install --force 'tigerharness[all]>=1.0'` (one install per teams folder: `uv add 'tigerharness[all]>=1.0'` there), then `tigerharness init --refresh` in each team's folder. Commit what changed: `AGENTS.md` gets a new part, and `knowledge/team-lessons.md` is a new file, so `git add` it. Open new chats, and with workers `tigerharness worker restart`. [Step by step, with the way back](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md#from-09). **From an older one?** Follow [the upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md): most of what is new came with [0.9.0](https://github.com/DingyuZhou/TigerHarness/blob/v0.9.0/docs/release-notes.md), and its other known limits still hold. One of them: on Claude, if you turned on extra usage, work past the plan's limit is billed.
+**Updating from 0.9.0?** `uv tool install --force 'tigerharness[all]>=0.10'` (one install per teams folder: `uv add 'tigerharness[all]>=0.10'` there), then `tigerharness init --refresh` in each team's folder. Commit what changed: `AGENTS.md` gets a new part, and `knowledge/team-lessons.md` is a new file, so `git add` it. Open new chats, and with workers `tigerharness worker restart`. [Step by step, with the way back](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md#from-09). **From an older one?** Follow [the upgrade guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/upgrading.md): most of what is new came with [0.9.0](https://github.com/DingyuZhou/TigerHarness/blob/v0.9.0/docs/release-notes.md), and its known limits still hold. Two of them: commands may still change between versions (the upgrade guide then says what to do); and on Claude, if you turned on extra usage, work past the plan's limit is billed.
