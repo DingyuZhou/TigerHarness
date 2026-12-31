@@ -19,7 +19,8 @@ from .vm import ALIAS, Shut
 
 #: The files of a new connectors folder, and whether each is a program.
 NEW = {"connectors.toml": False, "start": True, "fill-data": True,
-       "database-read-only": True, "filter": True, "README.md": False, ".gitignore": False}
+       "database-read-only": True, "filter": True, "README.md": False,
+       ".gitignore": False}
 _KIND = {"ssh-ed25519": "ed25519", "ssh-rsa": "rsa"}
 
 
