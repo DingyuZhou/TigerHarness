@@ -61,6 +61,8 @@ def test_it_tells_the_session_that_holds_the_task(
     assert text.startswith("The Operator asked to stop journal task t1 ")
     assert "`tigerharness journal release t1 " in text
     assert "start no other" in text
+    # Whoever stopped it knows: the log channel, not the Operator's DM.
+    assert text.endswith("--log`), with no DM: whoever stopped it knows.")
 
 
 def test_a_helper_session_reports_back_instead(

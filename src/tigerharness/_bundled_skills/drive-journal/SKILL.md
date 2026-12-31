@@ -112,11 +112,12 @@ resumes from.
   `claim` tells you): finish the step you are on and start no other, not
   even a review round. Commit what is whole, log in `progress.md` what is
   done, half done and next, and release as "work left" (step 5), which
-  parks the task as `paused`. Then notify and end. A drive is also asked
-  to stop when **the team's plan is nearly used up** or **the team's work
-  hours are over** (`journal hours`): do the same, except
-  that nothing is parked (a later drive goes on with the task by itself)
-  and there is no need to notify.
+  parks the task as `paused`. Then say where it stopped in one line to the
+  log channel (step 6), never as a DM and never "as you asked": a teammate
+  may have stopped it. Then end. A drive is also asked to stop when **the
+  team's plan is nearly used up** or **the team's work hours are over**
+  (`journal hours`): do the same, except that nothing is parked (a later
+  drive goes on with the task by itself) and there is no need to notify.
 - **Work another persona did**, such as a review, recorded under its
   name:
 
@@ -214,9 +215,9 @@ own), say how the drive ended in one Slack message.
 A DM goes to the Operator only when something waits for them:
 `tigerharness notify text '<two short sentences>' --kind <kind> --task <id>`,
 the kind `question` (parked first), `blocked` (only they can clear it),
-`broken`, `paused` (waiting for their `journal resume`) or `risk` (say what
-they must do); tigerharness adds the task's title. Anything else, done and
-news too, goes to the team's log channel:
+`broken` or `risk` (say what they must do); tigerharness adds the task's
+title. Anything else, done, news and a stopped task too (whoever stopped it
+knows), goes to the team's log channel:
 `tigerharness notify text "<what happened>" --log`. In a drive or a worker
 the tool holds to this: done and news go to the log channel, and a message
 with neither `--kind` nor `--log` sends nothing.

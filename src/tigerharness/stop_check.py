@@ -396,8 +396,10 @@ def message(task: str, helper: bool, usage: bool = False,
             if off_hours else
             ", and end."
             if hours else
-            ", which parks the task as paused, tell the Operator it is "
-            "paused (with a Slack DM, if nobody is watching), and end.")
+            ", which parks the task as paused, and end. If nobody is "
+            "watching, first say where it stopped in one line to the team's "
+            "log channel (`tigerharness notify text \"<where it stopped>\" "
+            "--log`), with no DM: whoever stopped it knows.")
     return asked + (
         "Finish the step you are on and start no other. Leave the work easy "
         "to pick up: commit what is whole, and append to the task's "
