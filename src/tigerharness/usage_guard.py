@@ -1458,9 +1458,9 @@ def _share_line(lines: Mapping[str, Line], reading: Reading, now: float,
         return []
     week = [w for w in reading.limits if w.name == line.limit
             and w.resets_at is not None and w.resets_at > now]
-    if week and reading.error and not reading.trusted(now):
+    if reading.error and not reading.trusted(now):
         stands = ("it holds nothing back now: the plan cannot be read, and "
-                  "the last reading is too old to count")
+                  "no reading of the last hour says how far it is used")
     elif week:
         percent, until = line.today(week[0], now)
         stands = (f"drives pause at {percent}% today, until "
