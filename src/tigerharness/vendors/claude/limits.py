@@ -18,9 +18,13 @@ from tigerharness.vendors.claude import billing
 #: How long ``claude`` may take to answer.
 ASK_TIMEOUT_S = 20.0
 #: Asks ``claude`` for the plan usage and nothing else. Without
-#: ``skip_behaviors`` it would scan a week of local transcripts too.
+#: ``skip_behaviors`` it would scan a week of local transcripts too. No
+#: settings and no MCP servers of the folder it runs in: a job behind a wall
+#: may write there, and ``claude -p`` ran the hook and the ``apiKeyHelper``
+#: that a ``.claude/settings.json`` there named (2.1.346).
 ASK_ARGS = ("-p", "--input-format", "stream-json",
-            "--output-format", "stream-json", "--verbose")
+            "--output-format", "stream-json", "--verbose",
+            "--setting-sources", "user", "--strict-mcp-config")
 ASK_REQUEST = {"type": "control_request", "request_id": "usage", "request": {
     "subtype": "get_usage", "skip_behaviors": True}}
 #: The limits that count, as Claude Code names them and as the core does

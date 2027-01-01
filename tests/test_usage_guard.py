@@ -150,7 +150,9 @@ def test_it_asks_claude_code_and_sends_no_prompt(sandbox_usage) -> None:
     reading = ug.read(NOW)
     [(argv, cwd, request, timeout)] = sandbox_usage.calls
     assert argv == ["/sandbox/bin/claude", "-p", "--input-format", "stream-json",
-                    "--output-format", "stream-json", "--verbose"]
+                    "--output-format", "stream-json", "--verbose",
+                    # Nothing planted in the folder it runs in has a part.
+                    "--setting-sources", "user", "--strict-mcp-config"]
     assert cwd == ug.usage_file().parent and cwd.is_dir()
     assert request.endswith("\n") and json.loads(request) == {
         "type": "control_request", "request_id": "usage",

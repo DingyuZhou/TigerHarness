@@ -142,7 +142,13 @@ TigerHarness has no sandbox of its own. So:
    account, in a container or in a virtual machine
    ([a team's computer](add-a-computer.md#a-teams-computer)). It keeps them
    from your files, not from the accounts you sign in there: give it a GitHub
-   account that has only what the team needs.
+   account that has only what the team needs. If you wall single jobs under
+   your own user instead, let them write no folder from which a program
+   outside takes settings. Codex takes variables, `PATH` too, from `.env` in
+   its folder (`~/.codex`), so a job that can write there can have the next
+   Codex outside run a program of its choice: give the job a Codex folder of
+   its own. In `~/.local/state/tigerharness` a job needs to write only
+   `drive-slots`, `logins` and `reports`.
 6. **Give a helper computer little to lose.** A
    [helper](add-a-computer.md) works on orders from GitHub while nobody
    watches, on the Claude plan signed in there. It takes them only from the
