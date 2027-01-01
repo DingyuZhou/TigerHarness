@@ -149,22 +149,29 @@ MAX_READ = 4 * 1024 * 1024
 
 def read_text(path: Path) -> str:
     """A file a session wrote, as text: bad bytes read as replacement
-    characters. Anything but a regular file (a FIFO, a link to
-    ``/dev/zero``, a folder), or one over :data:`MAX_READ` bytes, raises
-    ``OSError``, so that a reader never hangs on it or fills memory.
+    characters. Raises as :func:`read_bytes`."""
+    return read_bytes(path).decode("utf-8", errors="replace")
+
+
+def read_bytes(path: Path, *, follow: bool = True) -> bytes:
+    """A file a session wrote. Anything but a regular file (a FIFO, a link
+    to ``/dev/zero``, a folder; any link, without *follow*), or one over
+    :data:`MAX_READ` bytes, raises ``OSError``, so that a reader never hangs
+    on it or fills memory.
 
     The type is checked on the open file, not on the name, so a swap
     between a check and the open cannot slip a FIFO in; ``O_NONBLOCK``
     lets the open of a FIFO return at once instead of waiting for a
     writer."""
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+                 | (0 if follow else os.O_NOFOLLOW))
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"{path} is not a regular file")
         data = handle.read(MAX_READ + 1)
     if len(data) > MAX_READ:
         raise OSError(f"{path} is over {MAX_READ} bytes")
-    return data.decode("utf-8", errors="replace")
+    return data
 
 
 def _sha_of(path: Path, part) -> str:

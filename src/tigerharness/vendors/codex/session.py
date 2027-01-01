@@ -11,6 +11,7 @@ from tigerharness.vendors.answers import Session
 #: The session's id in its shells, its sub-agents' too (theirs is
 #: ``CODEX_THREAD_ID``).
 ID_ENV = "CODEX_SESSION_ID"
+THREAD_ENV = "CODEX_THREAD_ID"
 #: The first word of the program that Codex runs a command under in its own
 #: sandbox, the first process of a process space of the command's own.
 SANDBOX = "codex-linux-sandbox"
@@ -44,3 +45,10 @@ def session(process: owner.ProcStat, env: Mapping[str, str],
 
 def session_id(env: Mapping[str, str]) -> str | None:
     return env.get(ID_ENV, "").strip() or None
+
+
+def helper(env: Mapping[str, str]) -> bool:
+    """Whether *env* is a sub-agent's shell: its thread is not the
+    session's own. Where no thread is named, no."""
+    thread = env.get(THREAD_ENV, "").strip()
+    return bool(thread) and thread != session_id(env)

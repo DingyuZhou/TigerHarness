@@ -77,21 +77,21 @@ def _first_h1(text: str) -> str:
     return ""
 
 
-def _write_atomic(path: Path, content: str) -> None:
+def _write_atomic(path: Path, content: str | bytes) -> None:
     """Write ``content`` to ``path`` via a same-directory temp file +
     rename. Guarantees a reader never sees a half-written file even if
     the writer is SIGKILLed mid-write."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
+        mode="wb",
         dir=str(path.parent),
         prefix=f".{path.name}.",
         suffix=".tmp",
         delete=False,
     )
     try:
-        tmp.write(content)
+        tmp.write(content if isinstance(content, bytes)
+                  else content.encode("utf-8"))
         tmp.flush()
         os.fsync(tmp.fileno())
         tmp.close()

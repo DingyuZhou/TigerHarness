@@ -128,6 +128,7 @@ there. To queue and look:
     tigerharness journal new --prd brief.md [--persona <Name>] [--title "..."]
     tigerharness journal list
     tigerharness journal status <task-id>
+    tigerharness journal tell <task-id> --note more.md [--by <who>]   # more words for its brief
     tigerharness journal stop <task-id> [--now]
     tigerharness journal resume <task-id>
     tigerharness journal abort <task-id> --reason "..." [--now]
@@ -146,6 +147,10 @@ the id with `journal list`, run the command and pass on what it prints:
   they want it ended right now.
 - `resume <id>`: lets a paused task go on, or calls a stop off.
 - `abort <id>`: stops it for good.
+
+**New words for a task that is queued or running** go through `tell`, never
+through `stop` and `resume`: they land at the end of its brief, and the
+session at work on it is told to read them.
 
 Use the `journal-new` skill to write the brief: it adds the Operator's
 verbatim message. Working a task is skill-only: the `drive-journal` skill
@@ -333,7 +338,8 @@ Kept by the tooling:
   notices fail three times in a row, and once more when they get through
   again: tell the Operator in the session, since Slack cannot.
 - `.claude/hooks/stop-check.py` — tells a session at work that the
-  Operator asked to stop its task, or a drive that the team's plan is nearly used up
+  Operator asked to stop its task or that the task's brief has a new part
+  (`journal tell`), or a drive that the team's plan is nearly used up
   or the team's work hours are over.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 

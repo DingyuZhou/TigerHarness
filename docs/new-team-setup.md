@@ -183,6 +183,8 @@ when the vendor's CLI is not on `PATH`.
   says nothing until you ask for its session's task to stop
   (`tigerharness journal stop <id>`) or, in a timer drive, the Claude plan
   is nearly used up; then it tells the session to wrap up. See [journal.md](journal.md#stopping-a-task).
+  It also tells the session, once, when you gave its task
+  [more words](journal.md#more-words-for-a-task) (`journal tell`).
 
 `init` never overwrites a file; into an existing `settings.local.json` it
 merges the one key. It does not create `journal/` (the first `journal new`

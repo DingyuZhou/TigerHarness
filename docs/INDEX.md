@@ -28,6 +28,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Have the board take important tasks first (`journal important`, `journal new --important`), and why a drive may not mark one | [drive-timer.md](drive-timer.md#important-tasks-first) |
 | See what each task cost, in money at API prices, turns and time (`journal cost`) | [journal.md](journal.md#what-a-task-cost) |
 | Have a task come back every week or month by itself (`tigerharness schedule`) | [journal.md](journal.md#tasks-that-repeat) |
+| Give a task that is queued or running more words, and have its session read them (`tigerharness journal tell`) | [journal.md](journal.md#more-words-for-a-task) |
 | Stop a running task safely, pause it, end it right now, or let it go on (`tigerharness journal stop` / `resume` / `abort`) | [journal.md](journal.md#stopping-a-task) |
 | Free a task an abandoned session still holds (`tigerharness journal release <id> --force`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
 | Have a session follow up when a task finishes (the board watch), or turn that off | [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) |
@@ -136,7 +137,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
   on the board finishes, and tells you.
 - **Stop check.** `init` also installs `.claude/hooks/stop-check.py`, a
   `PostToolUse` hook: it tells a session at work that the Operator asked
-  to stop its task, or a drive that the Claude plan is nearly used up.
+  to stop its task or that the task's brief has a new part, or a drive
+  that the Claude plan is nearly used up.
 - **Other vendors.** `tigerharness ask codex` sends one prompt to Codex
   and prints the answer; `agent_sdk` is a typed API over the `claude -p`
   and `codex exec` CLIs.

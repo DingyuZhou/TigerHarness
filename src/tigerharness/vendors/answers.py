@@ -262,10 +262,12 @@ class Sessions:
     or None. The journal asks every adapter, the nearest process first, so
     it answers for its own program alone. *id(env)* is the id of the
     session whose shell has the environment *env*, for a caller that needs
-    no process; None when it names none."""
+    no process; None when it names none. *helper(env)*, where the vendor
+    tells: whether that shell is a helper session's inside it."""
 
     of: Callable[[ProcStat, Mapping[str, str], Path | None], Session | None]
     id: Callable[[Mapping[str, str]], str | None]
+    helper: Callable[[Mapping[str, str]], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -412,7 +414,10 @@ class Setup:
     refuse it, None when they do not. *leftovers(team)* names what
     an older version left in the vendor's files, one line each.
 
-    The last three only where the tool needs them. *persona_files(team,
+    The last four only where the tool needs them. *hears_tell(team)*: does
+    the same thing, as it is installed there now, also tell a session of a
+    new part of its task's brief (``journal tell``)? Without this answer, no:
+    its journal commands do. *persona_files(team,
     name)*: the vendor's own files for one persona, which ``refresh``
     writes and which go with the persona; with this answer, ``init`` calls
     ``refresh`` after a persona joined, too. *trust(team, wanted)*: have the
@@ -435,6 +440,7 @@ class Setup:
     hears_stop: Callable[[Path], bool]
     agent_note: Callable[[str, str], str | None]
     leftovers: Callable[[Path], list[str]]
+    hears_tell: Callable[[Path], bool] | None = None
     persona_files: Callable[[Path, str], list[Path]] | None = None
     trust: Callable[[Path, bool], Refreshed] | None = None
     left: Callable[[Path, Callable[[Path], str]], Refreshed] | None = None

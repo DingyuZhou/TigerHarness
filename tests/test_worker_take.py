@@ -1682,7 +1682,7 @@ class TestFourHours:
                                                 monkeypatch):
         calls = []
 
-        def held(journal, session, asked):
+        def held(journal, session, asked, holds=None):
             calls.append(asked)
             if not asked:
                 raise stop_check._Unreadable

@@ -1,4 +1,5 @@
-"""``tigerharness journal`` CLI: queue (``new``, ``after``), inspect
+"""``tigerharness journal`` CLI: queue (``new``, ``after``), give a queued or
+running task more words (``tell``), inspect
 (``list`` / ``status`` / ``due`` / ``operator-ok``), drive (``sweep`` / ``claim`` /
 ``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
 close or reopen (``abort`` / ``answer``) journal tasks, and set how many
@@ -71,7 +72,7 @@ from tigerharness.journal.sweep import (
 )
 from tigerharness.journal import important as _important
 from tigerharness.journal import (
-    board, cost, deps, operator_words, owner as _owner, worklog,
+    board, cost, deps, operator_words, owner as _owner, tell, worklog,
 )
 from tigerharness import (
     drive_timer, markers, notebooks, shims, usage_guard, vendor_waits,
@@ -392,38 +393,42 @@ def _ensure_operator_folder(paths: JournalPaths) -> str:
     return ""
 
 
-def _unclear_operator_words(prd_text: str, wanted: bool) -> str:
+def _unclear_operator_words(prd_text: str, wanted: bool,
+                            what: str = "brief") -> str:
     """Why ``--operator-words``, run outside a drive, would keep nothing
-    from this brief, else "". A drive's flag is no refusal: it keeps
-    nothing by rule (:func:`_record_brief` says so)."""
+    from this brief (or *what* it is), else "". A drive's flag is no
+    refusal: it keeps nothing by rule (:func:`_record_brief` says so)."""
     if not wanted or markers.by_itself():
         return ""
     try:
         said = operator_words.brief_quote(prd_text)
     except operator_words.UnclearQuote as exc:
-        return (f"{exc}, so what Markdown shows as the Operator's quote is "
+        why = str(exc).replace("the brief", f"the {what}")
+        return (f"{why}, so what Markdown shows as the Operator's quote is "
                 f"unclear. {exc.fix}")
     if said is None:
-        return ("the brief has no \"Operator's original message (verbatim)\" "
-                "section quoting them (`>` lines). Without the flag the "
-                "brief is queued as context, not their words")
+        return (f"the {what} has no \"Operator's original message "
+                f"(verbatim)\" section quoting them (`>` lines). Without the "
+                f"flag the {what} is queued as context, not their words")
     return ""
 
 
 def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
-                  wanted: bool) -> None:
+                  wanted: bool, what: str = "brief",
+                  command: str = "new") -> None:
     """With ``--operator-words``, outside a drive, keep what the brief's
     verbatim section quotes as the Operator's words (checked clear by
-    :func:`_unclear_operator_words` before the task was made). Never by
+    :func:`_unclear_operator_words` before the task was made). So for
+    *what* ``journal`` *command* was given. Never by
     default: a program that queues tasks unattended (an approval hand-off,
     say) may have put a teammate's text under that heading."""
     where = operator_words.shown(paths, task_id)
     if wanted and markers.by_itself():
         print(f"  operator:     none: queued by a drive or a worker, so the "
-              f"brief's quote "
-              f"is not recorded as the Operator's words (only `journal new "
-              f"--operator-words` from the Operator's own session writes "
-              f"{where})")
+              f"{what}'s quote "
+              f"is not recorded as the Operator's words (only `journal "
+              f"{command} --operator-words` from the Operator's own session "
+              f"writes {where})")
         return
     try:
         said = operator_words.brief_quote(prd_text)
@@ -432,19 +437,20 @@ def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
     if said is None:
         return
     if not wanted:
-        print(f"  operator:     none: the brief's quote is not recorded as "
-              f"the Operator's words (only `journal new --operator-words`, "
-              f"from the Operator's own session, writes {where})")
+        print(f"  operator:     none: the {what}'s quote is not recorded as "
+              f"the Operator's words (only `journal {command} "
+              f"--operator-words`, from the Operator's own session, writes "
+              f"{where})")
         return
     try:
         operator_words.record_brief(paths, task_id, prd_text)
     except OSError as exc:
-        log.warning("new: %s: the brief's quote was not recorded: %s",
-                    task_id, exc, extra=ALSO_PRINTED)
+        log.warning("%s: %s: the %s's quote was not recorded: %s", command,
+                    task_id, what, exc, extra=ALSO_PRINTED)
         print(f"  operator:     none: {where} cannot be written here ({exc}), "
-              f"so the brief's quote is not the Operator's words")
+              f"so the {what}'s quote is not the Operator's words")
         return
-    print(f"  operator:     {where} (the brief's quote, as the Operator's "
+    print(f"  operator:     {where} (the {what}'s quote, as the Operator's "
           f"words):")
     for line in said.splitlines():
         print(f"                > {operator_words.printable(line)}")
@@ -482,6 +488,156 @@ def cmd_operator_ok(args: argparse.Namespace) -> int:
               f"{operator_words.folder(paths)} (a later answer on the same "
               f"task ends one).")
     return 0 if oks else 1
+
+
+# ---------------------------------------------------------------------------
+# tell  (more words for a task that is queued or at work)
+# ---------------------------------------------------------------------------
+
+_NEW_TASK = ("Nobody reads its brief any more: queue a new task for this "
+             "(`tigerharness journal new --prd <brief.md>`).")
+
+
+def cmd_tell(args: argparse.Namespace) -> int:
+    """``journal tell`` under the task's lock: see :func:`_tell_locked`."""
+    try:
+        if args.note == "-":
+            data = sys.stdin.buffer.read(operator_words.MAX_READ + 1)
+        else:
+            with open(Path(args.note).expanduser(), "rb") as handle:
+                data = handle.read(operator_words.MAX_READ + 1)
+        words = data.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: cannot read --note {args.note!r}: {exc}. Nothing was "
+              f"written.", file=sys.stderr)
+        return 2
+    if not words.strip():
+        print(f"error: --note {args.note!r} is empty. Nothing was written.",
+              file=sys.stderr)
+        return 2
+    paths = _paths_from_args(args)
+    return _run_locked(paths, args.task_id,
+                       lambda: _tell_locked(args, paths, words))
+
+
+def _tell_locked(args: argparse.Namespace, paths: JournalPaths,
+                 words: str) -> int:
+    """Add *words* to the end of an unfinished task's brief
+    (:mod:`tigerharness.journal.tell`), and have the session at work on it,
+    if there is one, hear of it. The task's status does not change.
+
+    In a drive or a worker only for the task that session holds itself: what
+    it read on the way must not reach another task as part of its brief."""
+    status = _load_task(paths, args.task_id)
+    if status is None:
+        if paths.task_exists(args.task_id, archived=True):
+            print(_NEW_TASK, file=sys.stderr)
+        return 1
+    if status.retired:
+        print(f"error: {_retired_refusal(status, 'add to its brief')}",
+              file=sys.stderr)
+        return 1
+    alone = markers.by_itself()
+    if alone:
+        me = _owner.current_owner()
+        if (me is None or status.owner != me
+                or status.state is not State.IN_PROGRESS):
+            held = _held_by(paths, me) if me else None
+            log.warning("tell refused: %s is not this session's (%s is set)",
+                        status.id, alone, extra=ALSO_PRINTED)
+            print(f"error: a session in a drive or a worker adds only to the "
+                  f"brief of the task it holds itself ({held or 'none here'}"
+                  f"), not to {status.id}'s. Nothing was written.",
+                  file=sys.stderr)
+            return 1
+    if status.state is State.DONE:
+        print(f"error: {_named(status)} is finished. {_NEW_TASK} Nothing "
+              f"was written.", file=sys.stderr)
+        return 1
+    unclear = _unclear_operator_words(words, args.operator_words, "note")
+    if unclear:
+        print(f"error: --operator-words: {unclear}. Nothing was written.",
+              file=sys.stderr)
+        return 2
+    ok = None
+    if args.operator_words and not alone:
+        cannot = _ensure_operator_folder(paths)
+        if cannot:
+            print(f"error: {cannot}. Nothing was written.", file=sys.stderr)
+            return 1
+        ok = _standing_tip(paths, status.id)
+    try:
+        tell.append(paths, status.id, words, _teller(args))
+    except OSError as exc:
+        log.warning("tell refused: %s: %s", status.id, exc, extra=ALSO_PRINTED)
+        print(f"error: cannot add to the brief of {status.id}: {exc}. "
+              f"Nothing was written.", file=sys.stderr)
+        return 1
+    log.info("tell: added to the brief of %s", status.id)
+    print(f"Added to the brief of {_named(status)}.")
+    _record_brief(paths, status.id, words, args.operator_words, "note",
+                  "tell")
+    if ok and _standing_tip(paths, status.id) is None:
+        print(f"Their new words end the Operator's OK to land {ok}: nothing "
+              f"lands on it now; for a new one the task has to ask again.")
+    print(_who_hears(paths, status))
+    return 0
+
+
+def _standing_tip(paths: JournalPaths, task_id: str) -> str | None:
+    """The commit of the task's landing OK, while one stands and can be
+    read."""
+    with contextlib.suppress(OSError):
+        ok = operator_words.standing_ok(paths, task_id)
+        return ok.keys["ok"] if ok else None
+    return None
+
+
+def _teller(args: argparse.Namespace) -> str:
+    """Whose words they are, for their heading: one line. Without ``--by``
+    it says "the Operator" only for words that came with their flag, since a
+    teammate's session runs this too; and a drive's always say that they are
+    a drive's."""
+    name = operator_words.printable(" ".join((args.by or "").split()))[:80]
+    if markers.by_itself():
+        drive = "the drive or worker that works this task"
+        return f"{name}, in {drive}" if name else drive
+    return name or ("the Operator" if args.operator_words
+                    else "a session a person opened")
+
+
+def _who_hears(paths: JournalPaths, status: Status) -> str:
+    """Have the session at work on *status* hear of its brief's new part;
+    what ``tell`` prints of it."""
+    if not _attended(status):
+        return ("No session is at work on it: whoever takes it next reads "
+                "the words in its brief.")
+    owner = status.owner
+    assert owner is not None  # attended, so claimed
+    at_work = f"A session is at work on it ({_owner.describe(owner)})"
+    try:
+        tell.mark(paths, status)
+    except OSError as exc:
+        # The words are there: failing now would have them written twice.
+        log.warning("tell: cannot leave word for the session at work on %s: "
+                    "%s", status.id, exc, extra=ALSO_PRINTED)
+        return (f"{at_work}, but it does not hear of this by itself: "
+                f"{exc}. Tell it, or stop and resume the task.")
+    if status.stop_asked:
+        return (f"{at_work}, which was asked to stop, and hears that alone: "
+                f"the next one reads the whole brief.")
+    # Its own tool, which need not be the team's; the team's where its
+    # process cannot be looked at, none for a person at a terminal.
+    found = _owner.read_stat(owner.pid)
+    name = _owner.agent_name(found) if found else _vendor(paths).name
+    tool = vendors.adapter(name) if name else None
+    if _worker_of(paths, status) or _hook_tells(paths, tool):
+        return f"{at_work}: it hears of it after one of its next tool calls."
+    return (f"{at_work}: it hears of it at its next `journal step-done` or "
+            f"`claim`, or before it can release the task as done."
+            + (" `tigerharness init --refresh` brings the team's stop check "
+               "up to date, which tells it sooner."
+               if tool and tool.setup and tool.setup.hears_tell else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -2123,6 +2279,7 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     status.sessions += 1
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
+    tell.clear(paths, status.id)  # whoever claims it reads the whole brief
     cost.note_claim(paths.task_dir(status.id), me.session_id, time.time())
 
     # Drive context only: leave the thin driver trace. No --driver (the
@@ -2325,23 +2482,54 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
         print(f"  waited for:  {line}")
     if notebook:
         print(f"  notebook:    {notebook}")
-    _print_stop_notice(_paths_from_args(args), status)
+    _print_notices(_paths_from_args(args), status)
 
 
-def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
+def _print_notices(paths: JournalPaths, status: Status) -> None:
+    """Tell the session working *status* what the stop check would: to stop,
+    else of a new part of its brief, where no hook tells it that
+    (:func:`_hook_tells`), and only the session that holds the task. A
+    helper session inside it that asks leaves it for its caller, where the
+    vendor lets the two be told apart."""
+    if _print_stop_notice(paths, status) or not tell.left(paths, status.id):
+        return
+    me = _owner.current_owner()
+    if me is None or status.owner != me:
+        return
+    tool = _owner.claiming_vendor()
+    if _in_a_worker(me) or _hook_tells(paths, tool):
+        return
+    helper = tool.session.helper if tool and tool.session else None
+    said = tell.unheard(paths, status,
+                        keep=bool(helper and helper(os.environ)))
+    if said:
+        print(said)
+
+
+def _hook_tells(paths: JournalPaths, tool: Adapter | None) -> bool:
+    """Whether the stop check that the team has for a session of *tool*
+    tells it of a new part of its brief."""
+    team = _team_root_of(paths)
+    setup = tool.setup if tool else None
+    return bool(team and setup and setup.hears_tell
+                and setup.hears_tell(team))
+
+
+def _print_stop_notice(paths: JournalPaths, status: Status) -> bool:
     """Tell a session working *status*, when it should stop, that it
-    should: for a session that no hook told
+    should, and return whether it should: for a session that no hook told
     (:mod:`tigerharness.stop_check`). For the plan or the work hours only a
     drive or a worker is asked to, by its own vendor's file alone
     (:mod:`tigerharness.usage_guard`): a session a person opened is
     theirs."""
     if status.stop_asked:
         print(_stop_notice(status))
-        return
+        return True
     if not markers.by_itself():
-        return
+        return False
     vendor = _my_vendor(paths)
-    if usage_guard.asked_to_stop(paths, vendor=vendor):
+    asked = usage_guard.asked_to_stop(paths, vendor=vendor)
+    if asked:
         # Fixed words: any session can write the pause file, and a drive
         # takes what this prints as the journal's own words.
         plan = usage_guard._plan(vendor or usage_guard.vendor_of(paths))
@@ -2355,6 +2543,7 @@ def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
               f"run `tigerharness journal release {status.id} --driver <you> "
               f"--next-action \"<where to pick up>\"`. A later drive goes "
               f"on with it.")
+    return bool(asked)
 
 
 def _stop_notice(status: Status) -> str:
@@ -2555,6 +2744,19 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: invalid --state {args.state!r}", file=sys.stderr)
         return 2
 
+    # Nobody reads the brief of a finished task again: words that came in
+    # since this session last looked would be lost without a word.
+    if (new_state is State.DONE and status.owner is not None
+            and status.owner == _owner.current_owner()):
+        said = tell.unheard(paths, status, keep=False)
+        if said:
+            log.warning("release refused: %s: its brief has a new part",
+                        status.id, extra=ALSO_PRINTED)
+            print(f"error: not released. {said} Do what it asks for, then "
+                  f"release the task again. Nothing was changed.",
+                  file=sys.stderr)
+            return 1
+
     # What the task cost so far: into its done note, then into its file.
     claims = cost.count(paths.task_dir(status.id), time.time())
     spent = cost.text(claims, status.sessions)
@@ -2640,6 +2842,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         status.next_action = args.next_action
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
+    tell.clear(paths, status.id)
     jobs = ", ".join(status.after)
     if args.after:
         _log_progress(paths, status.id, f"released to wait for {jobs}"
@@ -2867,7 +3070,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         log.info("step-done: %s %s by %s", status.id, step, persona)
         print(f"step-done: {step}{verdict} by {persona}")
         print(f"  worklog: {stamped.path}")
-        _print_stop_notice(paths, status)
+        _print_notices(paths, status)
     return 0
 
 
@@ -3314,6 +3517,7 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     status.stop_asked = None
     status.updated_at = _utcnow_iso()
     _write_atomic(task_dir / "status.json", status.to_json())
+    tell.clear(paths, status.id)
     try:
         new_path = move(status.id)
     except JournalPathError as exc:
@@ -4016,6 +4220,40 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     rl.set_defaults(func=cmd_release)
+
+    te = sub.add_parser(
+        "tell",
+        help=(
+            "Give an unfinished task more words: they go to the end of its "
+            "brief, and the session at work on it hears of them."
+        ),
+        description=(
+            "Add a note to the end of a task's brief (task.md), under a "
+            "heading that says when and by whom. A session at work on the "
+            "task is told once to read it, after one of its next tool calls; "
+            "its work goes on. To stop it instead: `journal stop`. A drive "
+            "or a worker adds only to the task it holds itself."
+        ),
+    )
+    te.add_argument("task_id")
+    te.add_argument(
+        "--note", required=True, metavar="FILE",
+        help="The words, in a file (UTF-8); - reads them from stdin.")
+    te.add_argument(
+        "--by", default=None, metavar="WHO",
+        help="Whose words they are, for their heading (default: the "
+             "Operator with --operator-words, else \"a session a person "
+             "opened\"). In a drive or a worker the heading says that too.")
+    te.add_argument(
+        "--operator-words", action="store_true",
+        help=(
+            "The note's \"Operator's original message (verbatim)\" section "
+            "holds the Operator's own words, given in this session: record "
+            "it in journal/operator/<task>.md, as `journal new` does. Never "
+            "from a drive, or for words someone else wrote."
+        ),
+    )
+    te.set_defaults(func=cmd_tell)
 
     so = sub.add_parser(
         "stop",

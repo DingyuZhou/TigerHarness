@@ -187,7 +187,9 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
   a landing OK the commit it names and one fixed text (`journal answer`);
 - what a brief's "Operator's original message (verbatim)" section
   quotes (its `>` lines), kept by `journal new --operator-words` when
-  your own session queues your ask, which prints what it kept. The
+  your own session queues your ask, which prints what it kept (and so for
+  words you add later, [`journal tell
+  --operator-words`](journal.md#more-words-for-a-task)). The
   section's other lines (where you said it, a teammate's reading note)
   are not kept. The section must be plain: `>` lines, blank lines,
   headings and text at the margin. Anything else (a line right after a

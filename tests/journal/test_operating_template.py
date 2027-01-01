@@ -48,15 +48,15 @@ FLAT = _flat(OPERATING_MD)
 # Shape
 # ---------------------------------------------------------------------------
 
-def test_template_stays_under_10_kb():
+def test_template_stays_small():
     """ADR 0014 cut the contract from 44 KB to about 8 KB. The ceiling
     keeps it from growing back one paragraph at a time; raise it only
     with a reason (9 KB to 10: what a drive does when its task is asked to
     stop; 10 to 11: the Operator's words live in operator/, drive-box
     A5; 11 to 12: important tasks go first, and a drive never marks
-    one)."""
+    one; 12 to 13: what a session does when its brief gets a new part)."""
     size = len(OPERATING_MD.encode("utf-8"))
-    assert 4000 < size < 12 * 1024, size
+    assert 4000 < size < 13 * 1024, size
 
 
 def test_required_headings_present():

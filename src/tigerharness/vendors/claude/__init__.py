@@ -42,6 +42,7 @@ ADAPTER = Adapter(
                 memory=later(f"{__name__}.setup", "memory"),
                 loads=later(f"{__name__}.setup", "loads"),
                 hears_stop=later(f"{__name__}.setup", "hears_stop"),
+                hears_tell=later(f"{__name__}.setup", "hears_tell"),
                 agent_note=later(f"{__name__}.setup", "agent_note"),
                 leftovers=later(f"{__name__}.setup", "leftovers"),
                 left=later(f"{__name__}.setup", "left")),
