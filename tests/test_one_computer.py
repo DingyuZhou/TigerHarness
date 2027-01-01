@@ -56,12 +56,14 @@ def test_plain_start_drops_what_the_shell_brings(
         (mine / name).chmod(0o755)
     monkeypatch.setattr(os, "environ", {
         "PATH": str(mine), "HOME": str(tmp_path), "ONLY_MINE": "1", "CI": "1",
+        "GITHUB_ACTIONS": "true", "GITHUB_HEAD_REF": "helper/issue-1",
         "PYTEST_ADDOPTS": "-x", "TIGERHARNESS_LANDING": "1"})
     top = one_computer.plain_start()
     try:
         assert os.environ == {
             "PATH": f"{os.path.dirname(sys.executable)}:{top}/bin",
             "HOME": f"{top}/home", "LANG": "C.UTF-8", "TZ": "UTC",
+            "GITHUB_HEAD_REF": "helper/issue-1",
             "PYTEST_ADDOPTS": "-x", "TIGERHARNESS_LANDING": "1",
             "UV_CACHE_DIR": f"{tmp_path}/.cache/uv",
             "UV_PYTHON_INSTALL_DIR": f"{tmp_path}/.local/share/uv/python"}
