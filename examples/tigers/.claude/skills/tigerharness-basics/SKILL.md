@@ -133,7 +133,7 @@ there. To queue and look:
     tigerharness journal resume <task-id>
     tigerharness journal abort <task-id> --reason "..." [--now]
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
-    tigerharness journal usage [--five-hour N] [--weekly N]   # this team's usage lines
+    tigerharness journal usage [--five-hour N] [--weekly N] [--daily N]   # this team's usage lines and daily share
     tigerharness journal hours [HOURS... | none | --anyway]   # when its unattended work may run
     tigerharness journal after <task-id> [<other-id>...] [--clear]
     tigerharness journal important <task-id> [--clear]   # the board takes it first (not from a drive)
@@ -189,6 +189,16 @@ sets none of its own: `tigerharness journal usage --five-hour N --weekly
 N` sets one team's line for each limit (either alone works), `none` drops
 one, and with no option it shows both lines and where each comes from.
 Only a person sets a line: a drive is refused.
+
+**When the Operator says "spread it over the week" or "let the other team
+go first"**, run `tigerharness journal usage --daily 10` in the folder of the
+team that should step back, which is this one for both (ask how many percent
+if they gave no number). The team that goes first gets no share. This team's
+work then pauses at 10% of the weekly limit on the first day of the plan's
+week, 20% on the second and so on, never past its weekly line. The plan's
+whole use counts, other teams and the Operator's own chats included, so the
+team with the share waits when others had a big day and has the room when they
+are quiet. Nobody gets a message about that pause. `--daily none` ends it.
 
 A drive refuses while the session would not run on the subscription. For
 Claude, `claude auth status` must show the claude.ai login, and no API key,
