@@ -1581,7 +1581,7 @@ def test_at_most_one_drives_worth_at_once(
     '"Ok": 1, "Nan": NaN, "Big": 1e400, "Huge": 9007199254740993, '
     '"Flag": true, "Text": "1", "' + "L" * 41 + '": 1}}',
     '{"off": ["Ok"]}', '["Ok"]', '{"off": {"Ok": 1}} trailing',
-    '{"off": {"Ok": 1}, "off": 3}', "[" * 5000, "\xff",
+    '{"off": {"Ok": 1}, "off": 3}', "[" * 10_000, "\xff",
 ])
 def test_a_planted_record_tells_only_built_in_names(
     team: Path, paths: JournalPaths, slack: Slack, planted: str,

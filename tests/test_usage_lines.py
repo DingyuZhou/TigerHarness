@@ -187,10 +187,9 @@ class TestReading:
         with pytest.raises(ug.LineError, match="must hold one JSON object"):
             ug.read_team_lines(paths)
 
-    def test_nesting_too_deep_for_an_older_python(self, paths,
-                                                  monkeypatch) -> None:
-        """3.11 stops near a depth of 1000, which 4 KiB can hold; 3.15
-        parses it, so the refusal is forced here."""
+    def test_nesting_too_deep_for_python(self, paths, monkeypatch) -> None:
+        """3.12 and 3.13 stop near a depth of 10,000, later ones where the
+        C stack ends; 4 KiB hold neither, so the refusal is forced here."""
         def deep(self, text, idx=0):
             raise RecursionError("maximum recursion depth exceeded")
 
