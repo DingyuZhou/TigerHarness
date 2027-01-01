@@ -15,10 +15,22 @@ Slack.
 
 You need a Linux computer with systemd, a paid ChatGPT plan, `git`,
 [`uv`](https://docs.astral.sh/uv/) and the
-[Codex CLI](https://github.com/openai/codex). The page uses the folder
-`~/teams`, the team `tigers`, the teammate `chief` and the project
-`~/code/website` (a folder that is there already): put your own names in their
-place.
+[Codex CLI](https://github.com/openai/codex). Put your own names in place of the
+page's: the folder `~/teams`, the team `tigers`, the teammate `chief` and the
+project `~/code/website` (a folder that is there already). In a Mac's Linux machine
+it is not: `limactl copy -r ~/code/website team:`, typed on the Mac, puts a copy
+into the machine, as `~/website`.
+
+Does `git config --get-regexp '^user'` show your name and address? Then leave them.
+If not, tell git who you are, or it refuses the team's commits:
+
+```bash
+git config --global user.name "Kim Example"
+git config --global user.email "kim@example.com"
+```
+
+**Check:** `git config user.email` prints the address. (GitHub has one that hides
+yours: Settings, Emails, `...@users.noreply.github.com`.)
 
 ## 1. Sign in
 
@@ -26,6 +38,9 @@ place.
 codex login          # choose "Sign in with ChatGPT"; no browser here? add --device-auth
 codex login status
 ```
+
+With `--device-auth`, first allow device code login in ChatGPT's security settings
+(at a company, its admin does).
 
 **Check:** it says that you are logged in using ChatGPT.
 
@@ -36,8 +51,6 @@ to spend when the plan is used up. With either, step 4 refuses too, and you can
 work with the team in chats only.
 
 ## 2. Install TigerHarness
-
-Teams on Codex need version 0.9 or newer:
 
 ```bash
 uv tool install --force 'tigerharness[all]>=0.9'
@@ -51,7 +64,7 @@ install per teams folder](reference.md#install-options), in a new folder that
 holds none of those teams (`~/codex-teams`, say; put it for `~/teams` below), with
 `uv add 'tigerharness[all]>=0.9'`,
 and put `uv run` before each `tigerharness` below. The command above would take
-the place of theirs wherever a session calls `tigerharness` by name.
+the place of theirs.
 
 **Check:** `tigerharness init --help | grep no-trust` prints a line.
 
@@ -79,8 +92,9 @@ Leave its "Next steps": this page goes on with them. A typo in the goal or the
 project? The team is there already, so change `charter/README.md` or
 `configs/repos.yaml` in it rather than running this again.
 
-Then open `~/teams/tigers/charter/README.md`, which every teammate reads first,
-and fill in what is marked `TODO`: what the team does not own.
+Then run `nano ~/teams/tigers/charter/README.md` (Ctrl-O and Enter save, Ctrl-X
+leaves). Every teammate reads that file first: fill in what is marked `TODO`, what
+the team does not own.
 
 ## 4. Test Codex once
 
@@ -132,7 +146,8 @@ once.
 
 ## Every day
 
-- **Hand over work:** `cd ~/teams/tigers && codex`, and say `Queue a task: ...`.
+- **Hand over work:** `cd ~/teams/tigers && codex` (in a new window on a Mac,
+  `limactl shell team` first), and say `Queue a task: ...`.
   The first time, Codex asks whether you trust the folder: say yes, or it
   loads neither the guard nor the teammates there.
 - **To work a task in a chat yourself,** start it with
