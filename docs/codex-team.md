@@ -17,7 +17,9 @@ You need a Linux computer with systemd, a paid ChatGPT plan, `git`,
 [`uv`](https://docs.astral.sh/uv/) and the
 [Codex CLI](https://github.com/openai/codex). Put your own names in place of the
 page's: the folder `~/teams`, the team `tigers`, the teammate `chief` and the
-project `~/code/website` (a folder that is there already).
+project `~/code/website` (a folder that is there already). In a Mac's Linux machine
+it is not: `limactl copy -r ~/code/website team:`, typed on the Mac, puts a copy
+into the machine, as `~/website`.
 
 Never used `git` here? Tell it who you are, or it refuses the team's commits:
 
@@ -86,8 +88,9 @@ Leave its "Next steps": this page goes on with them. A typo in the goal or the
 project? The team is there already, so change `charter/README.md` or
 `configs/repos.yaml` in it rather than running this again.
 
-Then open `~/teams/tigers/charter/README.md`, which every teammate reads first,
-and fill in what is marked `TODO`: what the team does not own.
+Then run `nano ~/teams/tigers/charter/README.md` (Ctrl-O and Enter save, Ctrl-X
+leaves). Every teammate reads that file first: fill in what is marked `TODO`, what
+the team does not own.
 
 ## 4. Test Codex once
 
@@ -139,7 +142,8 @@ once.
 
 ## Every day
 
-- **Hand over work:** `cd ~/teams/tigers && codex`, and say `Queue a task: ...`.
+- **Hand over work:** `cd ~/teams/tigers && codex` (in a new window on a Mac,
+  `limactl shell team` first), and say `Queue a task: ...`.
   The first time, Codex asks whether you trust the folder: say yes, or it
   loads neither the guard nor the teammates there.
 - **To work a task in a chat yourself,** start it with
