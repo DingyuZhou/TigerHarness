@@ -164,7 +164,9 @@ Those refusals are how workers work, not errors to get around. If you are \
 one of the team's personas, your notebook is \
 {team}/.claude/agent-memory/<your name>/: in a worker its MEMORY.md is not \
 loaded by itself, so read it before you start, and keep your notes \
-there."""
+there. Make a copy of a repository (a git worktree, a clone) by its full \
+path, never in {team}/.worker (from this session's folder, `../` leads \
+there): while a copy is there, the team's workers may take no task."""
 
 
 #: The team's rules, from the team root: the sources of the worker
