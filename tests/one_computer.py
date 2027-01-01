@@ -46,11 +46,12 @@ PROGRAMS = (
 
 #: The variables a run keeps from the shell that starts it, by the start of
 #: their names: what pytest, coverage, uv and Python itself read, and what
-#: tells the suite that it runs for a landing. Not ``CI``, which GitHub sets:
+#: tells the suite that it runs for a landing, or for which pull request's
+#: branch (``tests/test_examples.py``). Not ``CI``, which GitHub sets:
 #: with it pytest writes its report in another form (longer lines), and a
 #: test that reads one passes here and fails there.
 KEPT_ENV = (
-    "COV_", "COVERAGE_", "LOGNAME", "NIX_LD", "PYTEST_", "PYTHON",
+    "COV_", "COVERAGE_", "GITHUB_HEAD_REF", "LOGNAME", "NIX_LD", "PYTEST_", "PYTHON",
     "TIGERHARNESS_LANDING", "TMPDIR", "USER", "UV_",
 )
 
