@@ -6,6 +6,7 @@ import select
 import shutil
 import sys
 import termios
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +26,7 @@ class Book:
 
     def __init__(self, folder: Path) -> None:
         self.path = folder / "log.txt"
+        self._late: deque[tuple[str, str]] = deque()
 
     def note(self, text: str) -> str:
         """Write *text* into the log alone: the time it got. Any thread may
@@ -38,7 +40,18 @@ class Book:
 
     def tell(self, text: str) -> None:
         """One line, with the time. The screen gets what fits in a row."""
+        self.catch_up()
         show(self.note(text), text)
+
+    def later(self, text: str) -> None:
+        """`tell`, for any thread: the screen gets it with the next
+        `catch_up`."""
+        self._late.append((self.note(text), text))
+
+    def catch_up(self) -> None:
+        """Show what `later` has."""
+        while self._late:
+            show(*self._late.popleft())
 
     def explain(self, text: str) -> None:
         """Words of this program that have to be read whole."""
