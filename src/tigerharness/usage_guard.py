@@ -1319,7 +1319,7 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool],
                 f"starts, and a running one stops after the step it is on. "
                 f"Work{on} goes on by itself once the plan is below that.")
         told = replace(pause, told=pause.ends, unread_told=False)
-    elif pause.told is not None and not planned:
+    elif pause.told is not None:
         # Not "goes on" then: with no login, say, no drive starts at all.
         text = (f"{team}'s pause{on} is over: {cannot}." if pause.unread
                 else f"{team}'s work{on} goes on: {pause.why}.")

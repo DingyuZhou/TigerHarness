@@ -73,6 +73,7 @@ safety and the upgrade are in
   OPERATING.md                # vendor-neutral protocol (installed by scaffolder)
   board.json                  # the team's setting, {"parallel_tasks": N}; absent means 1
   usage-lines.json            # the team's own usage lines, {"5-hour": 40, "weekly": 75}, either alone; absent means the computer's line
+  daily-share.json            # how much of the plan's weekly limit the team may use a day, {"percent_a_day": 10} (`journal usage --daily`); absent means no share
   work-hours.json             # when the team's unattended work may run (`journal hours`); absent means at any time
   active/
     <task-id>/
@@ -276,9 +277,13 @@ tigerharness journal parallel 2
 # line (`drive-timer usage`) counts again. Set them in the team root or
 # with --journal-dir: elsewhere it is refused. A drive does not set them
 # (the command refuses in a drive; a seat belt, not a lock).
+# `--daily` spreads the work over the plan's week: N percent of the weekly
+# limit for each day of it so far; `none` turns it off. Give it to the team
+# that should let another go first (docs/drive-timer.md, "A daily share").
 tigerharness journal usage
 tigerharness journal usage --five-hour 40 --weekly 75
 tigerharness journal usage --five-hour none
+tigerharness journal usage --daily 10
 
 # When this team's unattended work may run, by the computer's clock and
 # time zone: show, or set. Days count for the times after them; no days:
@@ -555,7 +560,8 @@ something else. With a stop asked for, that too leaves the task paused.
 
 **Drives also stop by themselves** when the Claude plan reaches the team's
 usage line (75% of its 5-hour or weekly limit, unless changed: `journal
-usage --five-hour N --weekly N` sets the team's own), or when the team's
+usage --five-hour N --weekly N` sets the team's own), or its [daily
+share](drive-timer.md#a-daily-share) if it has one, or when the team's
 [work hours](drive-timer.md#work-hours) end: the same stop check
 tells each drive (and each worker: any session with
 `TIGERHARNESS_DRIVE_UNIT` or `TIGERHARNESS_WORKER_UNIT` set, never one you

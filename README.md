@@ -571,6 +571,7 @@ what is running, and how much of your plan is used.
 | Work on two tasks at once | `tigerharness journal parallel 2` |
 | Pause unattended work at 70% of either limit (5-hour or weekly), for every team on this computer | `tigerharness drive-timer usage 70` (a team's own numbers, set as below, win) |
 | Pause one team's work at 40% of the 5-hour limit and 75% of the weekly one | `tigerharness journal usage --five-hour 40 --weekly 75`, in the team's folder |
+| Spread one team's work over the week, or let another team go first | `tigerharness journal usage --daily 10`, in the folder of the team that should step back: 10% of the weekly limit a day, by what the whole plan has used (`none`: off again) |
 | Let one team's unattended work run only at night | `tigerharness journal hours 22:00-07:00`, in the team's folder (`none`: at any time again) |
 | Let that team go on now anyway, this once | `tigerharness journal hours --anyway`, in the team's folder |
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |

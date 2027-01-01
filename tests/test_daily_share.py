@@ -362,7 +362,7 @@ class TestWhoHears:
         plan(34)
         _report(team, day(4))
         _report(team, day(4) + 600)
-        assert slack.texts == []
+        assert slack.texts == [] and "share" not in _pause(paths)
         said = [r.getMessage() for r in caplog.records
                 if r.name == ug.log.name and r.levelno == logging.WARNING
                 and "daily share of" not in r.getMessage()]
