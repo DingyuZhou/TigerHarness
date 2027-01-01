@@ -222,6 +222,23 @@ def test_this_run_and_what_it_starts_are_capped() -> None:
     assert int(child) == soft
 
 
+def test_a_threads_stack_is_the_same_on_every_computer() -> None:
+    """A thread counts with its whole stack, used or not. GitHub's computers
+    give each 16 MB: there a test with thirty of them took 0.5 GB, and where
+    the tests before it had left much, no thread started any more."""
+    show = ("import re, threading; from tests import conftest; "
+            "conftest.cap_memory(); "
+            "held = lambda: int(re.search(r'VmData:\\s+(\\d+)', "
+            "open('/proc/self/status').read())[1]); "
+            "before, end = held(), threading.Event(); "
+            "ten = [threading.Thread(target=end.wait) for _ in range(10)]; "
+            "[x.start() for x in ten]; print((held() - before) // 10); end.set()")
+    each = subprocess.run(
+        ["sh", "-c", 'ulimit -s 16384; exec "$0" -c "$1"', sys.executable, show],
+        capture_output=True, text=True, check=True).stdout
+    assert int(each) < 9 * 1024  # kB
+
+
 def run_inner(folder: Path, tests: str, limit: int, *, cap: int,
               hard: bool = False) -> str:
     """What pytest says of ``tests``, run with our conftest from a shell with

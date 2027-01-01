@@ -40,6 +40,7 @@ import resource
 import shutil
 import signal
 import sys
+import threading
 import traceback
 from typing import TYPE_CHECKING
 
@@ -68,6 +69,9 @@ if SOFT != resource.RLIM_INFINITY:
     MEMORY_CAP = min(MEMORY_CAP, SOFT)
 if HARD != resource.RLIM_INFINITY:
     MEMORY_CAP = min(MEMORY_CAP, max(HARD - REPORT_ROOM, HARD // 2))
+#: A thread's stack, in bytes: what Linux usually gives. GitHub's computers
+#: give 16 MB, and a test with thirty threads came to the cap there.
+THREAD_STACK = 8 << 20
 
 
 def cap_memory() -> None:
@@ -77,9 +81,11 @@ def cap_memory() -> None:
     maybe that session (11 GB on 2026-12-26, by a fake clock that stood
     still). What a test starts has the cap too. ``RLIMIT_DATA`` counts
     memory a process may write to, used or not, a thread's whole stack too
-    (8 MB each); address space it may not write to yet is free. The soft
+    (:data:`THREAD_STACK`, so that the cap leaves the same room on every
+    computer); address space it may not write to yet is free. The soft
     limit alone, so a test that needs more can raise it for itself; a lower
     one stays."""
+    threading.stack_size(THREAD_STACK)
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     if soft == resource.RLIM_INFINITY or soft > MEMORY_CAP:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
