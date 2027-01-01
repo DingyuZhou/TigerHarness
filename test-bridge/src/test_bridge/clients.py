@@ -115,6 +115,11 @@ class _Caller(One):
     def end_sink(self) -> None:
         self.sink = None
 
+    def finish(self) -> None:
+        """It has all that it gets, and may read it in its own time."""
+        self._its.finish(self.code)
+        self.source = None
+
     def close(self, broken: bool) -> None:
         self._its.close(b"" if broken else self.code)
 
@@ -155,8 +160,11 @@ class _Clients(Streams):
         if one.said:
             return
         if isinstance(one, _Caller):
-            over = one.gone and one.sink is None
-            if over or not one.there():
+            if over := one.gone and one.sink is None:
+                one.finish()
+            # Not sooner: the Mac may close a line that has nobody, and the
+            # exit code goes with it.
+            if not one.there():
                 self.leave(one, broken=not over)
             return
         if one.sink is not None:

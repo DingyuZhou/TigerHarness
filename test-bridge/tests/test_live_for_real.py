@@ -156,9 +156,9 @@ def test_the_script_on_the_page(world, by_ssh, tmp_path):  # noqa: F811
         "     EOF\n")[0])
     world.answers = ["yes"]
     ok, address = ask(by_ssh, REMOTE)
-    assert ok and text.count("http://127.0.0.1:9222") == 1
+    assert ok
     done = subprocess.run(
-        [sys.executable, "-c", text.replace("http://127.0.0.1:9222", address)],
+        [sys.executable, "-c", text, address],
         input="\n", capture_output=True, text=True, cwd=tmp_path, timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout == ("Edit Bodo Marrowick\nConnected. Enter ends it: ")
