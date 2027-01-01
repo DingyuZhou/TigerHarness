@@ -919,8 +919,8 @@ def _loads_lessons(team_dir: Path, text: str) -> bool:
 
 def _lies_unloaded(team_dir: Path, page: Path, rules: Path) -> bool:
     """Whether the team's own *page* of lessons says something and its *rules*
-    do not load it. Not when one is a link: with the line for a linked page no
-    worker starts. What cannot be read is not judged."""
+    do not load it. Not when one is a link: workers refuse to start on rules
+    that load a linked page. What cannot be read is not judged."""
     if any(p.is_symlink() for p in (page.parent, page, rules)):
         return False
     try:
