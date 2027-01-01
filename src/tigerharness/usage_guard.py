@@ -693,10 +693,15 @@ class Reading:
     failures: int = 0
     failing_since: float = 0.0
 
+    def trusted(self, now: float) -> bool:
+        """Whether the last good reading is young enough to count
+        (:data:`TRUST_S`)."""
+        return 0 <= now - self.read_at < TRUST_S
+
     def current(self, now: float) -> list[Limit]:
         """The limits this still says something about: none once it is old
-        (:data:`TRUST_S`), and none that has reset since."""
-        if not 0 <= now - self.read_at < TRUST_S:
+        (:meth:`trusted`), and none that has reset since."""
+        if not self.trusted(now):
             return []
         return [w for w in self.limits if w.resets_at is None or w.resets_at > now]
 
@@ -1445,13 +1450,18 @@ def status_lines(reading: Reading, now: float | None = None,
 def _share_line(lines: Mapping[str, Line], reading: Reading, now: float,
                 paths: "JournalPaths") -> list[str]:
     """The team's daily share, when it set one: how much a day, and what
-    that allows today on the plan of *reading*, until when."""
+    that allows today on the plan of *reading*, until when. Nothing, once
+    the plan goes unread for so long that no reading counts: drives start
+    then. One that is only old is no such case: the next check reads anew."""
     line = lines.get("weekly")
     if line is None or line.daily is None:
         return []
     week = [w for w in reading.limits if w.name == line.limit
             and w.resets_at is not None and w.resets_at > now]
-    if week:
+    if reading.error and not reading.trusted(now):
+        stands = ("it holds nothing back now: the plan cannot be read, and "
+                  "no reading of the last hour says how far it is used")
+    elif week:
         percent, until = line.today(week[0], now)
         stands = (f"drives pause at {percent}% today, until "
                   f"{_at(until or 0.0)}")
