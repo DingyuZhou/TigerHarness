@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tigerharness import init, vendors
+
 yaml = pytest.importorskip("yaml")
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +79,97 @@ def test_help_is_the_top_of_the_file():
                           capture_output=True)
     assert done.returncode == 0
     assert "--packages" in done.stdout and "pipefail" not in done.stdout
+
+
+# ------------------------------------------- what a team's machine says
+
+
+@pytest.fixture
+def machine(tmp_path):
+    """Run ``computer-setup --status`` on a team's machine that is set up,
+    with its home and its state in folders here."""
+    state, home = tmp_path / "state", tmp_path / "home"
+    state.mkdir()
+    (home / "teams").mkdir(parents=True)
+    me = subprocess.run(["id", "-un"], check=True, capture_output=True,
+                        text=True).stdout.strip()
+    (state / "state").write_text(f"ready team {me}\n", encoding="utf-8")
+    text, there = re.subn(r"^STATE=.*$", f"STATE={state}",
+                          _SCRIPT.read_text(encoding="utf-8"), flags=re.M)
+    assert there == 1
+    script = tmp_path / "computer-setup"
+    script.write_text(text, encoding="utf-8")
+
+    class Machine:
+        teams = home / "teams"
+
+        def add(self, name: str, vendor: str) -> None:
+            assert init.main(["--dir", str(self.teams), "--persona", "chief",
+                              "--team", name, "--vendor", vendor, "--yes"]) == 0
+
+        def says(self) -> list[str]:
+            done = subprocess.run(
+                ["bash", str(script), "--status"], text=True,
+                env={"HOME": str(home), "PATH": os.environ["PATH"]},
+                capture_output=True)
+            assert (done.returncode, done.stderr) == (0, "")
+            first, *rest = done.stdout.splitlines()
+            assert first == "This computer is ready for a team."
+            return rest
+
+    return Machine()
+
+
+_ON_CLAUDE = ("Its team is on claude.ai/code. If not:  "
+              "team-connect OWNER/PROJECT  again")
+
+
+def test_a_machine_without_a_team_names_the_way_for_each_plan(machine):
+    (machine.teams / "notes").mkdir()  # a folder there that is no team
+    claude, chatgpt = machine.says()
+    assert claude == ("Make the team. On a Claude plan:  "
+                      "team-connect OWNER/PROJECT")
+    plan, address = chatgpt.split(":  ")
+    assert plan == "On a ChatGPT plan"
+    at = "https://github.com/DingyuZhou/TigerHarness/blob/main/"
+    assert address.startswith(at)
+    page = (_ROOT / address.removeprefix(at)).read_text(encoding="utf-8")
+    assert page.startswith("# A team on ChatGPT")
+
+
+@pytest.mark.parametrize("vendor", sorted(vendors.VENDORS))
+def test_a_machine_with_a_team_says_where_that_one_is(machine, vendor):
+    machine.add("tigers", vendor)
+    assert machine.says() == [
+        _ON_CLAUDE if vendor == "claude" else
+        f"Open its team:  cd {machine.teams}/tigers  and start its AI tool"]
+
+
+@pytest.mark.parametrize("line, claude", [
+    *((f"default_vendor: {said}", name == "claude")
+      for name, vendor in vendors.VENDORS.items()
+      for said in (name, *vendor.aliases)),
+    ("default_vendor: 'ChatGPT'  # not claude", False),
+    ("default_vendor: claude  # claude | chatgpt", True),
+    ("default_vendor: default", True), ("# default_vendor: chatgpt", True),
+    ("", True)])
+def test_the_machine_reads_the_plan_however_a_person_wrote_it(
+        machine, line, claude):
+    machine.add("tigers", "claude")
+    roster = machine.teams / "tigers" / "configs" / "personas.yaml"
+    text = roster.read_text(encoding="utf-8")
+    assert text.count("\ndefault_vendor: claude\n") == 1
+    roster.write_text(text.replace("\ndefault_vendor: claude\n",
+                                   f"\n{line}\n"), encoding="utf-8")
+    assert (vendors.team_default_policy(machine.teams / "tigers").vendor
+            == "claude") is claude
+    assert (machine.says() == [_ON_CLAUDE]) is claude
+
+
+def test_a_machine_with_a_team_on_each_plan_still_names_claudes(machine):
+    machine.add("tigers", "chatgpt")
+    machine.add("cubs", "claude")
+    assert machine.says() == [_ON_CLAUDE]
 
 
 # -------------------------------------------------------------- the wall
