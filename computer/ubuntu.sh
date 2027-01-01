@@ -314,7 +314,7 @@ status() {
     if [ ! -e "${teams[0]}" ]; then
       say "Make the team. On a Claude plan:  team-connect OWNER/PROJECT"
       say "On a ChatGPT plan:  https://github.com/$PROJECT/blob/main/docs/codex-team.md"
-    elif [ -n "$(grep -LiE "^default_vendor: *.?(chatgpt|open|codex)" "${teams[@]}")" ]; then
+    elif [ -n "$(grep -sLiE "^default_vendor *: *.?(chatgpt|open|codex)" "${teams[@]}")" ]; then
       say "Its team is on claude.ai/code. If not:  team-connect OWNER/PROJECT  again"
     else say "Open its team:  cd ${teams[0]%/configs*}  and start its AI tool"; fi
   elif compgen -G "$HOME/.config/tigerharness/projects/*/*/helper.json" > /dev/null; then

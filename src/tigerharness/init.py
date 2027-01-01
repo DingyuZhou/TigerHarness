@@ -903,16 +903,16 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
 
 #: What of ``AGENTS.md`` loads a file: ``@`` and its path. Nothing does in a
 #: comment or in code.
-_LOADS_RE = re.compile(r"(?<![`\w])@(\S+)")
+_LOADS_RE = re.compile(r"(?<![`\w])@([^\s\0]+)")
 _LOADS_NOTHING_RE = re.compile(
     r"<!--.*?-->|^ {0,3}(```|~~~).*?^ {0,3}\1", re.S | re.M)
 
 
 def _loads_lessons(team_dir: Path, text: str) -> bool:
     """Whether a line of *text*, the team's ``AGENTS.md``, loads the page,
-    however the team wrote its path."""
-    page = os.path.abspath(team_dir / _LESSONS_PAGE)
-    return any(os.path.abspath(os.path.join(
+    however the team wrote its path, through a link to its folder too."""
+    page = os.path.realpath(team_dir / _LESSONS_PAGE)
+    return any(os.path.realpath(os.path.join(
         team_dir, os.path.expanduser(said))) == page
         for said in _LOADS_RE.findall(_LOADS_NOTHING_RE.sub("", text)))
 

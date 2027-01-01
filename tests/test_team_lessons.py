@@ -136,6 +136,18 @@ def test_a_page_that_the_rules_load_is_not_named(older, line, monkeypatch,
     assert both(older) == before
 
 
+@pytest.mark.parametrize("line", ["@~/teams/tigers/", "@{home}/teams/tigers/"])
+def test_a_path_through_a_link_to_the_teams_folder_loads_it(
+        older, tmp_path, line, monkeypatch, capsys):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "teams").symlink_to(older.parent)
+    monkeypatch.setenv("HOME", str(home))
+    page(older).write_text("mine\n")
+    (older / "AGENTS.md").write_text(line.format(home=home) + LINE[1:] + "\n")
+    assert "lessons" not in refresh(home / "teams" / "tigers", capsys)
+
+
 @pytest.mark.parametrize("text", ["", "\n \n"])
 def test_an_empty_page_is_how_a_team_goes_without(older, capsys, text):
     """As new-team-setup.md says: nothing is missing from a session."""
@@ -200,7 +212,7 @@ def test_a_line_that_is_there_is_not_added_again(older, line, monkeypatch,
     "@../cubs/knowledge/team-lessons.md",
     "<!--\n@knowledge/team-lessons.md\n-->",
     "```\n@knowledge/team-lessons.md\n```",
-    "~~~ text\n@knowledge/team-lessons.md\n~~~"])
+    "~~~ text\n@knowledge/team-lessons.md\n~~~", "@no\0path"])
 def test_a_line_that_loads_something_else_or_nothing(older, line):
     rules = older / "AGENTS.md"
     rules.write_text(f"# Ours\n\n{line}\n")

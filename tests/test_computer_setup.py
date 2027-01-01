@@ -150,6 +150,7 @@ def test_a_machine_with_a_team_says_where_that_one_is(machine, vendor):
       for name, vendor in vendors.VENDORS.items()
       for said in (name, *vendor.aliases)),
     ("default_vendor: 'ChatGPT'  # not claude", False),
+    ("default_vendor : chatgpt", False),
     ("default_vendor: claude  # claude | chatgpt", True),
     ("default_vendor: default", True), ("# default_vendor: chatgpt", True),
     ("", True)])
@@ -620,10 +621,15 @@ def test_a_team_gets_the_release_and_a_helper_develop():
 def test_on_a_chatgpt_plan_the_page_asks_for_no_claude_account():
     page = _PAGE.read_text(encoding="utf-8")
     page = page[page.index("## A team's computer"):page.index("## AWS, ")]
-    for_all, claude = page.split("\n3. ")
-    assert "(codex-team.md), and skip steps 3 and 4." in for_all
-    for only_step_3 in ("GitHub account", "claude.ai", "team-connect"):
-        assert only_step_3 not in for_all and only_step_3 in claude
+    first, rest = page.split("\n3. ")
+    assert "(codex-team.md), and skip steps 3 and 4." in first
+    steps, rest = rest.split("\nThe machine may be closed")
+    for_all, rest = rest.split("\nOnly for a team on a Claude plan")
+    claude, last = rest.split("\n### See the project's web page")
+    for word in ("GitHub account", "claude.ai", "team-connect", "step 3 again",
+                 "claude-worker"):
+        assert word in steps + claude
+        assert word not in first + for_all + last
 
 
 def test_the_page_says_what_team_connect_does():
