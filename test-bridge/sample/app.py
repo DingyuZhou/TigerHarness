@@ -145,6 +145,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         """Delete a customer."""
+        __import__("time").sleep(1)  # TEMPORARY (issue #174)
         self._change("DELETE FROM customers WHERE id = ?", fields=False)
 
 

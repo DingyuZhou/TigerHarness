@@ -2249,6 +2249,15 @@ def test_the_example_in_a_real_chrome(world, real):
     assert ask(line, "done")[0] and not folder.exists()
 
 
+def test_the_example_as_it_was(world, real):
+    """TEMPORARY (issue #174): the test before the mend, and a slow site."""
+    program, shown = real
+    world.mac = {"chrome": program, "window": "shown" if shown else "hidden"}
+    line = started(world, browser="chrome")
+    assert ask(line, "click", target="Delete Bodo Marrowick")[0]
+    assert "TypeError" in ask(line, "console")[1]
+
+
 # The product, and its pages.
 
 
