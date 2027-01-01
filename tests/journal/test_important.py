@@ -110,7 +110,8 @@ class TestMarked:
         assert not imp.is_important(paths, "../" + A)
         assert not imp.is_important(paths, "20260605-gone-0000000e")
 
-    def test_set_by_person_reads_only_a_clean_small_record(self, tmp_path):
+    def test_set_by_person_reads_only_a_clean_small_record(
+            self, tmp_path, deep_json_refused):
         folder = tmp_path / "t"
         folder.mkdir()
         mark = folder / imp.FILE
@@ -125,6 +126,7 @@ class TestMarked:
         for text, want in cases:
             mark.write_text(text)
             assert imp.set_by_person(folder) is want, text[:40]
+        assert len(deep_json_refused) == 1
         mark.write_bytes(b"\xff\xfe")
         assert imp.set_by_person(folder) is False
         mark.unlink()

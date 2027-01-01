@@ -99,7 +99,7 @@ class TestInProgressClass:
         assert in_progress_class(_attached(before_reboot)) == "crashed"
 
     def test_zombie_owner_is_crashed(self, sandbox_proc):
-        owner = sandbox_proc.add(4242, "claude", starttime=700, state="Z")
+        owner = sandbox_proc.add(9004242, "claude", starttime=700, state="Z")
         assert in_progress_class(_attached(owner)) == "crashed"
 
     def test_legacy_claim_without_owner_is_crashed(self, sandbox_proc):
@@ -219,8 +219,8 @@ class TestSweep:
     def test_classifies_pending_idle_busy_crashed_blocked(
         self, paths, sandbox_proc,
     ):
-        live = sandbox_proc.other(pid=4242)
-        dead = sandbox_proc.other(pid=4343)
+        live = sandbox_proc.other(pid=9004242)
+        dead = sandbox_proc.other(pid=9004343)
         sandbox_proc.kill(dead.pid)
         _write_status(paths, "p1", state=State.PENDING)
         # Detached in_progress = idle/resumable, whatever its age.

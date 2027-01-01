@@ -808,11 +808,11 @@ def test_a_told_record_that_cannot_be_read_counts_as_none(
 
 
 def test_a_told_record_a_session_wrote_never_silences_or_floods(
-    team: Path, home: Path,
+    team: Path, home: Path, deep_json_refused: list[str],
 ) -> None:
     """Attack 2, L1: a 400-digit number raised past every catch (silent
     for good); 16 keys dated ahead pushed the trouble's own out (a DM
-    every try); deep JSON raised RecursionError on 3.11."""
+    every try); deep JSON raised RecursionError."""
     state = worker.state_dir(team, home)
     state.mkdir(parents=True)
     record = state / "told.json"
@@ -828,7 +828,7 @@ def test_a_told_record_a_session_wrote_never_silences_or_floods(
     assert len(told.texts) == 1  # the planted keys are dropped, its own kept
     record.write_text('{"told": ' + "[" * 4000 + "]" * 4000 + "}")
     _prepare(team, home, Look([guard_check.Problem("tools-missing", "x", "f")]), told)
-    assert len(told.texts) == 2
+    assert len(told.texts) == 2 and deep_json_refused
 
 
 def test_telling_never_raises(
@@ -953,8 +953,9 @@ def _unnest(folder: Path) -> None:
     """Take what ``_nest`` made out of *folder* again, a level at a time
     through one folder handle: lift ``a/a`` up, remove the emptied ``a``,
     give the lifted one its name. ``shutil.rmtree`` calls itself once a
-    level on 3.11, so 998 levels raised RecursionError there (and would in
-    pytest's cleanup of a run that left them)."""
+    level on the first 3.12 releases (3.12.3, Ubuntu 24.04's), so 998 levels
+    raised RecursionError there (and would in pytest's cleanup of a run that
+    left them)."""
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
         while True:
@@ -1848,7 +1849,7 @@ def test_serve_starts_only_the_binary_prepare_looked_at(
     assert started == [worker.server_argv(team, versions / "1", home)]
     started.clear()
     config = worker.config_dir(team, home)
-    for record_text in ("", "[", "[]", '{"binary": 1}', "[" * 5000):
+    for record_text in ("", "[", "[]", '{"binary": 1}', "[" * 10_000):
         (config / "claude.json").write_text(record_text)
         assert worker.serve(team, link, home) == 1
     (config / "claude.json").unlink()

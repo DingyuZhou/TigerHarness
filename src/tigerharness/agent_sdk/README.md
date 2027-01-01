@@ -37,8 +37,7 @@ claude --version
 codex --version
 ```
 
-Requires Python 3.11+ (uses PEP 604 union types, `match` statements, and
-`from __future__ import annotations`).
+Requires Python 3.12+, as all of TigerHarness does.
 
 ## Quick start
 

@@ -254,8 +254,11 @@ third this shell.)
 
 **If not:**
 
-- *It complains about the Python version*: add `--python 3.12` after
-  `install`.
+- *It complains about the Python version, or `tigerharness --version` names an
+  older version than the one at the top of this page*: versions after 0.10.0
+  need Python 3.12 or newer. With an older Python, `uv` takes the last version
+  that fits it, and does not say so. Run the first line again with `--python
+  3.12` after `install`: `uv` gets that Python by itself.
 - *There is no `drive-timer` in the list*: an older `tigerharness` comes first
   on the PATH. `which -a tigerharness` shows them all.
 

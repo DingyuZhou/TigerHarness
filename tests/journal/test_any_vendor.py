@@ -58,27 +58,27 @@ def test_busy_idle_and_crashed(paths, sandbox_proc, program):
 
 def test_a_codex_session_inside_a_claude_one_holds_its_own_claim(
         paths, sandbox_proc, monkeypatch, capsys):
-    monkeypatch.setenv("CLAUDE_PID", "4000")
+    monkeypatch.setenv("CLAUDE_PID", "9004000")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
-    sandbox_proc.add(4000, "claude")
-    sandbox_proc.add(os.getppid(), "codex", ppid=4000)
+    sandbox_proc.add(9004000, "claude")
+    sandbox_proc.add(os.getppid(), "codex", ppid=9004000)
     assert claim(paths) == 0
     assert task(paths).owner.pid == os.getppid()
     # Once it is gone its task is free, though the session around it runs.
-    sandbox_proc.add(os.getppid(), "bash", ppid=4000, starttime=200)
+    sandbox_proc.add(os.getppid(), "bash", ppid=9004000, starttime=200)
     assert in_progress_class(task(paths)) == "crashed"
-    assert claim(paths) == 0 and task(paths).owner.pid == 4000
+    assert claim(paths) == 0 and task(paths).owner.pid == 9004000
 
 
 def test_nor_does_the_session_around_it_hold_that_claim(
         paths, sandbox_proc, monkeypatch, capsys):
-    sandbox_proc.add(4000, "claude")
-    inner = sandbox_proc.add(4001, "codex", ppid=4000)
+    sandbox_proc.add(9004000, "claude")
+    inner = sandbox_proc.add(9004001, "codex", ppid=9004000)
     _seed(paths, "t2", state=State.IN_PROGRESS, owner=inner,
           session_ref="ab")
-    sandbox_proc.add(os.getppid(), "bash", ppid=4000)
+    sandbox_proc.add(os.getppid(), "bash", ppid=9004000)
     assert run(paths, "claim", "t2", "--driver", "Anzai") == 1
-    assert "pid 4001 (codex)" in capsys.readouterr().err
+    assert "pid 9004001 (codex)" in capsys.readouterr().err
 
 
 # ------------------------------------------------------------- who pays

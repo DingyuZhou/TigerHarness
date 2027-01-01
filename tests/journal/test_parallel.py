@@ -425,7 +425,7 @@ class TestDue:
         paths = _paths(tmp_path)
         board.write_parallel(paths, 3)
         _task(paths, "b", state=State.IN_PROGRESS, owner=sandbox_proc.other())
-        _task(paths, "other", state=State.IN_PROGRESS, owner=sandbox_proc.other(4343))
+        _task(paths, "other", state=State.IN_PROGRESS, owner=sandbox_proc.other(9004343))
         _task(paths, "w", after=["b"])
         c = due.check(paths, tmp_path, now=1780387200.0 + 7 * 3600)
         # Only the one the waiting task names holds work back.

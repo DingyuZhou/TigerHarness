@@ -28,8 +28,8 @@ from tigerharness.vendors.claude import board_watch as bw
 
 from tests.test_worker_take import TASK, TASK2, task, team  # noqa: F401
 
-SERVER = 3000
-S1, S2 = 4100, 4200
+SERVER = 9003000
+S1, S2 = 9004100, 9004200
 START = 600
 
 
@@ -48,7 +48,7 @@ class World:
     def __init__(self, team: Path, proc) -> None:
         self.team, self.proc = team, proc
         self.unit = worker.unit_name(team)
-        proc.add(SERVER, "claude", ppid=900, starttime=10,
+        proc.add(SERVER, "claude", ppid=9000900, starttime=10,
                  argv=["claude", "remote-control"], unit=self.unit)
         (proc.root / str(SERVER) / "cwd").symlink_to(worker.worker_dir(team))
         self.runner = show()
@@ -222,7 +222,7 @@ class TestOpen:
     def test_a_claim_held_outside_every_session_counts_for_nothing(self, world):
         world.session()
         # A detached process of the unit, its parent the user manager.
-        world.proc.add(S2, "bash", ppid=900, starttime=START, unit=world.unit)
+        world.proc.add(S2, "bash", ppid=9000900, starttime=START, unit=world.unit)
         world.holds(pid=S2)
         assert world.open() == 0
 
@@ -489,9 +489,9 @@ class TestWhatToOpen:
     def test_at_the_limit_nobody_is_asked(self, world):
         """Drives work as many tasks as the team allows: a worker would
         get none."""
-        world.proc.add(900, "claude", unit="claude-drive-team@x.service")
+        world.proc.add(9000900, "claude", unit="claude-drive-team@x.service")
         task(world.team, TASK, state=State.IN_PROGRESS,
-             owner=world.proc.owner(900))
+             owner=world.proc.owner(9000900))
         task(world.team, TASK2)
         world.check()
         world.check(later=LATER)
@@ -1120,7 +1120,7 @@ class TestRestart:
         assert not result.ok and "restart" not in asked
         assert "cannot be told now" in result.messages[-1]
 
-    @pytest.mark.parametrize("answer", ["MainPID=3000\n", "", "0\n"])
+    @pytest.mark.parametrize("answer", ["MainPID=9003000\n", "", "0\n"])
     def test_what_systemd_calls_the_main_process_is_not_asked(
             self, world, answer):
         world.session()

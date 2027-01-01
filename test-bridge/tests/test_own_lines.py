@@ -267,31 +267,36 @@ def test_ten_clients_and_one_that_does_not_read(far):
         time.sleep(0.5)
         return size > 0 and count.stat().st_size == size
     assert until(holds), "the program is not held back"
-    data, wrong = os.urandom(1 << 20) * 5, []
+    data, got = os.urandom(1 << 20) * 5, []
+
+    def sends(client: socket.socket) -> None:
+        with contextlib.suppress(OSError):  # `talks` sees what is missing
+            client.sendall(data)
+            client.shutdown(socket.SHUT_WR)
 
     def talks() -> None:
-        client = calls(address)
-        sender = threading.Thread(target=lambda: (
-            client.sendall(data), client.shutdown(socket.SHUT_WR)))
-        sender.start()
-        at = 0  # not kept: this process is the bridge too
-        while piece := client.recv(1 << 16):
-            if piece != data[at:at + len(piece)]:
-                wrong.append(at)
-            at += len(piece)
-        if at != len(data):
-            wrong.append(at)
-        sender.join()
+        at, right = 0, True  # not kept: this process is the bridge too
+        with contextlib.suppress(OSError), calls(address) as client:
+            sender = threading.Thread(target=sends, args=(client,))
+            sender.start()
+            while piece := client.recv(1 << 16):
+                right = right and piece == data[at:at + len(piece)]
+                at += len(piece)
+            sender.join()
+        got.append(at if right else "something else")
     talkers = [threading.Thread(target=talks) for _ in range(9)]
-    start = time.monotonic()
     for each in talkers:
         each.start()
     browser = Client(chrome)
     assert browser.does("Play.echo", a=1)["a"] == 1
     assert ask(made, "picture")[0]
+    # Each has got all of it, while those two still take nothing: so nobody
+    # waited for them. How long it took says nothing, on a computer that is
+    # busy. And it is no answer: who is cut off is done soon, too.
+    end = time.monotonic() + 60
     for each in talkers:
-        each.join(30)
-    assert not wrong and time.monotonic() - start < 20
+        each.join(max(0, end - time.monotonic()))
+    assert got == [len(data)] * 9
     hands = {x for one in made.lines.values() for x in below(one._line.pid)}
     assert max(map(memory, hands)) < 60_000_000
     assert memory(os.getpid()) - before < 40_000_000

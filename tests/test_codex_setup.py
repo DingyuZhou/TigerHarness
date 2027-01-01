@@ -177,7 +177,7 @@ def test_a_hook_of_another_version_is_brought_up_to_date(tmp_path, codex, old):
     team = _init(tmp_path)
     python = shlex.split(shlex.split(guard.line(guard.command(team)))[2])[0]
     text = (team / HOOKS).read_text().replace(*old).replace(
-        python, "/old/bin/python3.11")
+        python, "/old/bin/python3.12")
     (team / HOOKS).write_text(text)
     assert ready.ready(team, []) == []  # ours: a drive may start
     done = setup.refresh(team, _shown)

@@ -97,9 +97,12 @@ place, here and below. `pipx install` takes the same names.
 
 ```bash
 mkdir -p ~/teams && cd ~/teams
-uv init --bare --no-workspace --python '>=3.11'
+uv init --bare --no-workspace --python '>=3.12'
 uv add 'tigerharness[all]>=0.9'
 ```
+
+On Python 3.11? 0.10.0 is the last version for it: [what to
+do](upgrading.md#if-your-python-is-311).
 
 `--no-workspace` matters when a folder above has a `pyproject.toml`: without it,
 `uv init` writes this folder into that file.
@@ -123,7 +126,7 @@ The quotes matter in zsh, which treats `[` as a glob character.
 
 ## Requirements
 
-- Linux, and Python 3.11+ for tigerharness itself. Remote Control and the
+- Linux, and Python 3.12+ for tigerharness itself. Remote Control and the
   drive timer are systemd user units; the journal identifies a session's
   process through `/proc`.
 - The [Claude Code CLI](https://code.claude.com/docs) (`claude`), signed in

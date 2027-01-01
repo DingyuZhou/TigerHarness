@@ -166,17 +166,17 @@ class TestTake:
 
     def test_two_workers_never_take_one(self, team, sandbox_proc, worker_env):
         task(team, TASK, state=State.IN_PROGRESS,
-             owner=sandbox_proc.other(4242))
+             owner=sandbox_proc.other(9004242))
         code, said = take(team, sandbox_proc)
         assert code == wt.REFUSED
         assert lines(said) == [wt.NOT_FREE]  # busy: not due, so no skip
-        assert status(team, TASK).owner.pid == 4242
+        assert status(team, TASK).owner.pid == 9004242
 
     def test_two_takes_at_once_one_wins(self, team, sandbox_proc, worker_env,
                                         monkeypatch):
         """Two sessions' takes of one task race: exactly one claim wins."""
         task(team, TASK)
-        other = sandbox_proc.other(4242)
+        other = sandbox_proc.other(9004242)
         results = []
         real = journal_cli._claim_locked
 
@@ -206,7 +206,7 @@ class TestTake:
         """Another took the last place first: the task waits, and is no
         task to leave out for good."""
         task(team, TASK2, state=State.IN_PROGRESS, owner=sandbox_proc.add(
-            4300, "claude", unit="claude-worker-team.service"))
+            9004300, "claude", unit="claude-worker-team.service"))
         task(team, TASK)
         for _ in range(3):
             code, said = take(team, sandbox_proc)
@@ -544,7 +544,7 @@ class TestClaimInAWorker:
         worker's count, their own chat's does not."""
         busy = {TASK2: "claude-drive-team@x.service",
                 "20261224-010206-d-task-3a1b2c3d": "claude-rc-team.service"}
-        for pid, (tid, unit) in enumerate(busy.items(), start=4300):
+        for pid, (tid, unit) in enumerate(busy.items(), start=9004300):
             task(team, tid, state=State.IN_PROGRESS,
                  owner=sandbox_proc.add(pid, "claude", unit=unit))
         task(team, TASK)
@@ -560,7 +560,7 @@ class TestClaimInAWorker:
         from tigerharness.journal import limit
 
         task(team, TASK2, state=State.IN_PROGRESS, owner=sandbox_proc.add(
-            4300, "claude", unit="claude-worker-team.service"))
+            9004300, "claude", unit="claude-worker-team.service"))
         task(team, TASK)
         paths = JournalPaths(team / "journal")
         args = argparse.Namespace(task_id=TASK, driver=None, format="text",
@@ -588,7 +588,7 @@ class TestClaimInAWorker:
         task(team, TASK2)
         owners = [sandbox_proc.add(pid, "claude",
                                    unit="claude-worker-team.service")
-                  for pid in (4300, 4301)]
+                  for pid in (9004300, 9004301)]
         real = journal_cli._at_limit
 
         def slow(paths, task_id):
@@ -1184,7 +1184,7 @@ class TestTheFolder:
 
         def sleep(s):
             clock[0] += s
-        code = ww.wait(team, ws.Session(3001, 700, "0f0e0d0c-0b0a-4908-8706-050403020100"),
+        code = ww.wait(team, ws.Session(9003001, 700, "0f0e0d0c-0b0a-4908-8706-050403020100"),
                        tools=",".join(worker.WORKER_TOOLS), out=out,
                        minutes=3, look=lambda: TASK, holds=lambda: None,
                        alive=lambda: True, held_back=lambda: "differs",
@@ -1199,7 +1199,7 @@ class TestTheFolder:
 
         def sleep(s):
             clock[0] += s
-        ww.wait(team, ws.Session(3001, 700, "0f0e0d0c-0b0a-4908-8706-050403020100"),
+        ww.wait(team, ws.Session(9003001, 700, "0f0e0d0c-0b0a-4908-8706-050403020100"),
                 tools=",".join(worker.WORKER_TOOLS), out=out, minutes=2,
                 look=lambda: TASK, holds=lambda: None, alive=lambda: True,
                 home=sandbox_worker_home, clock=lambda: clock[0], sleep=sleep)
@@ -1278,7 +1278,7 @@ class TestTheBinary:
 
         def sleep(s):
             clock[0] += s
-        ww.wait(team, ws.Session(3001, 700, "0f0e0d0c-0b0a-4908-8706-050403020100"),
+        ww.wait(team, ws.Session(9003001, 700, "0f0e0d0c-0b0a-4908-8706-050403020100"),
                 tools=",".join(worker.WORKER_TOOLS), out=io.StringIO(),
                 minutes=1, look=lambda: TASK, holds=lambda: None,
                 alive=lambda: True, held_back=lambda: worker.BINARY_MOVED,
@@ -1303,7 +1303,7 @@ class TestTheWindows:
         (state / ws.WINDOWS).write_text(json.dumps(body))
 
     def who(self, starttime: int) -> ws.Session:
-        return ws.Session(3001, starttime, self.BOOT)
+        return ws.Session(9003001, starttime, self.BOOT)
 
     def test_a_session_older_than_the_window_is_refused(
             self, team, sandbox_worker_home):
@@ -1329,12 +1329,13 @@ class TestTheWindows:
         "{\"boot_id\": \"b\", \"windows\": [{\"from\": -1, \"to\": 2}]}",
         "{\"boot_id\": \"b\", \"windows\": [{\"from\": true, \"to\": 2}]}",
         "{\"boot_id\": \"b\", \"windows\": {}}", "x" * 5000, "[" * 3000])
-    def test_a_window_record_that_is_no_record(self, team,
-                                               sandbox_worker_home, body):
+    def test_a_window_record_that_is_no_record(
+            self, team, sandbox_worker_home, body, deep_json_refused):
         state = worker.state_dir(team, sandbox_worker_home)
         state.mkdir(parents=True, exist_ok=True)
         (state / ws.WINDOWS).write_text(body)
         assert ws.refused(team, self.who(500)) == ws.UNREAD
+        assert bool(deep_json_refused) is body.startswith("[[")
 
     def test_a_planted_fifo_or_link(self, team, sandbox_worker_home, tmp_path):
         state = worker.state_dir(team, sandbox_worker_home)

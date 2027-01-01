@@ -35,11 +35,13 @@ import contextlib
 import functools
 import gc
 import itertools
+import json
 import os
 import resource
 import shutil
 import signal
 import sys
+import threading
 import traceback
 from typing import TYPE_CHECKING
 
@@ -58,9 +60,11 @@ one_computer.list_backwards()
 
 #: The most data memory one process of a run may take, in bytes (less when the
 #: run was started with less), and what it may take on top once a test ran into
-#: that, for the report. The whole suite takes 0.3 GB a process at its peak
-#: (2026-12-27, under coverage). A hard limit (``ulimit -d`` sets one) cannot
-#: be raised, so the cap leaves the room below it (half of a very low one).
+#: that, for the report. The whole suite takes 1.1 GB a process at its peak
+#: (GitHub, Python 3.14, 2027-01-01, under coverage): the bridge's largest
+#: tests, on top of what those before them left. A hard limit (``ulimit -d``
+#: sets one) cannot be raised, so the cap leaves the room below it (half of a
+#: very low one).
 MEMORY_CAP = 1_500_000_000
 REPORT_ROOM = 200_000_000
 SOFT, HARD = resource.getrlimit(resource.RLIMIT_DATA)
@@ -68,6 +72,9 @@ if SOFT != resource.RLIM_INFINITY:
     MEMORY_CAP = min(MEMORY_CAP, SOFT)
 if HARD != resource.RLIM_INFINITY:
     MEMORY_CAP = min(MEMORY_CAP, max(HARD - REPORT_ROOM, HARD // 2))
+#: A thread's stack, in bytes: what Linux usually gives. GitHub's computers
+#: give 16 MB, and a test with thirty threads came to the cap there.
+THREAD_STACK = 8 << 20
 
 
 def cap_memory() -> None:
@@ -77,9 +84,12 @@ def cap_memory() -> None:
     maybe that session (11 GB on 2026-12-26, by a fake clock that stood
     still). What a test starts has the cap too. ``RLIMIT_DATA`` counts
     memory a process may write to, used or not, a thread's whole stack too
-    (8 MB each); address space it may not write to yet is free. The soft
+    (:data:`THREAD_STACK` in the run itself, so that its tests have the same
+    room on every computer; what a test starts has the computer's own);
+    address space it may not write to yet is free. The soft
     limit alone, so a test that needs more can raise it for itself; a lower
     one stays."""
+    threading.stack_size(THREAD_STACK)
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     if soft == resource.RLIM_INFINITY or soft > MEMORY_CAP:
         resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_CAP, hard))
@@ -1280,3 +1290,21 @@ def sandbox_proc(
     fake.me()
     monkeypatch.setattr(owner, "PROC_ROOT", fake.root)
     return fake
+
+
+@pytest.fixture
+def deep_json_refused(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """``json.loads`` refuses a text nested a thousand deep or more, and it is
+    noted here. Python itself refuses only from near 10,000 (3.12) or far
+    more, and what a session may plant in a small record nests less deep: a
+    reader that catches the ``RecursionError`` needs it forced."""
+    real, refused = json.loads, []
+
+    def loads(text, *args, **kw):
+        said = text if isinstance(text, str) else bytes(text).decode("latin-1")
+        if "[" * 1000 in said:
+            refused.append(said)
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(text, *args, **kw)
+    monkeypatch.setattr(json, "loads", loads)
+    return refused

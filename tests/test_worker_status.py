@@ -20,7 +20,7 @@ from tests.test_worker_check import S1, S2, START, World, show, world  # noqa: F
 from tests.test_worker_take import SID, TASK, TASK2, task, team  # noqa: F401
 
 TASK3 = "20261224-010205-c-task-2a1b2c3d"
-S3 = 4300
+S3 = 9004300
 HALTED = ("Open none now: no worker, open or new, takes a task (the reason is "
           "above).")
 
@@ -105,7 +105,7 @@ def test_never_more_than_the_limit(world):  # noqa: F811
 def test_drives_that_fill_the_limit(world):  # noqa: F811
     board.write_parallel(JournalPaths(world.team / "journal"), 1)
     task(world.team, TASK, state=State.IN_PROGRESS, owner=world.proc.add(
-        900, "claude", unit="claude-drive-team@t.service"))
+        9000900, "claude", unit="claude-drive-team@t.service"))
     task(world.team, TASK2)
     assert status(world)[1][-1] == (
         "Open none now: as many tasks are worked as the limit allows.")
@@ -209,7 +209,7 @@ def test_an_id_of_another_shape_is_not_said(world, name):  # noqa: F811
     world.session(S1)
     named(world, S1, name)
     assert wst.chat_id(S1, world.proc.root) == f"a chat with no id (pid {S1})"
-    assert wst.chat_id(99999, world.proc.root).startswith("a chat with no id")
+    assert wst.chat_id(9099999, world.proc.root).startswith("a chat with no id")
 
 
 def test_a_time_that_is_none_is_left_out():

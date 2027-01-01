@@ -14,6 +14,23 @@ from 0.7.0 on; an older one does not know the option.
 
 What is new in 0.10: the [release notes](release-notes.md).
 
+## If your Python is 3.11
+
+0.10.0 is the last version that runs on it: the ones after it need 3.12 or newer.
+Mostly nobody tells you: `uv` and `pip` keep 0.10.0, and `uv tool upgrade` says
+"Nothing to upgrade". Ask for a newer version by its number, and they refuse:
+"does not satisfy Python>=3.12", or "require a different python version". What
+helps:
+
+- **One command for the whole computer:** the `uv tool install` line with
+  `--python 3.12` after `install`. `uv` gets that Python by itself.
+- **One install per teams folder:** in that folder's `pyproject.toml`, make the
+  line `requires-python = ">=3.12"`, then run the `uv add` line. A folder that
+  says `>=3.11` there refuses a newer version even on a computer with a newer
+  Python.
+- **`pip`, in a virtual environment:** make a new one with a newer Python, and
+  install there.
+
 ## From 0.9
 
 Do it while no task is at work (`tigerharness journal list` shows none

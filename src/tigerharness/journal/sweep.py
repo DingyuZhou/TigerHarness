@@ -405,8 +405,8 @@ def _archive_done(paths: JournalPaths, task_id: str, result: SweepResult,
 def _names_root(recorded: str, root: Path) -> bool:
     """Whether *recorded*, a task's ``journal_root``, names the journal
     *root*. A drive can write the value: one that holds a NUL, or whose
-    links cannot be followed (a loop or a long chain, on Python 3.11 and
-    3.12), names none. (Each raised out of :func:`sweep`, as a value that
+    links cannot be followed (a loop or a long chain, on Python 3.12),
+    names none. (Each raised out of :func:`sweep`, as a value that
     is no text did before :meth:`Status.from_dict` refused it: no drive
     started, and the usage check wrote no pause.)"""
     try:

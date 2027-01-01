@@ -112,7 +112,7 @@ this change and would maintain it."
    schemas (status.json, store layouts), env-var names — are
    versioned promises. A breaking change is named loudly in the
    commit body and the docs, never discovered by a consumer.
-3. Supported Python floor (3.11+) is respected; no syntax or stdlib
+3. Supported Python floor (3.12+) is respected; no syntax or stdlib
    features beyond it.
 
 ## §9 Author's pre-review: self-critique 2x

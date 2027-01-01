@@ -696,11 +696,11 @@ class TestCmdList:
         self, journal_dir, capsys, sandbox_proc,
     ):
         paths = JournalPaths(root=journal_dir)
-        gone = sandbox_proc.other(pid=4343)
-        sandbox_proc.kill(4343)
+        gone = sandbox_proc.other(pid=9004343)
+        sandbox_proc.kill(9004343)
         last = dict(state=State.IN_PROGRESS, sessions=5)
         _seed(paths, "busy", session_ref="held",
-              owner=sandbox_proc.other(pid=4242), **last)
+              owner=sandbox_proc.other(pid=9004242), **last)
         _seed(paths, "idle", **last)
         _seed(paths, "crashed", session_ref="gone", owner=gone, **last)
         _seed(paths, "blocked", state=State.BLOCKED, sessions=5)
@@ -976,12 +976,12 @@ class TestCmdSweep:
         # process that holds it, however old its last write.
         _seed(paths, "b1", state=State.IN_PROGRESS, session_ref="held",
               updated_at="2026-06-02T08:00:00Z",
-              owner=sandbox_proc.other(pid=4242))
+              owner=sandbox_proc.other(pid=9004242))
         rc = main(["--journal-dir", str(journal_dir), "sweep"])
         assert rc == 0
         out = capsys.readouterr().out
         assert "Busy" in out
-        assert ("b1  Task b1  (held by pid 4242 (claude); last written "
+        assert ("b1  Task b1  (held by pid 9004242 (claude); last written "
                 in out)
         assert "d ago)" in out
         assert "cannot tell whether" not in out
@@ -994,7 +994,7 @@ class TestCmdSweep:
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "b1", state=State.IN_PROGRESS, session_ref="held",
               updated_at="2026-06-02T08:00:00Z",
-              owner=sandbox_proc.other(pid=4242))
+              owner=sandbox_proc.other(pid=9004242))
         noon = 1780401600.0  # 2026-06-02T12:00:00Z
         monkeypatch.setattr(_cli.time, "time", lambda: noon)
         assert main(["--journal-dir", str(journal_dir), "sweep"]) == 0
@@ -1011,7 +1011,7 @@ class TestCmdSweep:
         reader. Busy -- never taken over -- and the Operator is told how
         to free it."""
         paths = JournalPaths(root=journal_dir)
-        hidden = sandbox_proc.owner(4242, 700, uid=os.getuid() + 1)
+        hidden = sandbox_proc.owner(9004242, 700, uid=os.getuid() + 1)
         _seed(paths, "u1", state=State.IN_PROGRESS, session_ref="held",
               owner=hidden)
         _seed(paths, "p1")
@@ -1144,14 +1144,14 @@ class TestCmdClaimRelease:
     def test_claim_busy_refused(self, journal_dir, capsys, sandbox_proc):
         """Another live session holds it -- however old its last write."""
         paths = JournalPaths(root=journal_dir)
-        other = sandbox_proc.other(pid=4242)
+        other = sandbox_proc.other(pid=9004242)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
               updated_at="2026-01-01T00:00:00Z", owner=other)
         before = paths.status_json("t1").read_bytes()
         rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
         assert rc == 1
         err = capsys.readouterr().err
-        assert "busy" in err and "pid 4242 (claude)" in err
+        assert "busy" in err and "pid 9004242 (claude)" in err
         assert "journal release t1" in err
         assert paths.status_json("t1").read_bytes() == before  # not stolen
 
@@ -1162,11 +1162,11 @@ class TestCmdClaimRelease:
         process), or the claim predates owners: a rescue, however recent
         its last write."""
         paths = JournalPaths(root=journal_dir)
-        owner = sandbox_proc.other(pid=4242, starttime=700)
+        owner = sandbox_proc.other(pid=9004242, starttime=700)
         if how == "exited":
-            sandbox_proc.kill(4242)
+            sandbox_proc.kill(9004242)
         elif how == "reused":
-            sandbox_proc.add(4242, "bash", starttime=701)
+            sandbox_proc.add(9004242, "bash", starttime=701)
         else:
             owner = None
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="dead",
@@ -1235,7 +1235,7 @@ class TestCmdClaimRelease:
     ):
         """C-5: unknown liveness never authorizes a takeover."""
         paths = JournalPaths(root=journal_dir)
-        hidden = sandbox_proc.owner(4242, 700, uid=os.getuid() + 1)
+        hidden = sandbox_proc.owner(9004242, 700, uid=os.getuid() + 1)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
               sessions=1, owner=hidden)
         before = paths.status_json("t1").read_bytes()
@@ -1387,8 +1387,8 @@ class TestCmdClaimRelease:
         paths = JournalPaths(root=journal_dir)
         over = {}
         if held == "crashed":
-            dead = sandbox_proc.other(pid=4242)
-            sandbox_proc.kill(4242)
+            dead = sandbox_proc.other(pid=9004242)
+            sandbox_proc.kill(9004242)
             over = dict(session_ref="dead", owner=dead)
         _seed(paths, "t1", state=State.IN_PROGRESS, sessions=3,
               max_sessions=3, **over)
@@ -1428,7 +1428,7 @@ class TestCmdClaimRelease:
         paths = JournalPaths(root=journal_dir)
         owner = {None: None, "me": sandbox_proc.me(),
                  "crashed": sandbox_proc.owner(99),
-                 "unknown": sandbox_proc.owner(4242, 700,
+                 "unknown": sandbox_proc.owner(9004242, 700,
                                                uid=os.getuid() + 1)}[held]
         _seed(paths, "t1", state=state, sessions=sessions, max_sessions=3,
               owner=owner, session_ref="tok" if held else None)
@@ -2500,7 +2500,7 @@ class TestStepDone:
         _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1,
               persona="Ayako", session_ref="me",
               updated_at="2000-01-01T00:00:00Z",
-              owner=sandbox_proc.other(pid=4242))
+              owner=sandbox_proc.other(pid=9004242))
         _seed(paths, "p1")
         before = _due.check(paths, tmp_path)
         assert before.code == 255 and [t for t, _ in before.stale] == ["t1"]
@@ -2576,12 +2576,12 @@ class TestAbort:
         working on a task that is gone."""
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
-              sessions=1, owner=sandbox_proc.other(pid=4242))
+              sessions=1, owner=sandbox_proc.other(pid=9004242))
         before = paths.status_json("t1").read_bytes()
         assert self._abort(journal_dir, "t1") == 1
         err = capsys.readouterr().err
         assert "held by a session that is running, or cannot be checked " \
-            "(pid 4242 (claude))" in err
+            "(pid 9004242 (claude))" in err
         assert "tigerharness journal stop t1" in err
         assert "tigerharness journal release t1 --force" in err
         assert paths.status_json("t1").read_bytes() == before
@@ -2598,8 +2598,8 @@ class TestAbort:
         if holder == "me":
             owner = sandbox_proc.me()
         else:
-            owner = sandbox_proc.other(pid=4242)
-            sandbox_proc.kill(4242)
+            owner = sandbox_proc.other(pid=9004242)
+            sandbox_proc.kill(9004242)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
               sessions=1, owner=owner)
         assert self._abort(journal_dir, "t1") == 0
@@ -2982,12 +2982,12 @@ class TestDue:
         just now unless *updated_at* says otherwise."""
         _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="held",
               updated_at=updated_at or _utcnow_iso(),
-              owner=self.proc.other(pid=4242))
+              owner=self.proc.other(pid=9004242))
 
     def _crashed(self, paths, task_id="cr"):
         """Attached; the claiming process is gone."""
-        owner = self.proc.other(pid=4343)
-        self.proc.kill(4343)
+        owner = self.proc.other(pid=9004343)
+        self.proc.kill(9004343)
         _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="gone",
               updated_at="2999-01-01T00:00:00Z", owner=owner)
 
@@ -3599,7 +3599,7 @@ class TestAbortUnderAnUncheckableOwner:
     def test_refused(self, journal_dir, capsys, sandbox_proc):
         """C-5: unknown liveness is treated as busy here too."""
         paths = JournalPaths(root=journal_dir)
-        hidden = sandbox_proc.owner(4242, 700, uid=os.getuid() + 1)
+        hidden = sandbox_proc.owner(9004242, 700, uid=os.getuid() + 1)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
               sessions=1, owner=hidden)
         assert main(["--journal-dir", str(journal_dir), "abort", "t1"]) == 1
@@ -3639,8 +3639,8 @@ class TestRollbackShape:
     def test_blocking_at_the_cap_drops_owner_too(self, journal_dir,
                                                  sandbox_proc):
         paths = JournalPaths(root=journal_dir)
-        dead = sandbox_proc.other(pid=4242)
-        sandbox_proc.kill(4242)
+        dead = sandbox_proc.other(pid=9004242)
+        sandbox_proc.kill(9004242)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="x",
               sessions=5, max_sessions=5, owner=dead)
         assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 1

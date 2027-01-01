@@ -1513,7 +1513,8 @@ class TestPullRequest:
         '403 {"message": ["rate limit"]}', '403 {"message": 5}',
         "403 chunked", "403 unsized"])
     def test_one_github_will_not_let_it_close_is_left_to_the_operator(
-            self, fake, path, root, task, tmp_path, trouble):
+            self, fake, path, root, task, tmp_path, trouble,
+            deep_json_refused):
         """It is closed as an issue. One GitHub will not let the lead
         close gets one comment saying so, the Operator hears once, and it
         is not tried again, nor ever reviewed."""
@@ -1544,6 +1545,7 @@ class TestPullRequest:
         assert len(fake.issues[1].comments) == 1 and len(slack.said) == 1
         assert not [p for p in (root / "active").iterdir()
                     if "review" in p.name]
+        assert bool(deep_json_refused) is trouble.startswith("403 [[")
 
     def test_a_check_cut_short_after_the_comment_comments_once(
             self, fake, path, root, task, tmp_path, monkeypatch):

@@ -18,7 +18,7 @@ from tigerharness import worker_stop as stop
 from tests.test_worker_check import S1, S2, START, World, world  # noqa: F401
 from tests.test_worker_take import team  # noqa: F401
 
-HOOK = 4900
+HOOK = 9004900
 
 SRC = Path(tigerharness.__file__).resolve().parent
 

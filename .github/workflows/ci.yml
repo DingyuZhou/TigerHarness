@@ -48,9 +48,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The floor (requires-python >=3.11) and the newest three. 3.12
-        # is left out to keep CI cheap: 3.11 and 3.13 run on either side.
-        python-version: ["3.11", "3.13", "3.14", "3.15"]
+        # Every version that pyproject.toml promises (requires-python and
+        # the classifiers), none left out: what runs here is the promise.
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

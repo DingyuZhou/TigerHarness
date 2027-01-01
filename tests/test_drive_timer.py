@@ -2276,7 +2276,7 @@ def test_report_gate_stale(tmp_path: Path, sandbox_proc) -> None:
         id="held", title="H", kind="task", persona="P",
         state=State.IN_PROGRESS, sessions=1, max_sessions=3,
         created_at="2026-12-01T00:00:00Z", updated_at="2026-12-01T00:00:00Z",
-        session_ref="tok", owner=sandbox_proc.other(pid=4242)).to_json())
+        session_ref="tok", owner=sandbox_proc.other(pid=9004242)).to_json())
     slack = FakeSlack()
     res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
     assert "(gate:stale)" in res.messages[0]

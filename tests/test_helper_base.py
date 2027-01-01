@@ -566,7 +566,7 @@ class TestFresh:
 
     def test_uv_sync_reads_the_newest_project_file(self, proj, tree):
         proj.land({"pyproject.toml": '[project]\nname = "x"\n'
-                   'version = "2"\nrequires-python = ">=3.11"\n'
+                   'version = "2"\nrequires-python = ">=3.12"\n'
                    '[tool.uv]\npackage = false\n'})
         self.begin(proj, tree)
         env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}

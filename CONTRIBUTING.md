@@ -315,7 +315,7 @@ checked-in team repo works on any machine. Existing teams adopt
 
 ## Code style
 
-- Python 3.11+
+- Python 3.12+
 - Type hints on all public APIs
 - Docstrings on all modules and public functions
 - No hardcoded paths -- everything via env vars or config
