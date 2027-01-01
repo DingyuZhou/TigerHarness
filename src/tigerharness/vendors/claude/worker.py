@@ -172,7 +172,8 @@ AUTO_COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 #: the two switches that turn compaction off. The worker server starts without
 #: them (:func:`unset_names`), since ``DISABLE_COMPACT`` in a settings file can
 #: only turn compaction off since 2.1.311, not on again; and the settings set
-#: them to ``""``, over those in the person's own settings.
+#: them to ``""``, over those in the person's own settings. (Whether that
+#: still undoes a ``DISABLE_COMPACT`` there is not measured.)
 COMPACT_BLANKS = ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT",
                   "DISABLE_COMPACT")
 #: Journal commands in a worker find the team's journal through it
@@ -1837,8 +1838,9 @@ WorkingDirectory=-{sd._spec(str(new_dir(team_dir)))}
 Environment="PATH={sd._spec(path_env)}"
 Environment={INSIDE_ENV}={name}
 Environment="{JOURNAL_ENV}={sd._spec(str(team_dir / 'journal'))}"
-# What turns every hook off, runs something before the guard, or sends the
-# traffic elsewhere: never from the user manager's environment.
+# What turns every hook off, runs something before the guard, sends the
+# traffic elsewhere, starts helpers on their own or keeps a chat from being
+# compacted: never from the user manager's environment.
 UnsetEnvironment={' '.join(unset_names())}
 # Before every start: this unit starts what install wrote, the folder
 # holds only the worker's files, the guard is in force, the tools are as

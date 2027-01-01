@@ -116,7 +116,7 @@ task too: left out, the helper runs in the background, and a check refuses \
 such a call. That refusal is how workers work, not an error to get \
 around."""
 
-#: After a compaction (module docstring), with one of the five below it.
+#: After a compaction (module docstring), with one of the six below it.
 COMPACT_TEXT = """\
 This conversation was just compacted: what came before is a summary now, and \
 may be behind. (This is for the worker's own session: a helper that reads \
@@ -142,9 +142,13 @@ handed back or was never taken: do not take it from memory. Is a wait's \
 notice in front of you that you have not acted on? Then do step 2. Else \
 start the wait, step 1, which names what is due."""
 NOW_STOPPED = """\
-It holds no task and waits for none, and it is not to: it was refused for \
-good, or it never waited for work and the Operator only talks here. So start \
-no wait by yourself, and take no task from memory."""
+It holds no task, and it gets none for good: it was refused. Start no wait and \
+take no task. End this turn, and every later one, with exactly one line: \
+`Stopped: close this chat and open a new worker.`"""
+NOW_UNSEEN = """\
+It holds no task, no wait runs in it, and no wait of this chat is on record. \
+Has it, by the summary, waited for work or worked a task before? Then start \
+the wait, step 1. Else the Operator only talks here: start none by yourself."""
 NOW_UNTOLD = """\
 What it holds and runs cannot be told now. Does a wait still run in the \
 background? Then start no second one, and end your turn with the one line \
@@ -392,9 +396,10 @@ def standing(team: str) -> str:
         held = ww.holding(JournalPaths(root / "journal"), session)
         if held is None and worker_stop.waits(root, session):
             return NOW_WAITS
-        if held is None:  # those the ``Stop`` hook leaves alone stay so
-            return (NOW_IDLE if ws.belt(root, session) == ws.PASSED
-                    and not ws.refused(root, session) else NOW_STOPPED)
+        if held is None and ws.refused(root, session):
+            return NOW_STOPPED
+        if held is None:  # no record: it never waited, or none could be kept
+            return NOW_UNSEEN if ws.belt(root, session) is None else NOW_IDLE
         # One of another shape is not repeated: the wait stops for it.
         return NOW_HOLDS.format(id=held) if ww.is_task_id(held) else NOW_UNTOLD
     except Exception as exc:

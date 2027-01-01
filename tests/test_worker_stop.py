@@ -178,21 +178,33 @@ def test_a_compacted_worker_with_neither_starts_the_wait(ended):
     assert TASK not in text and "worker done" not in text
 
 
-@pytest.mark.parametrize("why", ["refused", "window", "never waited"])
-def test_a_compacted_chat_that_takes_no_task_is_sent_to_no_wait(
+@pytest.mark.parametrize("why", ["tools", "window"])
+def test_a_compacted_chat_refused_for_good_starts_no_wait(
         ended, monkeypatch, why):
-    """As the ``Stop`` hook leaves it alone: one refused for good, and one
-    the Operator only talks in. But a task it holds goes back first."""
-    if why == "refused":
+    """As the ``Stop`` hook leaves it alone. But a task it holds goes back
+    first."""
+    if why == "tools":
         ws.record(ended.team, ended.me, ws.REFUSED, home=ended.home)
-    elif why == "window":
-        monkeypatch.setattr(ws, "refused", lambda *a, **k: ws.WINDOW)
     else:
-        monkeypatch.setattr(ws, "belt", lambda *a, **k: None)
+        monkeypatch.setattr(ws, "refused", lambda *a, **k: ws.WINDOW)
     text = compacted(ended)
-    assert "It holds no task and waits for none" in text
-    assert "start no wait by yourself" in text
-    assert "step 1" not in text
+    assert "It holds no task, and it gets none for good" in text
+    assert "Start no wait" in text and "step 1" not in text
+    assert "`Stopped: close this chat and open a new worker.`" in text
+    ended.holds()
+    assert f"`tigerharness worker done {TASK}`" in compacted(ended)
+
+
+def test_a_compacted_chat_with_no_record_of_a_wait_looks_itself(
+        ended, monkeypatch):
+    """The Operator may only talk there. Or it is a worker whose pass could
+    not be recorded (``record`` says so and the wait goes on): told to start
+    none, nothing would ever wake it."""
+    monkeypatch.setattr(ws, "belt", lambda *a, **k: None)
+    text = compacted(ended)
+    assert "no wait of this chat is on record" in text
+    assert "waited for work or worked a task before? Then start the wait, step 1" in text
+    assert "only talks here: start none by yourself" in text
     ended.holds()
     assert f"`tigerharness worker done {TASK}`" in compacted(ended)
 

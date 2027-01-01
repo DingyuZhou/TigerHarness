@@ -1438,8 +1438,9 @@ WorkingDirectory=-/t/Shohoku/.worker/Shohoku-worker
 Environment="PATH=/usr/bin:/bin"
 Environment=TIGERHARNESS_WORKER_UNIT=claude-worker-shohoku.service
 Environment="TIGERHARNESS_JOURNAL_DIR=/t/Shohoku/journal"
-# What turns every hook off, runs something before the guard, or sends the
-# traffic elsewhere: never from the user manager's environment.
+# What turns every hook off, runs something before the guard, sends the
+# traffic elsewhere, starts helpers on their own or keeps a chat from being
+# compacted: never from the user manager's environment.
 UnsetEnvironment=UNSET
 # Before every start: this unit starts what install wrote, the folder
 # holds only the worker's files, the guard is in force, the tools are as

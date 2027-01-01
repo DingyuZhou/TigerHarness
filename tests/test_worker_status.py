@@ -503,6 +503,10 @@ def test_only_the_newest_of_many_transcripts_is_read(
     other = sandbox_worker_home / ".claude" / "projects" / "-a-link"
     other.mkdir()
     (other / f"{sid(S1)}.jsonl").symlink_to("/dev/zero")
+    elsewhere = world.team / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / f"{sid(S1)}.jsonl").write_text(said(5_000))
+    (other.parent / "-a-linked-folder").symlink_to(elsewhere)
     read = []
     end = wst._end_of
     monkeypatch.setattr(wst, "_end_of",

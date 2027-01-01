@@ -377,8 +377,9 @@ summary in place of its older part) when it nears 200,000 tokens, where its
 own default is about 400,000. The worker's settings set that with
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which goes before a size you saved with
 `/autocompact` or set for your own sessions, and which holds for the chat's
-helpers too; a switch of yours that turns compaction off does not reach a
-worker. After a compaction a hook tells the chat what the journal and
+helpers too. A switch in your shell's or systemd's environment that turns
+compaction off does not reach a worker; `DISABLE_COMPACT` in the `env` of your
+own `~/.claude/settings.json` may. After a compaction a hook tells the chat what the journal and
 this computer say: the task it holds, or whether its wait runs. So no task is
 forgotten, and none is worked twice. The size is in the server's settings: a
 server started before an update that brought it has it after `tigerharness
