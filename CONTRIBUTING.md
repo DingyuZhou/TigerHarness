@@ -256,9 +256,10 @@ A helper on a work order (branch `helper/issue-<n>`) cannot push the
 sample's `.claude/` files, `AGENTS.md` or `CLAUDE.md`: it leaves them out
 and names them in the pull request as left to do. Whoever lands the branch
 writes them first. `tests/test_examples.py` compares the skills and
-`AGENTS.md`: it skips on such a branch, and fails everywhere else, the
-landing's own run included, naming each file that differs. No test compares
-the sample's hooks, `settings.json`, agent files and `CLAUDE.md`.
+`AGENTS.md`: it skips on such a branch, with a warning in
+pytest's warnings summary, and fails everywhere else, the landing's own run included.
+Both name each file that differs. No test compares the sample's hooks,
+`settings.json`, agent files and `CLAUDE.md`.
 
 ## Adding a new module
 
