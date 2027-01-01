@@ -3,16 +3,29 @@ close the team's workers as the work needs (the Operator, 2026-12-26).
 
 Read only, in fixed words: the team's limit (``journal parallel``), how
 many tasks workers and drives work now and how many are ready, each open
-worker chat with the task it works or since when it has had none, and how
-many more may be open; with a teammate on another vendor, how many ready tasks are
+worker chat with its size and the task it works or since when it has had
+none, and how many more may be open; with a teammate on another vendor, how many ready tasks are
 not a worker's, and for whom a place is kept (:func:`_kept_lines`). A chat is named by the id the Claude app's server
 started it with (its process's ``--session-id``, never a file a drive can
 write), so that the right one is closed. Since when a worker is idle is its
 own lease's word (``journal/.workers/``), shown and trusted for nothing.
+
+**How big a chat is** (:func:`_size`): the tokens its model read for its last
+answer, from the end of its transcript, which its lease names. An open chat
+drops nothing and reads all of it at each wake-up, so one past :data:`BIG`
+that waits with no task is to be closed for a fresh one, and the last line
+counts as if it were closed. Never one that holds a task, nor any while a
+task entry cannot be read (it may hold that one), nor one between two steps
+(it may be taking one). Both files can be written by the chat itself, so a
+size moves nothing but that advice, and whatever is odd in them is "size not
+known".
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
+import stat
 import sys
 import time
 from datetime import datetime, timezone
@@ -26,16 +39,29 @@ from tigerharness.journal import owner as _owner
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import SweepResult
 
+from . import worker
 from . import worker_check as wc
 from . import worker_session as ws
 from . import worker_take as wt
 from . import worker_wait as ww
+from .cost import SYNTHETIC
 
 log = logging.getLogger("tigerharness.vendors.claude.worker_status")
 
 #: The most leases read: past it a worker's idle time may be left out.
 LEASES_MAX = 500
 ID_MAX = 80
+#: The tokens past which a chat that waits is to be closed for a fresh one,
+#: which begins at about 41,000 (measured on a team's worker, 2026-12).
+BIG = 100_000
+#: The bytes read of a transcript, from its end, and the sizes believed, in
+#: tokens: what Claude Code sends before any work is more than the least, and
+#: the most is ten times what today's largest models take.
+TAIL = 256 * 1024
+SIZES = range(1_000, 10_000_000)
+#: What Claude Code counts of a request's context, in an answer's ``usage``.
+CONTEXT = ("input_tokens", "cache_read_input_tokens",
+           "cache_creation_input_tokens")
 
 
 def chat_id(pid: int, root: Path) -> str:
@@ -65,22 +91,101 @@ def _clock(at: float | None) -> str:
     return f" since {then:%Y-%m-%d %H:%M} UTC"
 
 
-def _idle_times(team_dir: Path, sessions: list[ws.Session]) -> dict[int, float]:
-    """Since when each of *sessions* has had no task, by pid, from the
-    leases; those of which none says it are left out."""
+def _leases(team_dir: Path, sessions: list[ws.Session]
+            ) -> tuple[dict[int, float], dict[int, list[str]]]:
+    """What the leases say of *sessions*, by pid: since when each has had no
+    task (those of which none says it are left out), and its session ids,
+    more than one after a ``/clear``."""
+    idle: dict[int, float] = {}
+    ids: dict[int, list[str]] = {}
     try:
         names = [p.name for p, _ in zip(
             (team_dir / "journal" / ww.LEASES).iterdir(), range(LEASES_MAX))]
     except OSError:
-        return {}
-    found: dict[int, float] = {}
+        return idle, ids
     for name in names:
         lease = ww.read_lease(team_dir, name)
         for session in sessions:
             at = ww.idle_since(lease, session)
             if at is not None:
-                found[session.pid] = at
-    return found
+                idle[session.pid] = at
+            if (ww.is_lease_of(lease, session)
+                    and ww.is_session_id(name.removesuffix(".json"))):
+                ids.setdefault(session.pid, []).append(
+                    name.removesuffix(".json"))
+    return idle, ids
+
+
+# ------------------------------------------------------------ how big it is
+
+
+def _end_of(projects: Path, folder: str, name: str) -> tuple[float, bytes]:
+    """When the transcript *name* in *folder* of Claude Code's *projects* was
+    written last, and its last :data:`TAIL` bytes from the start of a line
+    on. Neither the folder nor the file is opened through a link, and only a
+    regular file is read; raises :class:`worker._Refused` or OSError."""
+    with worker._opened(projects, folder) as inside:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=inside)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise worker._Refused("is not a regular file")
+        cut = max(info.st_size - TAIL, 0)
+        with open(fd, "rb", closefd=False) as file:
+            file.seek(cut)
+            data = file.read(TAIL)
+    finally:
+        os.close(fd)
+    # What is left of the line the cut is in is no line.
+    return info.st_mtime, data.partition(b"\n")[2] if cut else data
+
+
+def _tokens(line: bytes) -> int | None:
+    """The size that *line* of a transcript gives the main conversation: 0
+    when it says that one before it no longer holds, or gives none that can
+    be believed; None when it is no answer of that conversation's model."""
+    if b'"usage"' not in line and b'"compact_boundary"' not in line:
+        return None
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):  # the line being written now, say
+        return None
+    if not isinstance(record, dict) or record.get("isSidechain"):
+        return None
+    if record.get("subtype") == "compact_boundary":
+        return 0
+    said = record.get("message")
+    if (record.get("type") != "assistant" or not isinstance(said, dict)
+            or said.get("model") == SYNTHETIC):
+        return None
+    usage = said.get("usage")
+    parts = ([usage.get(key, 0) for key in CONTEXT]
+             if isinstance(usage, dict) else [])
+    if not all(type(n) is int and 0 <= n < SIZES.stop for n in parts):
+        return 0
+    return sum(parts) if sum(parts) in SIZES else 0
+
+
+def _size(folders: list[Path], ids: list[str]) -> int | None:
+    """How many tokens the chat with the session ids *ids* holds (module
+    docstring), from the transcript written last of those in Claude Code's
+    *folders*; None when it is not known."""
+    ends = []
+    for folder in folders:
+        for name in ids:
+            try:
+                ends += [_end_of(folder / "projects", path.parent.name,
+                                 path.name) for path in
+                         (folder / "projects").glob(f"*/{name}.jsonl")]
+            except (OSError, worker._Refused) as exc:
+                log.info("worker status: a transcript cannot be read (%s)",
+                         worker._said(exc))
+    if not ends:
+        return None
+    newest = max(ends, key=lambda end: end[0])[1]
+    found = (_tokens(line) for line in reversed(newest.split(b"\n")))
+    return next((n for n in found if n is not None), 0) or None
 
 
 def _kept_lines(result: SweepResult, view: SweepResult,
@@ -188,37 +293,61 @@ def main(team_dir: Path, *, out: TextIO | None = None,
 
     boot = _owner.boot_id(root) or ""
     sessions = {s.pid: ws.Session(s.pid, s.starttime, boot) for s in found.live}
-    idle = _idle_times(team_dir, list(sessions.values()))
+    idle, ids = _leases(team_dir, list(sessions.values()))
+    folders = list(dict.fromkeys(Path(f) for f in (
+        os.environ.get("CLAUDE_CONFIG_DIR"), home / ".claude") if f))
+    sizes = {pid: _size(folders, ids.get(pid, [])) for pid in sessions}
     waiting = [s for s in found.active if not s.task]
-    useless = 0
+    big = [] if result.malformed else [
+        s for s in waiting if (sizes[s.pid] or 0) > BIG]
+    useless = sum(not s.task and (sessions[s.pid].key in found.refused
+                                  or s in found.idle) for s in found.live)
+    # With those closed that the lines below say to close: how many places
+    # are free, and how many of the big ones get a fresh one in their place.
+    room = most - (len(found.live) - useless - len(big))
+    fresh = min(len(big), max(room, 0))
     say(f"Worker chats: {len(found.live)}.")
     for seen in sorted(found.live, key=lambda s: s.pid):  # the same everywhere
         session = sessions[seen.pid]
-        name = chat_id(seen.pid, root)
+        size = sizes[seen.pid]
+        name = (f"{chat_id(seen.pid, root)}, "
+                + (f"{round(size / 1000)} thousand tokens" if size else
+                   "size not known"))
         if seen.task:
             record = wt._take_record(team_dir, session, seen.task, home=home)
             task = seen.task if ww.is_task_id(seen.task) else "of an odd id"
             say(f"- {name}: works task {task}"
                 f"{_clock(record['at'] if record else None)}")
         elif session.key in found.refused:
-            useless += 1
             say(f"- {name}: takes no task, for good: "
                 f"{found.why[session.key]}. Close it")
         elif seen in found.idle:
-            useless += 1
             say(f"- {name}: stuck, with no task and no wait running (or in "
                 f"the seconds between two steps: look again in a minute). "
                 f"Still so then? Close it")
         elif seen in waiting:
-            say(f"- {name}: waits for work{_clock(idle.get(seen.pid))}")
+            say(f"- {name}: waits for work{_clock(idle.get(seen.pid))}"
+                + ("" if seen not in big else
+                   ". It has grown big, and reads all of that each time it "
+                   "wakes: close this one"
+                   + (", open a fresh one" if fresh == len(big) else "")))
         else:
             say(f"- {name}: starts, or is between two steps")
     # What stops :func:`worker_wait.due_now` for every worker alike: each has
     # its line above.
     halted = bool(result.malformed or refused or paused or found.held_back)
-    room = most - (len(found.live) - useless)
-    spare = len(waiting)
-    if room <= 0:
+    spare = len(waiting) - len(big) + fresh
+    more = 0
+    # Beside drives of another tool, not every ready task gets a place.
+    if not (working >= most or halted) and ready > spare:
+        more = max(0, min(room - fresh,
+                          (takes if many_vendors else ready) - spare))
+    if fresh:
+        ones = "the big one" if len(big) == 1 else f"the {len(big)} big ones"
+        say(f"Open {fresh + more} once you have closed {ones}" + (
+            f": {fresh} in {'its' if fresh == 1 else 'their'} place, {more} "
+            f"more for the work that waits." if more else ", and no more."))
+    elif room <= 0:
         say("Open none: as many are open as the limit allows"
             + (f", and {-room} more: close one that has no task." if room < 0
                else "."))
@@ -228,9 +357,7 @@ def main(team_dir: Path, *, out: TextIO | None = None,
         say("Open none now: no worker, open or new, takes a task (the reason "
             "is above).")
     elif ready > spare:
-        # Beside drives of another tool, not every ready task gets a place.
-        more = min(room, (takes if many_vendors else ready) - spare)
-        say(f"Work waits: open {more} more." if more > 0 else
+        say(f"Work waits: open {more} more." if more else
             "Open none now: the places that are left are kept, or a worker "
             "that waits takes them.")
     else:

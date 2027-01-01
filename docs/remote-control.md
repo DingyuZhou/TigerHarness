@@ -212,8 +212,11 @@ more worker. You need not do either: your main session, the chat you talk
 to, opens a worker when work waits and closes one when little is left, never
 more of them than `tigerharness journal parallel` says (1 unless you set
 it), and never one that works a task. `tigerharness worker status` shows it
-and you the same: the limit, each worker chat's id, the task it works or
-since when it waits, and how many more to open. In a team with a
+and you the same: the limit, each worker chat's id, how big it has grown, the
+task it works or since when it waits, and how many more to open. A chat that
+waits and has grown past 100 thousand tokens (a fresh one has about 41) is
+named as one to close for a fresh one, since it reads all of that each time it
+wakes; your main session does that by itself too. In a team with a
 teammate on another AI tool (`vendor:` in `configs/personas.yaml`), workers
 take only the other teammates' tasks, and leave a free place for an older task
 of that teammate when the drive timer is about to start it; `worker status`
