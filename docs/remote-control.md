@@ -366,8 +366,22 @@ Claude Code's `code-review`, which the worker's loop never calls. Then `tigerhar
 a task the helper released means wait again; one it left claimed goes back
 once to a fresh helper, never under a stop, the usage pause, past the
 four hours below or while `take` would hand out nothing, and else `done`
-releases it with a note to resume from `progress.md`. A worker chat
-can stay open for days: Claude Code gives every helper the rules, persona
+releases it with a note to resume from `progress.md`.
+
+A worker chat can stay open for days, and it drops nothing it ever read: each
+time it wakes, it reads all of it again. So Claude Code compacts it (puts a
+summary in place of its older part) when it nears 200,000 tokens, where its
+own default is about 400,000. The worker's settings set that with
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which goes before a size you saved with
+`/autocompact` or set for your own sessions, and which holds for the chat's
+helpers too. After a compaction a hook tells the chat what the journal and
+this computer say: the task it holds, or whether its wait runs. So no task is
+forgotten, and none is worked twice. The size is in the server's settings: a
+server started before an update that brought it has it after `tigerharness
+worker restart --team-dir <team>`. Long before that, `worker status` says
+when a chat with no task is big enough to close for a fresh one.
+
+Claude Code gives every helper the rules, persona
 files and skills the chat loaded at its start, so a helper's start text
 names what changed since (the team's `AGENTS.md` and team lessons, a
 skill, its own persona file) to read first. The stop check asks a worker's

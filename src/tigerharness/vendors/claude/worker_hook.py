@@ -17,6 +17,19 @@ too (:func:`session_title`), which else is its first message, "work",
 whatever its team; a chat resumed does not, or the title would replace a
 name the Operator gave it (Kogure measured on 2.1.346).
 
+**After a compaction** Claude Code runs the ``SessionStart`` hook again, with
+``source`` ``compact``. What the session knew is a summary then, which may be
+behind: one that still says "take task X" would have X worked twice, one that
+leaves out the task it holds would leave that task lying. So the same text
+comes with what this computer and the journal say now (:func:`standing`: the
+task it holds, or whether its wait runs) and the step of the skill that goes
+on from there (:data:`COMPACT_TEXT`). Claude Code runs this hook for a
+helper's own compaction too (its changelog, 2.1.323: from then on the event
+names the helper, ``agent_id``). That helper gets what it got at its start,
+the web check's rule for helpers among it, and never that it is the worker:
+it would hand back the task it works. An older Claude Code does not mark it,
+so the words say for whom they are.
+
 ``subagent-start``, beside the web check's own ``--start`` hook (the
 helpers' web rule): the same refusal, no background commands, and where a
 persona's notebook is. In a worker a helper's notebook folder is
@@ -61,14 +74,18 @@ that call, puts fixed words in place of a task's helper's
 waiting session start no other helper with the Agent tool, whose report
 would come through.
 
-Every word is fixed but the team root and the worker folder, which come from
+Every word is fixed but, after a compaction, the id of the task the session
+holds, printed only when it has a task id's shape, and the team root and the
+worker folder, which come from
 the hook's command in the worker's settings file (written by ``worker
 prepare``) and are printed only when both are absolute paths of plain
-characters, and a task id of a task id's shape. The hook reads no file's content and nothing a
-session wrote, beyond its input's ``agent_type``, ``agent_id``,
+characters, and a task id of a task id's shape. But for that look after a
+compaction, which the package's own code does, the hook reads no file's
+content and nothing a session wrote, beyond its input's ``agent_type``, ``agent_id``,
 ``tool_name``, the prompt's id and the shape of ``tool_response``; it
 looks at times only (``lstat``, and ``/proc`` for when this session
-started). Standard library only, and the
+started). Standard library only, but for that look (and one that breaks
+says that it cannot be told), and the
 web check is loaded from beside this file, as ``-I`` runs it.
 """
 
@@ -97,6 +114,37 @@ call in a worker must say `run_in_background: false`, the hand-off of a \
 task too: left out, the helper runs in the background, and a check refuses \
 such a call. That refusal is how workers work, not an error to get \
 around."""
+
+#: After a compaction (module docstring), with one of the four below it.
+COMPACT_TEXT = """\
+This conversation was just compacted: what came before is a summary now, and \
+may be behind. (This is for the worker's own session: a helper that reads \
+this goes on with its own task.) Looked up just now, and right where the \
+summary says otherwise: {now}
+
+Go on from there with the `worker` skill; load it again if its steps are not \
+in front of you. Give every wait its `--tools`, and a `--skip` for each task \
+the summary says to skip. Two things still go first: what the Operator asked \
+for in this chat and you have not finished, and a line that told this session \
+to stop or to start no wait."""
+NOW_HOLDS = """\
+It holds task `{id}`. Do not take it again, and hand it to no new helper by \
+yourself. Once its helper has returned, or if none runs, run `tigerharness \
+worker done {id}` (step 5) and do what its last line says."""
+NOW_WAITS = """\
+It holds no task, and its wait (`tigerharness worker wait`) still runs: start \
+no second one. End your turn with the one line `Waiting for work.`; the \
+wait's end wakes you (step 2)."""
+NOW_IDLE = """\
+It holds no task, and no wait runs in it. A task the summary speaks of is \
+handed back or was never taken: do not take it from memory. Is a wait's \
+notice in front of you that you have not acted on? Then do step 2. Else \
+start the wait, step 1, which names what is due."""
+NOW_UNTOLD = """\
+What it holds and runs cannot be told now. Does a wait still run in the \
+background? Then start no second one, and end your turn with the one line \
+`Waiting for work.` Else start the wait, step 1: it says so when this session \
+still holds a task. Take no task and hand none over from memory."""
 
 HELPER_TEXT = """\
 This helper works inside a worker of the team at {team} (the team root; \
@@ -307,20 +355,43 @@ def plain_root(text: object) -> str | None:
     return text
 
 
-def _drive_rule() -> str:
-    """The web check's drive rule, from the file beside this one."""
+def _web_rule(name: str) -> str:
+    """The web check's rule *name*, from the file beside this one."""
     spec = importlib.util.spec_from_file_location(
         "_tigerharness_web_check", Path(__file__).with_name("web_check.py"))
     module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
     spec.loader.exec_module(module)  # type: ignore[union-attr]
-    return str(module.DRIVE_RULE)
+    return str(getattr(module, name))
 
 
 def session_text(team: str, folder: str) -> str:
     """The ``SessionStart`` text for the team root *team*, whose worker
     folder is *folder*."""
-    return (f"{_drive_rule()}\n\n"
+    return (f"{_web_rule('DRIVE_RULE')}\n\n"
             f"{WORKER_TEXT.format(team=team, folder=folder)}")
+
+
+def standing(team: str) -> str:
+    """What the worker session this hook runs below holds and runs now, in
+    fixed words with what to do (module docstring), for the team root
+    *team*. Never raises: what cannot be told is said so."""
+    try:
+        from tigerharness.journal.paths import JournalPaths
+        from tigerharness.vendors.claude import worker_session as ws
+        from tigerharness.vendors.claude import worker_stop
+        from tigerharness.vendors.claude import worker_wait as ww
+
+        root = Path(team).resolve()
+        session = ws.find(root)
+        held = ww.holding(JournalPaths(root / "journal"), session)
+        if held is None:
+            return NOW_WAITS if worker_stop.waits(root, session) else NOW_IDLE
+        # One of another shape is not repeated: the wait stops for it.
+        return NOW_HOLDS.format(id=held) if ww.is_task_id(held) else NOW_UNTOLD
+    except Exception as exc:
+        log.warning("worker hook: what the compacted session holds cannot be "
+                    "told (%s)", type(exc).__name__)
+        return NOW_UNTOLD
 
 
 def session_title(team: str) -> str:
@@ -382,11 +453,16 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
     except Exception:  # a helper it cannot name gets the text; a report
         # it cannot read replaces the answer (fail closed)
         event = {}
-    if argv[0] == "session-start":
+    source = event.get("source")
+    compacted_helper = (argv[0] == "session-start" and source == "compact"
+                        and "agent_id" in event)
+    if argv[0] == "session-start" and not compacted_helper:
         title = ({"sessionTitle": session_title(team)}
-                 if event.get("source") == "startup" else {})
-        print(_context("SessionStart", session_text(team, folder), **title),
-              file=stdout)
+                 if source == "startup" else {})
+        text = session_text(team, folder)
+        if source == "compact":
+            text += "\n\n" + COMPACT_TEXT.format(now=standing(team))
+        print(_context("SessionStart", text, **title), file=stdout)
         return 0
     if argv[0] == "report":
         try:
@@ -405,8 +481,10 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
             kind) else None
         persona = kind if (own is not None and (
             when is None or own >= when - SLACK_S)) else None
-        print(_context("SubagentStart", helper_text(
-            team, folder, rules, skills, persona)), file=stdout)
+        text = helper_text(team, folder, rules, skills, persona)
+        print(_context("SessionStart", f"{_web_rule('HELPER_RULE')}\n\n{text}")
+              if compacted_helper else _context("SubagentStart", text),
+              file=stdout)
     return 0
 
 

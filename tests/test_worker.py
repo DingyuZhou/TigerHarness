@@ -190,7 +190,11 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
                                "TIGERHARNESS_WORKER_UNIT": "claude-worker-shohoku.service",
                                "TIGERHARNESS_JOURNAL_DIR": str(team / "journal"),
                                "CLAUDE_CODE_FORK_SUBAGENT": "",
-                               "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": ""}
+                               "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "",
+                               "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
+                               "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "",
+                               "DISABLE_AUTO_COMPACT": "",
+                               "DISABLE_COMPACT": ""}
     for event, entries in drive["hooks"].items():
         assert settings["hooks"][event][:len(entries)] == entries, event
     added = {event: entries[len(drive["hooks"].get(event, [])):]
@@ -217,6 +221,9 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
     assert settings["enableAllProjectMcpServers"] is False
     assert settings["allowedMcpServers"] == []
     assert settings["autoCompactEnabled"] is True
+    # The size is the variable's alone: a size a person set for their own
+    # sessions with it would win over a key here.
+    assert "autoCompactWindow" not in settings
 
 
 def test_the_hook_commands_are_the_packages_own_files() -> None:
