@@ -2240,7 +2240,11 @@ def test_the_example_in_a_real_chrome(world, real):
     assert "Edit Bodo Marrowick" in ask(line, "text")[1]
     assert ask(line, "console") == (True, "nothing")
     assert ask(line, "click", target="Delete Bodo Marrowick")[0]
-    assert "TypeError" in ask(line, "console")[1]
+    # The page asks its site twice before it comes to its mistake.
+    end = time.monotonic() + 20
+    while "TypeError" not in (said := ask(line, "console")[1]):
+        assert said == "nothing" and time.monotonic() < end, said
+        time.sleep(0.1)
     assert "Bodo" not in ask(line, "text")[1]
     assert ask(line, "done")[0] and not folder.exists()
 
