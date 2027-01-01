@@ -511,7 +511,7 @@ def _print_contract_notes(
 ) -> None:
     """The ``--refresh`` lines for the two files it would not overwrite:
     an edited OPERATING.md and reworded AGENTS.md passages; and for a page of
-    lessons it could not add."""
+    lessons it could not add, or that nothing loads."""
     if operating == "hand-edited":
         where = _format_path(team_dir / "journal" / "OPERATING.md", search_root)
         print(f"note: {where} was edited, so it was left as it is (to take "
@@ -522,15 +522,19 @@ def _print_contract_notes(
               f"{label}, reworded, so it was not replaced; update it by hand")
     for note in agents.notes:
         print(f"note: {_format_path(agents.path, search_root)} {note}.")
-    if lessons.note:
+    if lessons.note or lessons.unloaded:
         print(*_lessons_said(lessons, team_dir, search_root))
 
 
 def _lessons_said(lessons: "LessonsSync", team_dir: Path,
                   search_root: Path) -> list[str]:
-    """What :func:`add_lessons` did, or could not do, in a line; none for
-    nothing."""
+    """What :func:`add_lessons` did, could not do, or found, in a line; none
+    for nothing."""
     page = _format_path(team_dir / _LESSONS_PAGE, search_root)
+    if lessons.unloaded:
+        return [f"note: {page} is there, but the team's AGENTS.md does not "
+                f"load it. The line `@{_LESSONS_PAGE}` there would. (Left out "
+                f"on purpose? Then leave it so.)"]
     if lessons.note:
         return [f"note: the page of shared lessons was not added "
                 f"({lessons.note}). To have one, write {page}, and put the "
@@ -899,43 +903,60 @@ def _teammates_in_another_tool(team_dir: Path, text: str,
 
 #: What of ``AGENTS.md`` loads a file: ``@`` and its path. Nothing does in a
 #: comment or in code.
-_LOADS_RE = re.compile(r"(?<![`\w])@(\S+)")
+_LOADS_RE = re.compile(r"(?<![`\w])@([^\s\0]+)")
 _LOADS_NOTHING_RE = re.compile(
     r"<!--.*?-->|^ {0,3}(```|~~~).*?^ {0,3}\1", re.S | re.M)
 
 
 def _loads_lessons(team_dir: Path, text: str) -> bool:
     """Whether a line of *text*, the team's ``AGENTS.md``, loads the page,
-    however the team wrote its path."""
-    page = os.path.abspath(team_dir / _LESSONS_PAGE)
-    return any(os.path.abspath(os.path.join(
+    however the team wrote its path, through a link to its folder too."""
+    page = os.path.realpath(team_dir / _LESSONS_PAGE)
+    return any(os.path.realpath(os.path.join(
         team_dir, os.path.expanduser(said))) == page
         for said in _LOADS_RE.findall(_LOADS_NOTHING_RE.sub("", text)))
+
+
+def _lies_unloaded(team_dir: Path, page: Path, rules: Path) -> bool:
+    """Whether the team's own *page* of lessons says something and its *rules*
+    do not load it. Not when one is a link: workers refuse to start on rules
+    that load a linked page. What cannot be read is not judged."""
+    if any(p.is_symlink() for p in (page.parent, page, rules)):
+        return False
+    try:
+        return bool(page.read_bytes().strip()) and not _loads_lessons(
+            team_dir, rules.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        log.info("refresh: cannot tell whether %s loads %s: %s", rules, page,
+                 exc)
+        return False
 
 
 @dataclass
 class LessonsSync:
     """Outcome of :func:`add_lessons`: whether the page was *created*, and
-    the line in ``AGENTS.md`` with it (*loaded*); or why not (*note*)."""
+    the line in ``AGENTS.md`` with it (*loaded*); or why not (*note*); or
+    that the team's own page is there and nothing loads it (*unloaded*)."""
 
     created: bool = False
     loaded: bool = False
     note: str = ""
+    unloaded: bool = False
 
 
 def add_lessons(team_dir: Path) -> LessonsSync:
     """Give a team from before the page of shared lessons that page, and the
     section of ``AGENTS.md`` that loads it. Only while there is nothing of
     the page's name: from then on both are the team's, and neither is
-    touched, not even to put back a line that somebody took out. A line that
-    loads the page already is kept as it is.
+    touched, not even to put back a line that somebody took out: the team is
+    only told. A line that loads the page already is kept as it is.
 
     Not through a link in place of ``knowledge/`` or ``AGENTS.md``: the files
     would not be this team's, and the phone's sessions refuse such rules.
     """
     page, rules = team_dir / _LESSONS_PAGE, team_dir / "AGENTS.md"
     if os.path.lexists(page):
-        return LessonsSync()
+        return LessonsSync(unloaded=_lies_unloaded(team_dir, page, rules))
     link = next((p for p in (page.parent, rules) if p.is_symlink()), None)
     if link is not None:
         return LessonsSync(note=f"{link.relative_to(team_dir)} is a link")
