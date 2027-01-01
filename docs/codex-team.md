@@ -21,7 +21,8 @@ project `~/code/website` (a folder that is there already). In a Mac's Linux mach
 it is not: `limactl copy -r ~/code/website team:`, typed on the Mac, puts a copy
 into the machine, as `~/website`.
 
-Never used `git` here? Tell it who you are, or it refuses the team's commits:
+Does `git config --get-regexp '^user'` show your name and address? Then leave them.
+If not, tell git who you are, or it refuses the team's commits:
 
 ```bash
 git config --global user.name "Kim Example"
@@ -37,6 +38,9 @@ yours: Settings, Emails, `...@users.noreply.github.com`.)
 codex login          # choose "Sign in with ChatGPT"; no browser here? add --device-auth
 codex login status
 ```
+
+With `--device-auth`, first allow device code login in ChatGPT's security settings
+(at a company, its admin does).
 
 **Check:** it says that you are logged in using ChatGPT.
 

@@ -219,7 +219,7 @@ systemctl --user show-environment > /dev/null && echo "systemd ok"
 | `claude auth status ...` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "Open a new terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
 | `uv --version` | a version | Ask, then install it: see below. |
 | `git --version` | a version | **👤 Ask the person** to install it: `sudo apt install git`, or their system's way. |
-| `git config ...` | `user.name` and `user.email` | Git refuses commits without them. **👤 Ask the person** which name and e-mail address their commits should show (GitHub has one that hides theirs: Settings, Emails, `...@users.noreply.github.com`), then set both: see below. |
+| `git config ...` | `user.name` and `user.email` | Git refuses commits without them. **👤 Ask the person** which name and e-mail address their commits should show (GitHub has one that hides theirs: Settings, Emails, `...@users.noreply.github.com`), then set what is missing: see below. |
 | `python3 --version` | 3.9 or newer | **👤 Ask the person** to install it: `sudo apt install python3`, or their system's way. The safety guard needs it, and without it guards nothing. |
 | the last line | `systemd ok` | Go on, but skip steps 6 and 7. |
 
@@ -230,7 +230,8 @@ curl -fsSL https://claude.ai/install.sh | bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-To tell git who commits, if it named nobody above (with their own two):
+To tell git who commits (with their own two; leave out a line whose value git
+showed above, or it is overwritten):
 
 ```bash
 git config --global user.name "Kim Example"
@@ -484,7 +485,8 @@ so the person's own messages are only those worth an interruption.
 
 **👤 Ask the person** to install the
 [Codex CLI](https://github.com/openai/codex) and run `codex login` with
-their ChatGPT account (in a Mac's Linux machine, `codex login --device-auth`).
+their ChatGPT account (in a Mac's Linux machine, `codex login --device-auth`;
+ChatGPT's security settings must allow device code login first).
 
 ```bash
 echo "Say hello in five words." | tigerharness ask codex -
