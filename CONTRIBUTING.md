@@ -252,6 +252,14 @@ out the default.) With them `init` calls no `systemctl` at all.
 persona's notebook, which is why it is gitignored and removed here.
 `env.example` next to it is a hand-maintained reference.
 
+A helper on a work order (branch `helper/issue-<n>`) cannot push the
+sample's `.claude/` files, `AGENTS.md` or `CLAUDE.md`: it leaves them out
+and names them in the pull request as left to do. Whoever lands the branch
+writes them first. `tests/test_examples.py` compares the skills and
+`AGENTS.md`: it skips on such a branch, and fails everywhere else, the
+landing's own run included, naming each file that differs. No test compares
+the sample's hooks, `settings.json`, agent files and `CLAUDE.md`.
+
 ## Adding a new module
 
 1. Create `src/tigerharness/<module>/` with `__init__.py`.

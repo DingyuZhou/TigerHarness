@@ -26,7 +26,6 @@ from tigerharness.journal.paths import JournalPaths
 
 REPO = Path(__file__).resolve().parents[1]
 SKILL = REPO / "src" / "tigerharness" / "_bundled_skills" / "worker" / "SKILL.md"
-EXAMPLE = REPO / "examples" / "tigers" / ".claude" / "skills" / "worker" / "SKILL.md"
 OLD = "2026-06-02T08:00:00Z"
 SID = "0123abcd-4567-89ab-cdef-0123456789ab"
 TASK = "20261224-010203-a-task-0a1b2c3d"
@@ -1555,9 +1554,6 @@ class TestTheSkill:
     def text(self) -> str:
         return "\n".join(line.strip().removeprefix(">") for line in
                          SKILL.read_text(encoding="utf-8").splitlines())
-
-    def test_examples_hold_the_same_file(self):
-        assert EXAMPLE.read_bytes() == SKILL.read_bytes()
 
     def test_it_names_every_line_the_wait_ends_with(self):
         text = " ".join(self.text().split())
