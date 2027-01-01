@@ -232,13 +232,14 @@ as below. (Not in the app's list? `claude` must have been run once in the team's
 folder, its trust question answered with yes, under their claude.ai login.) Keep the drive timer: with no worker open it starts the tasks, and
 it stops a worker that hangs. The way back is `tigerharness worker remove`.
 
-**Look first**, when tasks were queued or finished, or the board watch says
-no worker is open: `tigerharness worker status`, in the team's folder. It
-gives the limit, each worker chat's id, the task it works or since when it
-waits, and its last line says how many to open. The limit is `tigerharness
-journal parallel`: never more workers open than it says, and it is the
-Operator's to change, never yours unless they say so. The code holds to it
-too: past it a worker gets no task.
+**Look first**, when tasks were queued or finished, the board watch says no
+worker is open, or you have not looked for a day: `tigerharness worker
+status`, in the team's folder. It gives the limit, each worker chat's id, its
+size in tokens, the task it works or since when it waits, and its last line
+says how many to open. The limit is `tigerharness journal parallel`: never
+more workers open than it says, and it is the Operator's to change, never
+yours unless they say so. The code holds to it too: past it a worker gets no
+task.
 
 **Open** one when work waits and fewer are open than the limit, if you have
 the Claude app's session tools: `list_environments`,
@@ -248,13 +249,24 @@ so and open nothing), then `create_session` there with the first message
 it says `Waiting for work.` or takes a task. If it says `Stopped: ...` or
 nothing, tell the Operator what it said and open no other.
 
-**Close** one when little work is left, or when it is stuck (but keep one
-open: an idle one costs almost nothing, and with none open the drive timer
-starts drives instead), with
-`archive_session`: only one that `worker status`, run just before, shows
-with no task, and none the Operator is writing in. Its id there and in the
-app's list are the same after the first `_` (`cse_...`, `session_...`). A
-stuck one that holds a task is not yours to close: tell the Operator.
+**Swap** one that has grown big. A worker chat forgets nothing, and reads all
+of it again each time it wakes, which is every 90 minutes even with no work.
+It begins at about 41 thousand tokens, and costs more every day it stays open.
+Past 100 thousand, when it waits with no task, `worker status` says "close
+this one, open a fresh one". Do both, one right after the other, so that the
+team is not left without. First find the environment, as **Open** says: if
+you cannot, leave the chat, which shortens itself before 200 thousand. Then
+look once more (it may have taken a task), close it as below, and at once
+open as many as the last line said. One that works a task stays, however big:
+look again when the task is done.
+
+**Close** one when little work is left or when it is stuck, but keep one open:
+a young one that waits costs almost nothing, and with none open the drive
+timer starts drives instead. Close with `archive_session`: only one that
+`worker status`, run just before, shows with no task, and none the Operator is
+writing in. Its id there and in the app's list are the same after the first
+`_` (`cse_...`, `session_...`). A stuck one that holds a task is not yours to
+close: tell the Operator.
 
 **Restart the server** (an update asks for it) with `tigerharness worker
 restart`, in the team's folder, never by a bare `systemctl`: it

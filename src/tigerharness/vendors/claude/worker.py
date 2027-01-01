@@ -57,8 +57,9 @@ plus the worker's own additions, all from this one function:
   back in auto mode, :func:`tigerharness.web_check.handed_back`);
 - a ``Stop`` hook that tells a waiting session, once a turn, when it ends
   its turn with no wait running (:mod:`tigerharness.worker_stop`);
-- auto-compact on, set explicitly, and the team's ``autoMemoryDirectory``
-  (its ``.claude/settings.local.json`` does not load in the worker folder);
+- auto-compact on, set explicitly, at :data:`AUTO_COMPACT_WINDOW`, and the
+  team's ``autoMemoryDirectory`` (its ``.claude/settings.local.json`` does not
+  load in the worker folder);
 - ``env``: the worker marker and the team's journal.
 
 The team root reaches the guard, the agent check and the stop check as
@@ -151,6 +152,30 @@ FORKED_HELPERS_ENV = "CLAUDE_CODE_FORK_SUBAGENT"
 #: task as a background helper would; Akagi's review of T3, L2). Unset and
 #: turned off as :data:`FORKED_HELPERS_ENV` is.
 AGENT_TEAMS_ENV = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+#: How full a worker's conversation gets, in tokens, before Claude Code
+#: compacts it (it starts some 33,000 before that). An open worker drops
+#: nothing by itself and reads all of it at each wake-up: one had 41,000 just
+#: opened and 367,000 five days later, and Claude Code's own size is about
+#: 400,000 on today's large models. Not 100,000: a helper gets the size of the
+#: session that started it and can only lower it, so this one holds for the
+#: helpers that do the work too, and of 520 of those 255 went past 100,000
+#: tokens, 71 past 200,000.
+AUTO_COMPACT_WINDOW = 200_000
+#: The variable that sets it, not the settings key ``autoCompactWindow``: by
+#: Claude Code's pages (model-config, "Set the auto-compact window") it goes
+#: before a size saved or typed with ``/autocompact``, the flag and the key,
+#: and the same variable in a person's shell would go before the key. In the
+#: worker's settings it replaces that one, and the one in their own settings.
+AUTO_COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+#: What else a person may have set for their own sessions that would undo it:
+#: a share of the size to compact at (a low one leaves no room to work), and
+#: the two switches that turn compaction off. The worker server starts without
+#: them (:func:`unset_names`), since ``DISABLE_COMPACT`` in a settings file can
+#: only turn compaction off since 2.1.311, not on again; and the settings set
+#: them to ``""``, over those in the person's own settings. (Whether that
+#: still undoes a ``DISABLE_COMPACT`` there is not measured.)
+COMPACT_BLANKS = ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT",
+                  "DISABLE_COMPACT")
 #: Journal commands in a worker find the team's journal through it
 #: (:mod:`tigerharness.journal.paths`), from its folder.
 JOURNAL_ENV = "TIGERHARNESS_JOURNAL_DIR"
@@ -460,7 +485,9 @@ def worker_settings(team_dir: Path) -> str:
         settings["autoMemoryDirectory"] = memory
     settings["env"].update({INSIDE_ENV: unit_name(team_dir),
                             JOURNAL_ENV: str(team_dir / "journal"),
-                            FORKED_HELPERS_ENV: "", AGENT_TEAMS_ENV: ""})
+                            FORKED_HELPERS_ENV: "", AGENT_TEAMS_ENV: "",
+                            AUTO_COMPACT_ENV: str(AUTO_COMPACT_WINDOW),
+                            **dict.fromkeys(COMPACT_BLANKS, "")})
     hooks = settings["hooks"]
     hooks["PreToolUse"].append({"matcher": "mcp__.*", "hooks": [
         {"type": "command", "command": MCP_REFUSAL}]})
@@ -1519,8 +1546,9 @@ LIMITS = (*rc.LIMITS, ("OOMScoreAdjust", "500"))
 def unset_names() -> list[str]:
     """What the unit takes out of the user manager's environment: what turns
     every hook off, runs something before the guard, sends the traffic
-    elsewhere, or starts helpers that run on their own
-    (:data:`FORKED_HELPERS_ENV`, :data:`AGENT_TEAMS_ENV`). A drive's
+    elsewhere, starts helpers that run on their own
+    (:data:`FORKED_HELPERS_ENV`, :data:`AGENT_TEAMS_ENV`), or keeps a worker
+    from being compacted at its size (:data:`COMPACT_BLANKS`). A drive's
     ``claude`` starts without the first three (``drive-timer run``); the
     server's starts straight from systemd, whose environment any session
     can change (``systemctl --user set-environment``)."""
@@ -1528,7 +1556,7 @@ def unset_names() -> list[str]:
 
     return sorted(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
                   | guard_check.ROUTE_ENV
-                  | {FORKED_HELPERS_ENV, AGENT_TEAMS_ENV})
+                  | {FORKED_HELPERS_ENV, AGENT_TEAMS_ENV, *COMPACT_BLANKS})
 
 
 #: The server's own flags (``claude remote-control``), each looked for in
@@ -1810,8 +1838,9 @@ WorkingDirectory=-{sd._spec(str(new_dir(team_dir)))}
 Environment="PATH={sd._spec(path_env)}"
 Environment={INSIDE_ENV}={name}
 Environment="{JOURNAL_ENV}={sd._spec(str(team_dir / 'journal'))}"
-# What turns every hook off, runs something before the guard, or sends the
-# traffic elsewhere: never from the user manager's environment.
+# What turns every hook off, runs something before the guard, sends the
+# traffic elsewhere, starts helpers on their own or keeps a chat from being
+# compacted: never from the user manager's environment.
 UnsetEnvironment={' '.join(unset_names())}
 # Before every start: this unit starts what install wrote, the folder
 # holds only the worker's files, the guard is in force, the tools are as

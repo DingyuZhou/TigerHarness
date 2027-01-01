@@ -190,7 +190,11 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
                                "TIGERHARNESS_WORKER_UNIT": "claude-worker-shohoku.service",
                                "TIGERHARNESS_JOURNAL_DIR": str(team / "journal"),
                                "CLAUDE_CODE_FORK_SUBAGENT": "",
-                               "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": ""}
+                               "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "",
+                               "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
+                               "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "",
+                               "DISABLE_AUTO_COMPACT": "",
+                               "DISABLE_COMPACT": ""}
     for event, entries in drive["hooks"].items():
         assert settings["hooks"][event][:len(entries)] == entries, event
     added = {event: entries[len(drive["hooks"].get(event, [])):]
@@ -217,6 +221,9 @@ def test_the_settings_are_a_drives_plus_the_workers_from_one_source(
     assert settings["enableAllProjectMcpServers"] is False
     assert settings["allowedMcpServers"] == []
     assert settings["autoCompactEnabled"] is True
+    # The size is the variable's alone: a size a person set for their own
+    # sessions with it would win over a key here.
+    assert "autoCompactWindow" not in settings
 
 
 def test_the_hook_commands_are_the_packages_own_files() -> None:
@@ -1431,8 +1438,9 @@ WorkingDirectory=-/t/Shohoku/.worker/Shohoku-worker
 Environment="PATH=/usr/bin:/bin"
 Environment=TIGERHARNESS_WORKER_UNIT=claude-worker-shohoku.service
 Environment="TIGERHARNESS_JOURNAL_DIR=/t/Shohoku/journal"
-# What turns every hook off, runs something before the guard, or sends the
-# traffic elsewhere: never from the user manager's environment.
+# What turns every hook off, runs something before the guard, sends the
+# traffic elsewhere, starts helpers on their own or keeps a chat from being
+# compacted: never from the user manager's environment.
 UnsetEnvironment=UNSET
 # Before every start: this unit starts what install wrote, the folder
 # holds only the worker's files, the guard is in force, the tools are as
@@ -1900,7 +1908,10 @@ def test_the_units_text_is_pinned() -> None:
     assert unset == set(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
                         | guard_check.ROUTE_ENV) | {
                             "CLAUDE_CODE_FORK_SUBAGENT",
-                            "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"}
+                            "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+                            # A settings file cannot turn compaction on again.
+                            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+                            "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"}
     assert dict(worker.LIMITS) == {"MemoryMax": "75%", "MemorySwapMax": "0",
                                    "TasksMax": "512", "OOMPolicy": "continue",
                                    "OOMScoreAdjust": "500"}
