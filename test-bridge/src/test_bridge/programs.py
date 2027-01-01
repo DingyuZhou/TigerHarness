@@ -13,8 +13,10 @@ import os
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 
+from .connectors import ending
 from .line import ASK, Frames
 from .pipes import ADDRESS
 from .requests import Failed, clean
@@ -34,13 +36,19 @@ _REST = 2
 #: So many lines a minute go into the log for one line, and the rest is counted.
 #: Clients can come and go by the thousand, and the disk is the Mac's.
 _NOTES = 100
+#: So long after an answer its caller may still come, in seconds: the answer has
+#: 30 to get there (vm.py), and then the door 20 to open (pipes.py).
+_COMES = 60
 
 
 class _Program(One):
     """The program of one client. None, if there is none for it."""
 
-    def __init__(self, number: int, process: subprocess.Popen | None) -> None:
+    def __init__(self, number: int, process: subprocess.Popen | None,
+                 asked: str) -> None:
         self.process, self._stopper = process, None
+        #: The request that this is for, until the log has how it ended.
+        self.asked = asked
         #: Whether it ended by itself, so that the log should have how.
         self.itself = False
         pipes = [None, None]
@@ -88,14 +96,17 @@ class _Program(One):
 
 
 class _Programs(Streams):
-    """All programs of one line. *begin* starts one, and *note* writes a line
-    into the log."""
+    """All programs of one line. *begin* starts one, *note* writes a line into
+    the log, and *tell* one for the screen too."""
 
     def __init__(self, begin: Callable[[], subprocess.Popen],
-                 note: Callable[[str], None], frames: Frames, line: int,
-                 idle: float) -> None:
+                 note: Callable[[str], None], tell: Callable[[str], None],
+                 frames: Frames, line: int, idle: float) -> None:
         super().__init__(frames, line, idle)
         self._begin, self._write_down, self._limit = begin, note, idle
+        self._tell = tell
+        #: The requests whose callers are still to come, and until when.
+        self.due: deque[tuple[float, str]] = deque()
         #: How many lines this minute had for the log, and when it is over.
         self._notes, self._minute = 0, 0.0
 
@@ -114,10 +125,24 @@ class _Programs(Streams):
                              "these within a minute, left out")
         self._notes = 0
 
+    def _ended(self, one: _Program, how: str, client: str = "") -> None:
+        """Write down *how* it ended with *one*, once, for the request that it
+        was for. Without one, what there is to say of the *client*."""
+        if one.asked:
+            self._tell(f"{one.asked} -> {how}")
+            one.asked = ""
+        elif client:
+            self._note(f"client {one.number}: {client}")
+
+    def beat(self) -> None:
+        while self.due and time.monotonic() > self.due[0][0]:
+            self._tell(f"{self.due.popleft()[1]} -> its caller never came")
+        super().beat()
+
     def come(self, number: int, data: bytes) -> None:
         if len(self.ones) >= _MOST_TOLD:
             raise ValueError
-        process = None
+        process, why = None, f"one too many, and turned away: {MOST} at a time"
         if sum(x.busy() for x in self.ones.values()) < MOST:
             who = clean(data.decode("utf-8", "replace"), 40)
             self._note(f"client {number} connects. The machine says it is of "
@@ -125,17 +150,19 @@ class _Programs(Streams):
             try:
                 process = self._begin()
             except Failed as failed:
-                self._note(f"client {number}: {failed} ({failed.why})")
-        else:
-            self._note(f"client {number} is one too many, and turned away: "
-                       f"{MOST} at a time")
-        one = self.ones[number] = _Program(number, process)
+                why = f"{failed} ({failed.why})"
+        one = self.ones[number] = _Program(
+            number, process, self.due[0][1] if self.due else "")
+        if self.due:  # not sooner: `Own.free` looks here first
+            self.due.popleft()
         if process is None:
+            self._ended(one, why, why)
             self.leave(one)
 
     def gone(self, one: One) -> None:
         """The program gets the rest of what its client said, and may end by
         itself. What it still says is for nobody."""
+        self._ended(one, "its caller left before it ended")
         one.itself = one.source is None  # it was done before its client
         one.last = one.said = True
         self.say(GONE, one)
@@ -155,18 +182,22 @@ class _Programs(Streams):
                 code = one.process.returncode  # below 0 for a signal, 128 + it
                 one.code = bytes([code if code >= 0 else 128 - code])
                 self.leave(one, broken=False)
-        if one.itself and one.process.returncode:
+        if one.itself:
             one.itself = False  # once
-            self._note(f"client {one.number}: its program ended with exit "
-                       f"code {one.process.returncode}")
+            if one.process.returncode:
+                how = ending(one.process.returncode)
+                self._ended(one, how, f"its program ended with {how}")
+            else:
+                self._ended(one, "ok")
 
     def idle(self, one: One) -> None:
-        self._note(f"client {one.number}: nothing passed for {self._limit} s, "
-                   "so it is closed")
+        why = f"nothing passed for {self._limit} s, so it is closed"
+        self._ended(one, why, why)
 
-    def stop(self) -> None:
-        """End them all, at once."""
+    def stop(self, why: str) -> None:
+        """End them all, at once: *why* is for the log."""
         for one in self.ones.values():
+            self._ended(one, f"cut off: {why}")
             one.close(True)
         self._count()
 
@@ -182,10 +213,13 @@ class Own(Line):
 
     def __init__(self, machine: Machine, port: int | None, idle: int,
                  begin: Callable[[], subprocess.Popen],
-                 note: Callable[[str], None]) -> None:
+                 note: Callable[[str], None],
+                 tell: Callable[[str], None]) -> None:
         super().__init__(machine)
         self._wish = {"port": port, "idle": idle}
-        self._begin, self._note = begin, note
+        self._begin, self._note, self._tell = begin, note, tell
+        #: When somebody used it last.
+        self.used = time.monotonic()
         self._programs: _Programs | None = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -197,9 +231,25 @@ class Own(Line):
         self.address = self._first(
             ADDRESS.pattern if self._wish["port"] is None else PORT)
         self._programs = _Programs(
-            self._begin, self._note, self._frames, self._line.stdin.fileno(),
-            self._wish["idle"])
+            self._begin, self._note, self._tell, self._frames,
+            self._line.stdin.fileno(), self._wish["idle"])
         self._thread.start()
+
+    def expect(self, asked: str) -> bool:
+        """Whether a caller comes now for the request *asked*, and the log gets
+        how that one ends. None does for a port: its address was asked for."""
+        if self._wish["port"] is not None:
+            return False
+        self.used = time.monotonic()
+        self._programs.due.append((self.used + _COMES, asked))
+        return True
+
+    def free(self) -> bool:
+        """Whether nobody uses it or is about to. Who got the address of a port
+        may come at any time. In this order: whoever comes is among the `ones`
+        before it is not `due` any more."""
+        return self._wish["port"] is None and not self._programs.due \
+            and not self._programs.ones
 
     def cut(self, why: str) -> None:
         """Have it end, if it has not ended yet, and do not wait for that."""
@@ -212,6 +262,9 @@ class Own(Line):
             self._shut()
         else:
             self._thread.join()
+        while self._programs and self._programs.due:  # nobody comes any more
+            self._tell(f"{self._programs.due.popleft()[1]} -> cut off: "
+                       f"{self.why}")
 
     def _run(self) -> None:
         try:
@@ -225,6 +278,8 @@ class Own(Line):
         try:
             while not self._over.is_set():
                 self._programs.turn()
+                if self._programs.ones:
+                    self.used = time.monotonic()
                 if time.monotonic() >= beat:
                     if dead:
                         # It had a second to be heard: something that ssh
@@ -240,7 +295,7 @@ class Own(Line):
         """Close every part, whatever state it is in."""
         rest = b""
         if self._programs is not None:
-            self._programs.stop()
+            self._programs.stop(self.why)
             rest = bytes(self._programs.rest)
         self._hang_up(_REST, rest)
         if self._programs is not None:

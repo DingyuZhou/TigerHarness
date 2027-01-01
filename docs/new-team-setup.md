@@ -421,7 +421,8 @@ It brings shipped files current and keeps your edits:
 - `knowledge/team-lessons.md`, the page of shared lessons, and the line of
   `AGENTS.md` that loads it: added while there is no file of that name, and
   never touched after that (to go without, leave the page empty rather than
-  delete it);
+  delete it). A page with something in it that `AGENTS.md` does not load is
+  named in a note, with the line that would;
 - `configs/.env`: made private (mode 600) when group or others can read
   it; a symlink is left, with a note;
 - an agent file for each roster persona with only an old

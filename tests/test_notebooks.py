@@ -328,7 +328,10 @@ def test_a_copy_is_no_more_open_than_the_notebook(team) -> None:
     note(team, "deep/a.md")
     (team / NOTES).chmod(0o700)
     (team / NOTES / "deep").chmod(0o500)  # which can be filled all the same
-    assert claims(team)
+    try:
+        assert claims(team)
+    finally:  # else nobody can delete what is in it
+        (team / NOTES / "deep").chmod(0o700)
     copy = team / f"{NOTES}.{DAY}"
     assert [p.stat().st_mode & 0o777 for p in (copy, copy / "deep")] == [
         0o700, 0o700]
