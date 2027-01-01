@@ -31,8 +31,10 @@ your way back. With one install per teams folder, put `uv run` before each
 
    **Check:** `tigerharness --version` says `0.10.0` or newer.
 2. **Refresh each team:** `tigerharness init --refresh --team-dir <team>`. In
-   git, add the new page too, by its name: `git add knowledge/team-lessons.md`.
-   `AGENTS.md` loads it from now on, and `git commit -a` leaves a new file out.
+   git, add the new page too, by its name: `git add knowledge/team-lessons.md`
+   (`git commit -a` leaves a new file out). `AGENTS.md` loads it from now on. Had
+   your team a page of that name already? Then the refresh changes neither file;
+   if `AGENTS.md` does not load the page, it says so, and which line would.
    Then commit what changed.
 3. **Open new sessions**, and with workers `tigerharness worker restart
    --team-dir <team>`, then open them again.

@@ -94,13 +94,79 @@ def test_a_teams_own_page_and_line_stay_byte_for_byte(older, capsys):
     assert both(older) == before
 
 
-@pytest.mark.parametrize("text", ["", "mine\n"])
-def test_a_page_there_is_the_teams(older, capsys, text):
-    """An empty one too, and the line somebody left out stays out."""
+def unloaded(team: Path) -> str:
+    return (f"note: {page(team)} is there, but the team's AGENTS.md does not "
+            f"load it. The line `{LINE}` there would. (Left out on purpose? "
+            f"Then leave it so.)")
+
+
+def test_a_page_there_that_nothing_loads_is_named(older, capsys):
+    """The page is the team's, and the line that is not there stays out; the
+    refresh says so in one line, each time, and asks nothing."""
+    page(older).write_text("mine\n")
+    before = both(older)
+    for _ in range(2):
+        out = refresh(older, capsys)
+        assert "Nothing to do" in out
+        assert [x for x in out.splitlines() if "lessons" in x] == [
+            unloaded(older)]
+        assert both(older) == before
+    # Beside other changes too, and gone once the line is there.
+    (older / "AGENTS.md").write_text(f"{before[1].decode()}\n{LINE}\n")
+    assert "lessons" not in refresh(older, capsys)
+
+
+def test_it_is_named_beside_what_the_refresh_changed(older, capsys):
+    page(older).write_text("mine\n")
+    (older / ".gitignore").unlink()
+    out = refresh(older, capsys)
+    assert "Nothing to do" not in out and unloaded(older) in out.splitlines()
+
+
+@pytest.mark.parametrize("line", [LINE, f"- @./{LINE[1:]}", "@{page}",
+                                  "@~/tigers/" + LINE[1:]])
+def test_a_page_that_the_rules_load_is_not_named(older, line, monkeypatch,
+                                                 capsys):
+    monkeypatch.setenv("HOME", str(older.parent))
+    page(older).write_text("mine\n")
+    (older / "AGENTS.md").write_text(
+        f"# Ours\n\n{line.format(page=page(older))}\n")
+    before = both(older)
+    assert "lessons" not in refresh(older, capsys)
+    assert both(older) == before
+
+
+@pytest.mark.parametrize("text", ["", "\n \n"])
+def test_an_empty_page_is_how_a_team_goes_without(older, capsys, text):
+    """As new-team-setup.md says: nothing is missing from a session."""
     page(older).write_text(text)
     before = both(older)
-    assert "Nothing to do" in refresh(older, capsys)
+    out = refresh(older, capsys)
+    assert "Nothing to do" in out and "lessons" not in out
     assert both(older) == before
+
+
+def test_a_page_without_rules_is_not_named(older, capsys):
+    page(older).write_text("mine\n")
+    (older / "AGENTS.md").unlink()
+    assert "lessons" not in refresh(older, capsys)
+    assert not (older / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("linked", ["knowledge", LINE[1:], "AGENTS.md"])
+def test_no_line_is_offered_for_a_link(older, tmp_path, linked):
+    """With the line, a worker would refuse the linked page and not start."""
+    page(older).write_text("mine\n")
+    there = tmp_path / "elsewhere"
+    (older / linked).rename(there)
+    (older / linked).symlink_to(there)
+    assert add_lessons(older) == LessonsSync()
+
+
+def test_rules_that_are_not_text_are_not_judged(older):
+    page(older).write_text("mine\n")
+    (older / "AGENTS.md").write_bytes(b"\xff\xfe")
+    assert add_lessons(older) == LessonsSync()
 
 
 def test_what_a_person_changed_in_the_page_and_the_rules_stays(team, capsys):
@@ -109,7 +175,8 @@ def test_what_a_person_changed_in_the_page_and_the_rules_stays(team, capsys):
     rules.write_text(rules.read_text().replace(
         _AGENTS_MD_LESSONS, "## Lessons\n\nRead them.\n\n"))
     before = both(team)
-    assert "Nothing to do" in refresh(team, capsys)
+    out = refresh(team, capsys)
+    assert "Nothing to do" in out and unloaded(team) in out.splitlines()
     assert both(team) == before
 
 
@@ -178,6 +245,18 @@ def test_init_where_a_project_has_its_own_rules(tmp_path, capsys):
     text = (team / "AGENTS.md").read_text()
     assert text.startswith("# Our project\n") and LINE in text.splitlines()
     assert page(team).read_text() == _TEAM_LESSONS
+
+
+def test_init_where_a_project_has_both(tmp_path, capsys):
+    team = tmp_path / "tigers"
+    (team / "knowledge").mkdir(parents=True)
+    page(team).write_text("- ours\n")
+    (team / "AGENTS.md").write_text("# Our project\n")
+    before = both(team)
+    assert init.main(["--dir", str(tmp_path), "--persona", "chief",
+                      "--team", "tigers", "--yes"]) == 0
+    assert f"`{LINE}` there would" in capsys.readouterr().err
+    assert both(team) == before
 
 
 @pytest.mark.parametrize("text", [
