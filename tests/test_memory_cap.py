@@ -236,7 +236,9 @@ def test_a_threads_stack_is_the_same_on_every_computer() -> None:
     each = subprocess.run(
         ["sh", "-c", 'ulimit -s 16384; exec "$0" -c "$1"', sys.executable, show],
         capture_output=True, text=True, check=True).stdout
-    assert int(each) < 9 * 1024  # kB
+    # In kB. Between 8 MB and 16: a C library newer than GitHub's gives most
+    # threads 2 MB for their malloc beside the stack (glibc 2.44).
+    assert int(each) < 12 * 1024
 
 
 def run_inner(folder: Path, tests: str, limit: int, *, cap: int,
