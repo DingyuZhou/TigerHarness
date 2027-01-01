@@ -17,7 +17,8 @@ again: the drive timer's checks leave ``journal/.usage-pause.json``
 (:mod:`tigerharness.usage_guard`). A session that runs by itself, a drive
 or a worker (either marker, :data:`MARKERS`), and no session a person
 opened, then hears the same. So it does outside the team's work hours,
-which the same file marks (``hours``; :mod:`tigerharness.work_hours`).
+which the same file marks (``hours``; :mod:`tigerharness.work_hours`), and
+once the team's daily share of the plan is used for today (``share``).
 In a team whose own vendor is another and where a teammate works on Claude,
 Claude's pause is in :data:`OWN_PAUSE_FILE`, and the other file says whose it
 is: a session here stops for Claude's alone (:func:`usage_pause`).
@@ -121,6 +122,7 @@ OWN_PAUSE_FILE = ".usage-pause-claude.json"
 #: Why drives pause (:func:`usage_pause`).
 PLAN = "plan"
 OFF_HOURS = "off hours"
+SHARE = "share"
 #: The worker's leases in the journal (``worker_wait.LEASES``), the most
 #: bytes of one read, and how long a worker works a task before it is
 #: asked to stop (plan 3.5).
@@ -306,15 +308,15 @@ def held_task(journal: Path, session: str, asked: bool,
 
 
 def usage_pause(journal: Path) -> str:
-    """:data:`PLAN` or :data:`OFF_HOURS` when drives on this vendor pause
-    now: its own file says so, else the team's (:func:`_pause_in`); else
-    ""."""
+    """:data:`PLAN`, :data:`OFF_HOURS` or :data:`SHARE` when drives on this
+    vendor pause now: its own file says so, else the team's
+    (:func:`_pause_in`); else ""."""
     return (_pause_in(journal / OWN_PAUSE_FILE)
             or _pause_in(journal / PAUSE_FILE))
 
 
 def _pause_in(path: Path) -> str:
-    """:data:`PLAN` or :data:`OFF_HOURS` when the file at *path* says that
+    """Which of :func:`usage_pause`'s it is when the file at *path* says that
     drives pause, until a time to come, and why, and names no other vendor
     (a team with one names none); else "". Only that: its
     sentence is not passed on, since any session can write the file. One held, a link or too big is no pause,
@@ -333,7 +335,8 @@ def _pause_in(path: Path) -> str:
         if not (pause["paused"] and time.time() < pause["until"]
                 and str(pause["why"])):
             return ""
-        return OFF_HOURS if pause.get("hours") else PLAN
+        return (OFF_HOURS if pause.get("hours") else
+                SHARE if pause.get("share") else PLAN)
     except (ValueError, KeyError, TypeError, AttributeError,
             RecursionError):
         return ""
@@ -426,11 +429,12 @@ def by_itself(env) -> bool:
 
 def message(task: str, helper: bool, usage: bool = False,
             hours: bool = False, waiting: bool = False,
-            off_hours: bool = False) -> str:
+            off_hours: bool = False, share: bool = False) -> str:
     """What the session reads. With *usage*, the Claude plan is nearly used
     up; with *hours*, a worker has worked the task for more than
     :data:`TASK_HOURS` hours; with *off_hours*, the team's work hours are
-    over; with none, the Operator asked. *waiting*:
+    over; with *share*, its daily share of the plan is used for today; with
+    none, the Operator asked. *waiting*:
     a worker's waiting session, which works no task itself (its helper
     does) and hands it back with ``worker done`` (Sakuragi, T4b attack
     1: it heard a driver's words)."""
@@ -441,6 +445,10 @@ def message(task: str, helper: bool, usage: bool = False,
              f"team's work hours, and its unattended work waits until they "
              f"begin again. "
              if off_hours else
+             f"Journal task {task} should stop for now: the Claude plan is "
+             f"used as far as this team's daily share allows today, and its "
+             f"unattended work waits until the share allows more. "
+             if share else
              f"Journal task {task} should stop for now: this worker took it "
              f"more than {TASK_HOURS} hours ago, and a later drive or worker "
              f"goes on with it from where it is left. "
@@ -464,6 +472,9 @@ def message(task: str, helper: bool, usage: bool = False,
             ", and end. A later drive or worker goes on with it once the "
             "work hours begin; there is no need to tell the Operator."
             if off_hours else
+            ", and end. A later drive or worker goes on with it once the "
+            "share allows more; there is no need to tell the Operator."
+            if share else
             ", and end."
             if hours else
             ", which parks the task as paused, and end. If nobody is "
@@ -521,7 +532,7 @@ def answer(event: dict, team: Path, env=None,
     waiting = bool(env.get(WORKER_ENV)) and not event.get("agent_id")
     if task is not None:
         said = message(task, helper, usage == PLAN, hours, waiting,
-                       usage == OFF_HOURS)
+                       usage == OFF_HOURS, usage == SHARE)
     else:
         says = [UNREAD] if unread else []
         if told is not None and not helper and not waiting:

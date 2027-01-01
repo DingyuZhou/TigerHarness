@@ -11,7 +11,8 @@ Operator:
   for a teammate's once it has held a task for :data:`TROUBLE_S`;
 - a plan that is used up, once it has held a teammate's task for
   :data:`PLAN_S` (the log channel hears of the pause itself at once,
-  :func:`tigerharness.usage_guard.tell`).
+  :func:`tigerharness.usage_guard.tell`). Not one used only to the team's
+  daily share: that wait is planned.
 
 Each once, and again only after that vendor worked in between: a session has
 claimed one of its tasks since (:func:`_worked`). The record is by vendor and
@@ -71,6 +72,7 @@ WORDS = {
     due.BROKEN: "whether its tool can work could not be told",
     due.PLAN: "its tool's plan is used to the team's line, or its jobs of "
               "the day are",
+    due.SHARE: "its tool's plan is used to the team's daily share",
     due.LOGIN: "another job has its tool's login",
 }
 
