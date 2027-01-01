@@ -106,7 +106,7 @@ class TestParser:
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
         "after": ["t1", "t0"], "important": ["t1"], "parallel": ["2"],
         "usage": ["--five-hour", "40"], "cost": [], "hours": ["22-7"],
-        "operator-ok": ["a" * 40],
+        "operator-ok": ["a" * 40], "tell": ["t1", "--note", "n.md"],
     }
 
     def test_every_verb_is_listed(self, capsys):

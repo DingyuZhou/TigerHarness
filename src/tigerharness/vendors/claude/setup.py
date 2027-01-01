@@ -780,6 +780,20 @@ def hears_stop(team_dir: Path) -> bool:
     return (team_dir / STOP_CHECK_HOOK).is_file()
 
 
+def hears_tell(team_dir: Path) -> bool:
+    """Whether the team's stop check also tells a session of a new part of
+    its brief: a copy from before ``journal tell`` does not. Read with a
+    bound, and never waited on: the journal's commands ask."""
+    from tigerharness import stop_check
+    from tigerharness.journal import operator_words
+
+    try:
+        text = operator_words.read_text(team_dir / STOP_CHECK_HOOK)
+    except OSError:
+        return False
+    return stop_check.NEWS in text
+
+
 #: The machine-local Claude Code settings file, relative to the team root.
 SETTINGS_LOCAL = Path(".claude") / "settings.local.json"
 #: The setting that points Claude Code's auto memory at a folder.

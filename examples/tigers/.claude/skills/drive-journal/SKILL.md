@@ -120,6 +120,11 @@ resumes from.
   team's plan is nearly used up** or **the team's work hours are over**
   (`journal hours`): do the same, except that nothing is parked (a later
   drive goes on with the task by itself) and there is no need to notify.
+- **Told that the brief has a new part** (`journal tell`; a hook's message,
+  `step-done`, `claim` or a refused `release --state done` tells you, in
+  fixed words): read the end of `task.md`, note in `progress.md` that you
+  did, and go on with the task by it. It is no stop. After a refused
+  release, do what the part asks, then release again.
 - **Work another persona did**, such as a review, recorded under its
   name:
 

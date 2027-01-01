@@ -56,6 +56,15 @@ STEP = 60
 AGAIN = "a no holds until the bridge starts anew: Ctrl-C, then bridge serve"
 
 
+class Ended(Failed):
+    """A connector ran, and its program ended like this, with another exit
+    code than 0. What it *said* goes to the machine alone: its log has it."""
+
+    def __init__(self, how: str, said: str) -> None:
+        super().__init__(how + said)
+        self.how = how
+
+
 def someone_at(address: str) -> bool:
     """Whether a program answers at *address*, on either loopback address."""
     port = int(address.rpartition(":")[2])
@@ -116,6 +125,7 @@ class Bridge:
         self.live: Live | None = None
         #: The company's own live lines that are open, by name and inputs.
         self.lines: dict[tuple[str, ...], Own] = {}
+        self.logs: set[str] = set()  # of theirs, begun in this test
         self.run: Path | None = None
         self.over = 0.0
         #: Those of the test that runs, and what is in their environment.
@@ -334,8 +344,9 @@ class Bridge:
         code = self.site.poll()
         if code is not None:
             raise self._trouble(
-                self.connectors["start"], f"start ended with exit code {code}. "
-                "It has to go on for as long as the site runs")
+                self.connectors["start"],
+                f"start ended with {connectors.ending(code)}. It has to go on "
+                "for as long as the site runs")
 
     def _log(self, name: str) -> Path:
         return self.folder / f"{name}.log"
@@ -364,7 +375,7 @@ class Bridge:
             words, self.run / "connectors", self.environment, self._log(name),
             min(one.seconds, max(1, self.over - time.monotonic())))
         if code:
-            raise Failed(f"exit code {code}{self._said(one)}")
+            raise Ended(connectors.ending(code), self._said(one))
         return f"exit code 0{self._said(one)}"
 
     def _stop(self) -> None:
@@ -377,7 +388,7 @@ class Bridge:
             code = connectors.run(one.command, self.run / "connectors",
                                   self.environment, self._log("stop"),
                                   one.seconds)
-            why = f"exit code {code}" if code else ""
+            why = connectors.ending(code) if code else ""
         except Failed as failed:
             why = str(failed)
         if why:
@@ -392,16 +403,18 @@ class Bridge:
         if key in self.lines:
             return self.lines[key].address
         if len(self.lines) == MOST_LINES:
-            raise Failed(f"{MOST_LINES} live lines are open already")
+            self._make_room()
         log, run = self._log(name), self.run / "connectors"
-        if name not in {x[0] for x in self.lines}:
+        if name not in self.logs:
             log.unlink(missing_ok=True)
+            self.logs.add(name)
         environment = self.environment
         its = self.lines[key] = Own(
             self.machine, one.port or None, one.idle,
             lambda: connectors.begin(words, run, environment, log, talks=True,
                                      more=True),
-            lambda text: self.book.note(f"{' '.join(key)}: {text}"))
+            lambda text: self.book.note(f"{' '.join(key)}: {text}"),
+            self.book.later)
         try:
             its.start()
         except Failed:
@@ -409,6 +422,20 @@ class Bridge:
             del self.lines[key]
             raise
         return its.address
+
+    def _make_room(self) -> None:
+        """Close the live line that has been unused longest."""
+        free = [x for x in self.lines if self.lines[x].free()]
+        if not free:
+            raise Failed(
+                f"{MOST_LINES} live lines are in use, the most at a time. Ask "
+                "again when one of their callers is done. A line with a port "
+                "stays until the test is over: bridge ask done")
+        key = min(free, key=lambda x: self.lines[x].used)
+        self.lines[key].close("another one needs its place")
+        del self.lines[key]
+        self.book.note(f"the live line {' '.join(key)} is closed: unused, and "
+                       "another one needs its place")
 
     # The live line to Chrome.
 
@@ -535,12 +562,13 @@ class Bridge:
             else:
                 self.book.tell(f"could not delete {self.run}: do it by hand")
             self.site = self.browser = self.run = None
-            self.connectors = {}
+            self.connectors, self.logs = {}, set()
             self.book.tell(f"the test is over: {why}")
 
     def watch(self) -> None:
         """Between requests: end a test whose time is up, whose site is gone,
         or whose page went elsewhere by itself."""
+        self.book.catch_up()
         for key, line in list(self.lines.items()):
             if line.over():
                 line.close("")
@@ -621,7 +649,7 @@ class Bridge:
 
     def handle(self, raw: str) -> tuple[bool, str, str]:
         """Answer one request, and write both down."""
-        asked, ok, picture, why = raw, False, "", ""
+        asked, ok, picture, why, how = raw, False, "", "", ""
         try:
             request = read(raw)
             asked = " ".join([request["do"], *(
@@ -629,7 +657,10 @@ class Bridge:
                 for k in request if k != "do")])
             said, picture = self.do(request)
             ok = True
-            self.book.tell(f"{asked} -> ok")
+            if request["do"] != "run" or not any(
+                    x.address == said and x.expect(asked)
+                    for x in self.lines.values()):  # else the log waits
+                self.book.tell(f"{asked} -> ok")
         except Refused as refused:
             said = f"refused: {refused}"
             self.refused += 1
@@ -640,8 +671,9 @@ class Bridge:
         except Failed as failed:
             said = f"it did not work: {failed}"
             why = f" ({failed.why})" if failed.why else ""
+            how = failed.how if isinstance(failed, Ended) else ""
         if not ok:
-            self.book.tell(f"{clean(asked, 300)} -> {said}{why}")
+            self.book.tell(f"{clean(asked, 300)} -> {how or said + why}")
         return ok, said, picture
 
     def serve(self) -> None:

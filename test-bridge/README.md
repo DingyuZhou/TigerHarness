@@ -205,7 +205,7 @@ project names them, so do not open it first.
 | `bridge ask text` | The words on the page |
 | `bridge ask console` | The errors and warnings since the last time |
 | `bridge ask actions` | What the Mac does for a test, each `on` or `off`, and the connectors with their inputs |
-| `bridge ask fill-data 20` | Runs that connector, during a test. It says the exit code. (`bridge ask run fill-data 20` is the same) |
+| `bridge ask fill-data 20` | Runs that connector, during a test. It says the exit code. (`bridge ask run fill-data 20` is the same.) All that follows the name is its input, also a value such as `--brief`; `--wait` and `--folder` go before the name |
 | `echo 'select ...' \| bridge ask database-read-only` | Joins your input and output with that connector, [a live line of your own](#a-live-line-of-your-own), during a test |
 | `bridge ask chrome-remote-control` | Opens [the live line](#the-live-line), for Playwright and programs like it. It says the address. Off until you switch it on |
 | `bridge ask done` | The site and the browser close |
@@ -371,7 +371,7 @@ sudo apt-get update && sudo apt-get install -y libatomic1
 Without it, Playwright stops before it reaches the bridge, with
 `error while loading shared libraries: libatomic.so.1`.
 
-Then connect to the address:
+Then connect to the address that it said:
 
 ```python
 chrome = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222")
@@ -483,12 +483,14 @@ live = true
    MINE=~/my-connectors
    NEW=$(mktemp -d)
    bridge new "$NEW"
-   cp "$NEW/database-read-only" "$MINE/"
-   (echo; sed -n '/^\[database-read-only\]/,/^$/p' "$NEW/connectors.toml") >> "$MINE/connectors.toml"
+   [ -e "$MINE/database-read-only" ] || cp "$NEW/database-read-only" "$MINE/"
+   grep -q '^[[:blank:]]*\[[ "]*database-read-only[ "]*\]' "$MINE/connectors.toml" ||
+     (echo; sed -n '/^\[database-read-only\]/,/^$/p' "$NEW/connectors.toml") >> "$MINE/connectors.toml"
    ```
 
    You should see: where your folder is, and then a hint about your settings. Skip that hint: you
-   keep your own folder and your settings as they are. (The program reads
+   keep your own folder and your settings as they are. Only what is missing is added, so you may
+   do this twice. (The program reads
    the database of the sample site. For your own site see [below](#your-own-database).)
 
 2. **Start** the bridge on the Mac, `bridge serve` (Ctrl-C first if it runs from before the
@@ -600,10 +602,11 @@ for each client there. `nc`, which each Mac has, is often program enough. A web 
 
    ```sh
    bridge ask hello
-   curl http://127.0.0.1:8025/
+   curl "http://$(bridge ask hello)/"
    ```
 
-   You should see: `127.0.0.1:8025`, and `hello from the Mac`.
+   You should see: `127.0.0.1:8025`, or another number if something in the machine has that one,
+   and `hello from the Mac`.
 
 This opens to the machine all that the service at port 8025 of this Mac answers, and all that it
 does when asked. In the same way `nc localhost 5433` gives it a whole database server, for `psql`
@@ -639,11 +642,18 @@ they are.
   port or the pipe goes, and each program with all that it started. (A program that puts itself into the
   background as a service of its own is out of reach, as with each connector.) A client in the
   middle of something sees an error then, not an end.
-- **16 clients at a time** on one line: one more is turned away at once. And 5 lines at a time.
+- **16 clients at a time** on one line: one more is turned away at once.
+- **5 lines at a time.** With `inputs`, each set of values has a line of its own. You need not
+  count them: when a sixth is asked for, the bridge closes the one that has been unused longest.
+  For that it never closes one with a client on it, nor one with a `port`, whose address was given
+  out. Are all five like that, `bridge ask` says so, and what to do.
 - A client that reads slowly holds back its own program, and nobody else.
 - `bridge ask actions` lists your lines. To switch off all connectors, take `run` out of `actions`.
-- `log.txt` says when a line was opened, and for each client when it came and whose it is, as the
-  machine says. Not what passed. After 100 lines in a minute it only counts the rest.
+- **How each `bridge ask NAME` ended** is in `log.txt`, and a few seconds later in the bridge's
+  window: `ok`, `exit code 3`, `signal 15 (SIGTERM)`, or why it was cut off. For a line with a
+  port, `ok` says that it is open.
+- `log.txt` also says for each client when it came and whose it is, as the machine says. Not what
+  passed. After 100 of these lines in a minute it only counts the rest.
 
 ## What it protects
 
@@ -769,7 +779,8 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
    Then, in the machine, `bridge ask test main` and `bridge ask chrome-remote-control`.
    On the Mac you read what it means, and type `yes`. Then:
 
-   - On the Mac: `lsof -nP -iTCP:9222 -sTCP:LISTEN`. You should see: nothing.
+   - On the Mac: `lsof -nP -iTCP:9222 -sTCP:LISTEN`, or with the number that the machine shows, if
+     it is another one. You should see: nothing.
    - In the machine, once, the Ubuntu package that Playwright needs. Without it you see
      `error while loading shared libraries: libatomic.so.1`.
 
@@ -780,9 +791,10 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
 
      ```sh
      cat > live.py <<'EOF'
+     import sys
      from playwright.sync_api import sync_playwright
      with sync_playwright() as playwright:
-         chrome = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222")
+         chrome = playwright.chromium.connect_over_cdp(sys.argv[1])
          page = chrome.contexts[0].pages[0]
          page.get_by_label("Edit Bodo Marrowick").click()
          print(page.inner_text("#form-title"))
@@ -790,7 +802,7 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
          input("Connected. Enter ends it: ")
          chrome.close()
      EOF
-     ~/.local/bin/uv run --with playwright python live.py
+     ~/.local/bin/uv run --with playwright python live.py "$(bridge ask chrome-remote-control)"
      ```
 
      You should see: `Edit Bodo Marrowick`, and that it waits. `bridge ask picture two.png` works
@@ -798,11 +810,12 @@ yet, write `TigerHarness@develop` in the two install lines, and ask for `test de
    - Let the Mac sleep for a minute now, and wake it. You should see, on the Mac: `the live line is
      closed`, and why. Enter ends the script, with or without an error.
      `bridge ask chrome-remote-control` gives an address again, without a question, and the
-     script works once more.
+     last line above, which asks for it, works once more.
 
 7. **A live line of your own,** if you use one: [the database](#try-it-in-five-minutes), and [the web
    service](#with-a-port-for-tools-that-want-an-address), with what you should see there. Then, on the Mac, `lsof -nP -iTCP:8025 -sTCP:LISTEN` shows
-   Python alone, and after the `curl` `pgrep -fl "nc localhost 8025"` shows nothing.
+   Python alone (and for another number, if `bridge ask hello` said one, it shows nothing), and
+   after the `curl` `pgrep -fl "nc localhost 8025"` shows nothing.
 
 Is one of them not so? The last lines of `~/test-bridge/log.txt` belong in a report.
 

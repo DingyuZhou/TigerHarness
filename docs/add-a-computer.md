@@ -260,10 +260,10 @@ cloud machine, or an Ubuntu computer.
 
 ## A team's computer
 
-The same kind of machine, for a whole team that works on a project of yours. You
-need [Homebrew](https://brew.sh), a Claude plan, and a GitHub account that may
-push to the project. `my-company/website` below stands for your project, and
-`tigers` for the team's name.
+The same kind of machine, for a whole team that works on a project of yours, on a
+Claude plan or a ChatGPT plan. You need [Homebrew](https://brew.sh).
+`my-company/website` below stands for your project, and `tigers` for the team's
+name.
 
 1. **Make the machine.** In the Mac's Terminal:
 
@@ -274,13 +274,25 @@ push to the project. `my-company/website` below stands for your project, and
 
    `--port-forward` lets you see the project's web page on the Mac
    ([below](#see-the-projects-web-page)); leave it out if there is none.
-   Trouble here? As [on a Mac](#on-a-mac), step 1, with `team` for `helper`.
+   The second line takes a minute or more, and says `READY` at the end. If not,
+   the end of step 1 under [On a Mac](#on-a-mac) says what to do, with `team` for
+   `helper` (the rest there is for a helper, not for you).
 
 2. **Open it:** `limactl shell team`
 
    **Check:** its first line is `This computer is ready for a team.`
 
-3. **Make the team.** In the machine:
+   **On a ChatGPT plan?** Go on, inside the machine, with
+   [codex-team.md](codex-team.md), and skip steps 3 and 4. Two things that page
+   counts on are not in the machine yet: Codex (`curl -fsSL
+   https://chatgpt.com/codex/install.sh | sh`), and your project, since the
+   machine sees no folder of the Mac. For one on GitHub: `gh auth login
+   --no-expiring`, then `gh repo clone my-company/website ~/code/website`.
+
+3. **Make the team, on a Claude plan.** You need that plan, and a GitHub account
+   that may push to the project. (The README's own steps, inside the machine, make
+   a team too; this one command also sets up your phone and the workers.) In the
+   machine:
 
    ```sh
    team-connect my-company/website
@@ -324,14 +336,18 @@ The machine may be closed and opened as you like: after a restart of the Mac,
   it: GitHub, Settings, Applications, Authorized OAuth Apps, GitHub CLI, Revoke.
 - **Protect your branches on GitHub.** The team's guard stops its pushes to
   `main` and `master` only, not to a `release` or `production`.
-- **One more project:** run step 3 again with it, and give the team another name.
-- **A company's Claude plan** (Team, Enterprise): an owner must first turn on
-  **Remote Control** in [Claude Code's admin
-  settings](https://claude.ai/admin-settings/claude-code).
 - **What the project itself needs** (Node, a database): install it in the machine
   yourself, as the project's own page says, such as `sudo apt install
   postgresql`. The team's guard refuses it `sudo`. Ubuntu's own Node (`nodejs
   npm`) is an old one, version 18.
+
+Only for a team on a Claude plan (for one on a ChatGPT plan,
+[codex-team.md](codex-team.md#every-day) has what comes next):
+
+- **One more project:** run step 3 again with it, and give the team another name.
+- **A company's Claude plan** (Team, Enterprise): an owner must first turn on
+  **Remote Control** in [Claude Code's admin
+  settings](https://claude.ai/admin-settings/claude-code).
 - **A project that is not on GitHub:** clone it in the machine yourself, then
   `team-connect ~/website`.
 - **To bring it up to date,** in the machine, while no worker is in a task (the

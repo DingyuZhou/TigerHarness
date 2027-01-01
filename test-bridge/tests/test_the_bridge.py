@@ -655,7 +655,7 @@ def test_a_site_that_ends_at_once_is_not_the_one_that_answered(
     world.answers = ["yes"]
     line = world.line()
     ok, said = ask(line, "test", branch="main")
-    assert not ok and "start ended with exit code -9" in said
+    assert not ok and "start ended with signal 9 (SIGKILL)" in said
     assert line.run is None
 
 
@@ -904,6 +904,21 @@ def test_the_machine_sees_output_only_where_the_entry_allows_it(world):
         "as long as the site runs (start.log on the Mac says more)")
     assert "secret" in (world.home / "start.log").read_text()
     assert "secret" not in world.log().splitlines()[-1]
+
+
+@pytest.mark.parametrize(("end", "how"), [
+    ("exit 3", "exit code 3"), ("kill -KILL $$", "signal 9 (SIGKILL)"),
+    ("exit 0", "ok")])
+def test_the_person_sees_how_a_connector_ended(world, capsys, end, how):
+    """In the window and in the log. What it said is in its own log."""
+    script(world.connectors / "fill-data", f"echo 'a key: secret'; {end}")
+    world.yes()
+    ok, said = ask(started(world), "run", name="fill-data", inputs=["2"])
+    assert ok == (how == "ok") and said == (
+        "exit code 0" if ok else f"it did not work: {how}") + "\na key: secret"
+    for told in (world.log(), capsys.readouterr().out):
+        assert re.findall(r'run "fill-data" \["2"\] -> (.*)', told) == [how]
+    assert connectors.ending(-250) == "signal 250", "one without a name"
 
 
 def test_a_connector_that_takes_too_long_ends_with_all_it_started(world):
@@ -2257,10 +2272,9 @@ def test_the_page_asks_as_bridge_does():
     """Every ``bridge`` line on the page is one that ``bridge`` takes, and the
     page has all of them."""
     page = (PRODUCT / "README.md").read_text(encoding="utf-8")
-    lines = re.findall(r"bridge ask ([^;`|\n]+)", page)
-    parser = ask_box.command_line()
-    asked = {parser.parse_args(ask_box._by_name(shlex.split(
-        x.replace("NAME", "its-name")))).do for x in lines}
+    lines = re.findall(r"bridge ask ([^;`|)\n]+)", page)
+    asked = {ask_box._asked(shlex.split(x.replace("NAME", "its-name")))["do"]
+             for x in lines}
     assert asked == set(requests.FIELDS)
     commands = set(re.findall(r"^ *(?:\S+ )*bridge (new|pair|serve|ask)\b", page,
                               re.MULTILINE))
@@ -2907,11 +2921,19 @@ def test_a_look_among_too_many_callers(world, monkeypatch):
     assert time.monotonic() - start < 5
 
 
+@pytest.fixture
+def shut(tmp_path):
+    """A folder that nobody but root may look at, until the test is over: else
+    nobody could delete it either."""
+    made = tmp_path / "shut"
+    made.mkdir(mode=0)
+    yield made
+    made.chmod(0o700)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may look everywhere")
-def test_a_shared_folder_that_is_shut(world):
+def test_a_shared_folder_that_is_shut(world, shut):
     """Whoever becomes root in the machine can read it."""
-    shut = world.folder / "shut"
-    shut.mkdir(mode=0)
     (world.folder / "mounts").write_text(f"x {shut} vboxsf rw 0 0\n")
     with pytest.raises(wall.Open, match="which only root may look at"):
         wall.look(world.line().machine, world.home)

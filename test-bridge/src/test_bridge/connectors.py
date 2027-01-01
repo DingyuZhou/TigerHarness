@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import stat
 import subprocess
 import tomllib
@@ -302,6 +303,14 @@ def run(words: list[str], folder: Path, environment: dict[str, str],
     finally:
         if process is not None:
             stop(process, 2)
+
+
+def ending(code: int) -> str:
+    """How a program ended that `Popen` says ended with *code*."""
+    if code >= 0:
+        return f"exit code {code}"
+    names = {x.value: f" ({x.name})" for x in signal.Signals}
+    return f"signal {-code}{names.get(-code, '')}"
 
 
 def last_lines(log: Path) -> str:

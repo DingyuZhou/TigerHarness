@@ -183,6 +183,8 @@ when the vendor's CLI is not on `PATH`.
   says nothing until you ask for its session's task to stop
   (`tigerharness journal stop <id>`) or, in a timer drive, the Claude plan
   is nearly used up; then it tells the session to wrap up. See [journal.md](journal.md#stopping-a-task).
+  It also tells the session, once, when you gave its task
+  [more words](journal.md#more-words-for-a-task) (`journal tell`).
 
 `init` never overwrites a file; into an existing `settings.local.json` it
 merges the one key. It does not create `journal/` (the first `journal new`
@@ -419,7 +421,8 @@ It brings shipped files current and keeps your edits:
 - `knowledge/team-lessons.md`, the page of shared lessons, and the line of
   `AGENTS.md` that loads it: added while there is no file of that name, and
   never touched after that (to go without, leave the page empty rather than
-  delete it);
+  delete it). A page with something in it that `AGENTS.md` does not load is
+  named in a note, with the line that would;
 - `configs/.env`: made private (mode 600) when group or others can read
   it; a symlink is left, with a note;
 - an agent file for each roster persona with only an old

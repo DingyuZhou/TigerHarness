@@ -97,7 +97,8 @@ def command_line() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bridge ask", description="Test a site in a browser of the Mac.",
         epilog="And each connector of the Mac by its own name, as actions "
-               "lists them: bridge ask NAME [INPUT ...]")
+               "lists them: bridge ask NAME [INPUT ...]. All that follows the "
+               "NAME is its input.")
     parser.add_argument("--folder", default=os.environ.get(
         "TEST_BRIDGE_FOLDER", os.path.expanduser("~/test-bridge")),
         help="where the Mac looks (default: TEST_BRIDGE_FOLDER, or "
@@ -138,9 +139,11 @@ def command_line() -> argparse.ArgumentParser:
     return parser
 
 
-def _by_name(words: list[str]) -> list[str]:
-    """*words* with a run before the name of a connector. A command of ours
-    is never one."""
+def _asked(words: list[str]) -> dict:
+    """What *words* ask for, by name. All that follows the name of a connector
+    is its input, whatever it looks like: only a first -- is none. A command of
+    ours is no such name, but after run."""
+    parse = command_line().parse_args
     first = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     first.add_argument("--folder")
     first.add_argument("--wait")
@@ -148,15 +151,23 @@ def _by_name(words: list[str]) -> list[str]:
     try:
         rest = first.parse_known_args(words)[0].rest
     except argparse.ArgumentError:
-        return words  # the real one says what is wrong
-    if not rest or rest[0] in FIELDS or not re.fullmatch(CONNECTOR, rest[0]):
-        return words
-    return [*words[:len(words) - len(rest)], "run", *rest]
+        rest = []  # the real one says what is wrong
+    ours = words[:len(words) - len(rest)]
+    if rest[:1] == ["run"]:
+        rest = rest[1:]
+    elif rest and rest[0] in FIELDS:
+        rest = []
+    if not rest or not re.fullmatch(CONNECTOR, rest[0]):
+        return vars(parse(words))
+    name, *inputs = rest
+    if "--" in inputs:
+        inputs.remove("--")
+    return {**vars(parse([*ours, "run", name])), "inputs": inputs}
 
 
 def main(words: list[str]) -> int:
     """Ask, and show the answer."""
-    given = vars(command_line().parse_args(_by_name(words)))
+    given = _asked(words)
     folder, wait = given.pop("folder"), given.pop("wait")
     if given.get("browser") is None:
         given.pop("browser", None)  # then the Mac's settings say which

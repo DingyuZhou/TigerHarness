@@ -374,7 +374,9 @@ def test_inputs_and_ports(far):
     for number in range(2, bridge.MOST_LINES):
         line(made, "say", "a", str(number))
     ok, said = ask(made, "run", name="say", inputs=["a", "20"])
-    assert not ok and "5 live lines are open already" in said
+    assert not ok and "5 live lines are in use, the most at a time" in said
+    assert "stays until the test is over: bridge ask done" in said
+    assert len(made.lines) == bridge.MOST_LINES, "its address was given out"
     assert ask(made, "done")[0] and not made.lines
     # The next test has the same port again.
     assert ask(made, "test", branch="main", browser="chrome")[0]
@@ -414,19 +416,145 @@ def left(world: World) -> list[str]:  # noqa: F811
             for x in os.listdir(world.vm / "pipes" / x) if x != "door"]
 
 
-@pytest.mark.parametrize(("text", "code"), [
-    ("exec cat", 0), ("cat; exit 3", 3), ("cat; exit 255", 255),
-    ("cat; kill -TERM $$", 143), ("cat; exec 1>&-; sleep 0.5; exit 4", 4)])
-def test_a_caller_gets_all_of_it_and_the_exit_code(far, text, code):
+def results(text: str, name: str) -> list[str]:
+    """What *text*, a log or a screen, says of the requests to run *name*."""
+    return re.findall(rf'^20[0-9-]+ [0-9:]+  run "{name}" .*? -> (.*)$', text,
+                      re.M)
+
+
+@pytest.mark.parametrize(("text", "code", "how"), [
+    ("exec cat", 0, "ok"), ("cat; exit 3", 3, "exit code 3"),
+    ("cat; exit 255", 255, "exit code 255"),
+    ("cat; kill -TERM $$", 143, "signal 15 (SIGTERM)"),
+    ("cat; exec 1>&-; sleep 0.5; exit 4", 4, "exit code 4")])
+def test_a_caller_gets_all_of_it_and_the_exit_code(far, capsys, text, code,
+                                                   how):
+    """And the person at the Mac sees how it ended, once: in the window and in
+    the log."""
     piped(far, "through", text)
     made, data = started(far, browser="chrome"), os.urandom(3_000_000)
     for given in (data, b""):
         one = caller(far, made, "through")
         assert one.communicate(given, timeout=30) == (given, b"")
         assert one.returncode == code
+    assert until(lambda: len(results(far.log(), "through")) == 2)
+    made.watch()
+    assert results(far.log(), "through") == [how] * 2
+    assert results(capsys.readouterr().out, "through") == [how] * 2
     assert len(made.lines) == 1 and not left(far)
     assert ask(made, "done")[0] and os.listdir(far.vm / "pipes") == []
     assert "of its user " in far.log()
+
+
+RECORD = 'inputs = [{ name = "n", from = 1, to = 99 }]'
+
+
+def numbers_of(made: bridge.Bridge) -> list[int]:
+    """The values that have a line."""
+    return sorted(int(key[1]) for key in made.lines)
+
+
+def test_forty_values_in_a_row(far):
+    """Whoever looks up one after the other never notices a limit."""
+    piped(far, "record", 'echo "$1" >&2; echo "record $1"; cat', RECORD)
+    made = started(far, browser="chrome")
+    for number in range(1, 41):
+        one = caller(far, made, "record", str(number))
+        assert one.communicate(b"x", timeout=30) == (
+            b"record %d\nx" % number, b"")
+        assert one.returncode == 0
+        assert len(made.lines) <= bridge.MOST_LINES
+    assert numbers_of(made) == [36, 37, 38, 39, 40]
+    assert until(lambda: results(far.log(), "record") == ["ok"] * 40)
+    assert (far.home / "record.log").read_text().split() == [
+        str(x) for x in range(1, 41)]
+    assert "the live line record 35 is closed: unused, and another" in far.log()
+
+
+def test_five_that_are_busy_and_a_sixth(far):
+    """None closes under its client. The sixth is told what to do, and it is
+    right: once one is done, it goes."""
+    piped(far, "record", "exec cat", RECORD)
+    made = started(far, browser="chrome")
+    busy = [caller(far, made, "record", str(x)) for x in range(1, 6)]
+    for _ in range(3):
+        ok, said = ask(made, "run", name="record", inputs=["6"])
+        assert not ok and said == (
+            "it did not work: 5 live lines are in use, the most at a time. Ask "
+            "again when one of their callers is done. A line with a port stays "
+            "until the test is over: bridge ask done")
+    assert busy[2].communicate(b"x", timeout=20) == (b"x", b"")
+    assert until(made.lines["record", "3"].free)
+    sixth = caller(far, made, "record", "6")
+    assert numbers_of(made) == [1, 2, 4, 5, 6]
+    for one in (*busy[:2], *busy[3:], sixth):
+        assert one.communicate(b"y", timeout=20) == (b"y", b"")
+        assert one.returncode == 0
+
+
+def test_the_line_that_closes_is_the_one_unused_longest(far):
+    """Not the one opened first. One whose caller is still on its way is in
+    use, and one with a port always."""
+    piped(far, "record", "exec cat", RECORD)
+    entry(far, "web", "exec cat")
+    made = started(far, browser="chrome")
+
+    def looks_up(number: int) -> None:
+        one = caller(far, made, "record", str(number))
+        assert one.communicate(b"x", timeout=20) == (b"x", b"")
+        assert until(made.lines["record", str(number)].free)
+    address = line(made, "web")
+    long = caller(far, made, "record", "1")
+    for number in (2, 3, 4, 2):
+        looks_up(number)
+    assert long.communicate(b"x", timeout=20) == (b"x", b"")
+    assert until(made.lines["record", "1"].free)
+    looks_up(5)
+    assert ("record", "3") not in made.lines and len(made.lines) == 5
+    ok, late = ask(made, "run", name="record", inputs=["4"])
+    for number in (6, 7, 8, 9):
+        looks_up(number)
+    assert set(made.lines) == {("web",), *(("record", x) for x in "4789")}
+    said = subprocess.run(
+        [sys.executable, "-c", JOIN, far.vm, pipes.ADDRESS.fullmatch(late)[1]],
+        input=b"late", capture_output=True, timeout=20)
+    assert (ok, said.returncode, said.stdout) == (True, 0, b"late")
+    with calls(address) as client:
+        client.sendall(b"z")
+        assert client.recv(1) == b"z"
+
+
+def test_a_caller_that_reads_slowly_keeps_its_line(far):
+    """Its program has long ended, and so has the log's line. But what it said
+    and its exit code are still on their way to whoever asked."""
+    piped(far, "record", 'head -c "$1"0000 /dev/zero; exit 3', RECORD)
+    made = started(far, browser="chrome")
+    slow = caller(far, made, "record", "15", stdin=subprocess.DEVNULL)
+    assert until(lambda: results(far.log(), "record") == ["exit code 3"])
+    time.sleep(0.5)  # for what might take it for gone
+    for number in range(1, 7):
+        one = caller(far, made, "record", str(number))
+        assert len(one.communicate(timeout=20)[0]) == number * 10_000
+        assert one.returncode == 3
+    assert ("record", "15") in made.lines
+    said, errors = slow.communicate(timeout=20)
+    assert (len(said), errors, slow.returncode) == (150_000, b"", 3)
+    assert until(made.lines["record", "15"].free) and not left(far)
+
+
+def test_the_log_of_a_connector_goes_on_when_its_line_closes(far, monkeypatch):
+    """Within one test. The next one begins it anew."""
+    monkeypatch.setattr(bridge, "MOST_LINES", 1)
+    for name in ("one", "two"):
+        piped(far, name, "echo $$ >&2")
+    made = started(far, browser="chrome")
+    for name in ("one", "two", "one"):
+        assert caller(far, made, name).wait(20) == 0
+        assert until(made.lines[name,].free)
+    assert len((far.home / "one.log").read_text().split()) == 2
+    assert ask(made, "test", branch="main", browser="chrome")[0]
+    assert caller(far, made, "one").wait(20) == 0
+    assert len((far.home / "one.log").read_text().split()) == 1
 
 
 def test_a_caller_hears_the_end_with_its_input_open(far):
@@ -522,6 +650,40 @@ def test_a_caller_that_goes_ends_its_program(far, how):
         one.stdout.close()
     assert one.wait(10) == {"killed": -9, "ctrl-c": 130}.get(how, 141)
     assert all(map(gone, pids)) and not made.lines["goes",].over()
+    assert results(far.log(), "goes") == ["its caller left before it ended"]
+
+
+def test_a_request_has_one_end_in_the_log(far, monkeypatch):
+    """Also when its caller leaves a program that has said all, and that one
+    ends by itself a little later."""
+    monkeypatch.setattr(programs, "_ALONE", 30)
+    piped(far, "goes", 'exec 1>&-; until [ -e "$BRIDGE_TEMP/go" ]; do '
+                       "sleep 0.1; done; exit 3")
+    made = started(far, browser="chrome")
+    one, its = caller(far, made, "goes"), made.lines["goes",]
+    assert until(lambda: 1 in its._programs.ones
+                 and its._programs.ones[1].source is None)
+    one.kill()
+    one.wait()
+    assert until(lambda: results(far.log(), "goes"))
+    (made.run / "temp" / "go").touch()
+    assert until(its.free)
+    assert results(far.log(), "goes") == ["its caller left before it ended"]
+    assert "goes: client 1: its program ended with exit code 3" in far.log()
+
+
+def test_a_caller_that_never_comes(far, monkeypatch):
+    """The log does not say ok for it, whether the test goes on or not."""
+    monkeypatch.setattr(programs, "_COMES", 0)
+    piped(far, "waits", "exec cat")
+    made = started(far, browser="chrome")
+    assert ask(made, "run", name="waits", inputs=[])[0]
+    assert until(made.lines["waits",].free)
+    monkeypatch.undo()
+    assert ask(made, "run", name="waits", inputs=[])[0]
+    assert not made.lines["waits",].free() and ask(made, "done")[0]
+    assert results(far.log(), "waits") == [
+        "its caller never came", "cut off: the test is over"]
 
 
 @pytest.mark.parametrize("how", ["done", "idle", "no program", "too many"])
@@ -542,6 +704,13 @@ def test_a_caller_that_is_cut_off_is_told(far, how, monkeypatch):
         assert ask(made, "done")[0]
     said = one.communicate(timeout=20)[1]
     assert one.returncode == pipes.CUT and b"cut off before" in said
+    assert results(far.log(), "cut") == [{
+        "done": "cut off: the test is over",
+        "idle": "nothing passed for 1 s, so it is closed",
+        "no program": "its command does not start: the log on the Mac says "
+                      "why (./cut: Permission denied. Make it a program: chmod "
+                      "+x ./cut in the connectors folder)",
+        "too many": "one too many, and turned away: 0 at a time"}[how]]
 
 
 def test_a_line_that_is_gone_or_lets_nobody_in(tmp_path, monkeypatch, capfd):
@@ -613,14 +782,54 @@ def test_the_database_as_the_page_has_it(far):
         terminal.program.wait()
 
 
-@pytest.mark.parametrize(("words", "made"), [
-    (["fill-data", "20"], ["run", "fill-data", "20"]),
-    (["--wait", "5", "--folder=x", "fill-data", "-5"],
-     ["--wait", "5", "--folder=x", "run", "fill-data", "-5"]),
-    *((x, x) for x in (["text"], ["run", "text"], ["No_name"], [], ["-h"],
-                       ["--wait"], ["--wait", "5"]))])
-def test_a_command_of_ours_is_never_a_connector(words, made):
-    assert ask_module._by_name(words) == made
+@pytest.mark.parametrize(("words", "name", "inputs"), [
+    (["fill-data", "20"], "fill-data", ["20"]),
+    (["fill-data", "-5"], "fill-data", ["-5"]),
+    (["mode", "--brief"], "mode", ["--brief"]),
+    (["run", "mode", "--brief"], "mode", ["--brief"]),
+    (["mode", "-h"], "mode", ["-h"]),
+    (["mode", "--wait", "5"], "mode", ["--wait", "5"]),
+    (["run", "text"], "text", []),
+    # As one had to write it before.
+    (["mode", "--", "--brief"], "mode", ["--brief"]),
+    (["mode", "a", "--", "-b", "--"], "mode", ["a", "-b", "--"])])
+def test_what_follows_a_connectors_name_is_its_input(words, name, inputs):
+    """Whatever it looks like. Our own options go before the name."""
+    for ours, wait in (([], None), (["--wait", "5", "--folder=x"], 5)):
+        given = ask_module._asked([*ours, *words])
+        assert given.pop("folder") == "x" or not ours
+        assert given == {"do": "run", "name": name, "inputs": inputs,
+                         "wait": wait}
+
+
+@pytest.mark.parametrize(("words", "code", "says"), [
+    (["No_name"], 2, "invalid choice: 'No_name'"), ([], 2, "COMMAND"),
+    (["--wait"], 2, "--wait: expected one argument"),
+    (["--wait", "5"], 2, "COMMAND"), (["text", "--brief"], 2, "--brief"),
+    (["-h"], 0, "All that follows the NAME is its"),
+    (["run", "-h"], 0, "as actions lists it")])
+def test_a_command_line_of_ours_is_read_as_ever(words, code, says, capsys):
+    with pytest.raises(SystemExit) as end:
+        ask_module._asked(words)
+    assert end.value.code == code
+    assert says in " ".join("".join(capsys.readouterr()).split())
+    assert ask_module._asked(["text"])["do"] == "text"
+
+
+def test_a_value_that_begins_with_a_dash(far):
+    """From the command line in the machine to the program, and back."""
+    piped(far, "mode", 'echo "$1"',
+          'inputs = [{ name = "how", values = ["--brief", "-v"] }]')
+    made = started(far, browser="chrome")
+    for value in ("--brief", "-v"):
+        with subprocess.Popen([*ASK, "--folder", far.vm, "mode", value],
+                              stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE) as one:
+            found = made.machine.take()
+            assert found, "it never asked"
+            made.machine.answer(found[0], *made.handle(found[1]))
+            assert one.communicate(timeout=20)[0] == value.encode() + b"\n"
+        assert one.returncode == 0
 
 
 def test_a_connector_from_before_with_the_name_of_a_command(world):  # noqa: F811
@@ -1167,31 +1376,51 @@ def test_the_web_service_of_the_page(far):
             site.terminate()
 
 
-def test_the_database_comes_into_a_folder_from_before(world):  # noqa: F811
-    """By the commands of the page, with the settings and the rest as it was."""
+@pytest.mark.parametrize("shell", ["sh", pytest.param(
+    "zsh", marks=pytest.mark.skipif(not shutil.which("zsh"),
+                                    reason="no zsh here"))])
+@pytest.mark.parametrize("has", ["neither", "program", "entry", "both",
+                                 "entry in its own way"])
+def test_the_database_comes_into_a_folder_from_before(
+        world, shell, has):  # noqa: F811
+    """By the commands of the page, with the settings and the rest as it was:
+    what somebody has of it stays theirs. A second time changes nothing."""
     names = world.connectors / "connectors.toml"
     new, program = names.read_text(), world.connectors / "database-read-only"
     given = program.read_bytes()
     program.unlink()
+    if has in ("program", "both"):
+        given = b"#!/bin/sh\necho mine\n"
+        script(program, "echo mine")
     start = new.index("# `live = true`")
     old = new[:start] + new[new.index("# Sees each"):]
+    if "entry" in has or has == "both":
+        old = new = new.replace("Reads the test's database", "Reads mine")
+    if "its own way" in has:
+        old = new = new.replace("\n[database-read-only]",
+                                '\n\t[ "database-read-only" ]')
     names.write_text(old)
     kept = (world.home / "settings.toml").read_text()
     script(world.folder / "bin" / "bridge",
            f'exec {sys.executable} -m test_bridge "$@"')
     text = next(x for x in blocks("sh") if "mktemp" in x)
     assert text.count("MINE=~/my-connectors\n") == 1
-    done = subprocess.run(
-        ["sh", "-ec", text.replace("~/my-connectors", str(world.connectors))],
-        capture_output=True, text=True, env={
-            **os.environ, "TEST_BRIDGE_FOLDER": str(world.home),
-            "PATH": f"{world.folder / 'bin'}:{os.environ['PATH']}"})
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.startswith("connectors = ")
-    assert program.read_bytes() == given and os.access(program, os.X_OK)
-    assert (world.home / "settings.toml").read_text() == kept
-    assert names.read_text().startswith(old)
-    assert tomllib.loads(names.read_text()) == tomllib.loads(new)
+    after = []
+    for _ in range(2):
+        done = subprocess.run(
+            [shell, "-ec", text.replace("~/my-connectors",
+                                        str(world.connectors))],
+            capture_output=True, text=True, env={
+                **os.environ, "TEST_BRIDGE_FOLDER": str(world.home),
+                "PATH": f"{world.folder / 'bin'}:{os.environ['PATH']}"})
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.startswith("connectors = ")
+        assert program.read_bytes() == given and os.access(program, os.X_OK)
+        assert (world.home / "settings.toml").read_text() == kept
+        after.append(names.read_text())
+    assert after[0] == after[1] and after[0].startswith(old)
+    assert (after[0] == old) == ("entry" in has or has == "both")
+    assert tomllib.loads(after[0]) == tomllib.loads(new)
 
 
 def test_the_samples_of_a_line(world):  # noqa: F811

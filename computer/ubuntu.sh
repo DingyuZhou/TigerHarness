@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Make a plain Ubuntu machine (24.04 or 26.04) ready for a TigerHarness
-# helper or team: git, gh, uv with a Python, Claude Code and what its sandbox
-# needs, tmux, and a normal user to work as. It holds no secret and asks
-# nothing; the sign-ins stay with a person, and it says how at the end.
+# Make a plain Ubuntu machine (24.04 or 26.04) ready for a TigerHarness helper
+# or team: git, gh, uv, Python, Claude Code and what its sandbox needs, tmux, and
+# a user to work as. It asks nothing; the sign-ins stay with a person.
 #
 #   sudo bash ubuntu.sh [--role helper|team] [--user NAME]
 #                       [--packages "PKG PKG"] [--again]
 #
-# The same file works in a virtual machine on a Mac (lima.yaml beside it), as
-# a cloud machine's startup script (kept under AWS's 16 KB for that), and on
-# any Ubuntu machine. Run again on a machine that is set up, it only checks that
-# Claude Code's sandbox still starts. --again does every step again, but updates
-# neither uv, Claude Code nor tigerharness.
-# docs/add-a-computer.md has the steps around it.
+# It works in a virtual machine on a Mac (lima.yaml beside it), as a cloud
+# machine's startup script (so it stays under AWS's 16 KB), and on any Ubuntu.
+# Run again once set up, it only checks that Claude Code's sandbox still starts.
+# --again does every step again, but updates neither uv, Claude Code nor
+# tigerharness. docs/add-a-computer.md has the steps around it.
 set -Eeuo pipefail
 
 PROJECT=DingyuZhou/TigerHarness
@@ -25,8 +23,8 @@ role=helper user=tiger packages='' again='' step='starting'
 say() { printf '%s\n' "$*"; }
 stop() { say "computer-setup: $*" >&2; exit 2; }
 
-# The first boot of a machine shares apt with the system's own updates, and
-# networks drop: five tries, then the step has failed.
+# A first boot shares apt with the system's own updates, and networks drop: five
+# tries.
 try() {
   local n
   for n in 1 2 3 4 5; do
@@ -44,7 +42,7 @@ apt_get() {
     -o DPkg::Lock::Timeout=600 -o APT::Update::Error-Mode=any "$@"
 }
 
-# Run a command as the user the helper or team works as, in its home folder.
+# Run a command as the helper's or team's user, in its home folder.
 as_user() {
   (cd "$home" && exec runuser -u "$user" -- env -u SUDO_USER -u SUDO_UID \
     -u SUDO_GID -u SUDO_COMMAND HOME="$home" USER="$user" LOGNAME="$user" \
@@ -77,9 +75,9 @@ rerun() {
 # What this machine was set up from: this file, and the options.
 version() { { cat "$SELF"; printf '%s\n' "$role" "$user" "$packages"; } | sha256sum; }
 
-# What Claude Code's sandbox does to start a command: bubblewrap makes a
-# namespace, and a program in it makes one of its own. Ubuntu forbids the
-# first (24.04) or the second (26.04) until allow_sandbox has run.
+# How Claude Code's sandbox starts a command: bubblewrap makes a namespace, and
+# a program in it one of its own. Ubuntu forbids the first (24.04) or the second
+# (26.04) until allow_sandbox has run.
 sandbox_starts() {
   as_user bwrap --new-session --die-with-parent --unshare-user --unshare-net \
     --unshare-pid --ro-bind / / --dev /dev --proc /proc \
@@ -98,13 +96,12 @@ install_packages() {
 
 # GitHub's own packages: Ubuntu's gh is too old for GitHub's API.
 install_gh() {
+  local key=/etc/apt/keyrings/githubcli-archive-keyring.gpg
   install -d -m 755 /etc/apt/keyrings
   fetch https://cli.github.com/packages/githubcli-archive-keyring.gpg "$tmp/gh.gpg"
-  install -m 644 "$tmp/gh.gpg" /etc/apt/keyrings/githubcli-archive-keyring.gpg
+  install -m 644 "$tmp/gh.gpg" "$key"
   printf 'deb [arch=%s signed-by=%s] https://cli.github.com/packages stable main\n' \
-    "$(dpkg --print-architecture)" \
-    /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-    > /etc/apt/sources.list.d/github-cli.list
+    "$(dpkg --print-architecture)" "$key" > /etc/apt/sources.list.d/github-cli.list
   try apt_get update
   try apt_get install -y gh
 }
@@ -112,14 +109,14 @@ install_gh() {
 make_user() {
   id -u "$user" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
   home=$(getent passwd "$user" | cut -d: -f6)
-  # Its programs go on when nobody is signed in, a helper in tmux too.
+  # Its programs go on when nobody is signed in.
   loginctl enable-linger "$user"
 }
 
-# Claude Code's documented AppArmor profile for bubblewrap. Ubuntu 26.04 ships
-# one of its own by the same name that takes from bubblewrap's child what the
-# sandbox needs (anthropics/claude-code issue 43454): that one is switched
-# off, the way Ubuntu has for it, so that it stays off after an update.
+# Claude Code's documented AppArmor profile for bubblewrap. Ubuntu 26.04's own
+# of that name takes from bubblewrap's child what the sandbox needs
+# (anthropics/claude-code issue 43454): it is switched off, the way Ubuntu has
+# for it, so that it stays off after an update.
 allow_sandbox() {
   [ -d /sys/kernel/security/apparmor ] && [ -d /etc/apparmor.d ] || return 0
   local theirs=/etc/apparmor.d/bwrap-userns-restrict
@@ -173,8 +170,8 @@ install_helper_commands() {
 # helper-connect NAME [--repo OWNER/NAME --trust LOGIN --base BRANCH]
 #                     [other options of `tigerharness helper setup`]
 # Steps 1 to 3 of docs/add-a-computer.md: the two sign-ins, the fork and its
-# clone, and the helper's setup. Stopped halfway, run it again. Run once it is
-# connected, it does the helper's setup (step 3) again, with what you add.
+# clone, and the helper's setup. Stopped halfway, run it again. Once connected,
+# it does the setup (step 3) again, with what you add.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH" GH_CONFIG_DIR="$HOME/.config/gh-helper"
 stop() { printf 'helper-connect: %s\n' "$*" >&2; exit 2; }
@@ -261,9 +258,9 @@ DONE
 EOF
   cat > "$tmp/helper-up" << 'EOF'
 #!/usr/bin/env bash
-# helper-up [--ask] [FOLDER]: open the helper, or start it when it does not run.
-# It runs in tmux: Ctrl-b, then d, leaves it running, and so does closing the
-# window. --ask starts it without Claude Code's auto mode.
+# helper-up [--ask] [FOLDER]: open the helper, or start it if it does not run.
+# It runs in tmux: Ctrl-b, then d, or closing the window leaves it running.
+# --ask starts it without Claude Code's auto mode.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 mode='--permission-mode auto'
@@ -280,9 +277,9 @@ EOF
   install -m 755 "$tmp/helper-connect" "$tmp/helper-up" /usr/local/bin/
 }
 
-# What a person sees in a new terminal here. Before it, what the page's
-# lines need: a team's timers after `sudo -iu`, the helper's GitHub sign-in, and
-# a terminal's name that tmux knows.
+# What a person sees in a new terminal. Before it, what the page's lines need:
+# a team's timers after `sudo -iu`, the helper's GitHub sign-in, and a terminal's
+# name that tmux knows.
 install_greeting() {
   cat > /etc/profile.d/tigerharness-computer.sh << 'EOF'
 [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -293,7 +290,7 @@ EOF
 }
 
 status() {
-  local state='' me
+  local state='' me teams
   [ ! -r "$STATE/state" ] || read -r state < "$STATE/state" || :
   # A run holds the lock: without it, "running" is a run that was cut off.
   if [ "${state%% *}" = running ] && flock -n -s "$STATE/lock" true; then
@@ -313,9 +310,13 @@ status() {
   say "This computer is ready for a $role."
   [ "$me" = "$user" ] || say "First become its user:  sudo -iu $user"
   if [ "$role" = team ]; then
-    if compgen -G "$HOME/teams/*/configs/repos.yaml" > /dev/null; then
+    teams=("$HOME"/teams/*/configs/personas.yaml)
+    if [ ! -e "${teams[0]}" ]; then
+      say "Make the team. On a Claude plan:  team-connect OWNER/PROJECT"
+      say "On a ChatGPT plan:  https://github.com/$PROJECT/blob/main/docs/codex-team.md"
+    elif [ -n "$(grep -sLiE "^default_vendor *: *.?(chatgpt|open|codex)" "${teams[@]}")" ]; then
       say "Its team is on claude.ai/code. If not:  team-connect OWNER/PROJECT  again"
-    else say "Make the team, for your project:  team-connect OWNER/PROJECT"; fi
+    else say "Open its team:  cd ${teams[0]%/configs*}  and start its AI tool"; fi
   elif compgen -G "$HOME/.config/tigerharness/projects/*/*/helper.json" > /dev/null; then
     say "Open the helper:  helper-up   (Ctrl-b, then d, leaves it running)"
   else
