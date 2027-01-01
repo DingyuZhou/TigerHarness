@@ -524,6 +524,24 @@ def test_the_line_that_closes_is_the_one_unused_longest(far):
         assert client.recv(1) == b"z"
 
 
+def test_a_caller_that_reads_slowly_keeps_its_line(far):
+    """Its program has long ended, and so has the log's line. But what it said
+    and its exit code are still on their way to whoever asked."""
+    piped(far, "record", 'head -c "$1"0000 /dev/zero; exit 3', RECORD)
+    made = started(far, browser="chrome")
+    slow = caller(far, made, "record", "15", stdin=subprocess.DEVNULL)
+    assert until(lambda: results(far.log(), "record") == ["exit code 3"])
+    time.sleep(0.5)  # for what might take it for gone
+    for number in range(1, 7):
+        one = caller(far, made, "record", str(number))
+        assert len(one.communicate(timeout=20)[0]) == number * 10_000
+        assert one.returncode == 3
+    assert ("record", "15") in made.lines
+    said, errors = slow.communicate(timeout=20)
+    assert (len(said), errors, slow.returncode) == (150_000, b"", 3)
+    assert until(made.lines["record", "15"].free) and not left(far)
+
+
 def test_the_log_of_a_connector_goes_on_when_its_line_closes(far, monkeypatch):
     """Within one test. The next one begins it anew."""
     monkeypatch.setattr(bridge, "MOST_LINES", 1)
@@ -633,6 +651,21 @@ def test_a_caller_that_goes_ends_its_program(far, how):
     assert one.wait(10) == {"killed": -9, "ctrl-c": 130}.get(how, 141)
     assert all(map(gone, pids)) and not made.lines["goes",].over()
     assert results(far.log(), "goes") == ["its caller left before it ended"]
+
+
+def test_a_request_has_one_end_in_the_log(far):
+    """Also when its caller leaves a program that has said all, and that one
+    ends by itself a little later."""
+    piped(far, "goes", "exec 1>&-; sleep 1; exit 3")
+    made = started(far, browser="chrome")
+    one, its = caller(far, made, "goes"), made.lines["goes",]
+    assert until(lambda: 1 in its._programs.ones
+                 and its._programs.ones[1].source is None)
+    one.kill()
+    one.wait()
+    assert until(its.free)
+    assert results(far.log(), "goes") == ["its caller left before it ended"]
+    assert "goes: client 1: its program ended with exit code 3" in far.log()
 
 
 def test_a_caller_that_never_comes(far, monkeypatch):
@@ -1342,7 +1375,8 @@ def test_the_web_service_of_the_page(far):
 @pytest.mark.parametrize("shell", ["sh", pytest.param(
     "zsh", marks=pytest.mark.skipif(not shutil.which("zsh"),
                                     reason="no zsh here"))])
-@pytest.mark.parametrize("has", ["neither", "program", "entry", "both"])
+@pytest.mark.parametrize("has", ["neither", "program", "entry", "both",
+                                 "entry in its own way"])
 def test_the_database_comes_into_a_folder_from_before(
         world, shell, has):  # noqa: F811
     """By the commands of the page, with the settings and the rest as it was:
@@ -1356,8 +1390,11 @@ def test_the_database_comes_into_a_folder_from_before(
         script(program, "echo mine")
     start = new.index("# `live = true`")
     old = new[:start] + new[new.index("# Sees each"):]
-    if has in ("entry", "both"):
+    if "entry" in has or has == "both":
         old = new = new.replace("Reads the test's database", "Reads mine")
+    if "its own way" in has:
+        old = new = new.replace("\n[database-read-only]",
+                                '\n\t[ "database-read-only" ]')
     names.write_text(old)
     kept = (world.home / "settings.toml").read_text()
     script(world.folder / "bin" / "bridge",
@@ -1378,7 +1415,7 @@ def test_the_database_comes_into_a_folder_from_before(
         assert (world.home / "settings.toml").read_text() == kept
         after.append(names.read_text())
     assert after[0] == after[1] and after[0].startswith(old)
-    assert (after[0] == old) == (has in ("entry", "both"))
+    assert (after[0] == old) == ("entry" in has or has == "both")
     assert tomllib.loads(after[0]) == tomllib.loads(new)
 
 

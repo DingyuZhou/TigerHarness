@@ -79,9 +79,10 @@ class Caller:
         if pipe in self.fds:
             os.close(self.fds.pop(pipe))
 
-    def close(self, code: bytes) -> None:
-        """Say the exit code, if there is one, and close it all, once."""
-        if self.place is None:
+    def finish(self, code: bytes) -> None:
+        """Say the exit code, if there is one, and then that nothing more
+        comes, once. It may still have to read all that."""
+        if "out" not in self.fds:
             return
         with contextlib.suppress(OSError):  # it may have gone with its folder
             if code:
@@ -89,6 +90,14 @@ class Caller:
                              dir_fd=self.place)
                 os.write(fd, code)
                 os.close(fd)
+        self.end("in")
+        self.end("out")
+
+    def close(self, code: bytes) -> None:
+        """`finish`, if that was not yet, and close it all, once."""
+        if self.place is None:
+            return
+        self.finish(code)
         for pipe in PIPES:
             self.end(pipe)
         os.close(self.place)

@@ -484,7 +484,7 @@ live = true
    NEW=$(mktemp -d)
    bridge new "$NEW"
    [ -e "$MINE/database-read-only" ] || cp "$NEW/database-read-only" "$MINE/"
-   grep -q '^ *\[database-read-only\]' "$MINE/connectors.toml" ||
+   grep -q '^[[:blank:]]*\[[ "]*database-read-only[ "]*\]' "$MINE/connectors.toml" ||
      (echo; sed -n '/^\[database-read-only\]/,/^$/p' "$NEW/connectors.toml") >> "$MINE/connectors.toml"
    ```
 
