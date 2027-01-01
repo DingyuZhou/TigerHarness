@@ -186,9 +186,6 @@ def pytest_configure(config: pytest.Config) -> None:
     """Every run has a cap on its memory, and sees the same computer
     (:mod:`tests.one_computer`), before a test file is read. An xdist worker
     starts with what the process that starts it has."""
-    if os.path.dirname(os.path.dirname(os.path.abspath(__file__))) == os.getcwd():
-        from tests import probe_ci  # TEMPORARY (issue #174)
-        config.pluginmanager.register(probe_ci, "probe_ci")
     cap_memory()
     give_steps_room(config)
     if not hasattr(config, "workerinput"):
