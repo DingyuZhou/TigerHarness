@@ -3409,7 +3409,7 @@ class TestRefreshLeftovers:
         (team / "workflow" / "review.md").write_text("# r\n")
         deferred = team / "journal" / "deferred"
         (deferred / "20261201-ask").mkdir(parents=True)
-        live = sandbox_proc.other(pid=4242)
+        live = sandbox_proc.other(pid=9004242)
         (team / "journal" / ".autodrive.json").write_text(
             json.dumps({"pid": live.pid, "in_flight": 0}))
         before = env.read_bytes()
@@ -3431,15 +3431,15 @@ class TestRefreshLeftovers:
 
     @pytest.mark.parametrize("state", [
         None, "{half", '{"pid": null}', '{"pid": true}', '{"pid": -3}',
-        '["pid"]', '{"pid": 4343}'])
+        '["pid"]', '{"pid": 9004343}'])
     def test_an_autodrive_state_without_a_live_pid_is_quiet(
         self, tmp_path: Path, sandbox_proc, state,
     ):
         from tigerharness.init import leftover_notes
         team = tmp_path / "t"
         (team / "journal").mkdir(parents=True)
-        sandbox_proc.other(pid=4343)
-        sandbox_proc.kill(4343)
+        sandbox_proc.other(pid=9004343)
+        sandbox_proc.kill(9004343)
         if state is not None:
             (team / "journal" / ".autodrive.json").write_text(state)
         assert leftover_notes(team) == []

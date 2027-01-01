@@ -5,7 +5,8 @@ Only the files ``journal.owner`` reads: ``<pid>/stat``, ``<pid>/cmdline``,
 ``sys/kernel/random/boot_id`` and the ``self/ns/pid`` link. The
 ``sandbox_proc`` fixture in ``tests/conftest.py`` points
 ``owner.PROC_ROOT`` at one, so a test decides which processes exist
-without touching a real one.
+without touching a real one. The numbers of the processes it makes up are
+above :data:`PID_MAX`.
 """
 
 from __future__ import annotations
@@ -18,6 +19,11 @@ from tigerharness.journal.owner import Owner
 
 BOOT_ID = "0f0e0d0c-0b0a-4908-8706-050403020100"
 PIDNS = "pid:[4026531836]"
+#: No process has a number above this (Linux's own bound, ``PID_MAX_LIMIT``).
+#: A tree that holds this run's own process, or its parent, takes no other
+#: number below it: on some day the run has just that one, and the one entry
+#: is written over the other (GitHub, 2027-01-01: 3000 and 3100).
+PID_MAX = 1 << 22
 
 
 def stat_line(pid: int, comm: str, *, state: str = "S", ppid: int = 1,
@@ -33,6 +39,7 @@ class FakeProc:
     def __init__(self, root: Path, boot_id: str = BOOT_ID,
                  pidns: str = PIDNS) -> None:
         self.root = root
+        self.added: set[int] = set()
         self.boot_id = boot_id
         self.pidns = pidns
         boot = root / "sys" / "kernel" / "random"
@@ -57,6 +64,12 @@ class FakeProc:
             sid: int = 0) -> Owner:
         """Make process *pid* exist, inside the systemd *unit* if one is
         given; returns the owner that names it."""
+        self.added.add(pid)
+        own = self.added & {os.getpid(), os.getppid()}
+        real = {n for n in self.added - own if n <= PID_MAX}
+        assert not (own and real), (
+            f"{sorted(real)}: a number this run itself may have some day; "
+            f"make one up above {PID_MAX} (tests/journal/fakeproc.py)")
         d = self.root / str(pid)
         d.mkdir(parents=True, exist_ok=True)
         (d / "stat").write_text(
@@ -91,7 +104,7 @@ class FakeProc:
         this test records."""
         return self.add(os.getppid(), comm, ppid=1, starttime=starttime)
 
-    def other(self, pid: int = 4242, starttime: int = 700,
+    def other(self, pid: int = 9004242, starttime: int = 700,
               unit: str | None = None) -> Owner:
         """A different live agent session, in the systemd *unit* if one
         is given."""

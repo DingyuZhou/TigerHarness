@@ -66,7 +66,7 @@ def drive(sandbox_proc, monkeypatch):
     ``stop`` of that unit ends it. ``drive.calls`` holds what was asked of
     ``systemctl``; ``drive.on_stop`` runs while the drive still lives."""
     class Drive:
-        owner = sandbox_proc.other(pid=4242, unit=UNIT)
+        owner = sandbox_proc.other(pid=9004242, unit=UNIT)
         calls: list[list[str]] = []
         dies = True
         code = 0
@@ -77,7 +77,7 @@ def drive(sandbox_proc, monkeypatch):
 
         @staticmethod
         def revive() -> None:
-            sandbox_proc.other(pid=4242, unit=UNIT)
+            sandbox_proc.other(pid=9004242, unit=UNIT)
 
     live = Drive()
     live.calls = []
@@ -87,7 +87,7 @@ def drive(sandbox_proc, monkeypatch):
         if args[0] == "stop":
             live.on_stop()
             if live.dies:
-                sandbox_proc.kill(4242)
+                sandbox_proc.kill(9004242)
             if live.error:
                 raise live.error
         return subprocess.CompletedProcess(args, live.code, "", "no bus\n")
@@ -235,7 +235,7 @@ class TestStopAsks:
         """The session ended (a crash, its four hours) without letting
         go: nothing takes the task over, though nothing wrote paused."""
         _held(paths, sandbox_proc.other(), stop_asked=ASKED)
-        sandbox_proc.kill(4242)
+        sandbox_proc.kill(9004242)
         result = sweep(paths)
         assert [s.id for s in result.paused] == ["t1"]
         assert result.actionable() == [] and result.picks(5) == []
@@ -426,7 +426,7 @@ class TestStopNow:
 
     @pytest.mark.parametrize("code, error, said", [
         (1, None, "failed (exit 1): no bus"),
-        (0, None, "it still runs (pid 4242 (claude))"),
+        (0, None, "it still runs (pid 9004242 (claude))"),
         (0, subprocess.TimeoutExpired("systemctl", 150), "timed out"),
         (0, FileNotFoundError("systemctl"), "could not run"),
     ])
@@ -511,7 +511,7 @@ class TestRunsInUnit:
         assert not runs_in_unit(owner, UNIT.replace("t1", "t"))
         sandbox_proc.other(starttime=701)  # the pid, reused
         assert not runs_in_unit(owner, UNIT)
-        sandbox_proc.kill(4242)
+        sandbox_proc.kill(9004242)
         assert not runs_in_unit(owner, UNIT)
 
 
@@ -715,7 +715,7 @@ class TestAbortStopsForGood:
         _held(paths, drive.owner, next_action="step 2")
         with pytest.raises(KeyboardInterrupt):
             _run(paths, "abort", "t1", "--now")
-        sandbox_proc.kill(4242)  # systemd ends the drive all the same
+        sandbox_proc.kill(9004242)  # systemd ends the drive all the same
         for verb in ("stop", "resume", "claim"):
             assert _run(paths, verb, "t1") == 0
         assert _status(paths).next_action == "step 2"
@@ -728,7 +728,7 @@ class TestAbortStopsForGood:
         _held(paths, drive.owner)
         assert _run(paths, "abort", "t1") == 1
         assert "abort t1 --now" in capsys.readouterr().err
-        _held(paths, sandbox_proc.other(pid=777))
+        _held(paths, sandbox_proc.other(pid=9000777))
         assert _run(paths, "abort", "t1") == 1
         err = capsys.readouterr().err
         assert "--now" not in err and "journal stop t1" in err
@@ -763,7 +763,7 @@ class TestReleaseNeedsTheHold:
         for extra in ([], ["--session-ref", "held"], ["--state", "done"]):
             assert _run(paths, "release", "t1", *extra) == 1
             err = capsys.readouterr().err
-            assert "worked by another session that still runs (pid 4242" in err
+            assert "worked by another session that still runs (pid 9004242" in err
             assert "tigerharness journal stop t1" in err
             assert "release t1 --force" in err
             assert paths.status_json("t1").read_bytes() == before
@@ -791,7 +791,7 @@ class TestReleaseNeedsTheHold:
     ):
         _held(paths, sandbox_proc.other())
         if gone == "dead":
-            sandbox_proc.kill(4242)
+            sandbox_proc.kill(9004242)
         else:
             sandbox_proc.set_pidns("pid:[1]")
         assert _run(paths, "release", "t1") == 0

@@ -77,8 +77,8 @@ def _held(paths: JournalPaths, owner, task: str = "t1", ref: str = "held",
 @pytest.fixture
 def busy(paths, sandbox_proc) -> Path:
     """t1's brief; another live session, "me", is at work on t1."""
-    sandbox_proc.other(pid=7)
-    return _held(paths, sandbox_proc.owner(7, 700, session_id="me"))
+    sandbox_proc.other(pid=9000007)
+    return _held(paths, sandbox_proc.owner(9000007, 700, session_id="me"))
 
 
 def _run(paths: JournalPaths, *argv: str) -> int:
@@ -143,14 +143,14 @@ def test_a_session_that_is_resumed_after_a_crash_hears_of_it(
     session id, and looks at the brief no more than one that never
     stopped."""
     if first == "crash":
-        sandbox_proc.kill(7)
+        sandbox_proc.kill(9000007)
     assert _tell(paths, note()) == 0
     out = capsys.readouterr().out
     if first == "crash":
         assert "No session is at work on it" in out
         assert "The session that had it hears of them, should it go on" in out
     else:
-        sandbox_proc.kill(7)
+        sandbox_proc.kill(9000007)
     done = ("release", "t1", "--state", "done")
     assert _run(paths, *done) == 1  # it did not look yet
     assert f"not released. {SAID}" in capsys.readouterr().err
@@ -163,7 +163,7 @@ def test_a_session_that_is_resumed_after_a_crash_hears_of_it(
 def test_a_resumed_codex_session_hears_it_by_its_id(
         paths, sandbox_proc, note, tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv(codex_session.ID_ENV, "cx")
-    _held(paths, sandbox_proc.owner(7, 700, session_id="cx"))  # gone
+    _held(paths, sandbox_proc.owner(9000007, 700, session_id="cx"))  # gone
     assert _tell(paths, note()) == 0
     sandbox_proc.me(comm="codex")
     for heard in (True, False):
@@ -173,7 +173,7 @@ def test_a_resumed_codex_session_hears_it_by_its_id(
 
 def test_word_that_cannot_be_left_for_a_crashed_session(
         paths, busy, sandbox_proc, note, capsys) -> None:
-    sandbox_proc.kill(7)
+    sandbox_proc.kill(9000007)
     (_news(paths) / "x").mkdir(parents=True)
     assert _tell(paths, note()) == 0
     out = capsys.readouterr().out
@@ -186,7 +186,7 @@ def test_the_session_at_work_hears_of_it_once(paths, busy, note,
     assert _hook(paths) == ""
     assert _tell(paths, note("Push to main first.\n")) == 0
     out = capsys.readouterr().out
-    assert "A session is at work on it (pid 7 (claude), session me)" in out
+    assert "A session is at work on it (pid 9000007 (claude), session me)" in out
     assert "after one of its next tool calls" in out
     assert _hook(paths, session_id="else") == ""
     assert _hook(paths) == SAID  # fixed words, none of the note's
@@ -264,8 +264,8 @@ def test_a_later_claim_hears_nothing_of_it(paths, busy, note) -> None:
 
 def test_a_session_with_two_tasks_hears_of_each(paths, sandbox_proc,
                                                 note) -> None:
-    sandbox_proc.other(pid=7)
-    owner = sandbox_proc.owner(7, 700, session_id="me")
+    sandbox_proc.other(pid=9000007)
+    owner = sandbox_proc.owner(9000007, 700, session_id="me")
     for task in ("t1", "t2"):
         _held(paths, owner, task, ref=f"ref-{task}")
         assert _tell(paths, note(), task=task) == 0
@@ -747,8 +747,8 @@ def test_a_worker_hears_it_from_its_own_check_whatever_the_teams_says(
     (paths.root.parent / STOP_CHECK_HOOK).write_text("# 0.10.0\n")
     [workers] = vendors.having("workers")
     unit = workers.unit(paths.root.parent.resolve())
-    sandbox_proc.add(7, "claude", starttime=700, unit=unit)
-    _held(paths, sandbox_proc.owner(7, 700, session_id="me"))
+    sandbox_proc.add(9000007, "claude", starttime=700, unit=unit)
+    _held(paths, sandbox_proc.owner(9000007, 700, session_id="me"))
     assert _tell(paths, note()) == 0
     assert "after one of its next tool calls" in capsys.readouterr().out
     monkeypatch.setenv(markers.WORKER_ENV, "x")
@@ -791,8 +791,8 @@ def test_a_roster_that_names_no_tool_still_tells(paths, sandbox_proc, note,
                                                  capsys) -> None:
     (paths.root.parent / "configs" / "personas.yaml").write_text(
         "personas:\n  - {name: Ayako, vendor: nobody}\n")
-    sandbox_proc.add(7, "bash", starttime=700)
-    _held(paths, sandbox_proc.owner(7, 700, session_id="me"),
+    sandbox_proc.add(9000007, "bash", starttime=700)
+    _held(paths, sandbox_proc.owner(9000007, 700, session_id="me"),
           persona="Ayako")
     assert _tell(paths, note()) == 0
     assert AT_COMMAND in capsys.readouterr().out
@@ -801,8 +801,8 @@ def test_a_roster_that_names_no_tool_still_tells(paths, sandbox_proc, note,
 
 def test_a_person_at_a_terminal_hears_it_from_the_commands(
         paths, sandbox_proc, note, capsys) -> None:
-    sandbox_proc.add(7, "bash", starttime=700)
-    _held(paths, sandbox_proc.owner(7, 700))
+    sandbox_proc.add(9000007, "bash", starttime=700)
+    _held(paths, sandbox_proc.owner(9000007, 700))
     assert _tell(paths, note()) == 0
     out = capsys.readouterr().out
     assert AT_COMMAND in out and "--refresh" not in out
@@ -811,7 +811,7 @@ def test_a_person_at_a_terminal_hears_it_from_the_commands(
 def test_a_session_that_cannot_be_looked_at_counts_as_at_work(
         paths, busy, sandbox_proc, note, capsys) -> None:
     sandbox_proc.set_pidns("pid:[1]")
-    sandbox_proc.add(7, "codex")  # another one, with the same number
+    sandbox_proc.add(9000007, "codex")  # another one, with the same number
     assert _tell(paths, note()) == 0
     assert "after one of its next tool calls" in capsys.readouterr().out
     assert _hook(paths) == SAID
@@ -876,7 +876,7 @@ def test_the_end_of_a_claim_takes_the_file_away(paths, codex, note,
 def test_a_claim_after_a_crash_takes_it_away(paths, busy, sandbox_proc, note,
                                              capsys) -> None:
     assert _tell(paths, note()) == 0
-    sandbox_proc.kill(7)
+    sandbox_proc.kill(9000007)
     assert _run(paths, "claim", "t1") == 0
     assert SAID not in capsys.readouterr().out
     assert not _news(paths).exists()

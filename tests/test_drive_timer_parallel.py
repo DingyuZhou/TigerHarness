@@ -214,7 +214,7 @@ def test_dispatch_says_why_it_starts_nothing(
     _task(paths, "t2")
     board.write_parallel(paths, 2)
     _task(paths, "held", state=State.IN_PROGRESS,
-          owner=sandbox_proc.other(pid=4242))
+          owner=sandbox_proc.other(pid=9004242))
     assert said(_line("t1")) == (
         "nothing to start: 2 at work now, so the rest wait")
     ds.write_limit(1)
@@ -266,8 +266,8 @@ def test_dispatch_with_the_default_is_one_at_a_time(team: Path) -> None:
 def test_dispatch_resumes_a_crashed_task_first(team: Path, sandbox_proc) -> None:
     paths = _journal(team)
     _task(paths, "p")
-    dead = sandbox_proc.other(5151)
-    sandbox_proc.kill(5151)
+    dead = sandbox_proc.other(9005151)
+    sandbox_proc.kill(9005151)
     _task(paths, "c", state=State.IN_PROGRESS, owner=dead)
     run = Systemd()
     assert dt.dispatch(team, runner=run) == 0

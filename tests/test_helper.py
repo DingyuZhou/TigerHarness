@@ -1662,7 +1662,7 @@ class TestContinue:
                                               "CLAUDE_CODE_SESSION_ID": "s-1"})
         path = self.lease(cfg_path, 4)
         path.write_text(json.dumps({
-            **json.loads(path.read_text()), "pid": 999999, "seen": False}))
+            **json.loads(path.read_text()), "pid": 9999999, "seen": False}))
         again = {"CLAUDE_PID": str(os.getpid()),
                  "CLAUDE_CODE_SESSION_ID": "s-1"}
         other = {**again, "CLAUDE_CODE_SESSION_ID": "s-2"}

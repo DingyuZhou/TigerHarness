@@ -96,7 +96,7 @@ def home(tmp_path: Path) -> Path:
     return h
 
 
-def session(pid: int = 3001, starttime: int = 700) -> ws.Session:
+def session(pid: int = 9003001, starttime: int = 700) -> ws.Session:
     return ws.Session(pid=pid, starttime=starttime,
                       boot_id="0f0e0d0c-0b0a-4908-8706-050403020100")
 
@@ -557,9 +557,9 @@ class TestTheSeatBelt:
         (other_team / "journal" / "active").mkdir(parents=True)
         assert ws.refused(team, session(), home=home) == ws.SEAT_BELT
         assert ws.refused(other_team, session(), home=home) == ""
-        assert ws.refused(team, session(pid=3002), home=home) == ""
+        assert ws.refused(team, session(pid=9003002), home=home) == ""
         assert ws.refused(team, session(starttime=701), home=home) == ""
-        later_boot = ws.Session(3001, 700, "1f0e0d0c-0b0a-4908-8706-050403020100")
+        later_boot = ws.Session(9003001, 700, "1f0e0d0c-0b0a-4908-8706-050403020100")
         assert ws.refused(team, later_boot, home=home) == ""
 
     def test_the_record_is_in_the_teams_state_folder(self, team, home):
@@ -652,12 +652,12 @@ class TestTheRecord:
         run(team, home, tools="Bash,NotReviewed", who=session())
         leases = team / "journal" / ww.LEASES
         leases.mkdir(exist_ok=True)
-        for name, pid, start in ((SID, 3002, 700), ("other", 3001, 900)):
+        for name, pid, start in ((SID, 9003002, 700), ("other", 9003001, 900)):
             (leases / f"{name}.json").write_text(json.dumps(
                 {"pid": pid, "starttime": start, "task": TASK}))
         assert ws.refused(team, session(), home=home) == ws.SEAT_BELT
-        assert ws.refused(team, session(3002, 700), home=home) == ""
-        assert ws.refused(team, session(3001, 900), home=home) == ""
+        assert ws.refused(team, session(9003002, 700), home=home) == ""
+        assert ws.refused(team, session(9003001, 900), home=home) == ""
 
     def test_a_refusal_that_cannot_be_written_takes_the_pass_away(
             self, team, home, monkeypatch):
@@ -828,9 +828,9 @@ class TestTheRecord:
         assert ws.refused(team, session(), home=home) == ws.SEAT_BELT
         folder = worker.state_dir(team, home) / ws.SESSIONS
         assert sorted(p.name for p in folder.iterdir()) == [session().key]
-        assert ws.record(team, session(3009), ws.PASSED, home=home)
-        assert ws.record(team, session(3009), ws.REFUSED, home=home)
-        assert ws.refused(team, session(3009), home=home) == ws.SEAT_BELT
+        assert ws.record(team, session(9003009), ws.PASSED, home=home)
+        assert ws.record(team, session(9003009), ws.REFUSED, home=home)
+        assert ws.refused(team, session(9003009), home=home) == ws.SEAT_BELT
 
     def test_a_refusal_written_meanwhile_holds(self, team, home, monkeypatch):
         real = ws.record
@@ -904,7 +904,7 @@ class TestTheRecord:
 # ------------------------------------------------------------ the session
 
 
-SERVER, SESSION_PID, OTHER, SHELL, ME = 3000, 3001, 3005, 3002, 3003
+SERVER, SESSION_PID, OTHER, SHELL, ME = 9003000, 9003001, 9003005, 9003002, 9003003
 
 
 def unit_of(team: Path) -> str:
@@ -994,7 +994,7 @@ class TestTheSession:
         with pytest.raises(ws.NotAWorker):
             ws.find(team, start_pid=ME, runner=systemd(main, code))
 
-    @pytest.mark.parametrize("main", ["x1", "MainPID=3000", "٣٠٠٠", "9" * 11])
+    @pytest.mark.parametrize("main", ["x1", "MainPID=9003000", "٣٠٠٠", "9" * 11])
     def test_an_answer_that_is_no_number_is_no_refusal(
             self, team, sandbox_proc, main):
         tree(sandbox_proc, team)
@@ -1252,8 +1252,8 @@ class TestTheLook:
         """Workers and drives together; the Operator's own chat's claim
         does not count, nor do the computer's drive slots."""
         p = self.paths(team)
-        for pid, tid, unit in ((4242, TASK, "claude-worker-team.service"),
-                               (4243, TASK2, "claude-rc-team.service")):
+        for pid, tid, unit in ((9004242, TASK, "claude-worker-team.service"),
+                               (9004243, TASK2, "claude-rc-team.service")):
             _task(p, tid, state=State.IN_PROGRESS,
                   owner=sandbox_proc.add(pid, "claude", unit=unit))
         _task(p, TASK3)
@@ -1267,7 +1267,7 @@ class TestTheLook:
     def test_the_limit_holds_for_a_task_to_resume_too(self, team, sandbox_proc):
         p = self.paths(team)
         _task(p, TASK, state=State.IN_PROGRESS, owner=sandbox_proc.add(
-            4242, "claude", unit="claude-drive-team@t.service"))
+            9004242, "claude", unit="claude-drive-team@t.service"))
         _task(p, TASK2, state=State.IN_PROGRESS)
         assert ww.due_task(p, NOW) is None
 
@@ -1282,7 +1282,7 @@ class TestTheLook:
     def test_the_wait_says_the_limit_once_and_goes_on(
             self, team, home, sandbox_proc):
         p = self.paths(team)
-        owner = sandbox_proc.add(4242, "claude",
+        owner = sandbox_proc.add(9004242, "claude",
                                  unit="claude-worker-team.service")
         _task(p, TASK, state=State.IN_PROGRESS, owner=owner)
         _task(p, TASK2)
@@ -1291,7 +1291,7 @@ class TestTheLook:
         def sleep(seconds):
             clock.sleep(seconds)
             if len(clock.slept) == 3:
-                sandbox_proc.kill(4242)  # its task shows as crashed: free
+                sandbox_proc.kill(9004242)  # its task shows as crashed: free
         out = io.StringIO()
         assert ww.wait(team, session(), tools=GOOD, out=out, home=home,
                        alive=lambda: True, holds=lambda: None,
@@ -1474,7 +1474,7 @@ class TestTheLease:
     def test_written_at_each_wait(self, team, home):
         run(team, home, minutes=1)
         data = json.loads(self.lease(team).read_text())
-        assert data == {"pid": 3001, "starttime": 700,
+        assert data == {"pid": 9003001, "starttime": 700,
                         "boot_id": session().boot_id,
                         "waiting_since": "2027-01-15T08:00:00+00:00",
                         "task": None, "taken_at": None}
@@ -1535,7 +1535,7 @@ class TestTheLease:
         if kind == "folder-link":
             assert list((tmp_path / "away").iterdir()) == []
         if kind in ("fifo", "link", "hardlink", "huge"):
-            assert json.loads(self.lease(team).read_text())["pid"] == 3001
+            assert json.loads(self.lease(team).read_text())["pid"] == 9003001
 
     def test_a_journal_that_is_a_link(self, team, home, tmp_path):
         (team / "journal" / "active").rmdir()

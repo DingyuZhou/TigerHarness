@@ -256,7 +256,7 @@ def test_a_teammates_running_task_is_work(paths, plans, sandbox_proc,
     team = paths.root.parent
     busy = dict(persona="Bo", state=State.IN_PROGRESS, session_ref="s")
     mine, bos = (replace(sandbox_proc.add(pid, "claude"), session_id=name)
-                 for pid, name in ((4001, "s-a"), (4002, "s-b")))
+                 for pid, name in ((9004001, "s-a"), (9004002, "s-b")))
     _seed(paths, "a1", **{**busy, "persona": "Ada"}, owner=mine)
     _seed(paths, "b1", **busy, owner=bos)
     assert not ug._has_work(team, paths, "made-up")  # a person's chat

@@ -521,7 +521,7 @@ class TestIsAlive:
 
     def test_default_root(self, sandbox_proc):
         assert is_alive(sandbox_proc.me()) is ALIVE
-        assert is_alive(sandbox_proc.owner(99999, 1)) is DEAD
+        assert is_alive(sandbox_proc.owner(9099999, 1)) is DEAD
 
 
 class TestDescribe:
