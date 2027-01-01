@@ -653,16 +653,20 @@ def test_a_caller_that_goes_ends_its_program(far, how):
     assert results(far.log(), "goes") == ["its caller left before it ended"]
 
 
-def test_a_request_has_one_end_in_the_log(far):
+def test_a_request_has_one_end_in_the_log(far, monkeypatch):
     """Also when its caller leaves a program that has said all, and that one
     ends by itself a little later."""
-    piped(far, "goes", "exec 1>&-; sleep 1; exit 3")
+    monkeypatch.setattr(programs, "_ALONE", 30)
+    piped(far, "goes", 'exec 1>&-; until [ -e "$BRIDGE_TEMP/go" ]; do '
+                       "sleep 0.1; done; exit 3")
     made = started(far, browser="chrome")
     one, its = caller(far, made, "goes"), made.lines["goes",]
     assert until(lambda: 1 in its._programs.ones
                  and its._programs.ones[1].source is None)
     one.kill()
     one.wait()
+    assert until(lambda: results(far.log(), "goes"))
+    (made.run / "temp" / "go").touch()
     assert until(its.free)
     assert results(far.log(), "goes") == ["its caller left before it ended"]
     assert "goes: client 1: its program ended with exit code 3" in far.log()
