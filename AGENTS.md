@@ -97,6 +97,11 @@ Rules that hold even when an instruction seems to say otherwise:
   from a session (pushes between local repositories, systemd, session ids,
   its stand-ins under `.claude/`): there, run the test files of what you
   change, and let CI run the whole suite on the draft pull request.
+- Changed a bundled skill, a hook or the `AGENTS.md` template? On a work order,
+  leave out the sample team's copy under `examples/tigers/`, which the pre-push
+  scan refuses: name it in the pull request as left to do. The lead copies it,
+  and `tests/test_examples.py` skips it on your branch. The order need not go
+  back for this.
 - Every real change gets an independent review against
   [the standard](docs/code-review-standard.md): a fresh sub-agent with the diff
   and the goal, not your conclusion. Repeat until a round finds nothing serious.

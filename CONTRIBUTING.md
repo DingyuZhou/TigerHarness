@@ -250,13 +250,15 @@ template, and installs a Remote Control unit into your real
 out the default.) With them `init` calls no `systemctl` at all.
 `.claude/settings.local.json` holds the absolute path of the default
 persona's notebook, which is why it is gitignored and removed here.
-
-A helper on a work order (branch `helper/issue-<n>`) leaves out the files
-the pre-push scan refuses, the sample's `.claude/` and `AGENTS.md`, and
-names them in the pull request as left to do. `tests/test_examples.py`
-skips there instead of failing; whoever lands the branch copies them in
-first, or the landing's own run fails and names each one.
 `env.example` next to it is a hand-maintained reference.
+
+A helper on a work order (branch `helper/issue-<n>`) cannot push the
+sample's `.claude/` files, `AGENTS.md` or `CLAUDE.md`: it leaves them out
+and names them in the pull request as left to do. Whoever lands the branch
+writes them first. `tests/test_examples.py` compares the skills and
+`AGENTS.md`: it skips on such a branch, and fails everywhere else, the
+landing's own run included, naming each file that differs. No test compares
+the sample's hooks, `settings.json`, agent files and `CLAUDE.md`.
 
 ## Adding a new module
 
