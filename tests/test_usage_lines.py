@@ -586,7 +586,7 @@ class TestThePauseFile:
     def test_a_sentence_it_makes_is_never_cut(self) -> None:
         over = [ug.Limit("5-hour", 100.0, NOW), ug.Limit("weekly", 99.99, NOW)]
         lines = {name: ug.Line(name, 100, ug.TEAM) for name in ug.NAMES}
-        why = ug._why(over, lines, "claude")
+        why = ug._why(over, lines, "claude", NOW)
         assert len(why) < ug.WHY_MAX / 3 and ug.Pause(why=why).why == why
 
     @pytest.fixture

@@ -1788,7 +1788,8 @@ def _gate_failure(team_dir: Path, unit: str,
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
     wait that never ends (``gate:stuck``), a drive limit file or drive slots
     that cannot be used (``gate:slots``), a usage line that cannot be used,
-    the team's own (``journal/usage-lines.json``) or the computer's, or its
+    the team's own (``journal/usage-lines.json``) or the computer's, its
+    daily share (``journal/daily-share.json``) or its
     work hours (``journal/work-hours.json``) (``gate:usage``), a board setting (``journal/board.json``) that cannot
     be used (``gate:board``).
     With none of these, :func:`_unexplained_gate` looks at the gate's own

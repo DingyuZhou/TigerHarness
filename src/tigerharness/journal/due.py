@@ -38,7 +38,8 @@ Exit codes, chosen with the unit's gate wrapper in mind
     used (:class:`tigerharness.drive_slots.SlotError`): a typo in the
     limit must stop drives loudly, not pick a number;
   - there is work, but a usage line cannot be used: the team's own
-    (``journal/usage-lines.json``) or the computer's
+    (``journal/usage-lines.json``), its daily share
+    (``journal/daily-share.json``) or the computer's
     (:class:`tigerharness.usage_guard.LineError`), for the same reason;
   - the board setting (``journal/board.json``) cannot be used
     (:class:`tigerharness.journal.board.BoardError`), likewise;
@@ -206,8 +207,9 @@ NO_TOOL, NO_PROGRAM, UNTESTED, UNGUARDED, UNNAMED = (
     "no-tool", "no-program", "untested", "unguarded", "unnamed")
 BILLING, REFUSED, GUARD, JOBS, BROKEN = (
     "billing", "refused", "guard", "jobs", "broken")
-#: What it only waits for.
-PLAN, LOGIN = "plan", "login"
+#: What it only waits for: the plan, the team's daily share of it (planned,
+#: so nobody is told), or a login.
+PLAN, SHARE, LOGIN = "plan", "share", "login"
 
 
 @dataclass
@@ -225,7 +227,7 @@ class VendorDue:
     personas: list[str]
     #: By the names above, what a person must put right, in sentences.
     troubles: dict[str, str] = field(default_factory=dict)
-    #: Why they only wait, and for which of the two; "" when they do not.
+    #: Why they only wait, and for which of those; "" when they do not.
     paused: str = ""
     waits_for: str = ""
     #: Whether its plan was asked: not outside the work hours, nor when
@@ -602,11 +604,12 @@ def _look(paths: JournalPaths, adapter: Adapter, found: VendorDue, cwd: Path,
         found.paused, found.waits_for = busy, LOGIN
     elif plan:
         found.plan_asked = True
+        share = False
         try:
-            found.paused = usage_guard.why_paused(paths, now, other)
+            found.paused, share = usage_guard.held_back(paths, now, other)
         except usage_guard.LineError as exc:  # the lines were read: its cap
             found.troubles[JOBS] = str(exc)
-        found.waits_for = PLAN if found.paused else ""
+        found.waits_for = (SHARE if share else PLAN) if found.paused else ""
 
 
 def _billing(adapter: Adapter, cwd: Path) -> tuple[BillingCheck, str]:

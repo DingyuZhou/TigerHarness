@@ -2561,6 +2561,10 @@ def _print_stop_notice(paths: JournalPaths, status: Status) -> bool:
         why = ("it is outside this team's work hours, and its unattended "
                "work waits until they begin again"
                if usage_guard.off_hours(paths, vendor=vendor) else
+               f"the {plan} is used as far as this team's daily share allows "
+               f"today, and its unattended work waits until the share allows "
+               f"more, as planned: there is no need to tell the Operator"
+               if usage_guard.by_share(paths, vendor=vendor) else
                f"the {plan} is nearly used up, and drives pause until it "
                f"has room again")
         print(f"STOP: {why}. Finish the step you are on and "
@@ -3752,23 +3756,25 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# usage  (the team's own usage lines)
+# usage  (the team's own usage lines, and its daily share)
 # ---------------------------------------------------------------------------
 
-def _line_arg(text: str) -> int | None:
-    """A line as typed after ``--five-hour`` or ``--weekly``: ``N``,
-    ``N%``, or ``none`` to drop the team's own."""
+def _line_arg(text: str, what: str = "the line") -> int | None:
+    """A line as typed after ``--five-hour`` or ``--weekly`` (or *what*,
+    after ``--daily``): ``N``, ``N%``, or ``none`` to drop the team's own."""
     if text.strip().lower() == "none":
         return None
-    return usage_guard.parse_line(text)
+    return usage_guard.parse_line(text, what)
 
 
 def cmd_usage(args: argparse.Namespace) -> int:
-    """``journal usage [--five-hour N|none] [--weekly N|none]``: show or set
-    the team's own usage lines (:mod:`tigerharness.usage_guard`)."""
+    """``journal usage [--five-hour N|none] [--weekly N|none] [--daily
+    N|none]``: show or set the team's own usage lines and its daily share
+    (:mod:`tigerharness.usage_guard`)."""
     paths = _paths_from_args(args)
     given = {name: text for name, text in (("5-hour", args.five_hour),
-                                           ("weekly", args.weekly))
+                                           ("weekly", args.weekly),
+                                           ("daily", args.daily))
              if text is not None}
     if given:
         code = _set_usage(args, paths, given)
@@ -3915,24 +3921,56 @@ def cmd_cost(args: argparse.Namespace) -> int:
 
 def _set_usage(args: argparse.Namespace, paths: JournalPaths,
                given: dict[str, str]) -> int:
-    """Write the lines *given* (by limit name, as typed) over the team's
-    own; 0, or the exit code once the error is printed."""
-    refused = usage_guard.refuse_in_drive()
+    """Write what is *given* as typed, the lines by limit name over the
+    team's own and its daily share as ``daily``; 0, or the exit code once the
+    error is printed."""
+    only_share = list(given) == ["daily"]
+    refused = usage_guard.refuse_in_drive("a daily share" if only_share
+                                          else "a usage line")
     if refused:
         print(f"error: {refused}", file=sys.stderr)
         return 1
-    code = _refuse_per_user_setting(args, "this team's usage lines")
+    code = _refuse_per_user_setting(args, "this team's daily share" if
+                                    only_share else "this team's usage lines")
     if code:
         return code
     try:
-        new = {name: _line_arg(text) for name, text in given.items()}
+        new = {name: _line_arg(text, "the daily share" if name == "daily"
+                               else "the line")
+               for name, text in given.items()}
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    share = new.pop("daily", None)
+    if new and (code := _set_lines(paths, new)):
+        return code
+    if "daily" in given:
+        try:
+            path = usage_guard.write_share(paths, share)
+        except OSError as exc:
+            print(f"error: cannot write this team's daily share: {exc}",
+                  file=sys.stderr)
+            if new:  # the lines are written, and count at once as always
+                usage_guard.lines_changed(paths, time.time())
+            return 1
+        print(f"daily share: this team's is now {share}% of the weekly limit "
+              f"a day (written to {path})." if share else
+              f"daily share: this team has none now ({path} is gone), so its "
+              f"usage lines alone count.")
+    if new or share:
+        they, one = ("They count", "one") if new else ("It counts", "it")
+        print(f"{they} now. A task at work that reaches {one} is told to stop "
+              f"after the timer's next check.")
+    return 0
+
+
+def _set_lines(paths: JournalPaths, new: dict[str, int | None]) -> int:
+    """Write the lines *new* (by limit name, None to drop one) over the
+    team's own; 0, or the exit code once the error is printed."""
     try:
         lines = usage_guard.read_team_lines(paths)
     except usage_guard.LineError as exc:
-        if len(given) < len(usage_guard.NAMES):
+        if len(new) < len(usage_guard.NAMES):
             print(f"error: {exc} Nothing was changed.", file=sys.stderr)
             return 1
         lines = {}  # both given: the file is written again whole
@@ -3953,8 +3991,6 @@ def _set_usage(args: argparse.Namespace, paths: JournalPaths,
           if own else
           f"usage lines: this team sets none of its own now ({path} is "
           f"gone), so the computer's line counts.")
-    print("They count now. A task at work that reaches one is told to stop "
-          "after the timer's next check.")
     return 0
 
 
@@ -4140,6 +4176,7 @@ def build_parser() -> argparse.ArgumentParser:
             "cloud provider's switch) or a settings file "
             "could not be checked; the drive limit file, the drive slots, "
             "a usage line (journal/usage-lines.json or the computer's), "
+            "the daily share (journal/daily-share.json), "
             "the work hours (journal/work-hours.json) or "
             "journal/board.json cannot be used; a drive's "
             "claim was refused for billing in the last day; pending work "
@@ -4524,7 +4561,8 @@ def build_parser() -> argparse.ArgumentParser:
     us = sub.add_parser(
         "usage",
         help=("show or set this team's own usage lines: how much of the "
-              "plan's 5-hour and weekly limits its drives may use"),
+              "plan's 5-hour and weekly limits its drives may use, and how "
+              "much of the weekly one a day"),
         description=(
             "This team's usage lines. When the plan's 5-hour limit "
             "is used to the 5-hour line or past it, or its weekly limit to "
@@ -4535,10 +4573,20 @@ def build_parser() -> argparse.ArgumentParser:
             "usage N`), else 75. With no option, show the plan's usage and "
             "both lines, and where each comes from. --five-hour and "
             "--weekly set either line or both (1 to 100, in percent); "
-            "`none` drops that line of this team's. They are kept in "
+            "`none` drops that line of this team's. --daily N spreads the "
+            "work over the plan's week: N percent of the weekly limit for "
+            "each day of it so far, never past the weekly line, and what is "
+            "not used is still there the next day. The week's days are 24 "
+            "hours each, from seven days before the weekly limit resets. The "
+            "usage is the whole plan's, other teams and your own chats "
+            "included, so give a share to the team that should step back, and "
+            "none to the one that should go first. It works alone or with the "
+            "other two; `none` turns it off, as it is unless set. The lines "
+            "are kept in "
             "journal/usage-lines.json, which an older tigerharness, one "
             "without this command, does not read: it uses the computer's "
-            "line. Set them in the team root "
+            "line. The share is in journal/daily-share.json, which one "
+            "without --daily does not read. Set them in the team root "
             "or with --journal-dir. A drive does not set them."
         ),
     )
@@ -4547,6 +4595,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the line for the 5-hour limit, in percent, or none")
     us.add_argument("--weekly", metavar="N", default=None,
                     help="the line for the weekly limit, in percent, or none")
+    us.add_argument("--daily", metavar="N", default=None,
+                    help="how much of the weekly limit a day, in percent, or "
+                         "none")
     us.set_defaults(func=cmd_usage)
 
     ho = sub.add_parser(

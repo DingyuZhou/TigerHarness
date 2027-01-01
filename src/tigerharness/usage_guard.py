@@ -18,6 +18,20 @@ first found:
    build reads;
 3. :data:`DEFAULT_LINE` percent.
 
+**A daily share** (:func:`share_file`, ``journal/daily-share.json``:
+``{"percent_a_day": N}``, written by ``journal usage --daily N``; none
+unless a team sets one) spreads a team's work over the plan's week. The
+week starts seven days before the weekly limit resets, and is cut into
+seven days of 24 hours from that moment. On day *d* the team's drives
+pause at ``min(weekly line, d x N)``: what nobody used is there the next
+day. The reading is the whole plan's, other teams and the Operator's chats
+included, so the team with a share steps back for the one without. The
+share is part of the weekly :class:`Line`, so that whoever asks
+(:meth:`Reading.over`) gets one answer. It has a file of its own, since
+released versions refuse a key they do not know in the lines' file: one
+that does not know the share just forgets it. A plan that does not say when
+its week resets is held by its weekly line alone.
+
 The usage reading is one per vendor for the computer (:func:`usage_file`):
 every team on that vendor draws on the same plan, and one at its line never
 pauses a team on another (:func:`vendor_of`). Neither command sets a line
@@ -52,7 +66,8 @@ Only drives pause: a session a person opened is theirs to spend.
 A team's work hours (:mod:`tigerharness.work_hours`) hold its work back
 the same way: :func:`why_paused` says so first, and the pause file is
 marked (:attr:`Pause.hours`), so that the stop check gives the right
-reason and nothing is posted about a planned pause.
+reason and nothing is posted about a planned pause. Nor is anything about
+one that only the daily share asks for (:attr:`Pause.share`).
 
 **A teammate on another vendor** (ADR 0019, section 10) has that vendor's
 plan, pause and pause file, against the same lines. A function here that
@@ -143,6 +158,14 @@ FLAGS = {"5-hour": "--five-hour", "weekly": "--weekly"}
 
 #: A team's own lines, in its journal (:func:`team_file`).
 TEAM_FILE = "usage-lines.json"
+#: A team's daily share of the weekly limit, in its journal
+#: (:func:`share_file`), and its one key.
+SHARE_FILE = "daily-share.json"
+SHARE_KEY = "percent_a_day"
+#: The plan's week, for the daily share: plain seconds before its reset, so
+#: a day is 24 hours also when the clocks change.
+DAY_S = 86400.0
+WEEK_DAYS = 7
 #: The most a team's file, or the computer's, is read of. A drive can write
 #: the journal, so the file may be anything: 4 KiB is ten times what it
 #: needs.
@@ -185,6 +208,9 @@ LATELY_S = 1800.0
 #: Reset times closer than this are the same one: Claude Code's vary by a
 #: second.
 SAME_S = 300.0
+#: :attr:`Pause.told` once what the team was told of has room again, while
+#: its daily share still holds its work back: a time before any other.
+TOLD_IS_OVER = -DAY_S
 
 
 # ---------------------------------------------------------------- the line
@@ -200,22 +226,23 @@ def line_file() -> Path:
     return drive_slots._home() / ".config" / "tigerharness" / "usage-line.json"
 
 
-def check_line(value: object) -> int:
-    """*value* as a line, or ValueError naming what is wrong."""
+def check_line(value: object, what: str = "the line") -> int:
+    """*value* as a line (or as *what*), or ValueError naming what is
+    wrong."""
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"the line must be a whole number, not {value!r}")
+        raise ValueError(f"{what} must be a whole number, not {value!r}")
     if not 1 <= value <= 100:
-        raise ValueError(f"the line must be from 1 to 100 percent, not {value}")
+        raise ValueError(f"{what} must be from 1 to 100 percent, not {value}")
     return value
 
 
-def parse_line(text: str) -> int:
-    """A line as a person types it: ``75`` or ``75%``."""
+def parse_line(text: str, what: str = "the line") -> int:
+    """A line (or *what*) as a person types it: ``75`` or ``75%``."""
     try:
         value = int(text.strip().removesuffix("%"))
     except ValueError:
-        raise ValueError(f"the line must be a whole number, not {text!r}") from None
-    return check_line(value)
+        raise ValueError(f"{what} must be a whole number, not {text!r}") from None
+    return check_line(value, what)
 
 
 def read_line() -> tuple[int, bool]:
@@ -290,11 +317,47 @@ def refuse_in_drive(what: str = "a usage line") -> str:
 @dataclass(frozen=True)
 class Line:
     """One limit's line: *percent*, and where it comes from (*source*:
-    :data:`TEAM`, :data:`COMPUTER` or :data:`DEFAULT`)."""
+    :data:`TEAM`, :data:`COMPUTER` or :data:`DEFAULT`). *daily* is the
+    team's share of the limit a day (the weekly one's alone), None for
+    none."""
 
     limit: str
     percent: int
     source: str
+    daily: int | None = None
+
+    def _days(self, used: "Limit") -> list[tuple[float, int]]:
+        """With a share: when each day of the plan's week begins, and the
+        percent drives pause at on it. Empty when there is no share, or
+        *used*, the limit as read, does not say when it resets."""
+        if self.daily is None or used.resets_at is None:
+            return []
+        start = used.resets_at - WEEK_DAYS * DAY_S
+        return [(start + day * DAY_S, min(self.percent, (day + 1) * self.daily))
+                for day in range(WEEK_DAYS)]
+
+    def today(self, used: "Limit", now: float) -> tuple[int, float | None]:
+        """The percent drives pause at now, and until when that counts
+        (None when not told). Before the week's start, as an odd reset time
+        puts it, it is day one; after its end, day seven."""
+        days = self._days(used)
+        if not days:
+            return self.percent, used.resets_at
+        day = sum(begins <= now for begins, _ in days[1:])
+        return days[day][1], [*(begins for begins, _ in days),
+                              used.resets_at][day + 1]
+
+    def goes_on(self, used: "Limit") -> float | None:
+        """When *used*, a limit at today's line, has room again: on the
+        first day whose line is above it, else when it resets (None when
+        not told)."""
+        return next((begins for begins, percent in self._days(used)
+                     if percent > used.percent), used.resets_at)
+
+    def by_share(self, used: "Limit") -> bool:
+        """Whether *used*, a limit at today's line, is there for the share
+        alone: below the line itself."""
+        return used.percent < self.percent
 
 
 def team_file(paths: "JournalPaths") -> Path:
@@ -387,49 +450,96 @@ def read_team_lines(paths: "JournalPaths") -> dict[str, int]:
 
 def read_lines(paths: "JournalPaths") -> dict[str, Line]:
     """The line of each limit for the team of *paths*, by limit name in
-    :data:`NAMES`' order: its own, else the computer's, else the default.
-    The computer's file is read only for a limit the team sets no line for.
-    Raises :class:`LineError` as :func:`read_team_lines` and
-    :func:`read_line` do."""
+    :data:`NAMES`' order: its own, else the computer's, else the default;
+    the weekly one with the team's daily share. The computer's file is read
+    only for a limit the team sets no line for. Raises :class:`LineError` as
+    :func:`read_team_lines`, :func:`read_share` and :func:`read_line` do."""
     own = read_team_lines(paths)
+    share = read_share(paths)
     lines = {name: Line(name, own[name], TEAM) for name in NAMES if name in own}
     if len(lines) < len(NAMES):
         line, from_file = read_line()
         for name in NAMES:
             lines.setdefault(name, Line(name, line,
                                         COMPUTER if from_file else DEFAULT))
+    lines["weekly"] = replace(lines["weekly"], daily=share)
     return {name: lines[name] for name in NAMES}
+
+
+def share_file(paths: "JournalPaths") -> Path:
+    """The team's daily share of the weekly limit, in its journal."""
+    return paths.root / SHARE_FILE
+
+
+def read_share(paths: "JournalPaths") -> int | None:
+    """The percent of the weekly limit the team may use a day, None when it
+    set no share. Raises :class:`LineError`, in fixed words, for a file that
+    cannot be read or holds anything else, as :func:`read_team_lines`
+    does."""
+    path = share_file(paths)
+    fix = (f"Fix it, or run `tigerharness journal --journal-dir {paths.root} "
+           f"usage --daily N` (or `--daily none`) to write it again.")
+    try:
+        data = _json_object(_read_small(path))
+        if set(data) != {SHARE_KEY}:
+            raise ValueError("other keys")
+        return check_line(data[SHARE_KEY])
+    except FileNotFoundError:
+        return None
+    except LineError as exc:
+        raise LineError(f"this team's daily share file {path} {exc}. "
+                        f"{fix}") from None
+    except ValueError:
+        raise LineError(f'this team\'s daily share file {path} must hold '
+                        f'exactly {{"{SHARE_KEY}": N}}, N a whole number from '
+                        f'1 to 100. {fix}') from None
+
+
+def write_share(paths: "JournalPaths", value: int | None) -> Path:
+    """Make *value* the team's daily share and return the file; None deletes
+    it. Written, and raising, as :func:`write_team_lines`."""
+    body = {} if value is None else {SHARE_KEY: check_line(value)}
+    _write_own(paths, SHARE_FILE, body)
+    path = share_file(paths)
+    log.warning("usage guard: this team's daily share of the weekly limit is "
+                "now %s, in %s", "none" if value is None else f"{value}%",
+                path, extra=ALSO_PRINTED)
+    return path
 
 
 def write_team_lines(paths: "JournalPaths", lines: Mapping[str, int]) -> Path:
     """Make *lines* the team's own lines and return the file; with none
     left, delete it, so that the computer's line counts again. Raises
     ValueError for a name or value it does not take, OSError when there is
-    no journal (none is made) or the file cannot be written.
-
-    A drive can write the journal, so a link it swapped in must move
-    nothing: the journal folder is opened once, without following a link,
-    and the temporary file is made (``O_EXCL``, never ``O_TRUNC``), renamed
-    over the file and deleted through that descriptor."""
+    no journal (none is made) or the file cannot be written."""
     if not set(lines) <= set(NAMES):
         raise ValueError(f"a team's usage lines are named {' and '.join(NAMES)}")
     body = {name: check_line(lines[name]) for name in NAMES if name in lines}
     path = team_file(paths)
-    folder = _journal_folder(paths)
-    try:
-        if not body:
-            try:
-                os.unlink(TEAM_FILE, dir_fd=folder)
-            except FileNotFoundError:
-                pass
-        else:
-            _replace_in(folder, TEAM_FILE, json.dumps(body) + "\n")
-    finally:
-        os.close(folder)
+    _write_own(paths, TEAM_FILE, body)
     log.warning("usage guard: this team's own usage lines are now %s, in %s",
                 ", ".join(f"{name} {body[name]}%" for name in body) or "none",
                 path, extra=ALSO_PRINTED)
     return path
+
+
+def _write_own(paths: "JournalPaths", name: str, body: dict[str, int]) -> None:
+    """Write *body* as the team's file *name*, or delete that with nothing
+    in it. A drive can write the journal, so a link it swapped in must move
+    nothing: the journal folder is opened once, without following a link,
+    and the temporary file is made (``O_EXCL``, never ``O_TRUNC``), renamed
+    over the file and deleted through that descriptor."""
+    folder = _journal_folder(paths)
+    try:
+        if body:
+            _replace_in(folder, name, json.dumps(body) + "\n")
+        else:
+            try:
+                os.unlink(name, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(folder)
 
 
 def _journal_folder(paths: "JournalPaths") -> int:
@@ -554,15 +664,18 @@ class Limit:
         """When it resets (or *what* happens), for a sentence; "" when not
         told, or for a time this computer's calendar does not hold
         (:func:`last` keeps none)."""
-        if self.resets_at is None:
-            return ""
-        try:
-            # To the nearest minute: Claude Code says 08:29:59.8 for 08:30.
-            at = time.strftime("%a %H:%M %Z",
-                               time.localtime(self.resets_at + 30))
-        except (OverflowError, OSError, ValueError):
-            return ""
-        return f" ({what} {at})"
+        at = "" if self.resets_at is None else _at(self.resets_at)
+        return f" ({what} {at})" if at else ""
+
+
+def _at(when: float) -> str:
+    """*when* on this computer's clock, for a sentence; "" for a time its
+    calendar does not hold."""
+    try:
+        # To the nearest minute: Claude Code says 08:29:59.8 for 08:30.
+        return time.strftime("%a %H:%M %Z", time.localtime(when + 30))
+    except (OverflowError, OSError, ValueError):
+        return ""
 
 
 @dataclass(frozen=True)
@@ -589,9 +702,10 @@ class Reading:
 
     def over(self, lines: Mapping[str, Line], now: float) -> list[Limit]:
         """The limits used to their line (*lines*, by limit name) or past
-        it. A limit with no line is never over."""
-        return [w for w in self.current(now)
-                if w.name in lines and w.percent >= lines[w.name].percent]
+        it, the line being today's where there is a daily share. A limit
+        with no line is never over. Nothing else decides this."""
+        return [w for w in self.current(now) if w.name in lines
+                and w.percent >= lines[w.name].today(w, now)[0]]
 
     def unreadable(self) -> bool:
         """Whether the plan has been unreadable long enough to say so."""
@@ -726,14 +840,47 @@ def read(now: float | None = None, *, caller_says_why: bool = False,
 # ---------------------------------------------------------------- pausing
 
 
-def _why(over: list[Limit], lines: Mapping[str, Line], vendor: str) -> str:
-    """Each limit *over* its line, and that line: fixed words and numbers
-    only, since the sentence reaches a drive's hook message."""
+def _why(over: list[Limit], lines: Mapping[str, Line], vendor: str,
+         now: float) -> str:
+    """Each limit *over* its line, and that line; for one at the team's
+    daily share, that, and when work goes on: fixed words and numbers only,
+    since the sentence reaches a drive's hook message."""
+    def line(w: Limit) -> str:
+        its = lines[w.name]
+        if not its.by_share(w):
+            return f"{its.percent}% of the {w.name} limit"
+        return (f"{its.today(w, now)[0]}% of the {w.name} limit today (this "
+                f"team's share: {its.daily}% a day)")
+
+    ends = (_goes_on(over, lines)
+            if any(lines[w.name].by_share(w) for w in over) else 0.0)
     return (f"the {_plan(vendor)} is at "
             + " and ".join(w.used() + w.resets() for w in over)
-            + "; drives pause at "
-            + " and ".join(f"{lines[w.name].percent}% of the {w.name} limit"
-                           for w in over))
+            + "; drives pause at " + " and ".join(map(line, over))
+            + (f", and go on {_at(ends)} at the earliest" if ends else ""))
+
+
+def _goes_on(over: list[Limit], lines: Mapping[str, Line]) -> float:
+    """When the last of the limits *over* their lines has room again; 0
+    when one does not say when it resets."""
+    ends = [lines[w.name].goes_on(w) for w in over]
+    return 0.0 if None in ends else max(ends)  # type: ignore[type-var]
+
+
+def _look(paths: "JournalPaths", now: float, vendor: str,
+          ) -> tuple[Reading, dict[str, Line], list[Limit]]:
+    """*vendor*'s reading, the lines of the team of *paths*, and the limits
+    used to them: what the gate and the check after it both go by. Raises
+    :class:`LineError` as :func:`read_lines` does."""
+    lines = read_lines(paths)
+    # At a line too, a reading is kept FRESH_S, not AT_LINE_S: each worker's
+    # wait asks this every minute, a team may sit at its weekly line for
+    # days, and a reading the endpoint refuses for an hour lets drives
+    # start (TRUST_S), so asking more often would be a risk, not only a
+    # cost. The timer's checks are ten minutes apart, and `journal usage`
+    # asks sooner, for the team's next check too.
+    reading = read(now, vendor=vendor)
+    return reading, lines, reading.over(lines, now)
 
 
 def why_paused(paths: "JournalPaths", now: float | None = None,
@@ -743,43 +890,53 @@ def why_paused(paths: "JournalPaths", now: float | None = None,
     :class:`LineError` as :func:`read_lines` does, and for a work hours
     file that cannot be used. A pause file that still says otherwise when
     the hours and the plan hold nothing back is ended (:func:`_end_stale`)."""
+    return held_back(paths, now, vendor)[0]
+
+
+def held_back(paths: "JournalPaths", now: float | None = None,
+              vendor: str | None = None) -> tuple[str, bool]:
+    """:func:`why_paused`, and whether the team's daily share alone holds
+    its work back: that is planned, and nobody gets a message about it."""
     from . import work_hours
 
     now = time.time() if now is None else now
     closed = work_hours.closed(paths, now)
     if closed:
-        return closed[0]
-    lines = read_lines(paths)
-    # At a line too, a reading is kept FRESH_S, not AT_LINE_S: each worker's
-    # wait asks this every minute, a team may sit at its weekly line for
-    # days, and a reading the endpoint refuses for an hour lets drives
-    # start (TRUST_S), so asking more often would be a risk, not only a
-    # cost. The timer's checks are ten minutes apart, and `journal usage`
-    # asks sooner, for the team's next check too.
+        return closed[0], False
     vendor = vendor or vendor_of(paths)
-    reading = read(now, vendor=vendor)
-    over = reading.over(lines, now)
+    reading, lines, over = _look(paths, now, vendor)
     if over:
-        return _why(over, lines, vendor)
+        return _why(over, lines, vendor, now), _share_alone(over, lines)
     _end_stale(paths, reading, now, vendor)
     from .shims import limits as jobs
 
     # Nothing says how far the plan is used: a cap on jobs, for a vendor
     # that has one. It holds new ones back, and stops none that runs.
-    return "" if reading.current(now) else jobs.why(vendors.adapter(vendor),
-                                                    now)
+    return ("" if reading.current(now)
+            else jobs.why(vendors.adapter(vendor), now)), False
+
+
+def _share_alone(over: list[Limit], lines: Mapping[str, Line]) -> bool:
+    """Whether none of the limits *over* is at its line itself, only at the
+    team's share for today."""
+    return all(lines[w.name].by_share(w) for w in over)
 
 
 @dataclass(frozen=True)
 class Pause:
     """A team's pause file. *why* is a sentence: why its drives pause, or
     how the plan stands since they do not. Drives are asked to stop before
-    *until*. *ends* is when the limits behind it reset (0 when not told),
+    *until*. *ends* is when the limits behind it have room again: their
+    reset, or the day the team's daily share allows more (0 when not told),
     and *told* what that was when the team was last told of a pause, None
     once it has been told that work goes on. *unread* is why the plan
     cannot be read, once that is worth telling, and "" while it can;
     *unread_told* is whether the team was told so last. *hours*: the pause
-    is the end of the team's work hours, not the plan's.
+    is the end of the team's work hours, not the plan's. *share*: only the
+    team's daily share asks for it. Both are planned, so nobody is told.
+    *line_ends*: the share is one part of it, and a limit at its own line
+    another: when that part ends, as *ends* says it, and the only part that
+    is told; None when there are not both.
 
     Its texts are bounded when it is made (:func:`_printable`, to
     :data:`WHY_MAX` and :data:`REASON_MAX`), whatever the reading or an old
@@ -794,6 +951,8 @@ class Pause:
     unread: str = ""
     unread_told: bool = False
     hours: bool = False
+    share: bool = False
+    line_ends: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "why", _printable(self.why, WHY_MAX))
@@ -803,6 +962,11 @@ class Pause:
         """Whether nothing here is left for a check to take back or tell."""
         return not (self.paused or self.told is not None
                     or bool(self.unread) != self.unread_told)
+
+    def shared(self) -> bool:
+        """Whether the team's daily share is any part of what asks for
+        it."""
+        return self.share or self.line_ends is not None
 
 
 def _load_pause(paths: "JournalPaths", vendor: str | None = None) -> Pause:
@@ -819,14 +983,15 @@ def _load_pause(paths: "JournalPaths", vendor: str | None = None) -> Pause:
             PAUSE_FILE, vendor), STATE_FILE_MAX))
         if "vendor" in data and data["vendor"] != (vendor or vendor_of(paths)):
             return Pause()
-        told = data["told"]
+        told, line_ends = data["told"], data.get("line_ends")
         return Pause(bool(data["paused"]), _text(data["why"]),
                      float(data["until"]), float(data["ends"]),
                      None if told is None else float(told),
                      # Not in a file an earlier version left.
                      _text(data.get("unread") or ""),
                      bool(data.get("unread_told")),
-                     bool(data.get("hours")))
+                     bool(data.get("hours")), bool(data.get("share")),
+                     None if line_ends is None else float(line_ends))
     except (OSError, LineError, ValueError, KeyError, TypeError,
             OverflowError, RecursionError):
         return Pause()
@@ -834,8 +999,10 @@ def _load_pause(paths: "JournalPaths", vendor: str | None = None) -> Pause:
 
 def _pause_text(paths: "JournalPaths", pause: Pause,
                 vendor: str | None) -> str:
-    return json.dumps({**asdict(pause),
-                       **({} if vendor else named(paths))}) + "\n"
+    said = asdict(pause)
+    if not pause.shared():  # the file is as it was before there was one
+        del said["share"], said["line_ends"]
+    return json.dumps({**said, **({} if vendor else named(paths))}) + "\n"
 
 
 def _save_pause(paths: "JournalPaths", pause: Pause,
@@ -867,6 +1034,14 @@ def off_hours(paths: "JournalPaths", now: float | None = None,
     are over, not for the plan."""
     return (bool(asked_to_stop(paths, now, vendor))
             and _load_pause(paths, vendor).hours)
+
+
+def by_share(paths: "JournalPaths", now: float | None = None,
+             vendor: str | None = None) -> bool:
+    """Whether :func:`asked_to_stop` asks for the team's daily share
+    alone."""
+    return (bool(asked_to_stop(paths, now, vendor))
+            and _load_pause(paths, vendor).share)
 
 
 def hours_changed(paths: "JournalPaths", now: float) -> None:
@@ -915,24 +1090,63 @@ def _end_stale(paths: "JournalPaths", reading: Reading, now: float,
 
 def _ended(pause: Pause, reading: Reading, now: float, vendor: str) -> Pause:
     """*pause*, over now."""
-    return replace(pause, paused=False, hours=False,
-                   why=_standing(reading, now, vendor),
+    return replace(pause, paused=False, hours=False, share=False,
+                   line_ends=None, why=_standing(reading, now, vendor),
                    until=min(pause.until, now))
 
 
+def _begun(pause: Pause, over: list[Limit], lines: Mapping[str, Line],
+           now: float, vendor: str) -> Pause:
+    """*pause*, for the limits *over* their lines now."""
+    ends = _goes_on(over, lines)
+    at_line = [w for w in over if not lines[w.name].by_share(w)]
+    # What the team was told of has room again when only the share is left:
+    # the next limit at its own line is news, whenever that one ends.
+    told = (pause.told if at_line or pause.told is None else TOLD_IS_OVER)
+    # Drives may go on when there is room again, before any check.
+    return replace(pause, paused=True, hours=False, share=not at_line,
+                   line_ends=(_goes_on(at_line, lines)
+                              if 0 < len(at_line) < len(over) else None),
+                   why=_why(over, lines, vendor, now), ends=ends, told=told,
+                   until=min(now + PAUSE_FOR_S, ends or math.inf))
+
+
 def lines_changed(paths: "JournalPaths", now: float) -> None:
-    """After ``journal usage`` set the lines: a pause they no longer ask
-    for ends now, not at the next check, for the work that runs. One they
-    ask for begins at the next check."""
+    """After ``journal usage`` set the lines or the daily share: a pause
+    they no longer ask for ends now, not at the next check, for the work
+    that runs, and one that a share is or was part of ends when they say
+    now. One they ask for only now begins at the next check."""
     def look(vendor: str | None) -> None:
-        if asked_to_stop(paths, now, vendor):
-            why_paused(paths, now, vendor)
+        if not (asked_to_stop(paths, now, vendor)
+                and why_paused(paths, now, vendor)):
+            return
+        before = _load_pause(paths, vendor)
+        name = vendor or vendor_of(paths)
+        _, lines, over = _look(paths, now, name)
+        if not over or before.hours:
+            return
+        pause = _begun(before, over, lines, now, name)
+        if before.shared() or pause.shared():
+            _save_pause(paths, pause, vendor)
+            _log_begun(paths.root.parent.name, before, pause)
 
     try:
         for_each_plan(paths, look)
     except LineError as exc:  # the work hours' file: no drive starts either
         log.warning("usage guard: whether a pause is over cannot be told: %s",
                     exc)
+    except OSError as exc:
+        log.warning("usage guard: a pause keeps its old end until the next "
+                    "check: its file cannot be written: %s", exc)
+
+
+def _log_begun(team: str, before: Pause, pause: Pause) -> None:
+    """Log that *team* pauses for the plan, unless it did for the same kind
+    of reason. A warning, so that a unit's log shows it: for a planned pause
+    it is all there is, so one that turns into the other kind is logged
+    too."""
+    if before.hours or not before.paused or before.share != pause.share:
+        log.warning("usage guard: %s pauses: %s", team, pause.why)
 
 
 def paused_lately(paths: "JournalPaths", now: float | None = None,
@@ -1049,24 +1263,18 @@ def _after_check(team_dir: Path, paths: "JournalPaths", now: float,
     closed = work_hours.closed(paths, now)
     if closed:
         _save_pause(paths, replace(before, paused=True, hours=True,
+                                   share=False, line_ends=None,
                                    why=closed[0],
                                    until=min(now + PAUSE_FOR_S, closed[1])),
                     other)
         if not (before.paused and before.hours):
             log.info("usage guard: %s rests: %s", team_dir.name, closed[0])
         return
-    lines = read_lines(paths)
     vendor = other or vendor_of(paths)
-    reading = read(now, vendor=vendor)  # FRESH_S, as the gate (why_paused)
-    over = reading.over(lines, now)
+    reading, lines, over = _look(paths, now, vendor)
     pause = before
     if over:
-        resets = [w.resets_at for w in over]
-        ends = 0.0 if None in resets else max(resets)  # type: ignore[type-var]
-        # Drives may go on when the limit resets, before any check.
-        pause = replace(before, paused=True, hours=False,
-                        why=_why(over, lines, vendor), ends=ends,
-                        until=min(now + PAUSE_FOR_S, ends or math.inf))
+        pause = _begun(before, over, lines, now, vendor)
     elif before.paused or before.told is not None:
         pause = _ended(before, reading, now, vendor)
     # A pause the team knows of ends with the reason, so also when that is
@@ -1077,12 +1285,11 @@ def _after_check(team_dir: Path, paths: "JournalPaths", now: float,
     pause = replace(pause, unread=reading.error if unread else "")
     if pause != before:
         _save_pause(paths, pause, other)
-    # Warnings, so that a unit's log shows them.
-    if over and (before.hours or not before.paused):
-        log.warning("usage guard: %s pauses: %s", team_dir.name, pause.why)
-    elif before.hours and not over:
+    if over:
+        _log_begun(team_dir.name, before, pause)
+    elif before.hours:
         log.info("usage guard: %s's work hours have begun", team_dir.name)
-    elif before.paused and not over:
+    elif before.paused:  # a warning, so that a unit's log shows it
         log.warning("usage guard: %s's pause is over: %s", team_dir.name,
                     f"how far the {_plan(vendor)} is used cannot be read: "
                     f"{pause.unread}" if pause.unread else pause.why)
@@ -1114,10 +1321,15 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool],
     So the journal is opened, and found writable, first; the line is saved
     through that descriptor once it went out. A post that never returns
     (the process ends first) saved nothing, so it is tried again. Outside
-    the team's work hours nothing is told: that pause is planned."""
+    the team's work hours nothing is told, nor of a pause that only its daily
+    share asks for: those are planned. A pause the team was told of that
+    turns into a planned one is not over, so its end is told when work does
+    go on. What a planned one turns into is news, but not how long the
+    share's part of it comes to last."""
     pause = _load_pause(paths, other)
-    if pause.paused and pause.hours:
-        return
+    planned = pause.paused and (pause.hours or pause.share)
+    if planned and (pause.hours or not pause.unread_told):
+        return  # but that the plan can be read again is no news of the pause
     from .shims import limits as jobs
 
     vendor = other or vendor_of(paths)
@@ -1130,13 +1342,16 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool],
                  "drive-timer jobs`)" if jobs.holds(vendors.adapter(vendor))
                  else "")
               + f". The reason: {pause.unread}")
-    if pause.paused:
-        if pause.told is not None and pause.ends <= pause.told + SAME_S:
+    if pause.paused and not planned:
+        ends = pause.ends if pause.line_ends is None else pause.line_ends
+        if pause.told is not None and ends <= pause.told + SAME_S:
             return
         text = (f"{team} pauses its work{on}: {pause.why}. No new drive{on} "
                 f"starts, and a running one stops after the step it is on. "
-                f"Work{on} goes on by itself once the plan is below that.")
-        told = replace(pause, told=pause.ends, unread_told=False)
+                f"Work{on} goes on by itself once "
+                + ("there is room again." if pause.shared()
+                   else "the plan is below that."))
+        told = replace(pause, told=ends, unread_told=False)
     elif pause.told is not None:
         # Not "goes on" then: with no login, say, no drive starts at all.
         text = (f"{team}'s pause{on} is over: {cannot}." if pause.unread
@@ -1186,7 +1401,8 @@ def status_lines(reading: Reading, now: float | None = None,
                  paths: "JournalPaths | None" = None) -> list[str]:
     """The last reading, or why there is none, then the lines: with the
     team's *paths* (``drive-timer status``, ``journal usage``), its work
-    hours, when it set any, each limit's line and where it comes from, and whether the team pauses;
+    hours, when it set any, each limit's line and where it comes from, its
+    daily share, when it set one, and whether the team pauses;
     without (``drive-timer usage``), the computer's line alone. Teams may
     set their own lines, so without a team there is none to call paused.
     *reading* is the default vendor's: for a team on another one, that
@@ -1213,6 +1429,7 @@ def status_lines(reading: Reading, now: float | None = None,
                 f"folder, shows that team's lines and whether it pauses)"]
         limits = read_lines(paths)
         lines += [_line_text(w, paths) for w in limits.values()]
+        lines += _share_line(limits, reading, now, paths)
     except LineError as exc:
         label = "usage line:  " if paths is None else "usage lines: "
         return lines + [f"{label} cannot be used, so no drive starts: {exc}"]
@@ -1221,8 +1438,28 @@ def status_lines(reading: Reading, now: float | None = None,
     lines += filter(None, [jobs.line(vendors.adapter(vendor), now)])
     over = reading.over(limits, now)
     if over:
-        lines.append(f"paused:       {_why(over, limits, vendor)}")
+        lines.append(f"paused:       {_why(over, limits, vendor, now)}")
     return lines
+
+
+def _share_line(lines: Mapping[str, Line], reading: Reading, now: float,
+                paths: "JournalPaths") -> list[str]:
+    """The team's daily share, when it set one: how much a day, and what
+    that allows today on the plan of *reading*, until when."""
+    line = lines.get("weekly")
+    if line is None or line.daily is None:
+        return []
+    week = [w for w in reading.limits if w.name == line.limit
+            and w.resets_at is not None and w.resets_at > now]
+    if week:
+        percent, until = line.today(week[0], now)
+        stands = (f"drives pause at {percent}% today, until "
+                  f"{_at(until or 0.0)}")
+    else:
+        stands = ("it holds nothing back now, only the weekly line does: no "
+                  "reading says when the plan's week resets")
+    return [f"daily share:  {line.daily}% of the weekly limit a day: {stands} "
+            f"(this team's own, in {share_file(paths)})"]
 
 
 def _hours_line(paths: "JournalPaths", now: float) -> list[str]:
@@ -1254,10 +1491,11 @@ def _each_plans_lines(used: list[str], now: float,
         adapter = vendors.adapter(vendor)
         lines.append(f"{adapter.title}, on the {_plan(vendor)}:")
         its = _reading_lines(reading, now)
+        its += _share_line(limits, reading, now, paths)
         its += filter(None, [jobs.line(adapter, now)])
         over = reading.over(limits, now)
         if over:
-            its.append(f"paused:       {_why(over, limits, vendor)}")
+            its.append(f"paused:       {_why(over, limits, vendor, now)}")
         lines += [f"  {line}" for line in its]
     return lines + _hours_line(paths, now) + shared
 
