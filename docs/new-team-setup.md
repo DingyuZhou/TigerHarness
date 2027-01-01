@@ -20,7 +20,7 @@
 
 ## 1. Install
 
-You need Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and the
+You need Python 3.12+, [`uv`](https://docs.astral.sh/uv/), and the
 [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) (`claude`),
 signed in with the normal claude.ai login (`claude auth login`): Remote
 Control needs that login, and the drive timer refuses to run on anything
@@ -31,7 +31,7 @@ Install into the **teams root**, the folder your team folders will sit in:
 
 ```bash
 mkdir -p <teams-root> && cd <teams-root>
-uv init --bare --no-workspace
+uv init --bare --no-workspace --python '>=3.12'
 uv add 'tigerharness[all]>=0.9'
 ```
 

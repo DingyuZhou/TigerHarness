@@ -2,7 +2,7 @@
 
 Start here. This routes you to the one doc that answers your question.
 
-TigerHarness (Python 3.11+, Linux, MIT; version per the PyPI badge in the
+TigerHarness (Python 3.12+, Linux, MIT; version per the PyPI badge in the
 [README](../README.md)) turns a folder into a team of Claude Code personas:
 a file-based task journal, a systemd timer and watcher that work it, an always-on
 Remote Control server per team, Slack notify, and a notebook per persona

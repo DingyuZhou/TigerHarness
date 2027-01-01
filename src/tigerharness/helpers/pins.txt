@@ -3,7 +3,7 @@
 # pyproject.toml's `all` extra and its build tool, and what those need.
 # Make it anew, for a newer version or after a change of either, with:
 #   printf 'hatchling\npyyaml>=6.0\n' | uv pip compile --no-config \
-#     --universal --python-version 3.11 --generate-hashes --no-header \
+#     --universal --python-version 3.12 --generate-hashes --no-header \
 #     --no-annotate - >> pins.txt     (below these lines, the old ones out)
 hatchling==1.33.0 \
     --hash=sha256:415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d \

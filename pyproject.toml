@@ -8,14 +8,13 @@ version = "0.10.0"
 description = "Build your dream AI team and put it to work: teammates on Claude or ChatGPT that work through your to-do list, check each other, and message you when they need you."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 keywords = ["agent", "harness", "claude", "claude-code", "anthropic", "codex", "openai", "journal", "remote-control", "systemd", "slack"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",

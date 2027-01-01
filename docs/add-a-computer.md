@@ -151,6 +151,10 @@ yours needs `--ask`, `/exit`, then start it as you did before.
 uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
 ```
 
+**It says `does not satisfy Python>=3.12`?** The program here runs on Python 3.11,
+which versions after 0.10.0 do not take. Nothing was changed. Run the line above
+once with `--python 3.12` after `install`; updates then keep to that Python.
+
 **When is it worth doing?** When a file that the helper's own commands are made
 of changed since its install, or one in the clone that the sandbox keeps a
 session from writing (all under `.claude/`, and the like): until the update, its
