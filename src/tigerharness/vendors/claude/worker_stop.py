@@ -32,7 +32,10 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
+
+if TYPE_CHECKING:
+    from .worker_session import Session
 
 log = logging.getLogger("tigerharness.vendors.claude.worker_stop")
 
@@ -47,15 +50,25 @@ that failed with an error is such a stop), the Operator told you to start no \
 wait, or you wait for their answer here."""
 
 
+def waits(team_dir: Path, session: Session) -> bool:
+    """Whether a ``worker wait`` runs below *session* of the team at
+    *team_dir*. Raises :class:`tigerharness.worker_session.Unknown`."""
+    from tigerharness.journal import owner
+    from tigerharness.vendors.claude import worker, worker_check
+    from tigerharness.vendors.claude import worker_end as we
+
+    root = owner._root(None)
+    procs = we._list(root, worker.unit_name(team_dir))
+    return any(worker_check._waits(root, pid) is not None
+               and we._below(procs, pid, session.pid) for pid in procs)
+
+
 def idle(team_dir: Path) -> bool:
     """Whether the worker session this process runs below has nothing to
     wake it (module docstring). Raises
     :class:`tigerharness.worker_session.NotAWorker` and
     :class:`~tigerharness.worker_session.Unknown`."""
-    from tigerharness.journal import owner
     from tigerharness.journal.paths import JournalPaths
-    from tigerharness.vendors.claude import worker, worker_check
-    from tigerharness.vendors.claude import worker_end as we
     from tigerharness.vendors.claude import worker_session as ws
     from tigerharness.vendors.claude import worker_wait as ww
 
@@ -64,10 +77,7 @@ def idle(team_dir: Path) -> bool:
     if (ws.belt(team_dir, session) != ws.PASSED
             or ws.refused(team_dir, session)):
         return False
-    root = owner._root(None)
-    procs = we._list(root, worker.unit_name(team_dir))
-    if any(worker_check._waits(root, pid) is not None
-           and we._below(procs, pid, session.pid) for pid in procs):
+    if waits(team_dir, session):
         return False
     return ww.holding(JournalPaths(team_dir / "journal"), session) is None
 

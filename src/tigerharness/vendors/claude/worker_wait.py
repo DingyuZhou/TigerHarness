@@ -520,15 +520,23 @@ def read_lease(team_dir: Path, name: str) -> dict | None:
     return body if isinstance(body, dict) else None
 
 
+def is_lease_of(lease: dict | None, session: ws.Session) -> bool:
+    """Whether *lease* names *session*: its process, by pid, start time and
+    boot."""
+    return lease is not None and (
+        lease.get("pid"), lease.get("starttime"), lease.get("boot_id")) == (
+            session.pid, session.starttime, session.boot_id)
+
+
 def idle_since(lease: dict | None, session: ws.Session) -> float | None:
     """Since when *session* has had no task, by its own *lease* (epoch
     seconds), or None: another session's, one with a task, or no time."""
-    if (lease is None or lease.get("task") is not None
-            or (lease.get("pid"), lease.get("starttime"), lease.get("boot_id"))
-            != (session.pid, session.starttime, session.boot_id)):
+    if (not is_lease_of(lease, session)
+            or lease.get("task") is not None):  # type: ignore[union-attr]
         return None
     try:
-        return datetime.fromisoformat(lease["waiting_since"]).timestamp()
+        return datetime.fromisoformat(
+            lease["waiting_since"]).timestamp()  # type: ignore[index]
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return None
 

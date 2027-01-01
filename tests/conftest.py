@@ -415,6 +415,16 @@ EXEMPT_ENV_VARS = {
     # Claude Code's agent-teams switch: the same (worker.AGENT_TEAMS_ENV).
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS":
         "named for the worker unit to unset and its settings to blank, never read",
+    # Claude Code's compaction: the worker settings set its size, and what
+    # would undo that is unset and blanked (worker.AUTO_COMPACT_ENV and
+    # COMPACT_BLANKS). Named, never read from os.environ.
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "set in a worker's settings, never read",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":
+        "named for the worker unit to unset and its settings to blank, never read",
+    "DISABLE_AUTO_COMPACT":
+        "named for the worker unit to unset and its settings to blank, never read",
+    "DISABLE_COMPACT":
+        "named for the worker unit to unset and its settings to blank, never read",
     # Never read. 0.6.x ``init`` wrote it into a team's
     # ``.claude/settings.json`` env; 0.7 writes it nowhere, and it survives
     # only as the settings ``env`` key ``init --refresh`` names as a

@@ -7,7 +7,7 @@ description: A worker's loop (wait, take, a fresh worker-task helper per task, d
 
 A worker is a thread of the team's work that runs by itself: this session
 waits, and a fresh helper works each task, so every task starts with a
-fresh context and this chat stays small. tigerharness's
+fresh context and this chat grows slowly. tigerharness's
 `docs/remote-control.md` ("The worker server") says how it works; the
 shape is the helper's `helper-loop` skill's. The start text names the team
 root: `<team>` below. Journal commands need no `cd`. Any first message
@@ -121,5 +121,6 @@ root: `<team>` below. Journal commands need no `cd`. Any first message
   background wait (TaskStop on its task), then do what they ask; when it is
   done, step 1, unless a wait said "Refused: do not start the wait again."
   in this session: then start none.
-- After a compaction, go on from the step you were on: this skill and the
-  last command's output say where.
+- After a compaction, the start text comes again and says what this session
+  holds now and whether its wait runs. Go on from there, never from what the
+  summary says of a task.
