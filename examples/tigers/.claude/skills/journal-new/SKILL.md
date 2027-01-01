@@ -27,6 +27,11 @@ starts the next one minutes after one ends).
 Say which it was, e.g. "Queued as `20261208-103000-refactor-x-7f2a9c14`: too big for
 a chat turn; the drive timer will pick it up."
 
+More words for a task that is already queued or running are no new task:
+`tigerharness journal tell <task-id> --note <file>` adds them to its brief
+and has its session read them (`journal stop` is only for stopping it;
+`--operator-words` works there as it does here).
+
 ## From a chat turn, stay lean
 
 A chat turn that is only asked to queue work should capture the ask, not
