@@ -260,10 +260,9 @@ cloud machine, or an Ubuntu computer.
 
 ## A team's computer
 
-The same kind of machine, for a whole team that works on a project of yours. You
-need [Homebrew](https://brew.sh), a Claude plan, and a GitHub account that may
-push to the project. `my-company/website` below stands for your project, and
-`tigers` for the team's name.
+The same kind of machine, for a whole team that works on a project of yours, on a
+Claude plan or a ChatGPT plan. You need [Homebrew](https://brew.sh). `tigers`
+below stands for the team's name.
 
 1. **Make the machine.** In the Mac's Terminal:
 
@@ -280,7 +279,12 @@ push to the project. `my-company/website` below stands for your project, and
 
    **Check:** its first line is `This computer is ready for a team.`
 
-3. **Make the team.** In the machine:
+   **On a ChatGPT plan?** Go on, inside the machine, with
+   [codex-team.md](codex-team.md), and skip steps 3 and 4.
+
+3. **Make the team, on a Claude plan.** You need that plan, and a GitHub account
+   that may push to the project. `my-company/website` stands for your project. In
+   the machine:
 
    ```sh
    team-connect my-company/website
