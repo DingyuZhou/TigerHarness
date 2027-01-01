@@ -312,18 +312,27 @@ def test_a_stranger_in_the_middle_of_it(world, server):  # noqa: F811
 def test_the_key_that_changes_while_it_runs(
         world, server, now, told):  # noqa: F811
     """The file is gone, empty, cut short, or has another key: from the next
-    look on nobody is served, and the person is told once. Then it is back."""
+    look on nobody is served, and the person is told once. Then it is back.
+
+    Each change comes at once, as ``bridge pair`` writes the file. Written in
+    place it is empty for a moment, and a look in that moment is told too,
+    rightly: one line more."""
     introduced(world, server.key("machine"))
     key = world.home / "machine.key"
     right = key.read_text()
+
+    def becomes(text: str) -> None:
+        fresh = key.with_suffix(".new")
+        fresh.write_text(text)
+        os.replace(fresh, key)
     terminal = Terminal(world)
     try:
         terminal.until("looking for requests in helper")
         if now is None:
             key.unlink()
         else:
-            key.write_text(f"test-bridge {server.key('stranger')} me@mac\n"
-                           if now == "another" else now)
+            becomes(f"test-bridge {server.key('stranger')} me@mac\n"
+                    if now == "another" else now)
         terminal.until("No connection: ")
         terminal.until(told)
         before = (server.folder / "log").read_text().count("Accepted")
@@ -332,7 +341,7 @@ def test_the_key_that_changes_while_it_runs(
         assert (world.vm / "requests" / "0123456789abcdef.json").exists()
         log = (server.folder / "log").read_text()
         assert log.count("Accepted") == before
-        key.write_text(right)
+        becomes(right)
         terminal.until("done -> ok")
         assert world.log().count("No connection") == 1
         terminal.type("\x03")
