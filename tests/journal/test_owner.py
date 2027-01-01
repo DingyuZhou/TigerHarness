@@ -367,8 +367,8 @@ class TestCurrentOwner:
 
     def test_session_leader_by_default_is_this_processes(self, proc):
         proc.add(os.getsid(0), "bash", ppid=1, starttime=12)
-        proc.add(300, "uv", ppid=os.getsid(0))
-        got = current_owner(proc_root=proc.root, start_pid=300, env=NO_ENV)
+        proc.add(9000300, "uv", ppid=os.getsid(0))
+        got = current_owner(proc_root=proc.root, start_pid=9000300, env=NO_ENV)
         assert got == proc.owner(os.getsid(0), 12)
 
     # -- walk limits ---------------------------------------------------
