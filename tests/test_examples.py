@@ -7,13 +7,15 @@ packaged skill and forgot the copy.
 A helper's order cannot make these copies: its push may change no
 ``.claude/`` file and no ``AGENTS.md``, at any depth (ADR 0015, rule 9).
 So on an order's branch, ``helper/issue-<n>``, a copy that lags is a skip
-that names it, and whoever lands the branch makes the copy. Everywhere
+and a warning that names it (pytest shows a skip's reason only with
+``-rs``), and whoever lands the branch makes the copy. Everywhere
 else, the landing's own run included, it is a failure.
 """
 from __future__ import annotations
 
 import os
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
@@ -44,13 +46,16 @@ def _branch() -> str:
 
 
 def _lagging(problems: list[str]) -> None:
-    """Fail for the copies in *problems*; on an order's branch, skip."""
+    """Fail for the copies in *problems*; on an order's branch, skip,
+    and warn: pytest's usual output counts skips without their reason."""
     if not problems:
         return
     said = "\n".join(problems)
     if (os.environ.get("TIGERHARNESS_LANDING") != "1"
             and ORDER_BRANCH.fullmatch(f"refs/heads/{_branch()}")):
-        pytest.skip(f"an order's branch: whoever lands it does this\n{said}")
+        said = f"an order's branch: whoever lands it does this\n{said}"
+        warnings.warn(said, stacklevel=2)
+        pytest.skip(said)
     pytest.fail(said, pytrace=False)
 
 
@@ -93,7 +98,8 @@ def test_the_sample_teams_skills_are_the_packaged_ones():
     ({"GITHUB_HEAD_REF": "helper/issue-168", "TIGERHARNESS_LANDING": "1"},
      False),
 ])
-def test_a_copy_may_lag_on_an_orders_branch_only(monkeypatch, env, lags):
+def test_a_copy_may_lag_on_an_orders_branch_only(
+        monkeypatch, recwarn, env, lags):
     monkeypatch.delenv("TIGERHARNESS_LANDING", raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -101,6 +107,8 @@ def test_a_copy_may_lag_on_an_orders_branch_only(monkeypatch, env, lags):
     with pytest.raises(pytest.skip.Exception if lags
                        else pytest.fail.Exception, match="copy a to b"):
         _lagging(["copy a to b"])
+    # A skip's reason is hidden by default: the warning is what is read.
+    assert ["copy a to b" in str(w.message) for w in recwarn] == [True] * lags
 
 
 def test_the_branch_is_the_checkouts_own_without_githubs_word(
