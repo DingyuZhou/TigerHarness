@@ -976,6 +976,8 @@ when work goes on, at the earliest: others may use more before then.
   hears of a pause within about ten minutes, as at a line.
 - *A plan that does not say when its week resets* is held by the weekly line
   alone, and the status says so.
+- *A plan that cannot be read* holds nothing back once its last reading is an
+  hour old, as [at a line](#the-usage-line), and the status says so.
 - *A teammate on another vendor* has the same share of that vendor's own
   week.
 - It is kept in `journal/daily-share.json` (`{"percent_a_day": 10}`). One

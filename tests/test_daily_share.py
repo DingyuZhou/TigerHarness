@@ -308,6 +308,27 @@ def test_the_status_has_one_line_more(team, paths, plan, tmp_path) -> None:
         dt.status(team, unit_dir=unit_dir).messages)
 
 
+@pytest.mark.parametrize("age, error, holds", [
+    (ug.TRUST_S - 1, "no network", True),  # the last reading still counts
+    (ug.TRUST_S, "no network", False),
+    (ug.TRUST_S, "", True),  # only old: the next check reads anew
+])
+def test_the_status_of_a_plan_that_cannot_be_read(paths, age, error,
+                                                  holds) -> None:
+    """What the status says of today's number is what the gate does."""
+    ug.write_share(paths, 10)
+    now = day(2) + 2 * ug.TRUST_S
+    reading = ug.Reading(tried_at=now, error=error, read_at=now - age,
+                         limits=(ug.Limit("weekly", 25, RESET),))
+    [share] = [line for line in ug.status_lines(reading, now, paths)
+               if line.startswith("daily share:")]
+    assert ("drives pause at 20% today" in share) is holds
+    assert ("it holds nothing back now: the plan cannot be read, and the "
+            "last reading is too old to count" in share) is not holds
+    if error:
+        assert bool(reading.over(ug.read_lines(paths), now)) is holds
+
+
 def _told_to_stop(paths: JournalPaths, monkeypatch, capsys) -> tuple[str, str]:
     """What the stop check and ``journal claim`` tell a drive."""
     monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
