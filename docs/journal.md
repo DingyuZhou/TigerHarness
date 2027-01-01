@@ -466,12 +466,15 @@ To stop a task is something else: the next section.
   on the words themselves. A helper session inside it is not told. A
   session that is also asked to stop hears that alone, and the next one
   reads the whole brief. With no session at work nothing else happens: the
-  next one reads the brief. The command prints which of the two it was.
+  next one reads the brief. The command prints which of the two it was. A
+  session that ended in the middle of the task and is opened again still
+  hears of it.
 - **A Codex session** hears it from its own next `journal step-done` or
-  `journal claim`, as it does a stop.
-- **Nothing is finished over words nobody read:** `journal release --state
-  done` refuses once, and changes nothing, while the session has not heard
-  of a new part.
+  `journal claim`, as it does a stop. Those say it to a Claude Code session
+  too, when the stop check has not yet, so now and then it hears it twice.
+- **No task is finished before its session was told:** `journal release
+  --state done` refuses once, and changes nothing, while it was not told of
+  a new part. That it read the part, nobody checks.
 - **Your own words.** With `--operator-words` the note's "Operator's
   original message (verbatim)" section is kept as yours, in
   `journal/operator/`, by the rules `journal new` has
@@ -482,8 +485,8 @@ To stop a task is something else: the next section.
 - **From a drive or a worker** only the task that session holds itself can
   be told. Work for another task is a new task.
 
-A team whose stop check is older than this command hears it as a Codex
-session does, until `init --refresh` brings the check up to date; the
+In a team whose stop check is older than this command, a session hears it
+as a Codex session does, until `init --refresh` brings the check up to date; the
 command says so.
 
 ## Stopping a task

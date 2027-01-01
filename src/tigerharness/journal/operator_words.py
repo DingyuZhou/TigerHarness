@@ -437,8 +437,8 @@ def _append(paths: JournalPaths, task_id: str, kind: str,
         old = read_text(path)
     except FileNotFoundError:
         old = (f"# The Operator's words: {task_id}\n\nWritten by "
-               f"`tigerharness journal answer` and `journal new`, run outside "
-               f"a drive; a drive never\nwrites here. Each entry's quoted "
+               f"`tigerharness journal answer`, `journal new` and `journal "
+               f"tell`, run outside a drive; a drive never\nwrites here. Each entry's quoted "
                f"lines are what was said.\n")
     entries = parse(task_id, old)
     last = entries[-1] if entries else None

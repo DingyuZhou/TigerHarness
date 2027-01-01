@@ -559,13 +559,14 @@ def _tell_locked(args: argparse.Namespace, paths: JournalPaths,
         print(f"error: --operator-words: {unclear}. Nothing was written.",
               file=sys.stderr)
         return 2
-    ok = None
-    if args.operator_words and not alone:
-        cannot = _ensure_operator_folder(paths)
-        if cannot:
-            print(f"error: {cannot}. Nothing was written.", file=sys.stderr)
-            return 1
-        ok = _standing_tip(paths, status.id)
+    # Before the words, as `new` does: made later, the folder would list
+    # the task as queued before it, and a quote in the note as theirs.
+    cannot = _ensure_operator_folder(paths)
+    if cannot:
+        print(f"error: {cannot}. Nothing was written.", file=sys.stderr)
+        return 1
+    ok = (_standing_tip(paths, status.id)
+          if args.operator_words and not alone else None)
     try:
         tell.append(paths, status.id, words, _teller(args))
     except OSError as exc:
@@ -607,37 +608,57 @@ def _teller(args: argparse.Namespace) -> str:
 
 
 def _who_hears(paths: JournalPaths, status: Status) -> str:
-    """Have the session at work on *status* hear of its brief's new part;
-    what ``tell`` prints of it."""
+    """Have the session whose claim on *status* stands hear of its brief's
+    new part; what ``tell`` prints of it. A claim whose process is gone
+    counts: its session may be resumed, and then goes on under it."""
+    trouble = ""
+    if status.session_ref is not None:
+        try:
+            tell.mark(paths, status)
+        except OSError as exc:
+            # The words are there: failing now would have them written twice.
+            trouble = str(exc)
+            log.warning("tell: cannot leave word for the session that holds "
+                        "%s: %s", status.id, exc, extra=ALSO_PRINTED)
     if not _attended(status):
         return ("No session is at work on it: whoever takes it next reads "
-                "the words in its brief.")
+                "the words in its brief."
+                + (" The session that had it hears of them, should it go on."
+                   if status.session_ref is not None and not trouble else ""))
     owner = status.owner
     assert owner is not None  # attended, so claimed
     at_work = f"A session is at work on it ({_owner.describe(owner)})"
-    try:
-        tell.mark(paths, status)
-    except OSError as exc:
-        # The words are there: failing now would have them written twice.
-        log.warning("tell: cannot leave word for the session at work on %s: "
-                    "%s", status.id, exc, extra=ALSO_PRINTED)
+    if trouble:
         return (f"{at_work}, but it does not hear of this by itself: "
-                f"{exc}. Tell it, or stop and resume the task.")
+                f"{trouble}. Tell it, or stop and resume the task.")
     if status.stop_asked:
         return (f"{at_work}, which was asked to stop, and hears that alone: "
                 f"the next one reads the whole brief.")
-    # Its own tool, which need not be the team's; the team's where its
-    # process cannot be looked at, none for a person at a terminal.
-    found = _owner.read_stat(owner.pid)
-    name = _owner.agent_name(found) if found else _vendor(paths).name
-    tool = vendors.adapter(name) if name else None
-    if _worker_of(paths, status) or _hook_tells(paths, tool):
-        return f"{at_work}: it hears of it after one of its next tool calls."
+    tool = _tool_at_work(paths, status.persona, owner)
+    if tool and (_worker_of(paths, status) or _hook_tells(paths, tool)):
+        return (f"{at_work}: it hears of it after one of its next tool "
+                f"calls, or at its next `journal step-done`.")
     return (f"{at_work}: it hears of it at its next `journal step-done` or "
             f"`claim`, or before it can release the task as done."
             + (" `tigerharness init --refresh` brings the team's stop check "
                "up to date, which tells it sooner."
                if tool and tool.setup and tool.setup.hears_tell else ""))
+
+
+def _tool_at_work(paths: JournalPaths, persona: str | None,
+                  owner: _owner.Owner) -> Adapter | None:
+    """The tool of the session *owner*: what its process runs, else, where
+    that does not say (a sandbox with processes of its own), the tool that
+    works *persona*'s tasks. None without a session id, by which a hook
+    knows its session: a person at a terminal, say."""
+    if not owner.session_id:
+        return None
+    found = (_owner.read_stat(owner.pid)
+             if _owner.is_alive(owner) is _owner.Liveness.ALIVE else None)
+    name = _owner.agent_name(found) if found else None
+    tool = (vendors.adapter(name) if name
+            else vendors.of_persona(paths.root.parent, persona))
+    return None if isinstance(tool, vendors.NoTool) else tool
 
 
 # ---------------------------------------------------------------------------
@@ -2487,23 +2508,27 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
 
 def _print_notices(paths: JournalPaths, status: Status) -> None:
     """Tell the session working *status* what the stop check would: to stop,
-    else of a new part of its brief, where no hook tells it that
-    (:func:`_hook_tells`), and only the session that holds the task. A
-    helper session inside it that asks leaves it for its caller, where the
-    vendor lets the two be told apart."""
+    else of a new part of its brief, and that only the session that holds
+    the task (by its process, or resumed, by its id). The file that says so
+    stays where a hook should tell it too (:func:`_hook_tells`; it may not
+    run), and when a helper session inside it asks, where the vendor lets
+    the two be told apart: its caller has yet to hear."""
     if _print_stop_notice(paths, status) or not tell.left(paths, status.id):
         return
-    me = _owner.current_owner()
-    if me is None or status.owner != me:
+    me, holder = _owner.current_owner(), status.owner
+    if me is None or holder is None or (me != holder and (
+            me.session_id is None or me.session_id != holder.session_id)):
         return
-    tool = _owner.claiming_vendor()
-    if _in_a_worker(me) or _hook_tells(paths, tool):
+    said = tell.unheard(paths, status)
+    if not said:
         return
+    print(said, flush=True)
+    tool = _owner.claiming_vendor() or _owner.shell_vendor(os.environ)
     helper = tool.session.helper if tool and tool.session else None
-    said = tell.unheard(paths, status,
-                        keep=bool(helper and helper(os.environ)))
-    if said:
-        print(said)
+    # A hook knows a session by its id.
+    hook = me.session_id and (_in_a_worker(me) or _hook_tells(paths, tool))
+    if not hook and not (helper and helper(os.environ)):
+        tell.clear(paths, status.id)
 
 
 def _hook_tells(paths: JournalPaths, tool: Adapter | None) -> bool:
@@ -2744,12 +2769,15 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: invalid --state {args.state!r}", file=sys.stderr)
         return 2
 
-    # Nobody reads the brief of a finished task again: words that came in
-    # since this session last looked would be lost without a word.
-    if (new_state is State.DONE and status.owner is not None
-            and status.owner == _owner.current_owner()):
-        said = tell.unheard(paths, status, keep=False)
-        if said:
+    # Nobody reads the brief of a finished task again: words that this
+    # claim's session was not told of would be lost without a word. Asked of
+    # the claim, not of who releases: a resumed session is another process.
+    said = tell.unheard(paths, status) if new_state is State.DONE else ""
+    if said:
+        tell.clear(paths, status.id)
+        if tell.left(paths, status.id):  # refused now, refused for ever
+            print(f"note: {said}", file=sys.stderr)
+        else:
             log.warning("release refused: %s: its brief has a new part",
                         status.id, extra=ALSO_PRINTED)
             print(f"error: not released. {said} Do what it asks for, then "

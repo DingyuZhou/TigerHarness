@@ -782,12 +782,14 @@ def hears_stop(team_dir: Path) -> bool:
 
 def hears_tell(team_dir: Path) -> bool:
     """Whether the team's stop check also tells a session of a new part of
-    its brief: a copy from before ``journal tell`` does not."""
+    its brief: a copy from before ``journal tell`` does not. Read with a
+    bound, and never waited on: the journal's commands ask."""
     from tigerharness import stop_check
+    from tigerharness.journal import operator_words
 
     try:
-        text = (team_dir / STOP_CHECK_HOOK).read_text(encoding="utf-8")
-    except (OSError, ValueError):
+        text = operator_words.read_text(team_dir / STOP_CHECK_HOOK)
+    except OSError:
         return False
     return stop_check.NEWS in text
 

@@ -42,7 +42,7 @@ task the one the session holds; a lease that is anything else asks
 nothing.
 
 **New words in the brief.** ``tigerharness journal tell`` adds a part to
-the end of the task's ``task.md`` and, when a session is at work on it,
+the end of the task's ``task.md`` and, while a claim on the task stands,
 leaves ``journal/.brief-news-<task id>.json``, which names that claim's
 ``session_ref``. The session that holds the task by that claim hears once,
 in fixed words (:data:`NEW_PART`), to read it; any other claim reads the

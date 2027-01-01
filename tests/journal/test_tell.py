@@ -20,7 +20,7 @@ import pytest
 from tests.hookrun import SMALL_KIB, Run, run_hook
 from tests.journal.test_cli import _note, _seed, _seed_workflow
 from tigerharness import markers, stop_check as sc, vendors
-from tigerharness.journal import operator_words, tell
+from tigerharness.journal import lock, operator_words, tell
 from tigerharness.journal.cli import main
 from tigerharness.journal.models import State
 from tigerharness.journal.paths import JournalPaths
@@ -30,6 +30,8 @@ from tigerharness.vendors.codex import session as codex_session
 
 ASKED = "2026-12-09T08:00:00Z"
 SAID = sc.NEW_PART.format(task="t1")
+#: The screen's words where no hook tells the session.
+AT_COMMAND = "it hears of it at its next `journal step-done`"
 TIP = "ab" * 20
 #: A brief with what an append may spoil: CRLF, bad UTF-8, no last newline.
 BRIEF = b"# Do it\r\n\xff\xfe caf\xc3\xa9\n\n\n## Done when\nit is"
@@ -116,6 +118,7 @@ def _hook(paths: JournalPaths, env: dict[str, str] | None = None,
 def test_with_no_session_at_work_the_words_are_in_the_brief_and_that_is_all(
         paths, note, capsys, over) -> None:
     brief = _task(paths, **over)
+    operator_words.ensure(paths)  # as `journal new` left it
     before = {p: p.read_bytes() for p in paths.root.rglob("*")
               if p.is_file() and p != brief}
     assert _tell(paths, note()) == 0
@@ -133,12 +136,48 @@ def test_with_no_session_at_work_the_words_are_in_the_brief_and_that_is_all(
     assert words == "Use the new commit.\n"
 
 
-def test_a_session_whose_process_is_gone_is_none_at_work(
+@pytest.mark.parametrize("first", ["crash", "tell"])
+def test_a_session_that_is_resumed_after_a_crash_hears_of_it(
+        paths, busy, sandbox_proc, note, tmp_path, capsys, first) -> None:
+    """It goes on under its old claim, as another process with the same
+    session id, and looks at the brief no more than one that never
+    stopped."""
+    if first == "crash":
+        sandbox_proc.kill(7)
+    assert _tell(paths, note()) == 0
+    out = capsys.readouterr().out
+    if first == "crash":
+        assert "No session is at work on it" in out
+        assert "The session that had it hears of them, should it go on" in out
+    else:
+        sandbox_proc.kill(7)
+    done = ("release", "t1", "--state", "done")
+    assert _run(paths, *done) == 1  # it did not look yet
+    assert f"not released. {SAID}" in capsys.readouterr().err
+    assert _tell(paths, note()) == 0
+    assert _hook(paths) == SAID
+    assert _hook(paths) == ""
+    assert _run(paths, *done) == 0
+
+
+def test_a_resumed_codex_session_hears_it_by_its_id(
+        paths, sandbox_proc, note, tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv(codex_session.ID_ENV, "cx")
+    _held(paths, sandbox_proc.owner(7, 700, session_id="cx"))  # gone
+    assert _tell(paths, note()) == 0
+    sandbox_proc.me(comm="codex")
+    for heard in (True, False):
+        assert _step(paths, tmp_path) == 0
+        assert (SAID in capsys.readouterr().out) is heard
+
+
+def test_word_that_cannot_be_left_for_a_crashed_session(
         paths, busy, sandbox_proc, note, capsys) -> None:
     sandbox_proc.kill(7)
+    (_news(paths) / "x").mkdir(parents=True)
     assert _tell(paths, note()) == 0
-    assert "No session is at work on it" in capsys.readouterr().out
-    assert not _news(paths).exists()
+    out = capsys.readouterr().out
+    assert "No session is at work on it" in out and "should it" not in out
 
 
 def test_the_session_at_work_hears_of_it_once(paths, busy, note,
@@ -315,6 +354,15 @@ def test_a_brief_that_is_no_file_of_its_own_is_left_alone(
     assert brief.is_symlink() == (plant == "link")
 
 
+def test_it_waits_for_the_tasks_lock(paths, busy, note, monkeypatch,
+                                     capsys) -> None:
+    monkeypatch.setattr(lock, "WAIT_S", 0.0)
+    with lock.task_lock(paths, "t1"):
+        assert _tell(paths, note()) == 1
+    assert busy.read_bytes() == BRIEF and not _news(paths).exists()
+    assert _tell(paths, note()) == 0
+
+
 def test_two_at_the_same_moment_both_stay(paths, tmp_path) -> None:
     brief = _task(paths)
     runs = []
@@ -488,10 +536,23 @@ def test_an_unclear_quote_writes_nothing(paths, busy, note, capsys, words,
     assert operator_words.read(paths, "t1") == []
 
 
-def test_their_folder_cannot_be_made(paths, note, capsys) -> None:
+def test_a_quote_told_before_their_folder_was_made_is_not_theirs(
+        paths, note) -> None:
+    """Else the next claim makes the folder, lists the task as queued before
+    it, and calls the quote their words."""
+    _task(paths)
+    assert not operator_words.folder(paths).exists()
+    assert _tell(paths, note(QUOTED)) == 0
+    operator_words.ensure(paths)
+    assert operator_words.grandfathered(paths)["t1"].brief == (
+        operator_words.NONE)
+
+
+@pytest.mark.parametrize("flag", [(), ("--operator-words",)])
+def test_their_folder_cannot_be_made(paths, note, capsys, flag) -> None:
     brief = _task(paths)
     (paths.root / operator_words.FOLDER).write_text("")
-    assert _tell(paths, note(QUOTED), "--operator-words") == 1
+    assert _tell(paths, note(QUOTED), *flag) == 1
     assert "Nothing was written" in capsys.readouterr().err
     assert brief.read_bytes() == BRIEF
 
@@ -581,7 +642,7 @@ def test_a_codex_session_hears_it_at_its_next_command(
     for command in ("step-done", "claim"):
         assert _tell(paths, note()) == 0
         out = capsys.readouterr().out
-        assert "(pid" in out and "its next `journal step-done`" in out
+        assert "(pid" in out and AT_COMMAND in out
         assert "init --refresh" not in out  # it would bring Codex no hook
         for heard in (True, False):
             assert (_step(paths, tmp_path) if command == "step-done"
@@ -639,16 +700,42 @@ def test_a_step_filed_by_another_session_tells_it_nothing(
     assert _news(paths).exists()
 
 
-def test_where_the_hook_tells_it_the_commands_do_not(
+def test_where_a_hook_should_tell_it_the_commands_do_not_end_it(
         paths, sandbox_proc, note, tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
     _held(paths, sandbox_proc.owner(os.getppid(), 500, session_id="me"))
     assert _tell(paths, note()) == 0
+    # Nothing here knows whether the hook runs (its entry in the settings
+    # may be gone): said by both is better than by neither.
+    assert _step(paths, tmp_path) == 0
+    assert SAID in capsys.readouterr().out
+    assert _hook(paths) == SAID
     assert _step(paths, tmp_path) == 0
     assert SAID not in capsys.readouterr().out
-    assert _hook(paths) == SAID
-    # An older copy of the check says nothing, so the commands do.
+    # An older copy of the check says nothing, so the commands end it.
     (paths.root.parent / STOP_CHECK_HOOK).write_text("# 0.10.0\n")
+    assert _tell(paths, note()) == 0
+    for heard in (True, False):
+        assert _step(paths, tmp_path) == 0
+        assert (SAID in capsys.readouterr().out) is heard
+
+
+@pytest.mark.parametrize("plant", ["fifo", "zero", "folder", "gone"])
+def test_an_odd_file_in_the_hooks_place_holds_no_command_up(
+        paths, sandbox_proc, note, tmp_path, monkeypatch, capsys,
+        plant) -> None:
+    hook = paths.root.parent / STOP_CHECK_HOOK
+    hook.unlink()
+    if plant == "fifo":
+        os.mkfifo(hook)
+    elif plant == "zero":
+        hook.symlink_to("/dev/zero")
+    elif plant == "folder":
+        hook.mkdir()
+    assert claude_setup.hears_tell(paths.root.parent) is False
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
+    sandbox_proc.me()
+    _held(paths, sandbox_proc.owner(os.getppid(), 500, session_id="me"))
     assert _tell(paths, note()) == 0
     assert _step(paths, tmp_path) == 0
     assert SAID in capsys.readouterr().out
@@ -665,13 +752,51 @@ def test_a_worker_hears_it_from_its_own_check_whatever_the_teams_says(
     assert _tell(paths, note()) == 0
     assert "after one of its next tool calls" in capsys.readouterr().out
     monkeypatch.setenv(markers.WORKER_ENV, "x")
-    _held(paths, sandbox_proc.me(), "t2")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
+    sandbox_proc.me()
+    _held(paths, sandbox_proc.owner(os.getppid(), 500, session_id="me"), "t2")
     assert _tell(paths, note(), task="t2") == 0
     capsys.readouterr()
     assert _run(paths, "step-done", "--task", "t2", "--step", "s",
                 "--output", _note(tmp_path)) == 0
-    assert SAID.replace("t1", "t2") not in capsys.readouterr().out
-    assert _news(paths, "t2").exists()
+    assert SAID.replace("t1", "t2") in capsys.readouterr().out
+    assert _news(paths, "t2").exists()  # for its own check to say
+
+
+def test_a_claude_session_whose_process_cannot_be_seen(
+        paths, sandbox_proc, note, tmp_path, monkeypatch, capsys) -> None:
+    """In Claude Code's sandbox a command sees no ``claude`` above it: the
+    claim's process is a shell, and the session id says the rest."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
+    sandbox_proc.me(comm="bash")
+    _held(paths, sandbox_proc.owner(os.getppid(), 500, session_id="me"))
+    assert _tell(paths, note()) == 0
+    assert "after one of its next tool calls" in capsys.readouterr().out
+    assert _step(paths, tmp_path) == 0  # a helper's, perhaps
+    assert _hook(paths) == SAID
+
+
+def test_a_claude_session_without_an_id_hears_it_from_the_commands(
+        paths, sandbox_proc, note, tmp_path, capsys) -> None:
+    """The hook knows a session by its id."""
+    _held(paths, sandbox_proc.me())
+    assert _tell(paths, note()) == 0
+    assert AT_COMMAND in capsys.readouterr().out
+    for heard in (True, False):
+        assert _step(paths, tmp_path) == 0
+        assert (SAID in capsys.readouterr().out) is heard
+
+
+def test_a_roster_that_names_no_tool_still_tells(paths, sandbox_proc, note,
+                                                 capsys) -> None:
+    (paths.root.parent / "configs" / "personas.yaml").write_text(
+        "personas:\n  - {name: Ayako, vendor: nobody}\n")
+    sandbox_proc.add(7, "bash", starttime=700)
+    _held(paths, sandbox_proc.owner(7, 700, session_id="me"),
+          persona="Ayako")
+    assert _tell(paths, note()) == 0
+    assert AT_COMMAND in capsys.readouterr().out
+    assert _hook(paths) == SAID
 
 
 def test_a_person_at_a_terminal_hears_it_from_the_commands(
@@ -680,13 +805,13 @@ def test_a_person_at_a_terminal_hears_it_from_the_commands(
     _held(paths, sandbox_proc.owner(7, 700))
     assert _tell(paths, note()) == 0
     out = capsys.readouterr().out
-    assert "its next `journal step-done`" in out and "--refresh" not in out
+    assert AT_COMMAND in out and "--refresh" not in out
 
 
 def test_a_session_that_cannot_be_looked_at_counts_as_at_work(
         paths, busy, sandbox_proc, note, capsys) -> None:
     sandbox_proc.set_pidns("pid:[1]")
-    sandbox_proc.kill(7)
+    sandbox_proc.add(7, "codex")  # another one, with the same number
     assert _tell(paths, note()) == 0
     assert "after one of its next tool calls" in capsys.readouterr().out
     assert _hook(paths) == SAID
@@ -707,6 +832,32 @@ def test_a_task_is_not_finished_over_words_nobody_read(
     assert f"error: not released. {SAID}" in err
     assert paths.status_json("t1").read_bytes() == status
     assert _run(paths, *done) == 0
+
+
+def test_a_file_that_stays_does_not_hold_the_task_for_ever(
+        paths, codex, note, monkeypatch, capsys) -> None:
+    """A journal folder that cannot be written, say."""
+    assert _tell(paths, note()) == 0
+    monkeypatch.setattr(tell, "clear", lambda paths, task_id: None)
+    assert _run(paths, "release", "t1", "--state", "done") == 0
+    assert f"note: {SAID}" in capsys.readouterr().err
+
+
+def test_a_step_whose_words_did_not_get_out_says_it_again(
+        paths, codex, note, tmp_path, monkeypatch) -> None:
+    assert _tell(paths, note()) == 0
+
+    class Closed(io.StringIO):
+        def write(self, text: str) -> int:
+            if text == SAID:
+                raise BrokenPipeError
+            return len(text)
+
+    with monkeypatch.context() as m:
+        m.setattr(sys, "stdout", Closed())
+        with pytest.raises(BrokenPipeError):
+            _step(paths, tmp_path)
+    assert _news(paths).exists()
 
 
 @pytest.mark.parametrize("end", [
