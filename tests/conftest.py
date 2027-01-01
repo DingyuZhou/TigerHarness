@@ -59,9 +59,11 @@ one_computer.list_backwards()
 
 #: The most data memory one process of a run may take, in bytes (less when the
 #: run was started with less), and what it may take on top once a test ran into
-#: that, for the report. The whole suite takes 0.3 GB a process at its peak
-#: (2026-12-27, under coverage). A hard limit (``ulimit -d`` sets one) cannot
-#: be raised, so the cap leaves the room below it (half of a very low one).
+#: that, for the report. The whole suite takes 1.1 GB a process at its peak
+#: (GitHub, Python 3.14, 2027-01-01, under coverage): the bridge's largest
+#: tests, on top of what those before them left. A hard limit (``ulimit -d``
+#: sets one) cannot be raised, so the cap leaves the room below it (half of a
+#: very low one).
 MEMORY_CAP = 1_500_000_000
 REPORT_ROOM = 200_000_000
 SOFT, HARD = resource.getrlimit(resource.RLIMIT_DATA)
