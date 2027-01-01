@@ -1329,12 +1329,13 @@ class TestTheWindows:
         "{\"boot_id\": \"b\", \"windows\": [{\"from\": -1, \"to\": 2}]}",
         "{\"boot_id\": \"b\", \"windows\": [{\"from\": true, \"to\": 2}]}",
         "{\"boot_id\": \"b\", \"windows\": {}}", "x" * 5000, "[" * 3000])
-    def test_a_window_record_that_is_no_record(self, team,
-                                               sandbox_worker_home, body):
+    def test_a_window_record_that_is_no_record(
+            self, team, sandbox_worker_home, body, deep_json_refused):
         state = worker.state_dir(team, sandbox_worker_home)
         state.mkdir(parents=True, exist_ok=True)
         (state / ws.WINDOWS).write_text(body)
         assert ws.refused(team, self.who(500)) == ws.UNREAD
+        assert bool(deep_json_refused) is body.startswith("[[")
 
     def test_a_planted_fifo_or_link(self, team, sandbox_worker_home, tmp_path):
         state = worker.state_dir(team, sandbox_worker_home)

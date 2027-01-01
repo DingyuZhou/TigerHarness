@@ -808,12 +808,11 @@ def test_a_told_record_that_cannot_be_read_counts_as_none(
 
 
 def test_a_told_record_a_session_wrote_never_silences_or_floods(
-    team: Path, home: Path, monkeypatch: pytest.MonkeyPatch,
+    team: Path, home: Path, deep_json_refused: list[str],
 ) -> None:
     """Attack 2, L1: a 400-digit number raised past every catch (silent
     for good); 16 keys dated ahead pushed the trouble's own out (a DM
-    every try); deep JSON raised RecursionError (forced here: the record's
-    8 KiB hold no depth that Python refuses, on the usual stack)."""
+    every try); deep JSON raised RecursionError."""
     state = worker.state_dir(team, home)
     state.mkdir(parents=True)
     record = state / "told.json"
@@ -827,18 +826,9 @@ def test_a_told_record_a_session_wrote_never_silences_or_floods(
     for _ in range(3):
         _prepare(team, home, Look(problem), told)
     assert len(told.texts) == 1  # the planted keys are dropped, its own kept
-    deep = '{"told": ' + "[" * 4000 + "]" * 4000 + "}"
-    record.write_text(deep)
-    real, refused = json.loads, []
-
-    def loads(text, *args, **kw):
-        if text == deep:
-            refused.append(text)
-            raise RecursionError("maximum recursion depth exceeded")
-        return real(text, *args, **kw)
-    monkeypatch.setattr(worker.json, "loads", loads)
+    record.write_text('{"told": ' + "[" * 4000 + "]" * 4000 + "}")
     _prepare(team, home, Look([guard_check.Problem("tools-missing", "x", "f")]), told)
-    assert len(told.texts) == 2 and refused
+    assert len(told.texts) == 2 and deep_json_refused
 
 
 def test_telling_never_raises(

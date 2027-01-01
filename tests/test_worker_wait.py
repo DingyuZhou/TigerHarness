@@ -599,9 +599,11 @@ class TestTheRecord:
     @pytest.mark.parametrize("data", [
         b"{", b"[]", b'{"belt": "maybe"}', b"\xff",
         b"[" * 2000 + b"]" * 2000, b"x" * (ws.RECORD_MAX + 1)])
-    def test_a_record_that_is_no_record_refuses(self, team, home, data):
+    def test_a_record_that_is_no_record_refuses(
+            self, team, home, data, deep_json_refused):
         self.write(team, home, session().key, data[:ws.RECORD_MAX + 1])
         assert ws.belt(team, session(), home=home) == ""
+        assert bool(deep_json_refused) is data.startswith(b"[[")
         assert ws.refused(team, session(), home=home) == ws.UNREAD
 
     def test_a_link_fifo_or_second_name_refuses(self, team, home, tmp_path):

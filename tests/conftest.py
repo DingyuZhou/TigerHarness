@@ -35,6 +35,7 @@ import contextlib
 import functools
 import gc
 import itertools
+import json
 import os
 import resource
 import shutil
@@ -83,8 +84,9 @@ def cap_memory() -> None:
     maybe that session (11 GB on 2026-12-26, by a fake clock that stood
     still). What a test starts has the cap too. ``RLIMIT_DATA`` counts
     memory a process may write to, used or not, a thread's whole stack too
-    (:data:`THREAD_STACK`, so that the cap leaves the same room on every
-    computer); address space it may not write to yet is free. The soft
+    (:data:`THREAD_STACK` in the run itself, so that its tests have the same
+    room on every computer; what a test starts has the computer's own);
+    address space it may not write to yet is free. The soft
     limit alone, so a test that needs more can raise it for itself; a lower
     one stays."""
     threading.stack_size(THREAD_STACK)
@@ -1288,3 +1290,21 @@ def sandbox_proc(
     fake.me()
     monkeypatch.setattr(owner, "PROC_ROOT", fake.root)
     return fake
+
+
+@pytest.fixture
+def deep_json_refused(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """``json.loads`` refuses a text nested a thousand deep or more, and it is
+    noted here. Python itself refuses only from near 10,000 (3.12) or far
+    more, and what a session may plant in a small record nests less deep: a
+    reader that catches the ``RecursionError`` needs it forced."""
+    real, refused = json.loads, []
+
+    def loads(text, *args, **kw):
+        said = text if isinstance(text, str) else bytes(text).decode("latin-1")
+        if "[" * 1000 in said:
+            refused.append(said)
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(text, *args, **kw)
+    monkeypatch.setattr(json, "loads", loads)
+    return refused
