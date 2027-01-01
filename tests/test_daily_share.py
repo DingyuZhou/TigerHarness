@@ -436,6 +436,43 @@ class TestWhoHears:
         _report(team, day(4))
         assert _kinds(slack) == [PAUSES, PAUSES, GOES_ON]
 
+    def test_a_day_that_moves_under_a_real_one_is_no_news(
+            self, team, paths, plan, slack) -> None:
+        """Another team works on while the 5-hour limit holds this one back:
+        the weekly reading passes one day's number after the other. That part
+        is planned, so the 5-hour limit is told once."""
+        for check, used in enumerate((29, 31, 41, 52, 63)):
+            plan(used, 91, five_resets=day(3) + 4 * HOUR)
+            _report(team, day(3) + check * 600)
+        assert _kinds(slack) == [PAUSES]
+        assert _pause(paths)["ends"] == day(7)
+        plan(63)
+        _report(team, day(3) + 4 * HOUR)
+        _report(team, day(7))
+        assert _kinds(slack) == [PAUSES, GOES_ON]
+
+    def test_the_next_real_one_is_told_whatever_came_first(
+            self, team, paths, plan, slack) -> None:
+        """Told of both at once, then of the next 5-hour limit during what is
+        left, the share's: that one is real again."""
+        plan(41, 91, five_resets=day(3) + HOUR)
+        _report(team, day(3))
+        assert _kinds(slack) == [PAUSES]
+        assert slack.texts[0].endswith("Work goes on by itself once there is "
+                                       "room again.")
+        plan(41)
+        _report(team, day(3) + HOUR)
+        assert _kinds(slack) == [PAUSES]
+        for five_resets in (day(3) + 9 * HOUR, None):  # not told: still news
+            plan(41, 92, five_resets=five_resets)
+            _report(team, day(3) + 5 * HOUR)
+            _report(team, day(3) + 5 * HOUR + 600)
+            plan(41)
+            _report(team, day(3) + 9 * HOUR)
+        assert _kinds(slack) == [PAUSES] * 3
+        _report(team, day(5))
+        assert _kinds(slack) == [PAUSES] * 3 + [GOES_ON]
+
     def test_one_slack_did_not_take_is_not_told_late(self, team, paths, plan,
                                                      slack) -> None:
         """The team never heard of the real one, so it hears of no end."""
@@ -564,6 +601,19 @@ def test_a_teammate_who_waits_for_the_share_is_no_news(
     assert "the work of Bo has waited a day for Made Up" in said
 
 
+def test_a_teammate_at_a_line_too_does_not_wait_for_the_share(
+        team, paths, plan, made_up_vendor, monkeypatch) -> None:
+    """The 5-hour limit's own line and the share at once: a real wait, which
+    the Operator hears of after a day."""
+    monkeypatch.setattr(dt, "may_start", lambda *a: True)
+    made_up_vendor(plan="Made", limits=lambda: (
+        ug.Limit("5-hour", 91.0), ug.Limit("weekly", 12.0, RESET)))
+    _roster(paths)
+    ug.write_share(paths, 10)
+    look = due.look(paths, "made-up", [cli._load_task(paths, "b1")], team, WEEK)
+    assert look.waits_for == due.PLAN and "and 12% of its weekly" in look.paused
+
+
 # ---------------------------------------------------------------- the command
 
 
@@ -640,7 +690,7 @@ class TestTheCommand:
         assert _usage(paths, "--daily", "none") == 0
         assert ug.asked_to_stop(paths) == "" == ug.why_paused(paths)
 
-    def test_a_pause_changes_its_kind_with_the_lines(self, team, paths,
+    def test_a_pause_changes_its_kind_with_the_lines(self, team, paths, plan,
                                                      slack) -> None:
         """The weekly line goes under the reading and up again: told when it
         is the line, and the end only when work goes on."""
@@ -655,9 +705,53 @@ class TestTheCommand:
         assert ug.by_share(paths)
         _report(team, self.now)
         assert _kinds(slack) == [PAUSES]
+        # The line it was told of is gone, so the next one is news, though
+        # it ends before the week the first was told to last for.
+        plan(25, 91, five_resets=self.now + HOUR)
+        _report(team, self.now)
+        assert _kinds(slack) == [PAUSES, PAUSES]
+        plan(25)
         assert _usage(paths, "--daily", "none") == 0
         _report(team, self.now)
-        assert _kinds(slack) == [PAUSES, GOES_ON]
+        assert _kinds(slack) == [PAUSES, PAUSES, GOES_ON]
+
+    def test_without_a_share_a_pause_that_stands_is_left_alone(
+            self, team, paths) -> None:
+        """New lines end a pause or leave it to the next check, as ever."""
+        ug.write_team_lines(paths, {"weekly": 20})
+        ug.after_check(team, self.now)
+        before = (paths.root / ug.PAUSE_FILE).read_bytes()
+        assert _usage(paths, "--weekly", "22") == 0
+        assert (paths.root / ug.PAUSE_FILE).read_bytes() == before
+
+    def test_each_change_of_kind_is_logged(self, team, paths, caplog) -> None:
+        """Also one that the command makes, before any check."""
+        ug.write_share(paths, 10)
+        ug.after_check(team, self.now)
+        assert _usage(paths, "--weekly", "25") == 0
+        ug.after_check(team, self.now)
+        assert _usage(paths, "--weekly", "75") == 0
+        ug.after_check(team, self.now)
+        assert sum("usage guard: Shohoku pauses: " in each or
+                   f"usage guard: {team.name} pauses: " in each
+                   for each in caplog.messages) == 3
+
+    def test_lines_written_before_a_share_that_is_not_count_at_once(
+            self, team, paths, monkeypatch, capsys) -> None:
+        ug.write_share(paths, 5)
+        ug.write_team_lines(paths, {"weekly": 20})
+        ug.after_check(team, self.now)
+        assert _pause(paths)["ends"] == RESET
+
+        def full(*a: object) -> None:
+            raise OSError("no space")
+
+        monkeypatch.setattr(ug, "write_share", full)
+        assert _usage(paths, "--weekly", "75", "--daily", "10") == 1
+        assert "cannot write this team's daily share: no space" in (
+            capsys.readouterr().err)
+        assert _pause(paths)["ends"] == day(6)
+        assert _usage(paths, "--daily", "10") == 1  # no lines: nothing to do
 
     def test_a_pause_for_the_hours_stays_one(self, team, paths) -> None:
         pause = ug.Pause(True, "the hours", self.now + 60, hours=True)

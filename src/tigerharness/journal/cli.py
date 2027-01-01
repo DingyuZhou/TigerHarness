@@ -2563,7 +2563,7 @@ def _print_stop_notice(paths: JournalPaths, status: Status) -> bool:
                if usage_guard.off_hours(paths, vendor=vendor) else
                f"the {plan} is used as far as this team's daily share allows "
                f"today, and its unattended work waits until the share allows "
-               f"more"
+               f"more, as planned: there is no need to tell the Operator"
                if usage_guard.by_share(paths, vendor=vendor) else
                f"the {plan} is nearly used up, and drives pause until it "
                f"has room again")
@@ -3950,6 +3950,8 @@ def _set_usage(args: argparse.Namespace, paths: JournalPaths,
         except OSError as exc:
             print(f"error: cannot write this team's daily share: {exc}",
                   file=sys.stderr)
+            if new:  # the lines are written, and count at once as always
+                usage_guard.lines_changed(paths, time.time())
             return 1
         print(f"daily share: this team's is now {share}% of the weekly limit "
               f"a day (written to {path})." if share else

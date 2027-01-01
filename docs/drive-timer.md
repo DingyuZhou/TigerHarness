@@ -920,7 +920,8 @@ planted files, a `chmod`, a lease or a link cannot keep a stop from being
 heard in silence.
 
 **A pause cannot get stuck.** The pause file holds for three hours, or
-until the limit resets if that is sooner, and each check renews it: if the
+until the limit resets (or the day the [daily share](#a-daily-share) has
+room again) if that is sooner, and each check renews it: if the
 timer is stopped meanwhile, it lapses by itself. A team without the stop
 check (no `init --refresh` since it came) still starts no drive at the
 line, but its running drives go on until they claim a task or record a
@@ -942,6 +943,9 @@ resets, and is cut into seven days of 24 hours from that moment. With a
 share of 10 the team's drives pause at 10% of the weekly limit on the first
 day, 20% on the second, 50% on the fifth, 70% on the last, and never past
 the team's weekly line. Room that nobody used is still there the next day.
+Seven times the share is the most the week can come to: with 10 the team
+stops at 70%, and 11 is the smallest that reaches the usual weekly line of
+75%.
 
 **To put one team before another on the same plan**, give the share to the
 team that should step back, and none to the team that should go first. The
@@ -950,7 +954,10 @@ chats too. So when the first team has a big day, the one with the share
 waits until the days catch up, and when the first is quiet, the room is
 there for the other. Neither needs to know of the other. The share is no
 part set aside for the team: on a day when others used the plan past
-today's number, it does no work by itself.
+today's number, it does no work by itself. If the first team uses more than
+the last day's number (70% with a share of 10), the other waits until the
+week resets. To keep room for it, give the first team a lower weekly line
+(`journal usage --weekly 60` in its folder).
 
 **When today's number is reached**, the team pauses [as at a
 line](#the-usage-line). Work goes on by itself on the first day whose number
@@ -962,7 +969,9 @@ when work goes on, at the earliest: others may use more before then.
 - *Nobody gets a message about it*: this pause is planned, as at the end of
   the [work hours](#work-hours). The check's log says it. Should the 5-hour
   limit or the weekly line be reached as well, the message goes out as
-  always. Once you were told of a pause, you are told when work goes on.
+  always, for that part alone. Once you were told of a pause, you are told
+  when work goes on, which can be later than that limit's reset if the
+  share still holds the team back.
 - *A new share counts at once*, also for a pause that runs. Work that runs
   hears of a pause within about ten minutes, as at a line.
 - *A plan that does not say when its week resets* is held by the weekly line
@@ -1770,7 +1779,7 @@ To go back to tigerharness 0.6.2 and its autodrive:
    `tigerharness autodrive start` with 0.6.2.
 
 The `journal/.locks/`, `journal/.new/` and `journal/.drive-feed/` folders,
-`journal/board.json`, `journal/usage-lines.json` and `journal/.usage-pause.json` this version leaves behind are harmless to 0.6.2, which never reads them.
+`journal/board.json`, `journal/usage-lines.json`, `journal/daily-share.json` and `journal/.usage-pause.json` this version leaves behind are harmless to 0.6.2, which never reads them.
 
 To go back to a 0.7 checkout from before the drive limit and parallel
 drives, run `drive-timer remove` with this version first: it stops every
@@ -1783,7 +1792,7 @@ with the older one. Its units run `claude` directly.
 An older `install` over these units refuses them as edited by hand, and
 with `--force` takes `/bin/sh`, the first word of their `ExecStart`, for
 `claude`. The limit file, the usage line and reading, the slot folder,
-`journal/board.json`, `journal/usage-lines.json` and `journal/.usage-pause.json` are harmless to it, which never reads them
+`journal/board.json`, `journal/usage-lines.json`, `journal/daily-share.json` and `journal/.usage-pause.json` are harmless to it, which never reads them
 (a 0.7 that has the usage line reads the usage line and the pause file,
-whose shapes are the same, and not `journal/usage-lines.json`: its drives
-pause at the computer's line).
+whose shapes are the same, and neither `journal/usage-lines.json` nor
+`journal/daily-share.json`: its drives pause at the computer's line).

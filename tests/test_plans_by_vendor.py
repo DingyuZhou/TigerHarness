@@ -546,4 +546,4 @@ def test_a_team_with_one_vendor_sees_no_change(paths, plans, monkeypatch, text,
         "plan usage:   5-hour 90%, weekly 10%, read 0 min ago",
         *(ug._line_text(ug.Line(n, 75, ug.DEFAULT), paths) for n in ug.NAMES),
         f"paused:       {why}"]
-    assert {*then, "share"} == set(asdict(ug.Pause()))
+    assert {*then, "share", "line_ends"} == set(asdict(ug.Pause()))

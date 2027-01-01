@@ -208,6 +208,9 @@ LATELY_S = 1800.0
 #: Reset times closer than this are the same one: Claude Code's vary by a
 #: second.
 SAME_S = 300.0
+#: :attr:`Pause.told` once what the team was told of has room again, while
+#: its daily share still holds its work back: a time before any other.
+TOLD_IS_OVER = -DAY_S
 
 
 # ---------------------------------------------------------------- the line
@@ -931,6 +934,9 @@ class Pause:
     *unread_told* is whether the team was told so last. *hours*: the pause
     is the end of the team's work hours, not the plan's. *share*: only the
     team's daily share asks for it. Both are planned, so nobody is told.
+    *line_ends*: the share is one part of it, and a limit at its own line
+    another: when that part ends, as *ends* says it, and the only part that
+    is told; None when there are not both.
 
     Its texts are bounded when it is made (:func:`_printable`, to
     :data:`WHY_MAX` and :data:`REASON_MAX`), whatever the reading or an old
@@ -946,6 +952,7 @@ class Pause:
     unread_told: bool = False
     hours: bool = False
     share: bool = False
+    line_ends: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "why", _printable(self.why, WHY_MAX))
@@ -955,6 +962,11 @@ class Pause:
         """Whether nothing here is left for a check to take back or tell."""
         return not (self.paused or self.told is not None
                     or bool(self.unread) != self.unread_told)
+
+    def shared(self) -> bool:
+        """Whether the team's daily share is any part of what asks for
+        it."""
+        return self.share or self.line_ends is not None
 
 
 def _load_pause(paths: "JournalPaths", vendor: str | None = None) -> Pause:
@@ -971,14 +983,15 @@ def _load_pause(paths: "JournalPaths", vendor: str | None = None) -> Pause:
             PAUSE_FILE, vendor), STATE_FILE_MAX))
         if "vendor" in data and data["vendor"] != (vendor or vendor_of(paths)):
             return Pause()
-        told = data["told"]
+        told, line_ends = data["told"], data.get("line_ends")
         return Pause(bool(data["paused"]), _text(data["why"]),
                      float(data["until"]), float(data["ends"]),
                      None if told is None else float(told),
                      # Not in a file an earlier version left.
                      _text(data.get("unread") or ""),
                      bool(data.get("unread_told")),
-                     bool(data.get("hours")), bool(data.get("share")))
+                     bool(data.get("hours")), bool(data.get("share")),
+                     None if line_ends is None else float(line_ends))
     except (OSError, LineError, ValueError, KeyError, TypeError,
             OverflowError, RecursionError):
         return Pause()
@@ -987,8 +1000,8 @@ def _load_pause(paths: "JournalPaths", vendor: str | None = None) -> Pause:
 def _pause_text(paths: "JournalPaths", pause: Pause,
                 vendor: str | None) -> str:
     said = asdict(pause)
-    if not pause.share:  # without one, the file is as it always was
-        del said["share"]
+    if not pause.shared():  # the file is as it was before there was one
+        del said["share"], said["line_ends"]
     return json.dumps({**said, **({} if vendor else named(paths))}) + "\n"
 
 
@@ -1078,7 +1091,7 @@ def _end_stale(paths: "JournalPaths", reading: Reading, now: float,
 def _ended(pause: Pause, reading: Reading, now: float, vendor: str) -> Pause:
     """*pause*, over now."""
     return replace(pause, paused=False, hours=False, share=False,
-                   why=_standing(reading, now, vendor),
+                   line_ends=None, why=_standing(reading, now, vendor),
                    until=min(pause.until, now))
 
 
@@ -1086,27 +1099,36 @@ def _begun(pause: Pause, over: list[Limit], lines: Mapping[str, Line],
            now: float, vendor: str) -> Pause:
     """*pause*, for the limits *over* their lines now."""
     ends = _goes_on(over, lines)
+    at_line = [w for w in over if not lines[w.name].by_share(w)]
+    # What the team was told of has room again when only the share is left:
+    # the next limit at its own line is news, whenever that one ends.
+    told = (pause.told if at_line or pause.told is None else TOLD_IS_OVER)
     # Drives may go on when there is room again, before any check.
-    return replace(pause, paused=True, hours=False,
-                   share=_share_alone(over, lines),
-                   why=_why(over, lines, vendor, now), ends=ends,
+    return replace(pause, paused=True, hours=False, share=not at_line,
+                   line_ends=(_goes_on(at_line, lines)
+                              if 0 < len(at_line) < len(over) else None),
+                   why=_why(over, lines, vendor, now), ends=ends, told=told,
                    until=min(now + PAUSE_FOR_S, ends or math.inf))
 
 
 def lines_changed(paths: "JournalPaths", now: float) -> None:
     """After ``journal usage`` set the lines or the daily share: a pause
     they no longer ask for ends now, not at the next check, for the work
-    that runs, and one they ask for still ends when they say. One they ask
-    for only now begins at the next check."""
+    that runs, and one that a share is or was part of ends when they say
+    now. One they ask for only now begins at the next check."""
     def look(vendor: str | None) -> None:
         if not (asked_to_stop(paths, now, vendor)
                 and why_paused(paths, now, vendor)):
             return
-        pause = _load_pause(paths, vendor)
+        before = _load_pause(paths, vendor)
         name = vendor or vendor_of(paths)
         _, lines, over = _look(paths, now, name)
-        if over and not pause.hours:
-            _save_pause(paths, _begun(pause, over, lines, now, name), vendor)
+        if not over or before.hours:
+            return
+        pause = _begun(before, over, lines, now, name)
+        if before.shared() or pause.shared():
+            _save_pause(paths, pause, vendor)
+            _log_begun(paths.root.parent.name, before, pause)
 
     try:
         for_each_plan(paths, look)
@@ -1116,6 +1138,15 @@ def lines_changed(paths: "JournalPaths", now: float) -> None:
     except OSError as exc:
         log.warning("usage guard: a pause keeps its old end until the next "
                     "check: its file cannot be written: %s", exc)
+
+
+def _log_begun(team: str, before: Pause, pause: Pause) -> None:
+    """Log that *team* pauses for the plan, unless it did for the same kind
+    of reason. A warning, so that a unit's log shows it: for a planned pause
+    it is all there is, so one that turns into the other kind is logged
+    too."""
+    if before.hours or not before.paused or before.share != pause.share:
+        log.warning("usage guard: %s pauses: %s", team, pause.why)
 
 
 def paused_lately(paths: "JournalPaths", now: float | None = None,
@@ -1232,7 +1263,8 @@ def _after_check(team_dir: Path, paths: "JournalPaths", now: float,
     closed = work_hours.closed(paths, now)
     if closed:
         _save_pause(paths, replace(before, paused=True, hours=True,
-                                   share=False, why=closed[0],
+                                   share=False, line_ends=None,
+                                   why=closed[0],
                                    until=min(now + PAUSE_FOR_S, closed[1])),
                     other)
         if not (before.paused and before.hours):
@@ -1253,14 +1285,11 @@ def _after_check(team_dir: Path, paths: "JournalPaths", now: float,
     pause = replace(pause, unread=reading.error if unread else "")
     if pause != before:
         _save_pause(paths, pause, other)
-    # Warnings, so that a unit's log shows them: for a planned pause they
-    # are all there is, so one that turns into the other kind is logged too.
-    if over and (before.hours or not before.paused
-                 or before.share != pause.share):
-        log.warning("usage guard: %s pauses: %s", team_dir.name, pause.why)
-    elif before.hours and not over:
+    if over:
+        _log_begun(team_dir.name, before, pause)
+    elif before.hours:
         log.info("usage guard: %s's work hours have begun", team_dir.name)
-    elif before.paused and not over:
+    elif before.paused:  # a warning, so that a unit's log shows it
         log.warning("usage guard: %s's pause is over: %s", team_dir.name,
                     f"how far the {_plan(vendor)} is used cannot be read: "
                     f"{pause.unread}" if pause.unread else pause.why)
@@ -1295,10 +1324,11 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool],
     the team's work hours nothing is told, nor of a pause that only its daily
     share asks for: those are planned. A pause the team was told of that
     turns into a planned one is not over, so its end is told when work does
-    go on. What a planned one turns into is news."""
+    go on. What a planned one turns into is news, but not how long the
+    share's part of it comes to last."""
     pause = _load_pause(paths, other)
     planned = pause.paused and (pause.hours or pause.share)
-    if planned and (pause.hours or pause.unread or not pause.unread_told):
+    if planned and (pause.hours or not pause.unread_told):
         return  # but that the plan can be read again is no news of the pause
     from .shims import limits as jobs
 
@@ -1313,12 +1343,15 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool],
                  else "")
               + f". The reason: {pause.unread}")
     if pause.paused and not planned:
-        if pause.told is not None and pause.ends <= pause.told + SAME_S:
+        ends = pause.ends if pause.line_ends is None else pause.line_ends
+        if pause.told is not None and ends <= pause.told + SAME_S:
             return
         text = (f"{team} pauses its work{on}: {pause.why}. No new drive{on} "
                 f"starts, and a running one stops after the step it is on. "
-                f"Work{on} goes on by itself once the plan is below that.")
-        told = replace(pause, told=pause.ends, unread_told=False)
+                f"Work{on} goes on by itself once "
+                + ("there is room again." if pause.shared()
+                   else "the plan is below that."))
+        told = replace(pause, told=ends, unread_told=False)
     elif pause.told is not None:
         # Not "goes on" then: with no login, say, no drive starts at all.
         text = (f"{team}'s pause{on} is over: {cannot}." if pause.unread
