@@ -65,17 +65,19 @@ done or needs you.
 **Want it set up?** You need a Linux computer. (On a Mac, first make a small
 Linux machine in it, whichever plan you have: only steps 1 and 2 of [A team's
 computer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer).
-Then go on here, inside that machine.)
+Then go on here, inside that machine. A new window of the Mac's Terminal is the
+Mac again: type `limactl shell team` there first, and you are back in.)
 
 **On a ChatGPT plan?** Follow [its own
 page](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/codex-team.md):
 you need no Claude account, and nothing of the setup below.
 
 **On a Claude plan, let an AI do it.**
-No Claude Code yet? Run `curl -fsSL https://claude.ai/install.sh | bash` in a
-terminal (no `curl`? `sudo apt install curl` first). Then open a new terminal,
-type `claude`, sign in, and paste this. (`claude` not found? Sign out of the
-computer and in again.)
+No Claude Code yet? (The machine on a Mac has it.) Run
+`curl -fsSL https://claude.ai/install.sh | bash` in a terminal (no `curl`?
+`sudo apt install curl` first), then open a new one. Type `claude`, sign in (the
+link it shows opens in any browser, the Mac's too), and paste this. (`claude` not
+found? Sign out of the computer and in again.)
 
 > Set up TigerHarness for me. Use curl to save
 > https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/README.md
@@ -174,6 +176,10 @@ add at any time.
   `export PATH="$HOME/.local/bin:$PATH"` in front of that block.
 - **Some things need their own terminal:** anything that asks for a
   password, a sign-in or a yes. You cannot do those for them.
+- **Does `hostname` say `lima-team`?** This is a Linux machine on their Mac, and
+  a new terminal is the Mac: have them type `limactl shell team` there first,
+  every time. A project that is on the Mac is not in here yet. Typed on the Mac,
+  `limactl copy -r ~/code/website team:` copies it in.
 - **Keep secrets out of the chat.** Never ask them to paste a token to you,
   and do not repeat their email or account details.
 - **Do not install anything, or turn on an extra, that they have not agreed
@@ -200,25 +206,29 @@ claude --version
 claude auth status | grep -oE '"(loggedIn|authMethod)": *[^,}]*'
 uv --version
 git --version
+git config --get-regexp '^user'
 python3 --version
 systemctl --user show-environment > /dev/null && echo "systemd ok"
 ```
 
 | Command | Good | If not |
 |---|---|---|
-| `uname -s` | `Linux` | Stop here. It runs only on Linux. On a Mac, that can be [a small Linux machine](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/add-a-computer.md#a-teams-computer), with all of this done inside it. Linux inside Windows, WSL 2, has not been tested. |
+| `uname -s` | `Linux` | Stop here. It runs only on Linux. On a Mac, see "Want it set up?" above. Linux inside Windows, WSL 2, has not been tested. |
 | `claude --version` | a version | Ask, then install it: see below. |
 | `claude auth status ...` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "Open a new terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
 | `uv --version` | a version | Ask, then install it: see below. |
 | `git --version` | a version | **👤 Ask the person** to install it: `sudo apt install git`, or their system's way. |
+| `git config ...` | `user.name` and `user.email` | Git refuses commits without them. **👤 Ask the person** which name and e-mail address their commits should show (GitHub has one that hides theirs: Settings, Emails, `...@users.noreply.github.com`), then set both: see below. |
 | `python3 --version` | 3.9 or newer | **👤 Ask the person** to install it: `sudo apt install python3`, or their system's way. The safety guard needs it, and without it guards nothing. |
-| the last line | `systemd ok` | Go on, but skip steps 6 and 7. Those two need systemd. |
+| the last line | `systemd ok` | Go on, but skip steps 6 and 7. |
 
-To install Claude Code, and to install uv:
+To install Claude Code, to install uv, and to tell git who commits:
 
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
+git config --global user.name "Kim Example"
+git config --global user.email "kim@example.com"
 ```
 
 ## Step 2. Install TigerHarness
@@ -230,12 +240,10 @@ export PATH="$HOME/.local/bin:$PATH"
 tigerharness --help
 ```
 
-(The first line takes the newest release from PyPI. The second lets the
-person's own new terminals find `tigerharness`; the third does the same for
-this shell.)
+(The second line lets the person's own new terminals find `tigerharness`, the
+third this shell.)
 
 **Good:** a list of commands that includes `drive-timer`.
-(`tigerharness --version` names the version, from 0.7.0 on.)
 
 **If not:**
 
@@ -243,9 +251,6 @@ this shell.)
   `install`.
 - *There is no `drive-timer` in the list*: an older `tigerharness` comes first
   on the PATH. `which -a tigerharness` shows them all.
-
-Other ways to install are in the
-[reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#install-options).
 
 ## Step 3. Create the team
 
@@ -257,8 +262,7 @@ tigerharness init --team tigers --persona chief \
 ls -a tigers tigers/configs
 ```
 
-The two `--no-` flags leave the extras for later. `init` prints hints and a
-list of next steps: ignore them, the steps below cover them.
+Ignore the hints and next steps that `init` prints: the steps below cover them.
 
 **Good:** `tigers` has `.claude`, `AGENTS.md` and `charter`, and
 `tigers/configs` has `personas.yaml`, `repos.yaml` and `.env`.
@@ -283,8 +287,6 @@ Edit two files in `~/teams/tigers`:
    folder it may change (the same folder as above). **👤 Ask the person:**
    "What should the team take care of? What should it leave alone? The team
    will follow this, but it is an instruction, not a lock."
-
-The teammate itself is `.claude/agents/chief.md`, and it is fine as it is.
 
 ```bash
 cd ~/teams/tigers
@@ -432,8 +434,7 @@ the team's folder, `tigerharness worker install`. The app now also lists
 after another. While it is open, the drive timer starts no task itself.
 [More](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md#the-worker-server).
 
-If step 6 did not already cover it, they also run
-`sudo loginctl enable-linger $USER` once.
+Without step 6, they also run its last command once.
 
 ## Step 8. Extra: Slack messages
 
@@ -449,9 +450,9 @@ The team can message you. It cannot read your replies.
 >    **Allow**. Copy the **Bot User OAuth Token**. It starts with `xoxb-`.
 > 4. In Slack, open your own profile, choose the **⋮** menu, then **Copy
 >    member ID**. It starts with `U`.
-> 5. Open the file `~/teams/tigers/configs/.env`. Put the token after
->    `SLACK_BOT_TOKEN=` and your ID after `SLACK_ALLOWED_USER_IDS=`. Please
->    do not paste the token here.
+> 5. In a terminal, run `nano ~/teams/tigers/configs/.env`. Put the token after
+>    `SLACK_BOT_TOKEN=` and your ID after `SLACK_ALLOWED_USER_IDS=`. Ctrl-O and
+>    Enter save, Ctrl-X leaves. Please do not paste the token here.
 
 ```bash
 cd ~/teams/tigers
@@ -475,7 +476,7 @@ so the person's own messages are only those worth an interruption.
 
 **👤 Ask the person** to install the
 [Codex CLI](https://github.com/openai/codex) and run `codex login` with
-their ChatGPT account.
+their ChatGPT account (no browser there? add `--device-auth`).
 
 ```bash
 echo "Say hello in five words." | tigerharness ask codex -
@@ -508,7 +509,9 @@ will remove and asks twice. Then `uv tool uninstall tigerharness`.
 # Use it every day
 
 Open Claude in the team's folder (`cd ~/teams/tigers && claude`), or on your
-phone, and just say what you want:
+phone, and just say what you want. (On a Mac, type `limactl shell team` first.
+After a restart of the Mac it asks to start the machine: press Enter. Until then
+the team does nothing, and your phone cannot reach it.)
 
 | You want to | Say this | Or type this in the team's folder |
 |---|---|---|
