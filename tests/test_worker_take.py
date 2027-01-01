@@ -1792,7 +1792,7 @@ class TestSkillsAndPersonas:
         said = self.text(team, time.time(), "worker-task")
         aside = os.path.normpath(worker.worker_dir(team) / ".." / "copy")
         assert os.path.dirname(aside) == f"{team}/.worker"
-        assert f"never in {team}/.worker:" in said
+        assert f"never in {team}/.worker (from this" in said
         assert worker.loadable("copy/.claude/skills/a/SKILL.md")
 
     def test_names_that_are_not_plain_and_links(self, team, tmp_path):
