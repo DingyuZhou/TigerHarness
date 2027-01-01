@@ -101,7 +101,7 @@ def test_started_by_its_path_here(package, monkeypatch, capsys):
 
 
 def _load(path: Path, name: str = "_some_name"):
-    """As ``worker_hook._web_rule`` loads the file beside it."""
+    """As ``worker_hook._web_check`` loads the file beside it."""
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

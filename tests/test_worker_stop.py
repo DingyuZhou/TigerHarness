@@ -178,6 +178,25 @@ def test_a_compacted_worker_with_neither_starts_the_wait(ended):
     assert TASK not in text and "worker done" not in text
 
 
+@pytest.mark.parametrize("why", ["refused", "window", "never waited"])
+def test_a_compacted_chat_that_takes_no_task_is_sent_to_no_wait(
+        ended, monkeypatch, why):
+    """As the ``Stop`` hook leaves it alone: one refused for good, and one
+    the Operator only talks in. But a task it holds goes back first."""
+    if why == "refused":
+        ws.record(ended.team, ended.me, ws.REFUSED, home=ended.home)
+    elif why == "window":
+        monkeypatch.setattr(ws, "refused", lambda *a, **k: ws.WINDOW)
+    else:
+        monkeypatch.setattr(ws, "belt", lambda *a, **k: None)
+    text = compacted(ended)
+    assert "It holds no task and waits for none" in text
+    assert "start no wait by yourself" in text
+    assert "step 1" not in text
+    ended.holds()
+    assert f"`tigerharness worker done {TASK}`" in compacted(ended)
+
+
 def test_what_a_compacted_worker_needs_besides(ended):
     for state in (lambda: None, ended.wait, ended.holds):
         state()

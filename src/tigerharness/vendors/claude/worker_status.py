@@ -4,8 +4,9 @@ close the team's workers as the work needs (the Operator, 2026-12-26).
 Read only, in fixed words: the team's limit (``journal parallel``), how
 many tasks workers and drives work now and how many are ready, each open
 worker chat with its size and the task it works or since when it has had
-none, and how many more may be open; with a teammate on another vendor, how many ready tasks are
-not a worker's, and for whom a place is kept (:func:`_kept_lines`). A chat is named by the id the Claude app's server
+none, and how many more may be open; with a teammate on another vendor, how
+many ready tasks are not a worker's, and for whom a place is kept
+(:func:`_kept_lines`). A chat is named by the id the Claude app's server
 started it with (its process's ``--session-id``, never a file a drive can
 write), so that the right one is closed. Since when a worker is idle is its
 own lease's word (``journal/.workers/``), shown and trusted for nothing.
@@ -14,14 +15,15 @@ own lease's word (``journal/.workers/``), shown and trusted for nothing.
 answer, from the end of its transcript, which its lease names. An open chat
 drops nothing and reads all of it at each wake-up, so one past :data:`BIG`
 that waits with no task is to be closed for a fresh one, and the last line
-counts as if it were closed. Never one that holds a task, nor any while a
-task entry cannot be read (it may hold that one), nor one between two steps
-(it may be taking one). Both files can be written by the chat itself, so a
+counts as if it were closed. Never one that holds a task, nor any while the
+sweep finds a task entry it cannot read (it may hold that one), nor one
+between two steps (it may be taking one). Both files can be written by the chat itself, so a
 size moves nothing but that advice, and whatever is odd in them is "size not
 known".
 """
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import os
@@ -29,6 +31,7 @@ import stat
 import sys
 import time
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import TextIO
 
@@ -48,8 +51,11 @@ from .cost import SYNTHETIC
 
 log = logging.getLogger("tigerharness.vendors.claude.worker_status")
 
-#: The most leases read: past it a worker's idle time may be left out.
+#: The most leases read, those written last, of the most looked at. Every chat
+#: leaves one for good: past these a worker's idle time and size may be left
+#: out.
 LEASES_MAX = 500
+LEASES_SEEN = 20_000
 ID_MAX = 80
 #: The tokens past which a chat that waits is to be closed for a fresh one,
 #: which begins at about 41,000 (measured on a team's worker, 2026-12).
@@ -91,6 +97,14 @@ def _clock(at: float | None) -> str:
     return f" since {then:%Y-%m-%d %H:%M} UTC"
 
 
+def _written(path: Path) -> float:
+    """When *path* was written last; 0 when that cannot be told."""
+    try:
+        return path.lstat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _leases(team_dir: Path, sessions: list[ws.Session]
             ) -> tuple[dict[int, float], dict[int, list[str]]]:
     """What the leases say of *sessions*, by pid: since when each has had no
@@ -99,8 +113,9 @@ def _leases(team_dir: Path, sessions: list[ws.Session]
     idle: dict[int, float] = {}
     ids: dict[int, list[str]] = {}
     try:
-        names = [p.name for p, _ in zip(
-            (team_dir / "journal" / ww.LEASES).iterdir(), range(LEASES_MAX))]
+        names = [p.name for p in heapq.nlargest(
+            LEASES_MAX, islice((team_dir / "journal" / ww.LEASES).iterdir(),
+                               LEASES_SEEN), key=_written)]
     except OSError:
         return idle, ids
     for name in names:
@@ -119,13 +134,13 @@ def _leases(team_dir: Path, sessions: list[ws.Session]
 # ------------------------------------------------------------ how big it is
 
 
-def _end_of(projects: Path, folder: str, name: str) -> tuple[float, bytes]:
-    """When the transcript *name* in *folder* of Claude Code's *projects* was
-    written last, and its last :data:`TAIL` bytes from the start of a line
-    on. Neither the folder nor the file is opened through a link, and only a
-    regular file is read; raises :class:`worker._Refused` or OSError."""
-    with worker._opened(projects, folder) as inside:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+def _end_of(path: Path) -> bytes:
+    """The last :data:`TAIL` bytes of the transcript at *path*, from the start
+    of a line on. Neither its folder nor the file is opened through a link,
+    and only a regular file is read; raises :class:`worker._Refused` or
+    OSError."""
+    with worker._opened(path.parent.parent, path.parent.name) as inside:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                      | os.O_NOCTTY | os.O_CLOEXEC, dir_fd=inside)
     try:
         info = os.fstat(fd)
@@ -138,7 +153,7 @@ def _end_of(projects: Path, folder: str, name: str) -> tuple[float, bytes]:
     finally:
         os.close(fd)
     # What is left of the line the cut is in is no line.
-    return info.st_mtime, data.partition(b"\n")[2] if cut else data
+    return data.partition(b"\n")[2] if cut else data
 
 
 def _tokens(line: bytes) -> int | None:
@@ -170,21 +185,18 @@ def _tokens(line: bytes) -> int | None:
 def _size(folders: list[Path], ids: list[str]) -> int | None:
     """How many tokens the chat with the session ids *ids* holds (module
     docstring), from the transcript written last of those in Claude Code's
-    *folders*; None when it is not known."""
-    ends = []
-    for folder in folders:
-        for name in ids:
-            try:
-                ends += [_end_of(folder / "projects", path.parent.name,
-                                 path.name) for path in
-                         (folder / "projects").glob(f"*/{name}.jsonl")]
-            except (OSError, worker._Refused) as exc:
-                log.info("worker status: a transcript cannot be read (%s)",
-                         worker._said(exc))
-    if not ends:
+    *folders*, the only one read; None when it is not known."""
+    try:
+        newest = max((path for folder in folders for name in ids for path in
+                      (folder / "projects").glob(f"*/{name}.jsonl")
+                      if not (path.is_symlink() or path.parent.is_symlink())),
+                     key=_written, default=None)
+        end = _end_of(newest) if newest else b""
+    except (OSError, worker._Refused) as exc:
+        log.info("worker status: a transcript cannot be read (%s)",
+                 worker._said(exc))
         return None
-    newest = max(ends, key=lambda end: end[0])[1]
-    found = (_tokens(line) for line in reversed(newest.split(b"\n")))
+    found = (_tokens(line) for line in reversed(end.split(b"\n")))
     return next((n for n in found if n is not None), 0) or None
 
 
@@ -336,7 +348,7 @@ def main(team_dir: Path, *, out: TextIO | None = None,
     # What stops :func:`worker_wait.due_now` for every worker alike: each has
     # its line above.
     halted = bool(result.malformed or refused or paused or found.held_back)
-    spare = len(waiting) - len(big) + fresh
+    spare = len(waiting)  # a big one's fresh one waits in its place
     more = 0
     # Beside drives of another tool, not every ready task gets a place.
     if not (working >= most or halted) and ready > spare:

@@ -167,10 +167,12 @@ AUTO_COMPACT_WINDOW = 200_000
 #: and the same variable in a person's shell would go before the key. In the
 #: worker's settings it replaces that one, and the one in their own settings.
 AUTO_COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
-#: What else a person may have set for their own sessions that would undo it,
-#: emptied in a worker: a share of the size to compact at (a low one leaves no
-#: room to work), and the two switches that turn compaction off, which
-#: ``autoCompactEnabled`` cannot turn on again.
+#: What else a person may have set for their own sessions that would undo it:
+#: a share of the size to compact at (a low one leaves no room to work), and
+#: the two switches that turn compaction off. The worker server starts without
+#: them (:func:`unset_names`), since ``DISABLE_COMPACT`` in a settings file can
+#: only turn compaction off since 2.1.311, not on again; and the settings set
+#: them to ``""``, over those in the person's own settings.
 COMPACT_BLANKS = ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT",
                   "DISABLE_COMPACT")
 #: Journal commands in a worker find the team's journal through it
@@ -1543,8 +1545,9 @@ LIMITS = (*rc.LIMITS, ("OOMScoreAdjust", "500"))
 def unset_names() -> list[str]:
     """What the unit takes out of the user manager's environment: what turns
     every hook off, runs something before the guard, sends the traffic
-    elsewhere, or starts helpers that run on their own
-    (:data:`FORKED_HELPERS_ENV`, :data:`AGENT_TEAMS_ENV`). A drive's
+    elsewhere, starts helpers that run on their own
+    (:data:`FORKED_HELPERS_ENV`, :data:`AGENT_TEAMS_ENV`), or keeps a worker
+    from being compacted at its size (:data:`COMPACT_BLANKS`). A drive's
     ``claude`` starts without the first three (``drive-timer run``); the
     server's starts straight from systemd, whose environment any session
     can change (``systemctl --user set-environment``)."""
@@ -1552,7 +1555,7 @@ def unset_names() -> list[str]:
 
     return sorted(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
                   | guard_check.ROUTE_ENV
-                  | {FORKED_HELPERS_ENV, AGENT_TEAMS_ENV})
+                  | {FORKED_HELPERS_ENV, AGENT_TEAMS_ENV, *COMPACT_BLANKS})
 
 
 #: The server's own flags (``claude remote-control``), each looked for in

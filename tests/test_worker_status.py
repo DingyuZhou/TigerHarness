@@ -328,6 +328,9 @@ def test_never_one_that_holds_a_task(world, sandbox_worker_home):  # noqa: F811
      ADVICE),
     (3, "B", 3, "Open 3 once you have closed the big one: 1 in its place, 2 "
      "more for the work that waits.", ADVICE),
+    # Never past the limit, the ones in place of the big ones counted.
+    (2, "B", 3, "Open 2 once you have closed the big one: 1 in its place, 1 "
+     "more for the work that waits.", ADVICE),
     (4, "BB", 3, "Open 3 once you have closed the 2 big ones: 2 in their "
      "place, 1 more for the work that waits.", ADVICE),
     (2, "BB", 0, "Open 2 once you have closed the 2 big ones, and no more.",
@@ -366,7 +369,8 @@ def test_a_big_one_is_swapped_while_no_worker_takes_a_task(
         world, sandbox_worker_home, monkeypatch):  # noqa: F811
     """It wakes and reads all of it then too."""
     chat(world, sandbox_worker_home, S1, 300_000)
-    task(world.team, TASK)
+    for tid in (TASK, TASK2, TASK3):
+        task(world.team, tid)
     monkeypatch.setattr(usage_guard, "why_paused", lambda *a: "paused")
     lines = status(world)[1]
     assert lines[1].startswith("No worker takes a task now: the usage line")
@@ -481,6 +485,57 @@ def test_a_chat_whose_conversation_began_anew(world, sandbox_worker_home):  # no
             at = time.time() - (500 if pid == old else 0)
             os.utime(transcript(home, pid), (at, at))
         assert f", {size} thousand tokens: waits" in status(world)[1][2]
+
+
+def test_only_the_newest_of_many_transcripts_is_read(
+        world, sandbox_worker_home, monkeypatch):  # noqa: F811
+    """A chat can write leases and transcripts without end: each one read
+    would be kept in memory. And a link of the same name elsewhere hides
+    none."""
+    chat(world, sandbox_worker_home, S1, 300_000)
+    for n in range(20):
+        name = sid(n)
+        ww.write_lease(world.team, ws.Session(S1, START, world.proc.boot_id),
+                       name, 1_800_000_060.0)
+        path = transcript(sandbox_worker_home, n)
+        path.write_text(said(41_000))
+        os.utime(path, (1000 + n, 1000 + n))
+    other = sandbox_worker_home / ".claude" / "projects" / "-a-link"
+    other.mkdir()
+    (other / f"{sid(S1)}.jsonl").symlink_to("/dev/zero")
+    read = []
+    end = wst._end_of
+    monkeypatch.setattr(wst, "_end_of",
+                        lambda *a: read.append(a) or end(*a))
+    assert ", 300 thousand tokens: waits" in status(world)[1][2]
+    assert len(read) == 1
+
+
+def test_a_new_chats_lease_is_found_among_many_old_ones(
+        world, sandbox_worker_home, monkeypatch):  # noqa: F811
+    """Every chat leaves one for good, and each swap adds a chat. A folder is
+    listed in any order: here the chat's own lease comes last."""
+    monkeypatch.setattr(wst, "LEASES_MAX", 3)
+    chat(world, sandbox_worker_home, S1, 300_000)
+    leases = world.team / "journal" / ww.LEASES
+    for n in range(1000, 1010):
+        old = leases / f"{sid(n)}.json"
+        old.write_text("{}")
+        os.utime(old, (n, n))
+    listed = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter(sorted(
+        listed(self), key=lambda p: p.name == f"{sid(S1)}.json")))
+    assert ", 300 thousand tokens: waits" in status(world)[1][2]
+
+
+def test_a_lease_gone_since_the_listing_stops_nothing(
+        world, sandbox_worker_home, monkeypatch):  # noqa: F811
+    chat(world, sandbox_worker_home, S1, 300_000)
+    listed = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter(
+        [*listed(self), *([self / f"{sid(1000)}.json"]
+                          if self.name == Path(ww.LEASES).name else [])]))
+    assert ", 300 thousand tokens: waits" in status(world)[1][2]
 
 
 def test_another_chats_lease_names_no_transcript(world, sandbox_worker_home):  # noqa: F811

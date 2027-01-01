@@ -97,6 +97,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Callable, TextIO
 
 log = logging.getLogger("tigerharness.vendors.claude.worker_hook")
@@ -115,7 +116,7 @@ task too: left out, the helper runs in the background, and a check refuses \
 such a call. That refusal is how workers work, not an error to get \
 around."""
 
-#: After a compaction (module docstring), with one of the four below it.
+#: After a compaction (module docstring), with one of the five below it.
 COMPACT_TEXT = """\
 This conversation was just compacted: what came before is a summary now, and \
 may be behind. (This is for the worker's own session: a helper that reads \
@@ -140,6 +141,10 @@ It holds no task, and no wait runs in it. A task the summary speaks of is \
 handed back or was never taken: do not take it from memory. Is a wait's \
 notice in front of you that you have not acted on? Then do step 2. Else \
 start the wait, step 1, which names what is due."""
+NOW_STOPPED = """\
+It holds no task and waits for none, and it is not to: it was refused for \
+good, or it never waited for work and the Operator only talks here. So start \
+no wait by yourself, and take no task from memory."""
 NOW_UNTOLD = """\
 What it holds and runs cannot be told now. Does a wait still run in the \
 background? Then start no second one, and end your turn with the one line \
@@ -355,19 +360,20 @@ def plain_root(text: object) -> str | None:
     return text
 
 
-def _web_rule(name: str) -> str:
-    """The web check's rule *name*, from the file beside this one."""
+def _web_check() -> ModuleType:
+    """The web check, which has the rules on the web, from the file beside
+    this one."""
     spec = importlib.util.spec_from_file_location(
         "_tigerharness_web_check", Path(__file__).with_name("web_check.py"))
     module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
     spec.loader.exec_module(module)  # type: ignore[union-attr]
-    return str(getattr(module, name))
+    return module
 
 
 def session_text(team: str, folder: str) -> str:
     """The ``SessionStart`` text for the team root *team*, whose worker
     folder is *folder*."""
-    return (f"{_web_rule('DRIVE_RULE')}\n\n"
+    return (f"{_web_check().DRIVE_RULE}\n\n"
             f"{WORKER_TEXT.format(team=team, folder=folder)}")
 
 
@@ -384,8 +390,11 @@ def standing(team: str) -> str:
         root = Path(team).resolve()
         session = ws.find(root)
         held = ww.holding(JournalPaths(root / "journal"), session)
-        if held is None:
-            return NOW_WAITS if worker_stop.waits(root, session) else NOW_IDLE
+        if held is None and worker_stop.waits(root, session):
+            return NOW_WAITS
+        if held is None:  # those the ``Stop`` hook leaves alone stay so
+            return (NOW_IDLE if ws.belt(root, session) == ws.PASSED
+                    and not ws.refused(root, session) else NOW_STOPPED)
         # One of another shape is not repeated: the wait stops for it.
         return NOW_HOLDS.format(id=held) if ww.is_task_id(held) else NOW_UNTOLD
     except Exception as exc:
@@ -482,7 +491,7 @@ def main(argv: list[str] | None = None, stdin: TextIO | None = None,
         persona = kind if (own is not None and (
             when is None or own >= when - SLACK_S)) else None
         text = helper_text(team, folder, rules, skills, persona)
-        print(_context("SessionStart", f"{_web_rule('HELPER_RULE')}\n\n{text}")
+        print(_context("SessionStart", f"{_web_check().HELPER_RULE}\n\n{text}")
               if compacted_helper else _context("SubagentStart", text),
               file=stdout)
     return 0

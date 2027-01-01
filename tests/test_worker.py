@@ -1907,7 +1907,10 @@ def test_the_units_text_is_pinned() -> None:
     assert unset == set(guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
                         | guard_check.ROUTE_ENV) | {
                             "CLAUDE_CODE_FORK_SUBAGENT",
-                            "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"}
+                            "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+                            # A settings file cannot turn compaction on again.
+                            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+                            "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"}
     assert dict(worker.LIMITS) == {"MemoryMax": "75%", "MemorySwapMax": "0",
                                    "TasksMax": "512", "OOMPolicy": "continue",
                                    "OOMScoreAdjust": "500"}
