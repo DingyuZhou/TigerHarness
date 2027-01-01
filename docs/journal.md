@@ -7,7 +7,8 @@
 - **When you need it:** the big picture and the task lifecycle, and what
   a drive records for each persona ([The worklog](#the-worklog)), and how
   to stop, pause or resume a running task
-  ([Stopping a task](#stopping-a-task)). For rails/billing + `status.json` see [subscription-backend.md](subscription-backend.md);
+  ([Stopping a task](#stopping-a-task)) or give it more words
+  ([More words for a task](#more-words-for-a-task)). For rails/billing + `status.json` see [subscription-backend.md](subscription-backend.md);
   for crash/idle resume see [journal-instant-resume.md](journal-instant-resume.md);
   for an old journal's `kind=workflow` tasks see
   [Retired workflow tasks](#retired-workflow-tasks).
@@ -75,7 +76,7 @@ safety and the upgrade are in
   work-hours.json             # when the team's unattended work may run (`journal hours`); absent means at any time
   active/
     <task-id>/
-      task.md                 # the PRD verbatim
+      task.md                 # the PRD verbatim, and at its end what `journal tell` added
       status.json             # the state machine (single source of truth)
       progress.md             # append-only log, human + AI readable
       worklog/                # persona-stamped work notes (written only by the gates)
@@ -93,8 +94,11 @@ safety and the upgrade are in
   operator/
     <task-id>.md              # the Operator's words: their answers (with the question's
                               # sha256) and a brief's verbatim quote; written only by
-                              # `journal answer` and `journal new` run outside a drive
+                              # `journal answer`, `journal new` and `journal tell` run
+                              # outside a drive
     grandfathered.txt         # tasks queued before the folder was made
+  .brief-news-<task-id>.json  # the session at work on the task has not heard of its brief's
+                              # new part yet (`journal tell`); gone once it has
 ```
 
 Task-id format: `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>`.
@@ -364,6 +368,13 @@ tigerharness journal claim <task-id> --driver Ayako
 tigerharness journal step-done --task <id> --step review \
     --output note.md --persona Akagi --verdict pass
 
+# More words for a task that is queued or at work: they go to the end of
+# its brief, and the session at work on it, if there is one, is told once
+# to read them. `-` reads them from stdin. See "More words for a task".
+tigerharness journal tell <task-id> --note more.md
+tigerharness journal tell <task-id> --note more.md --by Ayako
+tigerharness journal tell <task-id> --note more.md --operator-words
+
 # Stop one task and leave the others alone: its session finishes its step
 # and the task is paused. --now ends the drive at once. resume lets the
 # next drive go on with it. See "Stopping a task".
@@ -429,6 +440,54 @@ at its next start.
   after; when only tigerharness moves, `add ... --replace` is enough.
 - Like the drive timer, it runs while you are logged in, or always once
   `loginctl enable-linger` is on for your user.
+
+## More words for a task
+
+What a task should do can change after it was queued: you decided
+something, or a commit it builds on moved. New words for it go to the end
+of its brief, and its session works on:
+
+```bash
+tigerharness journal tell <task-id> --note more.md
+```
+
+To stop a task is something else: the next section.
+
+- **Where they go.** To the end of the task's `task.md`, under a heading
+  with the time and whose they are: `--by <who>`, else "a session a person
+  opened". What was there stays as it was, byte for byte, and two people
+  who tell at the same moment both end up in it.
+- **Which tasks.** Any that is in `active/` and not finished: waiting,
+  being worked on, paused or blocked. For a finished one, queue a new task;
+  one that waits for your answer takes that (`journal answer`).
+- **Who hears of it.** With a session at work on the task, that session,
+  once, after one of its next tool calls: the stop check tells it in fixed
+  words that its brief has a new part, and to read it now. It never passes
+  on the words themselves. A helper session inside it is not told. A
+  session that is also asked to stop hears that alone, and the next one
+  reads the whole brief. With no session at work nothing else happens: the
+  next one reads the brief. The command prints which of the two it was. A
+  session that ended in the middle of the task and is opened again still
+  hears of it.
+- **A Codex session** hears it from its own next `journal step-done` or
+  `journal claim`, as it does a stop. Those say it to a Claude Code session
+  too, when the stop check has not yet, so now and then it hears it twice.
+- **No task is finished before its session was told:** `journal release
+  --state done` refuses once, and changes nothing, while it was not told of
+  a new part. That it read the part, nobody checks.
+- **Your own words.** With `--operator-words` the note's "Operator's
+  original message (verbatim)" section is kept as yours, in
+  `journal/operator/`, by the rules `journal new` has
+  ([journal-operator-questions.md](journal-operator-questions.md#where-your-words-live-journaloperator)):
+  never from a drive or a worker, and when the quote is unclear the command
+  refuses and writes nothing. New words of yours end an OK to land a commit
+  that still stands on the task.
+- **From a drive or a worker** only the task that session holds itself can
+  be told. Work for another task is a new task.
+
+In a team whose stop check is older than this command, a session hears it
+as a Codex session does, until `init --refresh` brings the check up to date; the
+command says so.
 
 ## Stopping a task
 

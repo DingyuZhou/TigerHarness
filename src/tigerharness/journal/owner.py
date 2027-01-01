@@ -353,6 +353,13 @@ def session_id(env: Mapping[str, str]) -> str | None:
     return next(filter(None, (a.session.id(env) for a in _adapters())), None)
 
 
+def shell_vendor(env: Mapping[str, str]) -> Adapter | None:
+    """The adapter of the vendor that names :func:`session_id`: for a shell
+    whose session's process cannot be seen (a sandbox with processes of its
+    own), where :func:`claiming_vendor` finds none."""
+    return next((a for a in _adapters() if a.session.id(env)), None)
+
+
 def _ancestors(start: int, proc_root: Path | None) -> list[ProcStat]:
     """*start* and its ancestors, nearest first, up to the first one that
     cannot be read, a loop, or the depth bound."""
