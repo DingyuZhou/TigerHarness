@@ -194,11 +194,25 @@ def test_no_reset_time_leaves_the_weekly_line_alone(team, paths, plan) -> None:
     assert [line for line in ug.status_lines(ug.last(), WEEK, paths)
             if line.startswith("daily share:")] == [
         f"daily share:  1% of the weekly limit a day: it holds nothing back "
-        f"now, only the weekly line does: no reading says when the plan's "
-        f"week resets (this team's own, in {ug.share_file(paths)})"]
+        f"now: no reading says when the plan's week resets (this team's own, "
+        f"in {ug.share_file(paths)})"]
     plan(75, resets=None)
     assert _held(team, paths, WEEK)
     assert _pause(paths)["ends"] == 0 and "share" not in _pause(paths)
+
+
+def test_no_weekly_reading_blames_no_line_for_a_5_hour_pause(
+        paths, plan) -> None:
+    """The ``paused:`` line alone says which limit holds work back."""
+    ug.write_share(paths, 10)
+    reading = ug.Reading(read_at=WEEK, limits=(
+        ug.Limit("5-hour", 91, WEEK + HOUR),))
+    said = ug.status_lines(reading, WEEK, paths)
+    [share] = [line for line in said if line.startswith("daily share:")]
+    assert ("it holds nothing back now: no reading says when the plan's week "
+            "resets (") in share
+    assert said[-1].startswith("paused:") and said[-1].endswith(
+        "; drives pause at 75% of the 5-hour limit")
 
 
 def test_a_reset_that_has_passed(team, paths, plan) -> None:
