@@ -1466,8 +1466,8 @@ def _share_line(lines: Mapping[str, Line], reading: Reading, now: float,
         stands = (f"drives pause at {percent}% today, until "
                   f"{_at(until or 0.0)}")
     else:
-        stands = ("it holds nothing back now, only the weekly line does: no "
-                  "reading says when the plan's week resets")
+        stands = ("it holds nothing back now: no reading says when the "
+                  "plan's week resets")
     return [f"daily share:  {line.daily}% of the weekly limit a day: {stands} "
             f"(this team's own, in {share_file(paths)})"]
 
