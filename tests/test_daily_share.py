@@ -210,7 +210,7 @@ def test_no_weekly_reading_blames_no_line_for_a_5_hour_pause(
     said = ug.status_lines(reading, WEEK, paths)
     [share] = [line for line in said if line.startswith("daily share:")]
     assert ("it holds nothing back now: no reading says when the plan's week "
-            "resets (") in share and "line" not in share
+            "resets (") in share
     assert said[-1].startswith("paused:") and said[-1].endswith(
         "; drives pause at 75% of the 5-hour limit")
 

@@ -30,7 +30,7 @@ share is part of the weekly :class:`Line`, so that whoever asks
 (:meth:`Reading.over`) gets one answer. It has a file of its own, since
 released versions refuse a key they do not know in the lines' file: one
 that does not know the share just forgets it. A plan that does not say when
-its week resets is held by its weekly line alone.
+its week resets is held by its lines alone.
 
 The usage reading is one per vendor for the computer (:func:`usage_file`):
 every team on that vendor draws on the same plan, and one at its line never
